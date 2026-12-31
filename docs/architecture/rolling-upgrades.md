@@ -30277,6 +30277,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1158. **The decision cascade's counts take an edge only where the caller is served its
+      decision** (no migration, no setting, no wire field, no stored form;
+      `decision_sources.cascade_counts`, `cascade_by_sources`, `source_decisions`,
+      `kept_edges`). In an org that may hold a labelled row, or for a caller whose label
+      condition reads a label column, N's `cascade` of the namespace report,
+      `knowledge.source.list` and `knowledge.source.inspect` counts an edge only where
+      that condition admits its decision's head, so a decision stored in a shadow set the
+      caller does not read, one carrying a removal it does not hold, a purged decision and
+      an earlier incarnation's edge count nowhere, and `deleted` reads 0. N-1 counts every
+      edge of the namespace. While both serve, one caller can get either count. N also
+      holds back the store figures of a request that reads those counts, `decisions` or
+      the curator's citing check under such a scope or in such an org, so its
+      `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`; N-1 reports
+      them. In an org that holds no labelled row both builds count every edge and keep
+      the figures. Nothing is stored, so a rollback restores N-1's counts and needs no
+      step. `tests/unit/test_cascade_counts_label_scope.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

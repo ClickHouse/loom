@@ -19,7 +19,9 @@ what an audience withheld for their label read those rows alone (`label.withheld
 shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
 run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
 version, bounds and reduction statements leave out the other's rows
-(`label.kept.memory_repo.past_time`).
+(`label.kept.memory_repo.past_time`). In an org that may hold a labelled row, the decision
+cascade's counts take an edge only where the condition admits its decision's head
+(`label.cascade_counts`), under the plain filter too.
 """
 
 from __future__ import annotations
@@ -395,6 +397,18 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _cascade_counts(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The decision cascade's counts of a namespace's edges, of one source's and of
+    several sources' at once, each edge taken where the head of its decision is admitted
+    (`decision_sources._counted`): the loader's install says every org may hold a
+    labelled row."""
+    from server.memory.store import decision_sources
+
+    await decision_sources.cascade_counts(ORG, NS, ch=ch)
+    await decision_sources.cascade_counts(ORG, NS, source_name="drive", ch=ch)
+    await decision_sources.cascade_by_sources(ORG, NS, ["drive", "notes"], ch=ch)
+
+
 async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The part of a list's change watermark read in its namespace's shadow: the newest
     version among the rows of the sets a scope reads there, less those a removal entry the
@@ -453,6 +467,14 @@ def cases() -> list[Case]:
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
+    out.append(
+        Case(
+            "label.cascade_counts",
+            "server.memory.store.decision_sources",
+            _under_forms(_cascade_counts),
+            {"label": ("", *FORMS)},
+        )
+    )
     for name in _OWN_BASES:
         base = by_name[name]
         out.append(

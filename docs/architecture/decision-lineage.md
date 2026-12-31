@@ -753,8 +753,21 @@ gone is kept with `kept_by = restored`.
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the served decisions mined from it alone that a removal would retire or
 delete (`decisions_unfrozen`) and those it would keep (`decisions_frozen`). The
-namespace report's `cascade` and `knowledge.source.inspect`'s `cascade` and `decisions`
-count the cascade's edges by state.
+namespace report's `cascade`, and a source's in `knowledge.source.list` and
+`knowledge.source.inspect`, count the cascade's edges by state, one per edge
+(`decision_sources.cascade_counts`); `knowledge.source.inspect`'s `decisions` counts the
+served decisions with a live edge to the source. An edge holds no label column and stays
+under the namespace's name whichever name holds its decision's row. So in an org that may
+hold a labelled row (`label_scope.may_hold_labelled_rows`), or for a caller whose label
+condition reads a label column, an edge counts only where the caller's condition admits
+the head of its decision at the edge's id, a tombstone included. A decision stored in a
+shadow set the caller does not read, or whose head carries a removal it does not hold,
+counts nowhere. A purged decision has no head left to judge, nor has an earlier
+incarnation's edge, so neither counts there for any reader, and `deleted` reads 0.
+Elsewhere no reader is left out of a row, and every edge counts as stored. These reads,
+and `kept_edges` behind the curator's citing check, judge the heads after their merge, so
+each holds the request's store figures back by the caller's scope
+(`request_work.withhold_store_parts_under`).
 
 ### Metrics
 

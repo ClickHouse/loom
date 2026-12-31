@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from server.core import ch_params, governance_journal, label_scope
+from server.core import ch_params, governance_journal, label_scope, request_work
 from server.core.ch import own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import to_naive_utc
@@ -957,12 +957,24 @@ async def kept_ids(org: str, memory_ids: Sequence[str], *, ch: _CHClient | None 
     return {str(r["id"]) for r in rows}
 
 
+async def _held_scope(org: str, namespace: str) -> label_scope.LabelScope:
+    """The request's label scope of `namespace` with no requested version, as a report on
+    the namespace reads it (`label_scope.without_requested`), for a read that judges the
+    rows of `loom.memory` by it after their merge: the rows and bytes such a read takes
+    grow with a row its caller is not served, so the request's store figures are held back
+    by the scope before the first statement (`request_work.withhold_store_parts_under`)."""
+    scope = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, scope)
+    return label_scope.without_requested(scope)
+
+
 async def kept_edges(
     org: str, namespace: str, limit: int, *, ch: _CHClient | None = None
 ) -> list[LineageEdge]:
     """The namespace's kept edges of served rows, newest first: own edges only, since a
     kept edge whose row a person deleted is no finding and an earlier edge names a row no
-    read serves."""
+    read serves. The rows are judged after their merge, so the request's store figures
+    are held back by its scope (`_held_scope`)."""
     params: dict[str, Any] = {"org": org, "decidable": list(DECIDABLE_STATUSES), "limit": limit}
     sql = f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
         WHERE {_EDGE_PREFIX} AND state = 'kept'
@@ -972,9 +984,7 @@ async def kept_edges(
                 AND status IN {{decidable:Array(String)}})
         ORDER BY changed_at DESC
         LIMIT {{limit:UInt32}}"""
-    sql = await label_scope.filled(
-        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    sql = label_scope.fill(sql, await _held_scope(org, namespace), params, table="loom.memory")
     rows = await (ch or _default_client()).query_all(sql, params)
     return [_decode(org, r) for r in rows]
 
@@ -1239,24 +1249,53 @@ async def candidates(
 
 
 _COUNTED_STATES: Final = ("retired", "deleted", "kept")
+# The edges a cascade count takes where a row of the org may be hidden from a reader of the
+# namespace: those of a decision with a head at the edge's id, whatever its status (a
+# retired decision's head is its tombstone), that the request's label condition admits.
+_ADMITTED_HEADS: Final = f"""(memory_key, memory_id) IN (
+              SELECT memory_key, memory_id FROM loom.memory FINAL WHERE {_SERVED_PREFIX})"""
+
+
+async def _counted(org: str, namespace: str, params: dict[str, Any]) -> str:
+    """The term a cascade count adds to its edges of `namespace`, its values bound in
+    `params`. An edge holds no label column, and a decision's edges stay under its
+    namespace's name whichever name holds its row, so in an org that may hold a labelled
+    row, or under a scope whose condition reads a label column, an edge counts only where
+    the request's condition admits the head of its decision (`_ADMITTED_HEADS`). A purged
+    decision has no head left to judge, nor has an earlier incarnation's edge, so neither
+    counts there for any reader. Elsewhere no reader is left out of a row and every edge
+    counts as stored. The store figures are held back by the scope (`_held_scope`); a
+    request with no caller (a worker, auth off) reads the plain filter."""
+    scope = await _held_scope(org, namespace)
+    if not scope.reads_labels and not await label_scope.may_hold_labelled_rows(org):
+        return ""
+    return " AND " + label_scope.fill(_ADMITTED_HEADS, scope, params, table="loom.memory")
 
 
 async def cascade_counts(
     org: str, namespace: str, *, source_name: str | None = None, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """state → edges of the namespace's decisions the cascade retired, deleted or kept;
-    with `source_name`, only those citing that source's documents of the namespace."""
+    """state → edges of the namespace's decisions the cascade retired, deleted or kept, as
+    the request is served those decisions (`_counted`); with `source_name`, only those
+    citing that source's documents of the namespace."""
     by_source = (
         " AND doc_namespace = {ns:String} AND source_name = {name:String}"
         if source_name is not None
         else ""
     )
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "name": source_name,
+        "states": list(_COUNTED_STATES),
+    }
+    counted = await _counted(org, namespace, params)
     rows = await (ch or _default_client()).query_all(
         f"""SELECT state, count() AS n FROM loom.decision_sources FINAL
-        WHERE {_PREFIX}{by_source} AND state IN {{states:Array(String)}}
+        WHERE {_PREFIX}{by_source} AND state IN {{states:Array(String)}}{counted}
         GROUP BY state
         LIMIT 3""",
-        {"org": org, "ns": namespace, "name": source_name, "states": list(_COUNTED_STATES)},
+        params,
     )
     return {str(r["state"]): int(r["n"]) for r in rows}
 
@@ -1265,24 +1304,23 @@ async def cascade_by_sources(
     org: str, namespace: str, names: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, int]]:
     """name → state → edges of the decisions the cascade retired, deleted or kept, citing
-    each named source's documents of the namespace: one statement for each list of names
-    one parameter carries."""
-    client = ch or _default_client()
+    each named source's documents of the namespace, as `cascade_counts` counts them: one
+    statement for each list of names one parameter carries."""
     out: dict[str, dict[str, int]] = {}
+    if not names:
+        return out
+    client = ch or _default_client()
+    base: dict[str, Any] = {"org": org, "ns": namespace, "states": list(_COUNTED_STATES)}
+    counted = await _counted(org, namespace, base)
     for part in ch_params.chunks(sorted(set(names))):
         rows = await client.query_all(
             f"""SELECT source_name, state, count() AS n FROM loom.decision_sources FINAL
             WHERE {_PREFIX} AND doc_namespace = {{ns:String}}
-              AND source_name IN {{names:Array(String)}} AND state IN {{states:Array(String)}}
+              AND source_name IN {{names:Array(String)}}
+              AND state IN {{states:Array(String)}}{counted}
             GROUP BY source_name, state
             LIMIT {{limit:UInt32}}""",
-            {
-                "org": org,
-                "ns": namespace,
-                "names": part,
-                "states": list(_COUNTED_STATES),
-                "limit": len(part) * len(_COUNTED_STATES),
-            },
+            {**base, "names": part, "limit": len(part) * len(_COUNTED_STATES)},
         )
         for r in rows:
             out.setdefault(str(r["source_name"]), {})[str(r["state"])] = int(r["n"])
@@ -1294,7 +1332,8 @@ async def source_decisions(
 ) -> tuple[int, int]:
     """(unfrozen, frozen) of the served decisions with a live own edge to the source's
     documents of the namespace: frozen when pinned, attested or with a recorded outcome
-    (an edit by a person is not read here)."""
+    (an edit by a person is not read here). The rows are judged after their merge, so the
+    request's store figures are held back by its scope (`_held_scope`)."""
     # `ns` names the source's namespace as the edges' document namespace.
     params: dict[str, Any] = {
         "org": org,
@@ -1315,9 +1354,7 @@ async def source_decisions(
                     WHERE {_SERVED_PREFIX} AND tombstoned_at IS NULL
                       AND status IN {{decidable:Array(String)}}) AS m
         USING (memory_key, memory_id)"""
-    sql = await label_scope.filled(
-        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    sql = label_scope.fill(sql, await _held_scope(org, namespace), params, table="loom.memory")
     rows = await (ch or _default_client()).query_all(sql, params)
     r = rows[0] if rows else {"unfrozen": 0, "frozen": 0}
     return int(r["unfrozen"]), int(r["frozen"])

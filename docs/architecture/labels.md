@@ -2739,7 +2739,10 @@ carry its head's label:
   tables, `decision_sources`, the code and document link tables, `address_aliases`,
   `link_audit_labels`) holds no label column: a read serves its rows only to a reader of
   the source rows they came from. A session summary is served only while each source head
-  is admitted under the reader's scope. A worker that derives from summaries (the
+  is admitted under the reader's scope. Where a row of the org may be hidden from a reader,
+  the decision cascade's counts take an edge only when the reader's scope admits the head
+  of its decision, so a purged decision counts for no reader there
+  ([decision lineage](decision-lineage.md#the-cascade)). A worker that derives from summaries (the
   reflection distiller, the period digest) takes only a summary whose every source is a
   plain row with no removals. The entity graph of a namespace comes from rows of the
   namespace itself, never of its shadow, so a reader whose scope leaves out none of those

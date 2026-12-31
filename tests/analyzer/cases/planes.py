@@ -3867,6 +3867,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)
     await store.cascade_counts(ORG, NS, ch=ch)
     await store.cascade_counts(ORG, NS, source_name="drive", ch=ch)
+    await store.cascade_by_sources(ORG, NS, ["drive", "notes"], ch=ch)
     await store.source_decisions(ORG, NS, "drive", ch=ch)
     await store.orphans(ORG, ch=ch)
     await store.last_versions(ORG, NS, ["k1"], ch=ch)
