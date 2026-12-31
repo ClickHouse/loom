@@ -142,9 +142,10 @@ delete or update is one statement to these checks and to the swap's, on
 both tables or sent to one of them more than once: a refusal or a stop
 counts it as one and its `next:` line names it once for a table, as the
 last listed of its mutations reads, and it is done once each of its
-mutations is. A later erasure of the same rows is another statement; a
-delete outside a saga, as an org deletion's, carries a tag of its own on
-each table and is named to run on the other. It reads every one on
+mutations is. A later erasure of the same rows is another statement, and
+so is an update sent again that sets another time; a delete outside a
+saga, as an org deletion's, carries a tag of its own on each table and is
+named to run on the other. It reads every one on
 the new layout, and on the old table those since the new layout's metadata
 time: its creation, from which step 5 stops the swap for a mutation the twin
 did not see, or a later `ALTER` of it, which leaves a delete on the old table
