@@ -108,10 +108,20 @@ async def _upsert(
     )
 
 
-async def _bulk(uri: str = URI, *more: str, content: str = MINE) -> KnowledgeBulkAddOutput:
+async def _bulk(
+    uri: str = URI, *more: str, content: str = MINE, expected_revision: int | None = None
+) -> KnowledgeBulkAddOutput:
     """The code drafter's bulk add of an entry at `uri` and at each of `more`, which the
-    batch holds."""
-    entries = [{"source_uri": u, "title": "Mine", "content": content} for u in (uri, *more)]
+    batch holds, each sending `expected_revision`."""
+    entries = [
+        {
+            "source_uri": u,
+            "title": "Mine",
+            "content": content,
+            "expected_revision": expected_revision,
+        }
+        for u in (uri, *more)
+    ]
     body = {"org": ORG, "namespace": NS, "entries": entries, "agent": drafts.CODE_DRAFT_AGENT}
     return await writes.handle_knowledge_bulk_add_op(KnowledgeBulkAddInput.model_validate(body))
 
@@ -499,26 +509,85 @@ async def test_a_draft_whose_removal_is_refused_writes_nothing(
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the batch's removal would run its delete effects
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("why", ["held since", "moved, guarded"])
 async def test_a_bulk_draft_whose_removal_is_refused_writes_nothing_and_the_others_hold(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
     """Fails when a bulk entry judged a draft over a live document its caller is not
     served, whose removal the store refuses after the claims, has its draft written, or
     when that refusal keeps the batch's other drafts from being written. The entry answers
-    as a single write whose removal a hold placed since refuses (422 `row_key_held`), and
-    the entry at an address that holds nothing holds its draft."""
+    as a single write whose removal is refused (422 `row_key_held` for a hold placed
+    since, a guarded entry's `conflict` for a head moved since), and the entry at an
+    address that holds nothing holds its draft."""
     _, seam, names, _ = await _world(monkeypatch, _bulk)
     live = names[NS][URI] = _theirs(removed=True)
-    _tombstone_refused(monkeypatch, _REFUSALS["held since"])
-    out, _ = await _sent(seam, lambda: _bulk(URI, OTHER))
+    _tombstone_refused(monkeypatch, _REFUSALS[why])
+    guard = 0 if why == "moved, guarded" else None
+    out, _ = await _sent(seam, lambda: _bulk(URI, OTHER, expected_revision=guard))
     by_uri = {o.source_uri: o for o in out.outcomes or ()}
-    refused = by_uri[URI].refused
-    assert refused is not None and refused.reason == "row_key_held"
+    if why == "held since":
+        refused = by_uri[URI].refused
+        assert refused is not None and refused.reason == "row_key_held"
+    else:
+        assert (by_uri[URI].outcome, by_uri[URI].conflict) == ("conflict", True)
     assert by_uri[OTHER].outcome == "draft"
     assert names[NS][URI] == live
     assert _written(seam) == []
     (other,) = seam.newest("document_drafts", lambda r: r["source_uri"] == OTHER)
     assert (other["content"], other["state"]) == (MINE, "open")
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # a removal would run its delete effects
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+async def test_a_draft_over_a_served_head_reads_no_erasure_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write judged a draft over a live document its writer is served reads
+    the erasure hold: no hidden document can stand at such an address, so the draft is
+    held as before, and an unfinished erasure refuses only a draft over no served head."""
+    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    _erasure_unfinished(monkeypatch)
+    names[NS][URI] = _theirs(removed=True, reach_removed=[])
+    out, _ = await _sent(seam, _upsert)
+    assert out.outcome == "draft"
+    (mine,) = _written(seam)
+    assert mine["state"] == "open"
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+async def test_a_draft_whose_insert_fails_after_the_removal_is_stored_by_its_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a retry of a write judged a draft, whose draft insert failed after the
+    hidden document went, finds that document live or removes anything again: the
+    document stays removed, and the retry stores the draft as over a deleted head, open
+    against it."""
+    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    names[NS][URI] = _theirs(removed=True)
+    inserted = document_drafts.insert
+    failed: list[bool] = []
+
+    async def insert(rows: Any, **kw: Any) -> None:
+        if not failed and any(r.content == MINE for r in rows):  # the write's own draft
+            failed.append(True)
+            raise RuntimeError("the drafts insert failed")
+        await inserted(rows, **kw)
+
+    monkeypatch.setattr(document_drafts, "insert", insert)
+    with pytest.raises(RuntimeError):
+        await _sent(seam, _upsert)
+    removed = names[NS][URI]
+    assert removed.superseded_at is not None
+    assert _written(seam) == []
+    out, retried = await _sent(seam, _upsert)
+    (mine,) = _written(seam)
+    assert out.outcome == "draft"
+    assert names[NS][URI] == removed
+    assert not any(private for _, private in retried)
+    assert _state(mine, removed) == "open"
 
 
 @pytest.mark.asyncio

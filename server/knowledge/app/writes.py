@@ -2502,8 +2502,9 @@ async def _draft_under_claim(
     live or deleted before, the draft is decided as at an address that holds nothing
     (`hidden`): no other author's draft there is stored outdated, and the dry run reads no
     parse record or open mark there. While an unfinished erasure holds back a document
-    write of the target, a request whose label scope may leave out its documents is
-    refused before anything is decided, wherever the address (`_refuse_draft_held`).
+    write of the target, a draft over no head the request is served, whether the address
+    holds a hidden one or nothing, is refused before anything is decided when the
+    request's label scope may leave out the target's documents (`_refuse_draft_held`).
 
     The draft is decided first and written last. Only a draft the write answers stored
     (`draft`) removes `head`, the address's row under the name it lands in, when it is
@@ -2511,11 +2512,13 @@ async def _draft_under_claim(
     stores its row is refused (`_head_after_removing_unserved`), before the draft is
     written: a draft of a new address over a live document reads outdated to every
     reader, and no publish could land it. A refused removal writes no draft, and a draft
-    refused (a limit, a conflict) removes nothing. A document under the other name stays,
-    since a draft stores no row beside it."""
+    refused (a limit, a conflict) removes nothing. A draft insert that fails after the
+    removal leaves the document removed, and the retry stores the draft as over a deleted
+    head. A document under the other name stays, since a draft stores no row beside it."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
-    await _refuse_draft_held(org, ns, p.scope)
+    if seen is None:
+        await _refuse_draft_held(org, ns, p.scope)
     batch = drafts.DraftBatch(org, ns, [uri], stamp=p.stamp, at=naive_utc_now_ms())
     stored = await batch.store(
         uri,
@@ -2523,8 +2526,8 @@ async def _draft_under_claim(
         proposal_of(body, p.screened, kind=p.writer_kind, source_class=source_class),
         hidden=seen is None and head is not None,
     )
-    answered = isinstance(stored, drafts.DraftStored) and stored.outcome == "draft"
-    if answered and head is not None and any(d is head for d in unserved):
+    drafted = isinstance(stored, drafts.DraftStored) and stored.outcome == "draft"
+    if drafted and head is not None and any(d is head for d in unserved):
         try:
             await _head_after_removing_unserved(org, ns, uri, head, [head], holds, scope=p.scope)
         except HeadMoved:  # no draft written: answered as a write that stores its row
@@ -2536,13 +2539,15 @@ async def _draft_under_claim(
 
 
 async def _refuse_draft_held(org: str, namespace: str, scope: LabelScope | None) -> None:
-    """Refuses a draft of `namespace`, the target, with `ErasureUnfinished` while an
-    unfinished erasure holds back a document write there (`erasure_hold.hold`), when the
-    request's label `scope` may leave out a document of it (`LabelScope.leaves_out`),
-    whatever its addresses hold: a draft over a live document the request is not served
-    removes it, which that erasure refuses, so a draft at an address that holds nothing
-    is refused alike. An erasure recorded between this read and a removal still refuses
-    the removal alone, as it can any write that read the ledger before it."""
+    """Refuses a draft of `namespace`, the target, over no head its request is served, with
+    `ErasureUnfinished` while an unfinished erasure holds back a document write there
+    (`erasure_hold.hold`), when the request's label `scope` may leave out a document of it
+    (`LabelScope.leaves_out`), whatever the address holds: a draft over a live document
+    the request is not served removes it, which that erasure refuses, so a draft at an
+    address that holds nothing is refused alike. A draft over a head the request is
+    served has no hidden counterpart and reads no hold. An erasure recorded between this
+    read and a removal still refuses the removal alone, as it can any write that read the
+    ledger before it."""
     if scope is not None and scope.leaves_out(namespace):
         await erasure_hold.hold(org, namespace, what=erasure_hold.DOCUMENT_WRITE)
 
@@ -5663,10 +5668,10 @@ async def _store_bulk_under_claim(
     any draft is written, and the row lands above what the address then holds
     (`_over_unserved`), with none of what a deleted document there left
     (`_hidden_lineage_ended`). A call whose scope may hide a head and that holds a draft
-    is refused while an unfinished erasure holds a document write of the target back
-    (`_refuse_draft_held`), as a single write's draft is. An entry over
-    such a head that the target's holds keep, read again under the claims whatever the
-    entries are over when the scope may hide a head (`_Bulk.hides_heads`,
+    over no head it is served is refused while an unfinished erasure holds a document
+    write of the target back (`_refuse_draft_held`), as a single write's draft is. An
+    entry over such a head that the target's holds keep, read again under the claims
+    whatever the entries are over when the scope may hide a head (`_Bulk.hides_heads`,
     `_holds_under_claim`), is refused 422 `row_key_held` and stores nothing
     (`_unserved_held`); one whose head's removal is refused stores nothing and answers as
     a single write does (`_head_stayed`); the other entries go on. No head here is a kept
@@ -5718,7 +5723,7 @@ async def _store_bulk_under_claim(
         if entry.source_uri not in b.outcomes and entry.source_uri not in judged.drafts
     ]
     drafting = [e for e in every if _drafts_entry(b, judged, e.source_uri)]
-    if drafting:
+    if any(e.source_uri not in seen for e in drafting):  # over no head the call is served
         await _refuse_draft_held(org, ns, b.scope)
     # An address whose row the call is not served, live or deleted before.
     hidden = {
