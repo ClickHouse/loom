@@ -502,10 +502,15 @@ def test_the_router_routes_of_a_deletion_check_their_bodies() -> None:
     assert r.status_code == 400 and "reason" in r.json()["error"]
     # The version is always sent: null, or the version the caller read.
     r = client.post(f"{url}/delete", json={k: v for k, v in body.items() if k != "version"})
-    assert r.status_code == 400 and "version" in r.json()["error"]
+    assert (r.status_code, r.json()["error"]) == (
+        400,
+        "a delete names actor, delete_receipt_sha256, due, grace_s, immediate, name, reason, "
+        "reissue, version",
+    )
     for bad in (0, "2", 1.5, True):
         r = client.post(f"{url}/delete", json={**body, "version": bad})
-        assert r.status_code == 400 and "version" in r.json()["error"], bad
+        refusal = (400, "a delete's version is null or a positive integer")
+        assert (r.status_code, r.json()["error"]) == refusal, bad
     r = client.post(f"{url}/delete", json={**body, "grace_s": 1.5})
     assert r.status_code == 400 and "grace_s" in r.json()["error"]
     r = client.post(f"{url}/delete", json={**body, "due": "yes"})
@@ -624,10 +629,11 @@ async def test_with_no_router_a_delete_naming_another_version_writes_nothing(
     )
     assert (again["state"], again["version"]) == ("deleting", 2)
     # A reissue writes, so it checks the version too.
-    with pytest.raises(PreconditionFailedError):
+    with pytest.raises(PreconditionFailedError) as refused:
         await local_orgs.delete(
             "acme", "admin", grace_s=0, receipt_sha256="cd" * 32, reissue=True, version=1
         )
+    assert refused.value.extra["reason"] == "version"
     assert deleting.row["version"] == 2
 
 

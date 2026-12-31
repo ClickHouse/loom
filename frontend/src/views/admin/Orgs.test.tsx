@@ -439,18 +439,18 @@ describe("Orgs", () => {
     expect(screen.queryByRole("dialog", { name: "Deletion receipt for beta" })).toBeNull();
   });
 
-  it("keeps the dialog open and says so when the org changed since the page loaded", async () => {
+  it("reads the row again and says so when the org changed since the page loaded", async () => {
     // Another platform admin reactivated it: the start names the version the row showed.
     const scheduled = org({ name: "beta", state: "suspended", delete_after: "2026-02-01T00:00:00+00:00" });
     api.listOrgs.mockResolvedValue({ orgs: [ROWS[0], scheduled], next_cursor: "" });
-    api.deleteOrg.mockRejectedValue(
-      new ApiError({
-        status: 409,
-        code: "PRECONDITION_FAILED",
-        message: "org 'beta' is at version 4, not 3: read it again",
-        detail: { reason: "version" },
-      }),
-    );
+    const stale = new ApiError({
+      status: 409,
+      code: "PRECONDITION_FAILED",
+      message: "org 'beta' is at version 4, not 3: read it again",
+      detail: { reason: "version" },
+    });
+    api.deleteOrg.mockRejectedValue(stale);
+    api.getOrg.mockResolvedValue(org({ name: "beta", version: 4, display_name: "Beta again" }));
     render(<Orgs />);
     await menuOf("beta");
     await userEvent.click(screen.getByRole("menuitem", { name: "Start deletion now" }));
@@ -458,11 +458,14 @@ describe("Orgs", () => {
     fireEvent.change(within(dialog).getByLabelText("Type beta to confirm"), { target: { value: "beta" } });
     fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: "legal request" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start deletion" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "This org changed since the page loaded; refresh the list and try again.",
-    );
+    await waitFor(() => expect(api.getOrg).toHaveBeenCalledWith("beta"));
     expect(api.deleteOrg).toHaveBeenCalledWith("beta", true, "legal request", 3);
+    expect(screen.queryByRole("dialog", { name: "Start deleting beta now" })).toBeNull();
+    expect(await screen.findByText("Beta again")).toBeInTheDocument();
+    expect(toastErrorLine).toHaveBeenCalledWith(expect.stringContaining("beta changed since it was read"), stale);
     expect(toast).not.toHaveBeenCalled();
+    // The row as it is now is active, so its menu offers no start.
+    expect(await menuOf("beta")).not.toContain("Start deletion now");
   });
 
   it("issues a new deletion receipt once asked, and shows it once", async () => {

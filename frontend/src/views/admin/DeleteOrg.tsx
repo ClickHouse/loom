@@ -20,7 +20,8 @@ import { Alert, Panel, SectionHeading } from "../../components/ui";
 /** Asks for org `name`'s deletion once its name is typed. `canStartNow` offers a platform
  *  admin the start at once, which needs a reason; `scheduled` asks only for that start, of a
  *  deletion already scheduled, which keeps its receipt. `version` is that of the row the
- *  page shows: an org changed since, such as one another admin reactivated, is refused. */
+ *  page shows: an org changed since, such as one another admin reactivated, is refused, and
+ *  `onStale` takes that refusal. */
 export function DeleteOrgDialog({
   name,
   version,
@@ -28,6 +29,7 @@ export function DeleteOrgDialog({
   scheduled = false,
   onClose,
   onDeleted,
+  onStale,
 }: {
   name: string;
   version?: number;
@@ -35,6 +37,7 @@ export function DeleteOrgDialog({
   scheduled?: boolean;
   onClose: () => void;
   onDeleted: (org: OrgDeleted) => void;
+  onStale?: (e: unknown) => void;
 }) {
   const [typed, setTyped] = useState("");
   const [checked, setChecked] = useState(false);
@@ -50,10 +53,9 @@ export function DeleteOrgDialog({
     try {
       onDeleted(await deleteOrg(name, now, reason.trim(), version));
     } catch (e) {
-      setError(
-        staleVersion(e) ? "This org changed since the page loaded; refresh the list and try again." : humanizeError(e),
-      );
       setBusy(false);
+      if (onStale && staleVersion(e)) onStale(e);
+      else setError(humanizeError(e));
     }
   };
   return (

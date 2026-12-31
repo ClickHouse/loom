@@ -258,19 +258,20 @@ export function Orgs() {
       .finally(() => setLoadingMore(false));
   };
 
-  // One change at the row's version. A stale version reads the row again and says so.
+  // A change refused at a stale version reads the row again and says so.
+  const changedMeanwhile = async (name: string, e: unknown) => {
+    await reread(name);
+    toastErrorLine(`${name} changed since it was read, and now shows as it is. Check it and try again.`, e);
+  };
+  // One change at the row's version.
   const change = async (org: Org, what: OrgChange, failed: string): Promise<OrgClaimed | null> => {
     try {
       const answer = await updateOrg(org, what);
       put(answer);
       return answer;
     } catch (e) {
-      if (staleVersion(e)) {
-        await reread(org.name);
-        toastErrorLine(`${org.name} changed since it was read, and now shows as it is. Check it and try again.`, e);
-      } else {
-        toastError(failed, e);
-      }
+      if (staleVersion(e)) await changedMeanwhile(org.name, e);
+      else toastError(failed, e);
       return null;
     }
   };
@@ -595,6 +596,10 @@ export function Orgs() {
           canStartNow
           scheduled={scheduled(dialog.remove)}
           onClose={() => setDialog(null)}
+          onStale={(e) => {
+            setDialog(null);
+            void changedMeanwhile(dialog.remove.name, e);
+          }}
           onDeleted={(org) => {
             setDialog(null);
             putDeleted(org);

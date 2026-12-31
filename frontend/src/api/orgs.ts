@@ -117,8 +117,9 @@ export function updateOrg(org: Org, change: OrgChange): Promise<OrgClaimed> {
 }
 
 /** A row changed since it was read: org.update, and org.delete given the version it read,
- *  answer 409 PRECONDITION_FAILED with reason "version". Their other reason, "state",
- *  refuses a deleting or deleted org, which the server's words say. */
+ *  answer 409 PRECONDITION_FAILED with reason "version". Their other reason, "state", is
+ *  org.update's refusal of a deleting or deleted org, or org.delete's reissue of a receipt
+ *  for an org with no deletion, which the server's words say. */
 export function staleVersion(e: unknown): boolean {
   return e instanceof ApiError && e.code === "PRECONDITION_FAILED" && e.detail.reason === "version";
 }

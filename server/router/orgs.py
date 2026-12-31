@@ -108,6 +108,15 @@ def _exists(name: str, why: str) -> OrgRefused:
     return OrgRefused(f"org {quoted_name(name)} exists: {why}", status=409, code="ORG_EXISTS")
 
 
+def _stale(name: str, at: int, wanted: int) -> OrgRefused:
+    return OrgRefused(
+        f"org {quoted_name(name)} is at version {at}, not {wanted}: read it again",
+        status=409,
+        code="PRECONDITION_FAILED",
+        extra={"reason": "version"},
+    )
+
+
 def _retired(name: str) -> OrgRefused:
     return OrgRefused(
         f"org {quoted_name(name)} was deleted, and its name is retired",
@@ -492,12 +501,7 @@ async def update(
         if row is None:
             raise _not_found(name)
         if row["version"] != version:
-            raise OrgRefused(
-                f"org {quoted_name(name)} is at version {row['version']}, not {version}: "
-                "read it again",
-                status=409,
-                code="PRECONDITION_FAILED",
-            )
+            raise _stale(name, row["version"], version)
         if row["state"] not in (ACTIVE, SUSPENDED):
             raise OrgRefused(
                 f"org {quoted_name(name)} is {row['state']}: "
@@ -600,13 +604,7 @@ async def delete(
         ):
             return answer(row)
         if version is not None and row["version"] != version:
-            raise OrgRefused(
-                f"org {quoted_name(name)} is at version {row['version']}, not {version}: "
-                "read it again",
-                status=409,
-                code="PRECONDITION_FAILED",
-                extra={"reason": "version"},
-            )
+            raise _stale(name, row["version"], version)
         if refused := _reconciling(await conn.fetchrow(_CALLER, row["cell"])):
             raise refused
         if moving := await moves.unfinished(conn, name):

@@ -274,6 +274,13 @@ async def _write(
     return answer(row)
 
 
+def _stale(name: str, at: int, wanted: int) -> PreconditionFailedError:
+    return PreconditionFailedError(
+        f"org {quoted_name(name)} is at version {at}, not {wanted}: read it again",
+        reason="version",
+    )
+
+
 async def create(
     name: str,
     display_name: str,
@@ -448,11 +455,7 @@ async def update(
         if row is None:
             raise NotFoundError(f"the org directory has no org {quoted_name(name)}")
         if row["version"] != version:
-            raise PreconditionFailedError(
-                f"org {quoted_name(name)} is at version {row['version']}, not {version}: "
-                "read it again",
-                reason="version",
-            )
+            raise _stale(name, row["version"], version)
         if row["state"] in org_names.RETIRED:
             raise PreconditionFailedError(
                 f"org {quoted_name(name)} is {row['state']}: "
@@ -526,11 +529,7 @@ async def delete(
         ):
             return answer(row)
         if version is not None and row["version"] != version:
-            raise PreconditionFailedError(
-                f"org {quoted_name(name)} is at version {row['version']}, not {version}: "
-                "read it again",
-                reason="version",
-            )
+            raise _stale(name, row["version"], version)
         new = {**row, "version": row["version"] + 1, "updated_at": now}
         if reissue:
             # The earlier receipt stops answering.
