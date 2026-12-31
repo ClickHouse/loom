@@ -187,8 +187,9 @@ def _head(metadata: dict[str, Any], *, deleted: bool = False) -> HeadFacts:
 def reads(monkeypatch):
     """The page's reads, scripted: edges by key, item facts by address, the viewer check
     and the document heads the fallback reads, each call counted, the keys whose
-    versions are being stated again, and the live heads a kept version's lineage waits
-    for (`shared`: identity key -> the `LiveHead` served there)."""
+    versions are being stated again, and the live heads a row that waits for its shared
+    row is told by, which decide whether it takes the lineage and active record stored
+    under the namespace's key (`shared`: identity key -> the `LiveHead` served there)."""
     state = SimpleNamespace(
         edges={},
         facts={},
@@ -2147,20 +2148,42 @@ _EVERY_FIELD_OR_PEOPLE = pytest.mark.parametrize(
 
 
 @pytest.mark.asyncio
-@_EVERY_FIELD_OR_PEOPLE
+@pytest.mark.parametrize(
+    "want",
+    [None, frozenset({"owner"}), frozenset({"owner_address"})],
+    ids=["every_field", "people_alone", "addresses"],
+)
 @pytest.mark.parametrize("agent", [EXTRACTOR_AGENT, "agent-a"], ids=["mined", "recorded"])
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "listed"])
 async def test_a_kept_version_beside_a_shared_row_of_another_id_takes_none_of_its_people(
-    reads, stored_records, want: frozenset[str] | None, agent: str
+    reads,
+    stored_records,
+    monkeypatch: pytest.MonkeyPatch,
+    want: frozenset[str] | None,
+    agent: str,
+    labelled: bool,
 ):
     """The caller is served a person's kept version of `beta-date` and, at its identity in
     the namespace, the shared row of another id, whose writer's active record names an
     owner no person confirmed. The kept version takes no lead or people from that record,
     whether the read serves every field (a mined kept version then takes the origin of its
-    own citation, read with no time bound) or the people fields alone; the shared row of
-    the other id takes them. Both are told apart by the one head read of the call. Fails
-    when a key's active record serves every row at its identity whatever its id."""
+    own citation, read with no time bound), the people fields alone or their addresses,
+    which are looked up for the other row's people alone; the shared row of the other id
+    takes them. The kept version carries its label entries, as a memory row does, or none,
+    as a listed row comes, when its own head names them. Both rows are told apart by the
+    one head read of the call. Fails when a key's active record serves every row at its
+    identity whatever its id, or when a listed kept version is taken as no kept version."""
+    from server.memory.domain.decision_people import PeopleAddresses
+
+    looked_up: list[list[Any]] = []
+
+    async def served_addresses(org: str, people: Any, *, timeout_s: Any) -> Any:
+        looked_up.append(list(people))
+        return [PeopleAddresses(owner="entity:person/0") for _ in people]
+
+    monkeypatch.setattr(decision_trust, "served_addresses", served_addresses)
     row = _row(agent=agent)
-    kept = _kept(reads, row, served=False)
+    kept = _kept(reads, row, served=False, labelled=labelled)
     other = {**row, "memory_id": "id-other"}
     reads.shared[(ORG, *_key(row))] = LiveHead("id-other", ())
     stored_records.rows = [_record_columns(row, owner="Ana Ruiz", owner_basis="field")]
@@ -2170,8 +2193,15 @@ async def test_a_kept_version_beside_a_shared_row_of_another_id_takes_none_of_it
     assert theirs.people.owner.name == "Ana Ruiz"
     mine = got[kept["memory_id"]]
     assert mine.people is None and mine.people_class == ""
+    assert mine.people_addresses is None
     assert (theirs.lead, mine.lead) == ((True, False) if want is None else (False, False))
-    assert reads.shared_calls == [[(ORG, *_key(row))]]
+    asked = [(ORG, *_key(row))] if labelled else sorted([(ORG, *_key(kept)), (ORG, *_key(row))])
+    assert reads.shared_calls == [asked]
+    if want is not None and "owner_address" in want:
+        assert [[p.owner.name for p in page] for page in looked_up] == [["Ana Ruiz"]]
+        assert theirs.people_addresses == PeopleAddresses(owner="entity:person/0")
+    else:
+        assert looked_up == []
 
 
 @pytest.mark.asyncio

@@ -661,7 +661,10 @@ def _stored_key(row: Row) -> MemoryKey:
     """The key a decision's edges, active record, re-derivations and proposals are stored
     under: its namespace's, whichever name holds its row, since a labelled write moves the
     row into the derived shadow and back and the extractor writes under the namespace
-    alone (`decision_proposals.stored_key`). A live row under each name shares them."""
+    alone (`decision_proposals.stored_key`). A live row under each name shares them, save
+    one that waits for its shared row (`_waits_for_shared`), which takes them only as
+    `_shared_served` finds: a kept version beside a shared row of another id, or of none
+    the request may read, takes none of them."""
     return decision_proposals.stored_key(_key(row))
 
 
@@ -1529,11 +1532,15 @@ async def _people_only(
     org: str, decisions: Sequence[Row], *, with_addresses: bool, timeout_s: float | None
 ) -> dict[str, TrustFields]:
     """The trust fields of a read that wants the people fields alone: each decision's
-    people (`_records_round`, with the head read a row that waits for its shared row
-    needs), with no edge, review or document read, marked `people_only`, so `apply_trust`
-    sets the people alone: its origin is '', since none was worked out."""
+    people (`_records_round`, beside the head read a row that waits for its shared row
+    needs, `_shared_read`), with no edge, review or document read, marked `people_only`,
+    so `apply_trust` sets the people alone: its origin is '', since none was worked out."""
     records = await _records_round(
-        org, decisions, with_addresses=with_addresses, timeout_s=timeout_s
+        org,
+        decisions,
+        with_addresses=with_addresses,
+        timeout_s=timeout_s,
+        served=_shared_read(org, decisions, timeout_s),
     )
     out: dict[str, TrustFields] = {}
     for r in decisions:
@@ -1606,10 +1613,10 @@ async def _records_round(
     org: str,
     decisions: Sequence[Row],
     *,
+    served: Awaitable[Mapping[str, Row]],
     with_addresses: bool,
     timeout_s: float | None,
     editing: bool = False,
-    served: Awaitable[Mapping[str, Row]] | None = None,
 ) -> _Records:
     """The active record of each decision, its writer's: its id, the version a mined
     decision's sources speak by (`own_edge`), and its people fields as `read_people` serves
@@ -1622,8 +1629,8 @@ async def _records_round(
     every row of it. The record found at a key and writer is that writer's live row's at
     the key, whatever its id, so a row takes it only when the record is its own: a row that
     waits for its shared row (`_waits_for_shared`) takes it only where the head read
-    `served` awaits finds it may (`_shared_served`; None: this round's own head read, beside
-    the record reads), and its record then serves no address lookup or owner check. A
+    `served` awaits, beside the record reads, finds it may (`_shared_served`), and a record
+    no row takes serves no address lookup or owner check. A
     decision whose record was not found or not taken is absent. A record read that fails,
     or runs past its bound, finds none and names `decision_trust: people_unread` in
     `degraded`; an address lookup that does serves no address
@@ -1636,10 +1643,10 @@ async def _records_round(
         ns, agent, user_id, session_id, key = _stored_key(r)
         at = by_ns.setdefault(ns, {}).setdefault((agent, user_id, session_id, key), [])
         at.append(str(_field(r, "memory_id")))
-    waiting = {str(_field(r, "memory_id")): r for r in decisions if _waits_for_shared(r)}
+    waiting = {str(_field(r, "memory_id")) for r in decisions if _waits_for_shared(r)}
     found, takes = await asyncio.gather(
         _record_reads(org, by_ns, timeout_s=timeout_s, editing=editing),
-        _shared_served(org, waiting, timeout_s=timeout_s) if served is None else served,
+        served,
     )
     if found is None:
         return _Records({}, {}, {})
