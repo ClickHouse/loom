@@ -31070,7 +31070,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_memory_record_write_validation.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1170. **A sweep or reindex an admin asks of a namespace reads only the rows its caller is
+1182. **A sweep or reindex an admin asks of a namespace reads only the rows its caller is
       served, and the namespace scans that report on rows hold the request's store figures
       back** (no migration, no setting, no stored form, no wire field;
       `label_scope.removals_and`, `request_work.withhold_store_parts_under` and
