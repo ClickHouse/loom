@@ -272,6 +272,8 @@ def test_an_unqualified_method_in_the_question_stays_on_the_page() -> None:
     [
         "What do I get if I call the Queue.Writer() method?",
         "When does Queue.Writer() use the writer set on the child?",
+        "I set a writer on the child. Does Queue.Writer() use it?",
+        "If a writer is configured, when does Queue.Writer() use it?",
         _QUERY,
     ],
 )

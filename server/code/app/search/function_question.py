@@ -99,8 +99,10 @@ def named_function(symbols: list[str], query: str) -> int | None:
         for s in re.split(r"(?<=[.?!])\s+", question.strip())
         if s.endswith("?") or _LOOKUP.search(s)
     ]
-    if any(
-        asks_for_named_callers(s, name) or _asks_for_its_callers(s) for s in requests or [query]
-    ):
-        return None
+    for request in requests or [query]:
+        if asks_for_named_callers(request, name):
+            return None
+        # In "When does f use it?" the pronoun can refer to an input.
+        if not re.search(rf"\b{re.escape(name)}\b", request) and _asks_for_its_callers(request):
+            return None
     return matches[0]
