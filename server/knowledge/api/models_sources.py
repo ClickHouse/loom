@@ -13,6 +13,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     StringConstraints,
     field_validator,
@@ -1716,20 +1717,21 @@ class KnowledgeSourceRevocation(BaseModel):
     removed: int = Field(
         default=0,
         description="Copies removed: purged and deferred, once the purge is done; 0 before, "
-        "and to anyone but an admin of the namespace for a source whose copies are in a "
-        "mirror or the caller's labels may hide.",
+        "to anyone but an admin of the namespace for a source whose copies are in a mirror, "
+        "and to anyone for one whose copies the caller's labels may hide.",
     )
     purged: int = Field(
         default=0,
-        description="Copies purged for good, once the purge is done; 0 before, and to anyone "
-        "but an admin of the namespace for a source whose copies are in a mirror or the "
-        "caller's labels may hide.",
+        description="Copies purged for good, once the purge is done; 0 before, to anyone but "
+        "an admin of the namespace for a source whose copies are in a mirror, and to anyone "
+        "for one whose copies the caller's labels may hide.",
     )
     deferred: int = Field(
         default=0,
         description="Copies a legal hold keeps, each purged once its holds are released, "
-        "once the purge is done; 0 before, and to anyone but an admin of the namespace for a "
-        "source whose copies are in a mirror or the caller's labels may hide.",
+        "once the purge is done; 0 before, to anyone but an admin of the namespace for a "
+        "source whose copies are in a mirror, and to anyone for one whose copies the caller's "
+        "labels may hide.",
     )
     hold_ids: list[str] | None = Field(
         default=None,
@@ -5928,8 +5930,9 @@ class KnowledgeSourceRemoveInput(BaseModel):
     copies. A source assigned to a worker subject is removed only by the subject that
     assigned it or by an org admin of the org (SOURCE_MANAGED_BY_REGISTRANT for anyone else,
     a namespace administrator included). Its copies always go: the call retires them for up
-    to 20 seconds, answers how many are still live in `documents_pending`, and the
-    retirement worker retires the rest. Removing a rolling Drive source (`removal_purges` on
+    to 20 seconds, answers how many are still live in `documents_pending` (where the
+    caller's labels may hide one, those it reads), and the retirement worker retires the
+    rest. Removing a rolling Drive source (`removal_purges` on
     its entry) deletes every copy it wrote for good whatever `delete_documents` says, as its
     terms keep no copy once it is removed: the call queues their purge, answered
     `copies: purging`, and the governance worker finishes it within
@@ -5948,6 +5951,9 @@ class KnowledgeSourceRemoveInput(BaseModel):
     # With `delete_documents` alone (`needs_delete_documents` otherwise).
     reason: Reason | None = _reason("privacy, with delete_documents only")
     requester: _KeyedRequester = _requester()
+    # Set by the handler: the audit row records no `documents_pending`, which every reader
+    # of the namespace reads, though the caller was answered it.
+    _pending_withheld: bool = PrivateAttr(default=False)
 
 
 class KnowledgeSourceRemoveOutput(BaseModel):
@@ -5955,9 +5961,10 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     name: str
     # Live documents still to go that the call did not remove or retire itself: a
     # namespace source's with `delete_documents` (zero without it), and an assigned
-    # source's copies; always zero for a mirrored source because its counts are withheld,
-    # and for an assigned source whose copies the caller's labels may hide. That includes a
-    # worker source in a mirror.
+    # source's copies, of those the caller's labels let it read where they may hide one;
+    # always zero for a mirrored source because its counts are withheld, and for an
+    # assigned source's removal for good to a caller whose labels may hide a copy. That
+    # includes a worker source in a mirror.
     documents_pending: int = 0
     # With `delete_documents`: the source's live documents a legal hold preserves. They
     # stay until the hold is released, then are removed. Zero without it.

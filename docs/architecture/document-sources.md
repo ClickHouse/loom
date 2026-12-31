@@ -334,10 +334,11 @@ listing, the write rate and the counts of the last good passes of a source with 
 connection or assigned to a worker subject whose copies every reader of the namespace
 reads. Any other source's counts describe copies only some readers may read: every caller
 gets `scope: admitted` with only the documents they may read, which the catalogue counts
-from its card. So does a caller whose label scope may hide a copy of an assigned source,
-which carries its upload's label (`source_passes.counts_shown_to`,
-[labels](labels.md#reading-labelled-rows)). A source's last good passes go only to a
-caller shown its `sync` block, read from the passes of the last seven days
+from its card. A caller whose label scope may hide a copy of an assigned source, which
+carries its upload's label, gets `scope: admitted` with no figure, as its card counts every
+copy (`source_passes.counts_shown_to`, [labels](labels.md#reading-labelled-rows)). A
+source's last good passes go only to a caller shown its `sync` block, read from the passes
+of the last seven days
 ([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
 
 ### What Loom has not read
@@ -2197,19 +2198,18 @@ and refuses `sync_now` by name: `SOURCE_PAUSED` (409), with a message that names
 resume. Its open transcriptions of the worker's originals wait `source_busy`, reading and
 writing nothing, until the resume ([source media jobs](#source-media-jobs)).
 
-The subject that assigned the source pauses and resumes it with
-`knowledge.source.update` (`paused`), under the rule a re-sent assignment has: anyone
-else, a platform admin included, is answered `SOURCE_MANAGED_BY_REGISTRANT`, and a value
-the assignment already holds writes nothing. A pause needs the writer role. A resume
-restarts the worker subject's writes, so it needs namespace administration, the role
-`worker_assign` needs: the assigning subject without it is answered `AUTH_INSUFFICIENT`
-(403). Nothing verifies a paused source, so the copies it holds
-[expire](#copies-of-a-connection-nobody-verified): the pause answers `copies: expiring`
-with `copies_withheld_at` and `copies_delete_at`, the two times the source's list entry
-shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
-`inspect` answers the assignment's `ref`, `generation`,
-`profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
-`assignment`.
+The subject that assigned the source pauses and resumes it with `knowledge.source.update`
+(`paused`), under the rule a re-sent assignment has: anyone else, a platform admin
+included, is answered `SOURCE_MANAGED_BY_REGISTRANT`, and a value the assignment already
+holds writes nothing. A pause needs the writer role. A resume restarts the worker subject's
+writes, so it needs namespace administration, the role `worker_assign` needs: the assigning
+subject without it is answered `AUTH_INSUFFICIENT` (403). Nothing verifies a paused source,
+so the copies it holds [expire](#copies-of-a-connection-nobody-verified): the pause answers
+`copies: expiring` with `copies_withheld_at` and `copies_delete_at`, the two times the
+source's list entry shows, or `copies: none` when it holds no copy the caller's labels let
+it read. A resume answers `copies: kept`. `inspect` answers the assignment's `ref`,
+`generation`, `profile_digest`, `selection` and `changed_since` to the subject that
+assigned it, in `assignment`.
 
 The seven ops have their own rate classes, apart from the knowledge buckets a reader
 draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
@@ -2245,17 +2245,19 @@ Under the namespace's source lease the request writes the row inactive and queue
 retirement entry with `reason` `removed`, filed under the namespace itself. It then takes
 the source's turn lease and retires the copies in pages of up to 500, the bound of
 `knowledge.bulk_delete`, for at most 20 seconds. Each page is one commit and one
-`knowledge.delete` audit row that carries the source id, the count and the reason. Under the
-Postgres authority the copies also include those a sync turn committed whose publication to
-ClickHouse is still owed or parked: each is retired from its newest commit, in pages after
-the ones ClickHouse lists. The answer's `documents_pending` is the number of copies still
-live. Under the Postgres authority it adds the owed copies left: it can count a copy twice
-or count one whose tombstone is not yet published, and past 500 owed copies it is a lower
-bound. A sync turn in flight holds the turn lease, so the request retires nothing and
-the worker finishes. A lease or a page that fails in the request is logged and the request
-still answers the count: the row is already inactive and the entry queued, so the removal
-stands and the worker finishes. The op's latency budget prices this request as its
-`assigned` shape, apart from every other removal.
+`knowledge.delete` audit row that carries the source id, the count and the reason. Under
+the Postgres authority the copies also include those a sync turn committed whose
+publication to ClickHouse is still owed or parked: each is retired from its newest commit,
+in pages after the ones ClickHouse lists. The answer's `documents_pending` is the number of
+copies still live. Under the Postgres authority it adds the owed copies left: it can count
+a copy twice or count one whose tombstone is not yet published, and past 500 owed copies it
+is a lower bound. To a caller whose labels may hide one of the source's copies, it is the
+number of copies still live that the caller is served, counted again under its scope
+(`sources.served_copies`), with no owed copy. A sync turn in flight holds the turn lease,
+so the request retires nothing and the worker finishes. A lease or a page that fails in the
+request is logged and the request still answers the count: the row is already inactive and
+the entry queued, so the removal stands and the worker finishes. The op's latency budget
+prices this request as its `assigned` shape, apart from every other removal.
 
 The `knowledge_source_retire` worker retires the rest the same way, under the turn lease and
 inside its pass bound. It clears the entry only when the entry is older than a sync turn's

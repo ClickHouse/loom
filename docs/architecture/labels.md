@@ -1214,27 +1214,38 @@ counts every copy; it holds by the org check. A mirror's copies carry no label c
 request, which counts none of its statements.
 
 The other answers about such a source's copies follow the caller's scope too. `copies` of
-`knowledge.source.remove` and of a pause in `knowledge.source.update`, and the `copies` of
-a switch preview, count the copies the caller is served (`sources.served_copies`), so a
-removal whose every copy is hidden from its caller answers `none` and still retires them.
+`knowledge.source.remove` and of a pause in `knowledge.source.update`, the `copies` of a
+switch preview and the copies an acknowledgement's dry run counts
+(`collection_wide_ack.exposure_of`) count the copies the caller is served
+(`sources.served_copies`), so a removal whose every copy is hidden from its caller answers
+`none` and still retires them. A restorable removal's `documents_pending` counts again the
+copies left that the caller is served; under the Postgres authority it then counts no copy
+whose publication is still owed. The acknowledgement's count is shown and kept in the
+summary it stores but not hashed (`Exposure.hash_parts`), so a confirmation by an admin of
+another scope still matches the preview.
+
 What a turn or a purge counted, it counted once for every copy, and no statement can count
 it again for one caller: the sync block's turn counts and held puts, the listing progress,
-write rate and last good passes (`source_passes.counts_shown_to`) and a revocation's
-counts. They go only to a caller whose scope of the namespace leaves none of its rows out
+write rate and last good passes (`source_passes.counts_shown_to`), a revocation's counts
+and a removal for good's copies left, which net out what a legal hold keeps. They go only
+to a caller whose scope of the namespace leaves none of its rows out
 (`source_passes.every_copy_served`, `LabelScope.leaves_out`), so it holds every removal
-entry a copy can carry, and to anyone else as for a mirrored assignment: zeros, empty lists
-and `progress.scope` `admitted`, as every caller is answered them while the removals cannot
-be read. The scope decides before any read, from the removal summary, and reads no copy;
-the request loads it once, and only where the namespace holds such a source. A namespace
-admin still reads a revocation's counts, which the purge's receipt in the audit log holds.
-A removal answers such a caller `documents_pending` 0 and, for good, `documents_withheld`,
-so its audit row records no count, as for a mirror. The mail of a removal for good goes to
-the namespace's administrators, none of whose scopes the request holds: it withholds an
-assigned source's counts wherever the org may hold a labelled row
-(`label_scope.may_hold_labelled_rows`). The collection-wide acknowledgement still counts
-every copy a stored assignment holds (`collection_wide_ack.exposure_of`): the count is part
-of the acknowledgement's hash and of the summary it stores, which one admin previews and
-another may confirm, so it does not depend on who asks.
+entry a copy can carry, and to anyone else, a namespace admin too, as for a mirrored
+assignment: zeros, empty lists, `progress.scope` `admitted` with no figure and
+`documents_withheld`, as every caller is answered them while the removals cannot be read. A
+namespace admin's role holds no removal entry, so it is no exception. The scope decides
+before any read, from the removal summary, and reads no copy; the request loads it once,
+and only where the namespace holds such a source. The catalogue's card counts every copy,
+so its progress passes no admitted figure for such a source to such a caller.
+
+Two records of a removal for good go to readers whose scopes the request does not hold: its
+audit row, which `audit.list` serves to every reader of the namespace, and the mail to the
+namespace's administrators. Both leave out a namespace assignment's counts wherever the org
+may hold a labelled row (`label_scope.may_hold_labelled_rows`), whatever the caller was
+answered. A mail still says the source held a copy, since a removal that found none sends
+none, as for a mirror. The receipt a revocation purge files in the audit log
+(`knowledge.source.copies_purged`) still holds its counts, and every reader of the
+namespace reads it.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

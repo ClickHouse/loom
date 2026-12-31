@@ -33,9 +33,10 @@ async def tell_source_admins(
     mail limits counted against the caller (`invites.admins_to_mail`), that the `documents`
     copies of `source` the removal found are removed for good for `reason`: `held` of them
     once a legal hold is released, `pending` still being removed. A removal that found none
-    emails nobody, and `withheld` (a mirror's) words the counts as its documents. A server
-    that sends no mail, a call with no token to count the limits against, and any failed
-    read or send email nobody and raise nothing."""
+    emails nobody, so a mail says the source held a copy, and `withheld` (a mirror's, or
+    one whose copies some admin's labels may hide) words the counts as its documents. A
+    server that sends no mail, a call with no token to count the limits against, and any
+    failed read or send email nobody and raise nothing."""
     if documents <= 0:
         return
     maker = invites.mail_maker(org)

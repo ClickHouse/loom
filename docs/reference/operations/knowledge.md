@@ -2489,7 +2489,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `documents_pending` | `int` | Live documents still to go that the call did not remove or retire itself: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies; always zero for a mirrored source because its counts are withheld… |
+| `documents_pending` | `int` | Live documents still to go that the call did not remove or retire itself: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies, of those the caller's labels let it read where they may hide one… |
 | `documents_on_hold` | `int` | With `delete_documents`: the source's live documents a legal hold preserves. |
 | `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read; `withheld_after_acl_bound` for… |
 | `documents_withheld` | `bool` | True when a removal for good answers no count: of a mirrored source's documents, whose counts are withheld, and of an assigned source's whose copies the caller's labels may hide. |

@@ -1222,12 +1222,13 @@ source's copies are removed from the namespace's mirror, and its count is withhe
 (`documents_withheld`), as is an assigned source's from a caller whose labels may hide one
 of its copies. The namespace's admins are emailed which source lost how many documents and
 why, never a title, an address or who asked; a mirrored source's mail, and in an org that
-may hold a labelled row an assigned source's, names no count. The row also carries the
-request for the sync worker, even when no document is counted yet (a sync turn running at
-that moment may still write one); the worker removes what is left the same way and clears
-the request once none is left. A request whose change cannot be read waits: the worker
-never retires those documents restorably instead. The call waits for every live server to
-run the release that records the removal (`OVERLOADED`, reason `rollout_incomplete`), and
+may hold a labelled row an assigned source's and the call's audit row, names no count. The
+row also carries the request for the sync worker, even when no document is counted yet (a
+sync turn running at that moment may still write one); the worker removes what is left the
+same way and clears the request once none is left. A request whose change cannot be read
+waits: the worker never retires those documents restorably instead. The call waits for
+every live server to run the release that records the removal (`OVERLOADED`, reason
+`rollout_incomplete`), and
 MCP refuses `delete_documents`. A worker source's owner, with the writer role, or the
 namespace's administrator removes it the same way; it keeps its stored registration, and
 its copies are queued for retirement either way, uncounted, as for any mirrored source,
@@ -1954,11 +1955,11 @@ notes: paused. Its copies are withheld after 2030-01-02T00:00:00+00:00 and delet
 ```
 
 Nothing verifies a paused source, so its copies stop being served at the first time and
-are deleted at the second; a source that holds no copy answers "Nothing is stored for
-this source." `--resume` answers "Stored copies are kept."; it needs the admin role on
-the namespace, as assigning the source does, where a pause needs writer. A paused source
-refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command that
-resumes it. A pause and a resume answer `OVERLOADED` (503, `rollout_incomplete`,
+are deleted at the second; a source that holds no copy you can read answers "Nothing is
+stored for this source." `--resume` answers "Stored copies are kept."; it needs the admin
+role on the namespace, as assigning the source does, where a pause needs writer. A paused
+source refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command
+that resumes it. A pause and a resume answer `OVERLOADED` (503, `rollout_incomplete`,
 `retry_after_s` 30) while a live server runs a build that does not store the
 assignment's worker subject, or no heartbeat has been read
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
@@ -2518,14 +2519,15 @@ loom knowledge source remove --namespace fleet-scout --name notes --confirm note
 `--confirm` is the source's name typed again; without it nothing is sent. The call
 stops the source, then retires its copies for up to 20 seconds and answers
 `{name, documents_pending}`, where `documents_pending` is the number of copies still
-live. What is removed, and when:
+live. Where your labels may hide one of the source's copies, it counts those you can read,
+and a removal for good answers it 0 with `documents_withheld`. What is removed, and when:
 
 - The copies the source wrote, and only those: a document a member of the namespace
   wrote is never retired, whatever its address or tags. They always go: restorably
   without `--delete-documents`, for good with it (with `--reason` and `--requester`).
-- With `documents_pending` 0, no search or read returns a copy from the moment the call
-  answers. That is the case for a source of up to about 5,000 copies with no sync in
-  flight.
+- With `documents_pending` 0 and no `documents_withheld`, no search or read returns a
+  copy the count covers from the moment the call answers. That is the case for a source
+  of up to about 5,000 copies with no sync in flight.
 - Otherwise the retirement worker (`knowledge_source_retire`) retires the rest, and none
   is returned after at most one sync turn's bound plus one retirement pass: 600 seconds
   plus 900 seconds at the default settings. A retirement worker that found its queue
@@ -5898,7 +5900,8 @@ as `first_full_at`, `last_full_at`, `progress` and `last_good_pass`, with the fi
 source's `knowledge.source.list` entry answers the caller ([every source's
 health](#every-sources-health)). `knowledge.catalog` answers `progress` on each card when
 `fields` names `progress`, with the card's own `engine` word, and for a mirrored source
-the documents the caller may read.
+the documents the caller may read; for an assigned source whose copies the caller's labels
+may hide, it answers no figure.
 `loom knowledge source list --progress` prints one row a source:
 
 ```text

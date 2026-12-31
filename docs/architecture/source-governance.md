@@ -2117,15 +2117,19 @@ as it stays stuck. The pass outcome counts the first three (`mode_unread`, `hold
 `knowledge.source.list` and `knowledge.source.inspect` answer the entry of a listed source
 as `sync.revocation`: its state, times and, once done, counts. It is shown to whom the rest
 of the sync block is (an assigned source's to every reader of the namespace, any other's to
-a caller shown the source's details) and to a namespace admin, whose audit log holds the
-receipt. The counts and the deferring holds go to the admin, and the counts to anyone else
-only for a source whose copies are not in a mirror. A source the list no longer shows, such
-as a connected source whose account was disconnected, has its pending entry in the list's
-`revoked_sources` (its name and `revocation`, the first 100 by name): an assigned source's
-to every reader of the namespace, any other's to a namespace admin alone, as a stopped
-source's details are shown to no one. A read narrowed to an audience is answered throughout
-as a reader who is no admin is, so it names no hold. Once such a source's purge is done it
-leaves the list, and its receipt is in the audit log. The gauge
+a caller shown the source's details) and to a namespace admin. The deferring holds go to
+the admin, and the counts to the admin and, for a source whose copies are not in a mirror,
+to anyone else. Of a source assigned to a worker subject whose copies live in the
+namespace, the counts go to no caller whose labels may hide one of its copies, an admin
+included ([labels](labels.md#reading-labelled-rows)). A source the list no longer shows,
+such as a connected source whose account was disconnected, has its pending entry in the
+list's `revoked_sources` (its name and `revocation`, the first 100 by name): an assigned
+source's to every reader of the namespace, any other's to a namespace admin alone, as a
+stopped source's details are shown to no one, with the counts to the admin, an assigned
+source's only where its labels hide no row of the namespace. A read narrowed to an audience
+is answered throughout as a reader who is no admin is, so it names no hold. Once such a
+source's purge is done it leaves the list, and its receipt, which every reader of the
+namespace reads in the audit log, holds its counts. The gauge
 `loom.knowledge.revocation_purge_overdue` counts the pending entries past their `due_by`
 once the leg has run
 ([`LoomRevocationPurgeOverdue`](../operations/alerts.md#loomrevocationpurgeoverdue)), and

@@ -1937,13 +1937,12 @@ async def _fill_revocations(
     """Set `revocation` on the sync block of each source a revocation purge was queued
     for, in one read, to whom the rest of its sync block is shown (an assigned source's
     to every reader of the namespace, any other's to a caller shown its `details`) and to
-    a namespace admin, whose audit log holds the purge's receipt: the counts to the
-    admin, the deferring holds as `_revocation_shown` names them, and the counts to
-    anyone else only for a source whose copies are not in a mirror, which only each
-    copy's readers may count, and, of one whose copies carry their uploads' labels, only
-    where the caller's scope serves every copy (`every_copy`,
-    `source_passes.every_copy_served`): the purge counted each copy once. Left null,
-    noted in `degraded`, when the queue cannot be read."""
+    a namespace admin: the deferring holds to the admin as `_revocation_shown` names them,
+    and the counts to the admin or, for a source whose copies are not in a mirror, which
+    only each copy's readers may count, to anyone; of a source whose copies carry their
+    uploads' labels, to anyone, an admin too, only where the caller's scope serves every
+    copy (`every_copy`, `source_passes.every_copy_served`): the purge counted each copy
+    once. Left null, noted in `degraded`, when the queue cannot be read."""
     try:
         queued = await revocation_queue.of_sources(org, namespace, [s.source_id for s in found])
     except Exception as e:  # noqa: BLE001 — an unread queue leaves the blocks out
@@ -1955,9 +1954,10 @@ async def _fill_revocations(
         admin = await viewer.admin(s)
         if not (admin or shown or domain.is_assigned(s)):
             continue
-        counted = admin or (
-            s.access not in domain.MIRROR_ACCESS and (every_copy or not copies_labelled(s))
-        )
+        if copies_labelled(s):
+            counted = every_copy
+        else:
+            counted = admin or s.access not in domain.MIRROR_ACCESS
         sync.revocation = _revocation_shown(item, admin=admin, counted=counted)
 
 
@@ -1968,8 +1968,11 @@ async def _unlisted_revocations(
     such as a connected source whose account stopped, by name: an assigned source's
     (one found by its address prefix) to every reader of the namespace, as its sync block
     is, any other's to a namespace admin, since a stopped source's details are shown to
-    no one. Counts and holds as `_fill_revocations` answers them, to the admin alone. []
-    noted in `degraded` when the queue cannot be read."""
+    no one. Holds as `_fill_revocations` answers them, to the admin alone, and the counts
+    to the admin, of an assigned source, whose copies may carry their uploads' labels,
+    only where its scope of the namespace serves every copy
+    (`source_passes.scope_serves_every_row`). [] noted in `degraded` when the queue cannot
+    be read."""
     try:
         unlisted = await revocation_queue.pending_in(
             org, namespace, listed=[s.source_id for s in found]
@@ -1978,9 +1981,15 @@ async def _unlisted_revocations(
         degradations.partial("knowledge.source.list", "revocations_unread", e)
         return []
     admin = bool(unlisted) and await viewer.admin_in(org, namespace)
+    every_copy = True
+    if admin and any(item.prefix for item in unlisted):
+        every_copy = await source_passes.scope_serves_every_row(org, namespace)
     return [
         KnowledgeSourceRevoked(
-            name=item.name, revocation=_revocation_shown(item, admin=admin, counted=admin)
+            name=item.name,
+            revocation=_revocation_shown(
+                item, admin=admin, counted=admin and (every_copy or not item.prefix)
+            ),
         )
         for item in unlisted
         if admin or item.prefix
@@ -7610,15 +7619,20 @@ async def handle_knowledge_source_remove(
     # After the lease: candidates are paged, and a failure leaves them to governance.
     await _cancel_candidates(src, unsettled.get(src.name, []))
     catalog_admin.start_index(src)
-    # A mirror's counts are withheld from every caller, and the copies a namespace
-    # assignment leaves from one whose scope may hide a copy: the count would count it.
-    withheld = src.access in domain.MIRROR_ACCESS or not await source_passes.every_copy_served(
-        src.org, src.namespace, [src]
-    )
+    # A namespace assignment's copies carry their uploads' labels: a count of every copy
+    # left would count one the caller's scope may hide.
+    hidden = assigned and not await source_passes.every_copy_served(src.org, src.namespace, [src])
     if change is not None:
+        # The audit row goes to every reader of the namespace and the mail to admins whose
+        # scopes the request does not hold: neither counts an assignment's copies where
+        # the org may hold a labelled row.
+        labelled = assigned and await label_scope.may_hold_labelled_rows(src.org)
+        input._pending_withheld = labelled
         # Outside the sources lease: the change is written and the row inactive, so the
         # worker removes whatever this request's bound leaves.
-        pending = await _finish_for_good(src, at, change, assigned=assigned, held=on_hold)
+        pending = await _finish_for_good(
+            src, at, change, assigned=assigned, held=on_hold, labelled=labelled
+        )
     elif assigned:
         # Outside the sources lease: the entry is queued and the row inactive, so the
         # worker finishes whatever this request's bound leaves.
@@ -7626,6 +7640,12 @@ async def handle_knowledge_source_remove(
 
         note_budget_shape("assigned")  # the request retires copies before it answers
         pending = await retire_removed(src)
+        if hidden:
+            # Counted again over the copies the caller is served.
+            pending = await served_copies(src, src.namespace)
+    # A mirror's counts are withheld from every caller, and so is a removal for good's
+    # from a caller its scope may hide a copy: what a legal hold keeps counts every copy.
+    withheld = src.access in domain.MIRROR_ACCESS or (hidden and change is not None)
     return KnowledgeSourceRemoveOutput(
         name=src.name,
         documents_pending=0 if withheld else pending,
@@ -7820,20 +7840,19 @@ async def _finish_for_good(
     *,
     assigned: bool,
     held: int,
+    labelled: bool,
 ) -> int:
     """A removal for good's part after the sources lease: the copies where `at` holds them
     removed for up to the request's bound, then the source's admins told as the answer
     counts them, `held` of them kept by a legal hold, with the counts withheld for a
-    mirror's copies and, in an org that may hold a labelled row, for an assignment's.
-    How many live copies are left."""
+    mirror's copies and, where the org may hold a labelled row (`labelled`), for a
+    namespace assignment's: the admins are not the caller, and the request holds none of
+    their scopes. How many live copies are left."""
     from server.identity.app.admin_mail import tell_source_admins
     from server.knowledge.app.source_retirements import remove_removed
 
     note_budget_shape("for_good")  # the request removes copies before it answers
     pending = await remove_removed(at, change, assigned=assigned) if at is not None else 0
-    # The admins are not the caller, and the request holds none of their scopes: an
-    # assignment's counts go to them only where no reader can be hidden a copy.
-    labelled = assigned and await label_scope.may_hold_labelled_rows(src.org)
     await tell_source_admins(
         src.org,
         src.namespace,
@@ -9215,7 +9234,9 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     """Which source was removed and, for a removal with its documents, why, the requester
     sent (`audit_requester`: a principal, or an email address's keyed hash), what is left
     and the change that records it, which holds the requester in full. A count the answer
-    withholds (`documents_withheld`) is withheld here too."""
+    withholds (`documents_withheld`) is withheld here too, and so is a namespace
+    assignment's wherever the org may hold a labelled row (`_pending_withheld`): every
+    reader of the namespace reads this row."""
     subject: dict[str, Any] = {
         "org": input.org,
         "namespace": input.namespace,
@@ -9224,7 +9245,7 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     }
     if not input.delete_documents:
         return subject
-    withheld = bool(response.get("documents_withheld"))
+    withheld = bool(response.get("documents_withheld")) or input._pending_withheld
     return subject | {
         "reason": input.reason or "privacy",
         **audit_requester(input.org, input.namespace, input.requester),

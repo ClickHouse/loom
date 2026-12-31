@@ -6,14 +6,16 @@ recorded once for every copy (the sync block's turn counts and held puts, the li
 progress and last good passes, a revocation's counts) go only to a caller whose scope of
 the namespace leaves no row out, failing closed while the removals cannot be read, and
 every count Loom can make again for the caller counts only the copies it is served
-(`copies` of a removal and of a pause, a switch preview's `copies`). A removal withholds
-the copies it leaves to the worker from such a caller, and its administrators' mail
-withholds its counts wherever the org may hold a labelled row.
+(`copies` of a removal and of a pause, a switch preview's `copies`, an acknowledgement's
+count, the copies a restorable removal leaves). A namespace admin is no exception. A
+removal for good withholds what it leaves from such a caller, and its audit row and its
+administrators' mail withhold its counts wherever the org may hold a labelled row.
 
 Each case runs two worlds: one where no copy carries a removal, and one where a copy
-carries a removal entry the caller does not hold. A defect these fail on: a turn count,
-a held put, a progress or pass count, a revocation count, a `copies` word or count or a
-pending count that tells the second world from a world without that copy.
+carries a removal entry the caller does not hold. The cases under a fixed scope compare a
+world with that copy to one without it. A defect these fail on: a turn count, a held put,
+a progress or pass count, a revocation count, a `copies` word or count or a pending count
+that tells a world with the hidden copy from a world without it.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.context import current_auth
 from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_sources import (
@@ -139,12 +142,15 @@ def worlds(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _Worlds:
     return state
 
 
-def _shown(registry: _Registry) -> list[Any]:
+ADMIN = principal("admin", subject="user:ns-admin", namespaces=(HOME,))
+
+
+def _shown(registry: _Registry, caller: Any = VIEWER) -> list[Any]:
     """The source's entry in `knowledge.source.list` and its `knowledge.source.inspect`,
-    as a reader of the namespace reads them."""
+    as `caller`, a reader of the namespace unless named, reads them."""
 
     async def read() -> list[Any]:
-        with acting_as(VIEWER):
+        with acting_as(caller):
             listed = await source_ops.handle_knowledge_source_list(
                 KnowledgeSourceListInput(org=ORG, namespace=HOME)
             )
@@ -221,17 +227,14 @@ def test_a_turns_counts_go_to_no_reader_while_the_removals_are_unread(
     assert all(entry.sync.documents_seen == 0 for entry in _shown(registry))
 
 
-@pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
-def test_a_revocations_counts_go_to_a_reader_only_where_every_copy_is_served(
-    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, hidden: bool
-) -> None:
-    source_id = _with_turn(registry)
-    worlds.enter(hidden)
+def _revocation(source_id: str, name: str = "notes", removed: int = 3) -> Any:
+    """A done revocation purge of the assigned source `source_id` that removed `removed`
+    copies, purging all but the one a hold defers."""
     at = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
-    item = revocation_queue.Revocation(
+    return revocation_queue.Revocation(
         org=ORG,
         namespace=HOME,
-        name="notes",
+        name=name,
         source_id=source_id,
         kind="mcp",
         homes=(HOME,),
@@ -242,20 +245,62 @@ def test_a_revocations_counts_go_to_a_reader_only_where_every_copy_is_served(
         due_by=at,
         removal_cause="credential_revoked",
         state="done",
-        removed=3,
-        purged=2,
+        removed=removed,
+        purged=removed - 1,
         deferred=1,
         done_at=at,
     )
 
+
+def _revocations(monkeypatch: pytest.MonkeyPatch, *items: Any) -> None:
+    """The revocation queue holding `items`: the first of the listed source, the rest of
+    sources the list no longer shows. A caller's admin role is the one its token names."""
+
     async def of_sources(org: str, namespace: str, ids: list[str]) -> dict[str, Any]:
-        return {source_id: item}
+        return {items[0].source_id: items[0]}
+
+    async def pending_in(org: str, namespace: str, *, listed: list[str]) -> list[Any]:
+        return [i for i in items[1:] if i.source_id not in listed]
+
+    async def held(org: str, namespace: str, role: Any = None, **_: Any) -> bool:
+        auth = current_auth()
+        return auth is not None and role in auth.roles
 
     monkeypatch.setattr(source_ops.revocation_queue, "of_sources", of_sources)
-    for entry in _shown(registry):
+    monkeypatch.setattr(source_ops.revocation_queue, "pending_in", pending_in)
+    monkeypatch.setattr(source_ops.authz, "row_in_scope", held)
+
+
+@pytest.mark.parametrize("caller", [VIEWER, ADMIN], ids=["reader", "namespace_admin"])
+@pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
+def test_a_revocations_counts_go_to_a_reader_only_where_every_copy_is_served(
+    registry: _Registry,
+    worlds: _Worlds,
+    monkeypatch: pytest.MonkeyPatch,
+    hidden: bool,
+    caller: Any,
+) -> None:
+    """A namespace admin's role holds no removal entry: an admin whose scope may hide a
+    copy is answered as any other such reader, for a listed source and for one the list
+    no longer shows."""
+    source_id = _with_turn(registry)
+    worlds.enter(hidden)
+    gone = _revocation(SOURCE_ID, name="gone", removed=5)
+    _revocations(monkeypatch, _revocation(source_id), gone)
+    for entry in _shown(registry, caller):
         revocation = entry.sync.revocation
         counts = (revocation.removed, revocation.purged, revocation.deferred)
         assert (revocation.state, counts) == ("done", (0, 0, 0) if hidden else (3, 2, 1))
+    [unlisted] = asyncio.run(_listed(caller)).revoked_sources
+    counted = (unlisted.revocation.removed, unlisted.revocation.purged)
+    assert counted == ((5, 4) if caller is ADMIN and not hidden else (0, 0))
+
+
+async def _listed(caller: Any) -> Any:
+    with acting_as(caller):
+        return await source_ops.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=ORG, namespace=HOME)
+        )
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
@@ -274,17 +319,20 @@ def test_a_removal_answers_the_copies_its_caller_is_served(
     assert (out.copies, out.documents_pending) == (("none", 0) if hidden else ("retiring", 1))
 
 
-def test_a_removal_withholds_what_it_leaves_where_a_copy_is_hidden_from_its_caller(
-    registry: _Registry, worlds: _Worlds
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+def test_a_restorable_removal_counts_the_copies_left_its_caller_is_served(
+    registry: _Registry, worlds: _Worlds, copy: str
 ) -> None:
+    """Fails when a removal that leaves a copy its caller reads answers 0 (its promise:
+    with 0 pending, no read returns a copy it covers), or when a copy hidden from the
+    caller is counted: under one scope, a world with that copy answers as one without."""
     source_id = _assign().source_id
-    registry.put(source_id, "page-1", "page-2")
+    registry.put(source_id, "page-1", *(["page-2"] if copy == "hidden" else []))
     worlds.removed[assigned_uri(source_id, "page-2")] = (ENTRY,)
-    worlds.enter(True)
-    registry.turn_busy = True
+    worlds.scope = UNHELD
+    registry.turn_busy = True  # the worker retires the copies, so both are left
     out = _remove()
-    # It still retires the copy the caller reads, and counts none it leaves.
-    assert (out.copies, out.documents_pending) == ("retiring", 0)
+    assert (out.copies, out.documents_pending, out.documents_withheld) == ("retiring", 1, False)
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
@@ -348,15 +396,12 @@ def test_a_removal_for_good_mails_its_counts_only_where_no_admin_can_be_hidden_a
     async def tell(*_: Any, **kw: Any) -> None:
         mailed.append(kw)
 
-    async def may_hold(org: str) -> bool:
-        return labelled
-
     monkeypatch.setattr(source_retirements, "remove_removed", removed)
     monkeypatch.setattr(admin_mail, "tell_source_admins", tell)
-    monkeypatch.setattr(label_scope, "may_hold_labelled_rows", may_hold)
-    pending = asyncio.run(source_ops._finish_for_good(src, src, change, assigned=True, held=0))
+    finish = source_ops._finish_for_good(src, src, change, assigned=True, held=0, labelled=labelled)
+    assert asyncio.run(finish) == 1
     [mail] = mailed
-    assert (pending, mail["documents"], mail["withheld"]) == (1, 4, labelled)
+    assert (mail["documents"], mail["withheld"]) == (4, labelled)
 
 
 def test_no_scope_is_read_where_no_source_stores_a_labelled_copy(
@@ -382,3 +427,216 @@ def test_no_scope_is_read_where_no_source_stores_a_labelled_copy(
     assigned = dataclasses.replace(mirrored, access=domain.NAMESPACE_ACCESS)
     assert asyncio.run(source_passes.every_copy_served(ORG, HOME, [assigned])) is False
     assert loads == [(HOME,)]
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
+def test_an_acknowledgements_count_is_of_the_copies_its_caller_is_served(
+    registry: _Registry, worlds: _Worlds, hidden: bool
+) -> None:
+    """Fails when the exposure a dry run of the acknowledgement answers, and the summary it
+    keeps, count a copy its caller's labels hide. The count is never hashed, so a
+    confirmation by an admin of another scope still matches."""
+    from server.knowledge.app import collection_wide_ack
+    from server.knowledge.domain import exposure
+
+    source_id = _assign().source_id
+    registry.put(source_id, "page-1", "page-2")
+    worlds.removed[assigned_uri(source_id, "page-2")] = (ENTRY,)
+    worlds.enter(hidden)
+
+    async def exposed() -> Any:
+        with acting_as(ADMIN):
+            return await collection_wide_ack.exposure_of(registry.rows["notes"], adding=False)
+
+    found = asyncio.run(exposed())
+    assert (found.counted, found.other) == ((1, 1) if hidden else (2, 2))
+    assert exposure.ack_hash(found, 3) == exposure.ack_hash(
+        dataclasses.replace(found, counted=2), 3
+    )
+
+
+def _for_good(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, *, labelled: bool
+) -> tuple[Any, dict[str, Any], list[dict[str, Any]]]:
+    """A removal for good of `notes` by an org admin served every copy, in an org that may
+    hold a labelled row when `labelled`, with every copy left to the worker: its answer,
+    its audit row's subject and the mail sent."""
+    from server.identity.app import admin_mail
+    from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
+    from server.knowledge.app import legal_holds, source_retirements, source_rules
+    from server.knowledge.domain import source_controls as controls_domain
+
+    mailed: list[dict[str, Any]] = []
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def no_hold(*_: Any) -> int:
+        return 0
+
+    async def change(src: Any, *_: Any) -> tuple[Any, Any]:
+        found = sum(
+            1 for uri in registry.documents if uri.startswith(assigned_prefix(src.source_id))
+        )
+        now = datetime(2026, 3, 1, tzinfo=UTC)
+        return src, controls_domain.removal_change(
+            src.source_id,
+            "pc_1",
+            documents=found,
+            reason="privacy",
+            requester="",
+            confirmed_by="",
+            now=now,
+        )
+
+    async def left(src: Any, change: Any, **_: Any) -> int:
+        return change.documents
+
+    async def tell(*_: Any, **kw: Any) -> None:
+        mailed.append(kw)
+
+    async def may_hold(org: str) -> bool:
+        return labelled
+
+    monkeypatch.setattr(source_rules, "require_privacy_fleet", nothing)
+    monkeypatch.setattr(legal_holds, "held_count_of_source", no_hold)
+    monkeypatch.setattr(source_ops, "_write_removal_change", change)
+    monkeypatch.setattr(source_retirements, "remove_removed", left)
+    monkeypatch.setattr(admin_mail, "tell_source_admins", tell)
+    monkeypatch.setattr(label_scope, "may_hold_labelled_rows", may_hold)
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=HOME, name="notes", confirm="notes", delete_documents=True
+    )
+
+    async def call() -> Any:
+        with acting_as(principal("admin", subject=HOST, namespaces=(HOME,))):
+            return await source_ops.handle_knowledge_source_remove(body)
+
+    out = asyncio.run(call())
+    return out, source_ops.source_remove_audit_subject(body, out.model_dump()), mailed
+
+
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+def test_a_removal_for_goods_audit_row_counts_nothing_where_a_reader_may_be_hidden_a_copy(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """Fails when the audit row, which every reader of the namespace reads, records the
+    copies left of an assigned source in an org that may hold a labelled row: a reader who
+    does not hold the removal a copy carries would read 2 where a world without it reads 1.
+    The caller, served every copy, is still answered the count."""
+    source_id = _assign().source_id
+    registry.put(source_id, "page-1", *(["page-2"] if copy == "hidden" else []))
+    worlds.removed[assigned_uri(source_id, "page-2")] = (ENTRY,)
+    worlds.scope = EVERY  # the caller holds the entry
+    out, audited, [mail] = _for_good(registry, monkeypatch, labelled=True)
+    assert (out.documents_pending, out.documents_withheld) == (2 if copy == "hidden" else 1, False)
+    assert audited["documents_pending"] is None and mail["withheld"] is True
+
+
+def test_a_removal_for_goods_audit_row_counts_where_no_row_is_labelled(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry.put(_assign().source_id, "page-1")
+    out, audited, [mail] = _for_good(registry, monkeypatch, labelled=False)
+    assert (out.documents_pending, audited["documents_pending"], mail["withheld"]) == (1, 1, False)
+
+
+def test_a_removal_for_good_withholds_what_it_leaves_where_a_copy_is_hidden_from_its_caller(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source_id = _assign().source_id
+    registry.put(source_id, "page-1", "page-2")
+    worlds.removed[assigned_uri(source_id, "page-2")] = (ENTRY,)
+    worlds.scope = UNHELD
+    out, audited, _ = _for_good(registry, monkeypatch, labelled=True)
+    assert (out.documents_pending, out.documents_withheld) == (0, True)
+    assert audited["documents_pending"] is None
+
+
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+def test_the_catalogues_progress_names_no_figure_where_a_copy_may_be_hidden(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """Fails when a caller whose scope may hide a copy is answered the card's count of an
+    assigned source's copies, which counts every copy, as its admitted figure."""
+    from server.knowledge.app import source_passes
+
+    async def no_records(_migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(source_passes.instances, "fleet_at_cached", no_records)
+    worlds.scope = UNHELD
+    _assign()
+    src = registry.rows["notes"]
+    card_count = 2 if copy == "hidden" else 1
+
+    async def covered() -> Any:
+        with acting_as(VIEWER):
+            return await source_passes.coverage(
+                ORG,
+                HOME,
+                [src],
+                {},
+                op="knowledge.catalog",
+                sync_block_shown=(),
+                admitted={"notes": card_count},
+            )
+
+    progress = asyncio.run(covered())["notes"].progress
+    assert (progress.scope, progress.documents_done) == ("admitted", None)
+    worlds.scope = EVERY
+    assert asyncio.run(covered())["notes"].progress.scope == "all"
+
+
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+def test_under_one_scope_a_hidden_copy_changes_no_answer(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """The property itself: a reader whose labels hide a copy (UNHELD) is answered the same
+    in a world with that copy as in one without it. The turn and the purge counted the
+    hidden copy in its world, so their records differ, and the answers do not."""
+    from server.knowledge.app import collection_wide_ack
+
+    hidden = copy == "hidden"
+    source_id = _assign().source_id
+    detail = {**DETAIL, "copies": DETAIL["copies"] + hidden, "absent_held": 5 + hidden}
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(detail)}
+    registry.put(source_id, "page-1", *(["page-2"] if hidden else []))
+    worlds.removed[assigned_uri(source_id, "page-2")] = (ENTRY,)
+    worlds.scope = UNHELD
+    _revocations(monkeypatch, _revocation(source_id, removed=3 + hidden))
+    answers: list[Any] = []
+    for caller in (VIEWER, ADMIN):
+        for entry in _shown(registry, caller):
+            sync, revocation = entry.sync, entry.sync.revocation
+            answers.append(
+                (
+                    sync.documents_seen,
+                    sync.copies,
+                    sync.absent_held,
+                    sync.checks_held_total,
+                    (revocation.removed, revocation.purged, revocation.deferred),
+                    (entry.progress.scope, entry.progress.documents_done),
+                )
+            )
+
+    async def exposed() -> Any:
+        with acting_as(ADMIN):
+            return await collection_wide_ack.exposure_of(registry.rows["notes"], adding=False)
+
+    assert answers == [(0, 0, 0, 0, (0, 0, 0), ("admitted", None))] * 4
+    assert asyncio.run(exposed()).counted == 1
+    paused = _set_paused(True, principal("admin", subject=HOST, namespaces=(HOME,)))
+    assert paused.copies == "expiring"
+
+
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+def test_under_one_scope_a_hidden_copy_changes_no_switch_preview(
+    registry: _Registry, world: _World, worlds: _Worlds, copy: str
+) -> None:
+    _assign()
+    source_id = registry.rows["notes"].source_id
+    registry.put(source_id, "page-1", *(["page-2"] if copy == "hidden" else []))
+    worlds.removed[assigned_uri(source_id, "page-2")] = (ENTRY,)
+    worlds.scope = UNHELD
+    assert _preview(access="mirrored").copies == 1

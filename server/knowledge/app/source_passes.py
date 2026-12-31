@@ -78,6 +78,13 @@ async def every_copy_served(org: str, namespace: str, srcs: Iterable[KnowledgeSo
     scope, when no source of `srcs` stores such a copy."""
     if not any(passes.copies_labelled(s) for s in srcs):
         return True
+    return await scope_serves_every_row(org, namespace)
+
+
+async def scope_serves_every_row(org: str, namespace: str) -> bool:
+    """Whether the caller's label scope of `namespace` leaves none of its rows out, with
+    the removals read (`LabelScope.leaves_out`); a scope that cannot be read fails the
+    request."""
     labels = await label_scope.scope(org, [namespace])
     return not labels.leaves_out(namespace)
 
@@ -177,9 +184,10 @@ async def coverage(
     counts every reader may see, but for one whose copies carry their uploads' labels where
     its scope may hide one (`counts_shown_to`). `admitted` gives the documents the caller
     may read of each source whose counts it is not shown, by name: the catalogue's cards
-    count them; a source it does not name shows none. The records are read only once every
-    live replica writes them (`record`); records that cannot be read leave the rate and
-    the last good passes out, which is noted (`passes_unread`)."""
+    count them; a source it does not name shows none, and neither does one whose copies
+    carry their uploads' labels to that caller, as a card counts every copy. The records
+    are read only once every live replica writes them (`record`); records that cannot be
+    read leave the rate and the last good passes out, which is noted (`passes_unread`)."""
     if not srcs:
         return {}
     now = utc_now()
@@ -221,7 +229,11 @@ async def coverage(
             kind=passes.kind_progress(src, state),
             rate=rate,
             shown=shown[src.name],
-            admitted_documents=admitted.get(src.name),
+            # Of a source whose copies carry their uploads' labels, the catalogue counts
+            # every copy: none to a caller whose scope may hide one.
+            admitted_documents=(
+                admitted.get(src.name) if every_copy or not passes.copies_labelled(src) else None
+            ),
             now=stamp,
         )
         out[src.name] = Coverage(
