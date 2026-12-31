@@ -436,6 +436,29 @@ async def test_named_uuid_outside_read_scope_is_not_found(world: World) -> None:
     assert [r.reason for r in out.refused] == ["not_found"]
 
 
+async def test_a_memory_named_by_id_in_a_shadow_the_request_reads_is_named(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled write stored the memory in the derived shadow of the plan's namespace,
+    where the locate did not find it. Fails when a memory named by its full id is read by
+    id in the namespace alone: the plan refuses as `not_found` a memory the request reads.
+    Under a set the request does not read it stays `not_found`."""
+    world.memory(1, ns=SHADOW, located=False, label_set_id=1)
+
+    async def stored(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[Any]:
+        held = world.heads.values()
+        return [r for r in held if r.memory_id in ids and r.namespace in params["lk_n"]]
+
+    monkeypatch.setattr(instructions_plan, "heads_by_ids", reads.heads_by_ids)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", stored)
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert (out.refused, added_ids(out)) == ([], [mid(1)])
+    _label_scope(monkeypatch, shadows={SHADOW: (2,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason) for r in out.refused] == [(mid(1), "not_found")]
+
+
 async def test_named_untagged_refused(world: World) -> None:
     world.memory(1, tags=("source_role:user",), located=False)
     out = await plan(memory_ids=[mid(1)])
@@ -1514,9 +1537,61 @@ async def test_close_cut_of_a_derived_shadow_row_is_its_targets(
     assert ([c.memory_id for c in out.close], out.added) == ([mid(1)], [])
 
 
+async def test_a_plan_of_two_namespaces_lists_as_close_only_the_rule_a_startup_line_states(
+    world: World,
+) -> None:
+    """The plan embeds each namespace's rules in a call of their own. Fails when the calls
+    answer vectors of different widths, which the plan cannot compare: it fails instead."""
+    world.readable.add("Q")
+    world.fake_embedder = False
+    reworded = "Run the checks before you push code."
+    world.memory(1, "Keep migrations additive.")
+    world.memory(2, reworded, ns="Q")
+    world.same = {reworded, RULE}
+    out = await plan({"AGENTS.md": f"- {RULE}\n"}, namespaces=["P", "Q"])
+    assert ([c.memory_id for c in out.close], added_ids(out)) == ([mid(2)], [mid(1)])
+    assert out.unavailable == []
+
+
+async def test_a_plan_of_two_namespaces_finds_no_close_match_across_its_calls(
+    world: World,
+) -> None:
+    """Fails when each call answers in a space of its own: a rule in Q's call then gets the
+    vector a startup line got in P's, and is listed as close though nothing restates it."""
+    world.readable.add("Q")
+    world.fake_embedder = False
+    world.memory(1, "Keep migrations additive.")
+    world.memory(2, "Pin the toolchain.", ns="Q")
+    world.memory(3, "Rebase before merging.", ns="Q")
+    out = await plan({"AGENTS.md": "- Squash commits before a merge.\n"}, namespaces=["P", "Q"])
+    assert (out.close, sorted(added_ids(out))) == ([], [mid(1), mid(2), mid(3)])
+
+
 async def test_embedder_down_line(world: World) -> None:
     world.fake_embedder = False
     world.embed_error = TimeoutError()
+    world.memory(1, "Keep migrations additive.")
+    out = await plan({"AGENTS.md": f"- {RULE}\n"})
+    assert added_ids(out) == [mid(1)]
+    assert out.unavailable == [
+        "unavailable: close-match check — embedder unreachable; run the plan again later to "
+        "catch reworded rules"
+    ]
+
+
+async def test_an_answer_short_of_a_startup_lines_vector_is_unavailable(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the startup lines' share of the embedder's answer goes unchecked: an
+    answer a vector short then leaves a line out of the comparison, or here, with one line,
+    fails the whole plan."""
+    world.fake_embedder = False
+    embed = world.embed_many
+
+    async def short(texts: list[str]) -> list[list[float]]:
+        return (await embed(texts))[:-1]
+
+    monkeypatch.setattr(world, "embed_many", short)
     world.memory(1, "Keep migrations additive.")
     out = await plan({"AGENTS.md": f"- {RULE}\n"})
     assert added_ids(out) == [mid(1)]

@@ -93,6 +93,7 @@ async def test_a_projected_conflicts_list_still_says_why_a_value_is_missing(
     async def _rows(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
         return [
             {
+                "namespace": "team",
                 "memory_id": "00000000-0000-0000-0000-000000000001",
                 "memory_key": "vault",
                 "memory_type": "semantic",

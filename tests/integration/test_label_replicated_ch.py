@@ -27,31 +27,31 @@ pytestmark = [
 ]
 
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
-EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental")
+EXPERIMENTAL = SimpleNamespace(
+    name="knowledge.upsert", maturity="experimental", stores_content=False, per_item_only=False
+)
 
 
 @pytest.fixture
 def replicas() -> Iterator[tuple[str, str]]:
-    """Two replicas of one Replicated database holding a ReplicatedMergeTree copy of
-    `run_reads`: the names of the databases each replica serves."""
+    """Two replicas of run_reads on one server. A replicated database would assign
+    both copies the same table UUID and hence the same data directory."""
     raw = ch_client_from_env()
     path = f"label_repl_{uuid.uuid4().hex[:8]}"
     names = (f"{path}_r1", f"{path}_r2")
     try:
-        for name, replica in zip(names, ("r1", "r2"), strict=True):
-            raw.command(
-                f"CREATE DATABASE {name} ENGINE = Replicated('/clickhouse/databases/{path}',"
-                f" 's1', '{replica}')"
-            )
         engine = raw.query(
             "SELECT engine_full FROM system.tables WHERE database = %(db)s AND name = 'run_reads'",
             parameters={"db": settings.ch_database},
         ).result_rows[0][0]
-        raw.command(
-            f"CREATE TABLE {names[0]}.run_reads AS {settings.ch_database}.run_reads"
-            f" ENGINE = Replicated{engine}"
-        )
-        raw.command(f"SYSTEM SYNC DATABASE REPLICA {names[1]}")
+        assert engine.startswith("MergeTree")
+        clauses = engine.removeprefix("MergeTree").removeprefix("()")
+        for name, replica in zip(names, ("r1", "r2"), strict=True):
+            raw.command(f"CREATE DATABASE {name}")
+            raw.command(
+                f"CREATE TABLE {name}.run_reads AS {settings.ch_database}.run_reads"
+                f" ENGINE = ReplicatedMergeTree('/clickhouse/tables/{path}', '{replica}'){clauses}"
+            )
         yield names
     finally:
         for name in names:
@@ -67,8 +67,8 @@ async def _ready() -> bool:
     return True
 
 
-async def _facts(ctx: Any, names: Any) -> TargetFacts:
-    return TargetFacts(ctx.target)
+async def _facts(ctx: Any, names: Any, *, person_reads: bool = False) -> TargetFacts:
+    return TargetFacts(ctx.target, label_person_writes=person_reads)
 
 
 @pytest.fixture
@@ -101,6 +101,7 @@ async def test_a_read_recorded_on_one_replica_labels_a_write_on_the_other(
     org = unique_org("label-repl")
     first, second = replicas
     _serve_from(monkeypatch, first)
+    assert await run_reads.store.replica_shape() == "two_replicas"
     ident = run_reads.Ident(actor=X.subject)
     await run_reads.store.insert(
         [run_reads._row(org, "tok:jti-x::", "read", "r1", 0, "", X, ident)]

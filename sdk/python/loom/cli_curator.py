@@ -109,9 +109,9 @@ BUDGET_WINDOW = "over the current hour and the 24 before it"
 DRAFT_SOURCE_KIND = "curator_draft"
 
 # The sections in the order they are printed; `proposals` and `primer` are counts,
-# `opinions` lists the model's answers, `drafts` the drafted answers that wait for
-# review, `stewardship` counts the items that wait and names the reminder's inbox, the
-# others list findings.
+# `opinions` lists the model's answers, `drafts` counts the drafted answers that wait
+# for review and lists those the answer holds, `stewardship` counts the items that
+# wait and names the reminder's inbox, the others list findings.
 _SECTIONS = (
     "proposals",
     "opinions",
@@ -959,12 +959,12 @@ def _drafts_decided(section: Mapping[str, Any], *, zeros: bool = True) -> list[s
 def _drafts(
     section: Mapping[str, Any], program: str, namespace: str, session: Sequence[str]
 ) -> list[str]:
-    """The drafted answers that wait for review, against the most that may, then the
-    drafts decided in the last 30 days, then one line a
-    draft with its id, its key, whether its question is still kept, or the report it
-    answers, and the verdict of the quote check, with the reason of one that is not
-    `found`; then the `program`'s commands that read one draft by its id and list them
-    all, when a line holds an id. A
+    """The count of the drafted answers that wait for review, against the most that
+    may, then the drafts decided in the last 30 days, then one line for each draft the
+    section lists, which can be fewer than the count, with its id, its key, whether
+    its question is still kept, or the report it answers, and the verdict of the quote
+    check, with the reason of one that is not `found`; then the `program`'s commands
+    that read one draft by its id and list them all, when a line holds an id. A
     namespace with none that waits and none decided prints no line. The question and
     the passage are left to `--json`, the text and its hash to the command named."""
     items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]

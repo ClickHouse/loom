@@ -87,19 +87,20 @@ export function flushView(identity: Identity | null, build: string): void {
   route = "";
   // The declaration's promise: a marked browser sends nothing unasked, in any tab.
   if (marked()) return;
-  // Nothing of this page goes out under another person's token (another tab's sign-in).
-  if (!ownsToken(storedToken())) return;
   try {
+    // Send only under the token checked here. The browser can block storage mid-view.
+    const token = storedToken();
+    if (!ownsToken(token)) return;
     void fetch("/v1/ui.vitals", {
       method: "POST",
       keepalive: true,
-      headers: { "Content-Type": "application/json", ...DECLARATION, ...authHeader() },
+      headers: { "Content-Type": "application/json", ...DECLARATION, ...authHeader(token) },
       body: JSON.stringify(body),
     }).catch(() => {
       /* telemetry never surfaces */
     });
   } catch {
-    /* no fetch */
+    /* storage or fetch unavailable */
   }
 }
 

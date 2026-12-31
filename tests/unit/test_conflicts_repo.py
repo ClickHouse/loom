@@ -20,6 +20,7 @@ from server.memory.store.conflicts import (
     list_conflicted,
     lookup_target,
     mark_active_by_ids,
+    revision_rows,
     settle,
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, LocalCH, ddl
@@ -206,6 +207,22 @@ async def test_lookup_target_returns_none_when_missing() -> None:
     assert out is None
     sql, _ = ch.query_one_calls[0]
     assert "tombstoned_at IS NULL" in sql
+
+
+# Fails when the target's read or the read of the target and its peers orders the rows of an
+# id under the namespace and its derived shadow by version alone: at one version either
+# could be the answer. The read by id gives that tie to the namespace's own row, whose name
+# sorts first (`reads._row_by_id`).
+@pytest.mark.asyncio
+async def test_revision_reads_give_a_version_tie_to_the_namespaces_own_row() -> None:
+    ch = StubCH()
+    mid = "11111111-2222-3333-4444-555555555555"
+    ch.query_one_returns.append({"memory_id": mid, "conflict_with": [], "status": "conflicted"})
+    assert await revision_rows("o", "ns", mid, peer_id=None, scope=WHOLE_NAMESPACE, ch=ch) == []
+    ((target, _),) = ch.query_one_calls
+    assert " ".join(target.split()).endswith("ORDER BY version DESC, namespace LIMIT 1")
+    ((rows, _),) = ch.query_all_calls
+    assert "ORDER BY version DESC, namespace LIMIT 1 BY memory_id )" in " ".join(rows.split())
 
 
 @pytest.mark.asyncio

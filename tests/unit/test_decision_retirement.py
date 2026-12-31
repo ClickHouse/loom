@@ -91,7 +91,7 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
 
     seen: list[Any] = []
 
-    async def _set(inp: Any) -> Any:
+    async def _set(inp: Any, **_: Any) -> Any:
         seen.append(inp)
         if before is not None:
             await before(len(seen))

@@ -15,6 +15,7 @@ import pytest
 
 from server.code.store.index import CodeRepo
 from server.core.ch import get_client
+from tests._inner_run import INNER_TIMEOUT_S
 from tests.unit.conftest import _REPO, _double_bound_at_import, _source_modules_since
 
 pytest_plugins = ["pytester"]
@@ -116,7 +117,7 @@ def _inner_run(pytester: pytest.Pytester) -> pytest.RunResult:
     """The inner files in a fresh pytest process. A conftest that fails at import ends that
     run with no summary line for the outcomes, so its traceback is the failure text here."""
     result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
     )
     assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
     return result

@@ -650,14 +650,14 @@ async def test_both_searches_fuse_the_one_rewrite_leg_the_request_resolved(monke
     fused: dict[str, tuple[str, rewrite_leg.Rewrite | None, tuple[float, ...]]] = {}
     found = {"me": _hit("notes://a", 0.030, "me"), "code-kj": _hit("doc://repo", 0.031)}
 
-    async def resolve(inp: KnowledgeSearchInput) -> rewrite_leg.Rewrite:
+    async def resolve(inp: KnowledgeSearchInput, **_kw: Any) -> rewrite_leg.Rewrite:
         steps.append(f"model {inp.namespace}")
         model_asked.set()
         await asyncio.sleep(0.2)
         steps.append("answered")
         return resolved
 
-    async def embed(_embedder: Any, query: str) -> list[float]:
+    async def embed(_embedder: Any, query: str, **_kw: Any) -> list[float]:
         await asyncio.wait_for(model_asked.wait(), 1)  # times out unless both run at once
         steps.append(f"embed {query}")
         return [0.25, 0.75]
@@ -693,7 +693,7 @@ async def test_an_embedding_that_fails_a_joined_search_cancels_its_rewrite(monke
 
     started, cancelled = asyncio.Event(), asyncio.Event()
 
-    async def resolve(_inp: KnowledgeSearchInput) -> rewrite_leg.Rewrite:
+    async def resolve(_inp: KnowledgeSearchInput, **_kw: Any) -> rewrite_leg.Rewrite:
         started.set()
         try:
             await asyncio.Event().wait()
@@ -702,7 +702,7 @@ async def test_an_embedding_that_fails_a_joined_search_cancels_its_rewrite(monke
             raise
         raise AssertionError("unreachable")
 
-    async def embed(_embedder: Any, _query: str) -> list[float]:
+    async def embed(_embedder: Any, _query: str, **_kw: Any) -> list[float]:
         await started.wait()
         raise RuntimeError("embedder down")
 

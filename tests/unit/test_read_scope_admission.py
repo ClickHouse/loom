@@ -835,7 +835,8 @@ async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() ->
     )
     assert len(ch.calls) == 2
     # The links come only from the memory rows the scope reaches.
-    assert "(memory_key, memory_id) IN (" in ch.calls[0][0]
+    assert "has(own_memories, (memory_key, link_memory)) AS own_key" in ch.calls[0][0]
+    assert "AND (own_key OR has(cited_memories, (memory_key, link_memory)))" in ch.calls[0][0]
     _bound_to_u1(ch)
 
 
@@ -982,6 +983,7 @@ async def test_conflicts_list_drops_peers_outside_the_scope() -> None:
 
     located = [
         {
+            "namespace": "n",
             "memory_id": "m1",
             "memory_key": "k",
             "memory_type": "semantic",
