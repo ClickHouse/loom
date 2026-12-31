@@ -199,7 +199,8 @@ def test_a_completed_scan_starts_again_from_the_beginning_once_the_interval_pass
     _pass(repo, pages=5)
     assert repo.pages == ["", "src/f02.py"] and repo.tombstoned == []  # not due yet
     repo.state[w._RETIRE_DONE_KEY] = "0"  # the interval has passed
-    again = _pass(repo, pages=6)  # three pages and a batch, then the orphan step's two reads
+    # the checks before three pages and a batch, then the orphan step's two budget checks
+    again = _pass(repo, pages=6)
     assert repo.pages[2] == "" and repo.tombstoned == ["src/a_refused.py"]
     assert not again.partial
 

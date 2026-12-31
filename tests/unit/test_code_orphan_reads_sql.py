@@ -100,8 +100,8 @@ ROWS = (
     "INSERT INTO loom.code_files (org, namespace, path, chunk_count, index_error) "
     f"VALUES ('o', 'n', 'fresh.json', 0, '{SIZE_ERROR}')",
     _chunk("fresh.json"),
-    # an earlier build's worker writing a file back under the cap: its new chunk lands
-    # before its file row, beside a symbol of the earlier content
+    # a file written back under the cap whose ingest has not written its file row yet: its
+    # new chunk lands before that row, beside a symbol of the earlier content
     _file("young.json", error=SIZE_ERROR, chunks=0),
     _chunk("young.json", version="DEFAULT"),
     _symbol("young.json"),

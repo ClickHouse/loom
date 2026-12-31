@@ -79,7 +79,7 @@ async def fill_registrations(
                 if not files:
                     # the rows of paths without a live file row: a build that has no such
                     # table deleted the file, or the facts were off when it went
-                    _, done = await orphans.retire_orphan_rows(
+                    retired, done = await orphans.retire_orphan_rows(
                         repo,
                         org,
                         ns,
@@ -87,6 +87,13 @@ async def fill_registrations(
                         grace_s=_ORPHAN_GRACE_S,
                         limit=_FILES_PER_PASS,
                     )
+                    if retired:
+                        logger.info(
+                            "code_ingest: %s: retired the registration facts of %d paths with "
+                            "no file row",
+                            cfg.label,
+                            retired,
+                        )
                     if done:
                         now = int(time.time())
                         await repo.set_state(org, ns, STATE_KEY, f"{FACTS_VERSION}:{now}")

@@ -3,7 +3,10 @@ rows of paths with no live file row, and the chunks and symbols a file past
 `code_ingest_max_file_bytes` kept behind its error row.
 
 Every read runs at sequential consistency, so a row another replica wrote a moment ago is
-seen, and as a decision statement: the answer decides what is retired."""
+seen, and as a decision statement: the answer decides what is retired. A read leaves a path
+whose newest row is younger than the caller's grace. Every writer of these rows holds the
+refresh lease the caller runs under, so the grace is only a margin, for a write that a pass
+sent before its lease lapsed: an ingest writes these rows before the file row."""
 
 from __future__ import annotations
 

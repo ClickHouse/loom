@@ -1945,13 +1945,14 @@ row records it past `LOOM_CODE_INGEST_MAX_FILE_BYTES` (no chunk, and an `index_e
 `skipped` stage), kept from its earlier content. The second kind goes through
 `tombstone_file` with the error row kept, its dependents recorded and settled as a refused
 batch's are. Each read takes at most `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths and leaves a
-path whose newest row there is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`: a
-worker of an earlier build takes no refresh lease, so it can be ingesting the file, and it
-writes these rows before the file row. The reads are decision statements at sequential
-consistency. The oversize read runs once both facet reads come back short. While a read
-comes back full, or the budget runs out before a read or the oversize batch, the scan keeps
-its place at the last path and the next pass runs the step again. A failure is counted in
-the pass's errors and fails the ingest tier, and the scan completes; the next scan retries.
+path whose newest row there is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`. Every
+writer of these rows holds the refresh lease the scan runs under, so the age is only a
+margin, for a write that a pass sent before its lease lapsed: an ingest writes these rows
+before the file row. The reads are decision statements at sequential consistency. The
+oversize read runs once both facet reads come back short. While a read comes back full, or
+the budget runs out before a read or the oversize batch, the scan keeps its place at the
+last path and the next pass runs the step again. A failure is counted in the pass's errors
+and fails the ingest tier, and the scan completes; the next scan retries.
 
 In the steady state the step writes nothing. It sends two `GROUP BY` reads over the
 namespace's live facet and contract rows, each with a `NOT IN` set of its live paths, and
