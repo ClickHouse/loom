@@ -888,8 +888,8 @@ def test_a_write_that_replaces_a_row_is_never_stored_as_a_proposal() -> None:
 
 def test_only_moves_revisions_and_approved_corrections_require_publication() -> None:
     """Fails when another module enters the permit: its writes would be refused at the
-    commit where the rule stores a proposal. A revision stored apart from its row enters it:
-    its answer cannot name a proposal."""
+    commit where the rule stores a proposal. A revision stored apart from its row enters it,
+    so the commit check refuses it as it refuses a revision in place."""
     callers = [
         str(path.relative_to(ROOT))
         for path in sorted((ROOT / "server").rglob("*.py"))
