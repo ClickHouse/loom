@@ -503,6 +503,18 @@ def test_a_derived_label_rides_the_row_and_its_record(env) -> None:
     assert len(calls["set"]) == 1
 
 
+def test_an_in_process_caller_is_handed_the_row_the_write_stored(env) -> None:
+    """Fails when `on_row` is not given the memory row the write stored: the extractor
+    labels its own audit row from it, outside any request, where nothing notes the row."""
+    from server.memory.domain.labels import LabelSet
+
+    _ch, _calls, h = env
+    label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    rows: list[Any] = []
+    asyncio.run(h.handle_decision_record(record_input(), label=label, on_row=rows.append))
+    assert [r["reach_removed"] for r in rows] == [["k#3:default_label"]]
+
+
 @pytest.mark.parametrize("postgres", [False, True])
 def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, postgres) -> None:
     """The record write retires the record when the writer's row was deleted before it:
@@ -595,6 +607,24 @@ def test_under_postgres_a_pending_rows_record_carries_the_removals_it_holds(
     with pytest.raises(pg_lease.PublicationPending):
         asyncio.run(h.handle_decision_record(record_input()))
     assert calls["removals"] == [["k#3:default_label"]]
+
+
+def test_under_postgres_a_pending_rows_caller_is_handed_the_row_before_the_pending(
+    env, monkeypatch
+) -> None:
+    """Fails when an in-process caller is handed no row, or another one, for a write whose
+    publication is pending: the call raises PublicationPending, which the extractor takes
+    as recorded, and labels its audit row from the row Postgres holds."""
+    from server.core import pg_lease
+
+    _ch, _calls, h = env
+    key = decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    held = {"memory_id": "held-row", "reach_removed": ["k#3:default_label"]}
+    _publication_pending(monkeypatch, h, {key: held})
+    rows: list[Any] = []
+    with pytest.raises(pg_lease.PublicationPending):
+        asyncio.run(h.handle_decision_record(record_input(), on_row=rows.append))
+    assert rows == [held]
 
 
 def test_under_postgres_a_pending_row_deleted_since_refuses_once_recorded(env, monkeypatch) -> None:

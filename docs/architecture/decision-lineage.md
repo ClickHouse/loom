@@ -638,7 +638,13 @@ A terms delete also writes one subject per derived row it purged, with
 `reason: derived_from:<cause>` and the memory id only when one was read
 ([terms causes](#terms-causes)). A worker pass writes the subjects under the actor
 `worker:decision-cascade`; a restore made by a request (`knowledge.restore`) writes them
-under the caller.
+under the caller. Each subject of a pass carries the label of the decision's head as the
+pass read it, so a reader the decision's removal entries hide is not served the row,
+whether or not the act wrote a memory row. A subject about a key whose head the pass did
+not read leaves the document's namespace and address hash out and carries no label, so the
+record of a purge confirmed on a later pass stays listed and names no document ([audit
+rows of labelled rows](labels.md#audit-rows-of-labelled-rows)). A restore's subjects take
+the label of the row it restored.
 
 A revive goes through `memory.restore`, so a row whose text a person refused since (a
 deletion's content refusal or a blacklist pattern) or redacted since stays tombstoned
@@ -1835,7 +1841,14 @@ live and kept folded edges, when it is above 0. Each placement counts one
 placement writes, each said time it stores, and each settle of a decision's versions that
 writes (a version retired, the active record moved or the memory row moved), leaves a
 hash-only `decision.version` audit row: the key, the action, the records and, for a
-placement, the source's namespace, its address's hash and whether its edge landed.
+placement, the source's namespace, its address's hash and whether its edge landed. A
+placement's row, the row of a said time it stores, the row of a settle the extractor
+writes when a document stops stating a decision, and the row of a settle the cascade's
+version leg, a narrowing or a re-derivation's expiry makes carry the label of the
+decision's row their writer read (a placement reads it under the lease, and it holds every
+removal entry of the source's label), so only a reader of the decision is served them,
+under `loom decisions extract` too, which notes nothing, and where a settle leaves the row
+as it is ([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
 
 ## Per-item decisions
 
@@ -2324,7 +2337,9 @@ what an earlier one left.
   take no review lease, written since the copy leaves the key `busy`. The purge is called
   again while its mutations run, for up to 30 seconds or the rest of the widening's
   budget (else `purging`). A confirmed move leaves one hash-only `decision.version` audit
-  row in the namespace (action `moved`). A key left is named `decisions_left` in the
+  row in the namespace (action `moved`), which carries the label of the decision as the
+  move read it: the move copies the label columns, and a decision a narrowing carried into
+  the mirror keeps its removal entries. A key left is named `decisions_left` in the
   assignment's `degraded`.
 - **Copies left behind.** A move that stops after its copy began and before the mirror's
   deletes ran removes, under the same leases, what it copied: the decision purge of the
@@ -3324,14 +3339,20 @@ counts as its rows hold them then: `decision_versions_rederived`,
 (`decision_rederivations.receipt`), and counts one `loom.decision.rederive` with its
 outcome, `done`, `moved` (a narrowing's version not stated again, whose copy the mirror
 holds) or `purged`. The rows hold references only: keys, record ids, the
-removal's id and the sources' addresses, never a source's words. A decision purge
-deletes the decision's pending rows, which would mark a later decision under the key as
-being stated again; the rows that ended stay, so the removal's counts keep every version
-it ended, a decision it purged whole included, and a namespace erasure deletes them all.
-The table holds one row per version: a later removal that strips a version again takes
-its row over, and an earlier removal's counts no longer include that version. The
-worker's scans of every org's pending rows read only the granules whose state index
-holds a pending row, so the rows that ended cost those scans index reads alone.
+removal's id and the sources' addresses, never a source's words. Each carries the label of
+the decision's head: the worker's own rows take the note its read of the head leaves, and
+the `rederive_purged` rows of the versions the cascade's version leg or a narrowing purges,
+whose read of the head notes nothing, carry the label of that head themselves ([audit rows
+of labelled rows](labels.md#audit-rows-of-labelled-rows)). A row the worker writes for a
+decision whose head is gone (`run_one`, `_expire_key`) has no head to read and carries no
+label; it names the key alone, no document. A decision purge deletes the decision's pending
+rows, which would mark a later decision under the key as being stated again; the rows that
+ended stay, so the removal's counts keep every version it ended, a decision it purged whole
+included, and a namespace erasure deletes them all. The table holds one row per version: a
+later removal that strips a version again takes its row over, and an earlier removal's
+counts no longer include that version. The worker's scans of every org's pending rows read
+only the granules whose state index holds a pending row, so the rows that ended cost those
+scans index reads alone.
 
 ## Lineage links
 
