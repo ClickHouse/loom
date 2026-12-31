@@ -216,11 +216,14 @@ class Runner:
 
     async def until_org_d_left_wait(self) -> None:
         org = schedule.ORGS[3]
-        end = time.monotonic() + 1800
+        end = time.monotonic() + schedule.ORG_D_WAIT_S
         waiting = ("", org_deletions.WAIT)  # no record yet, or in its stop wait
         while (step := await self.blocking(self.d.org_deletion_step, org)) in waiting:
             if time.monotonic() > end:
-                raise GateError(f"F4: org D's deletion still at {step or 'no row'} after 30 min")
+                minutes = schedule.ORG_D_WAIT_S // 60
+                raise GateError(
+                    f"F4: org D's deletion still at {step or 'no row'} after {minutes} min"
+                )
             await asyncio.sleep(10)
 
     # -- workload ---------------------------------------------------------------------------
@@ -723,7 +726,7 @@ class Runner:
             lambda: wait_for(lambda: bool(self.d.holder()), 300, "a workers-lease holder")
         )
 
-    async def suspend_and_delete_d(self) -> None:
+    async def suspend_and_delete_d(self, immediate: bool) -> None:
         org = schedule.ORGS[3]
         url = self.d.servers["A"].url
         got = await self.wl.client.call(
@@ -740,9 +743,10 @@ class Runner:
         if a.status != 200:
             raise GateError(f"F4: org.update suspended answered {a}")
         self.wl.stopped_orgs.add(org)
-        a = await self.wl.client.call(
-            url, "org.delete", {"name": org}, org=schedule.ADMIN_ORG, admin=True
-        )
+        body: dict[str, Any] = {"name": org}
+        if immediate:
+            body |= {"immediate": True, "reason": "fault gate"}
+        a = await self.wl.client.call(url, "org.delete", body, org=schedule.ADMIN_ORG, admin=True)
         if a.status != 200:
             raise GateError(f"F4: org.delete answered {a}")
         self.deleted.add(org)

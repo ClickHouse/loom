@@ -145,6 +145,12 @@ _COMMON_ENV: dict[str, str] = {
     "LOOM_JWT_REVOCATION_MAX_STALE_SECONDS": "90",
     "LOOM_SHUTDOWN_READY_DELAY_S": "0",
 }
+# Seconds between passes of the org_delete job: the least the setting takes.
+ORG_DELETE_INTERVAL_S = 600
+# How long F4 waits for org D's deletion to leave its stop wait: the first pass, up to an
+# interval and its name's phase after the killed server's lease lapsed, then S (90 s) and D
+# (900 s) from that pass, which end by the second pass after it, and a margin of eight minutes.
+ORG_D_WAIT_S = 4 * ORG_DELETE_INTERVAL_S
 # A deployment of several processes on two replicas, which deletes orgs.
 _REPLICATED_ENV: dict[str, str] = {
     "LOOM_DEPLOYMENT": "1",
@@ -152,7 +158,7 @@ _REPLICATED_ENV: dict[str, str] = {
     "LOOM_CH_CLUSTER": "default",
     "LOOM_SUPERVISOR_LEASE_TTL_S": str(LEASE_TTL_S),
     "LOOM_ORG_DELETE_GRACE_DAYS": "0",
-    "LOOM_ORG_DELETE_INTERVAL_SECONDS": "600",
+    "LOOM_ORG_DELETE_INTERVAL_SECONDS": str(ORG_DELETE_INTERVAL_S),
 }
 _POSTGRES_ENV: dict[str, str] = {
     **_REPLICATED_ENV,
@@ -493,7 +499,10 @@ def _f5(victim: int, *, after: str) -> Phase:
 
 def _f4(*, registry: bool) -> Phase:
     """Concurrent erasure, last. Under the Postgres authority the org registry is made
-    required first; with no router the deployment's own directory serves the org ops."""
+    required first; with no router the deployment's own directory serves the org ops. A
+    scheduled deletion takes a cell one more pass, since the pass that finds it due starts it
+    in the router's directory and the row returns by the feed, so there org D's is
+    `immediate`; with no router one pass does both."""
     first = (Step("registry_required"),) if registry else ()
     return Phase(
         "F4",
@@ -502,7 +511,7 @@ def _f4(*, registry: bool) -> Phase:
             Step("workload_start"),
             *first,
             Step("wait_holder"),
-            Step("suspend_and_delete_d"),
+            Step("suspend_and_delete_d", args={"immediate": registry}),
             Step("erase_f4"),
             Step("cut_erasure_statement"),
             Step("kill_eraser", 20, opens="F4.kill"),
