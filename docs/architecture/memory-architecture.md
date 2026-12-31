@@ -2751,14 +2751,14 @@ Under a condition that leaves rows out, each of these reads grows with the names
 memories, hidden ones included, not with its bound. With 10,000,000 memories in a namespace
 and one in five naming a PR, on an idle ClickHouse, the startup slot's refs read took 0.72 s
 and, where it listed nothing, its gap check 0.54 s more, against the 1.5 s the slot may take
-(`context_pack._START_READ_TIMEOUT_S`) beside its other reads and the pack's sections. Near
-that size, and sooner under load, the slot can run out of time: the pack then leaves it out,
-notes `out_of_date_unread`, and keeps every memory in its sections. ClickHouse stops the
-slot's reads when that cut fires, since the slot runs them read-only (`ch.stops_when_cut`),
-so a slot left out costs no more than its 1.5 s. Whether the slot survives the cut so
-depends on how many memories the namespace holds that the caller cannot read. No bound on
-that work could leave them out while the refs hold no label column: a cap on refs or heads
-would count theirs, as the cut does.
+(`context_pack._START_READ_TIMEOUT_S`) for these and its other reads, while the pack's
+sections run beside it. Near that size, and sooner under load, the slot can run out of time:
+the pack then leaves it out, notes `out_of_date_unread`, and keeps every memory in its
+sections. ClickHouse stops the slot's reads when that cut fires, since the slot runs them
+read-only (`ch.stops_when_cut`), so a slot left out costs no more than its 1.5 s. So whether
+the slot survives the cut depends on how many memories the namespace holds that the caller
+cannot read. No bound on that work could leave them out while the refs hold no label column:
+a cap on refs or heads would include theirs, as the time the cut allows does.
 
 All three reads hold the request's store figures back by the scope before they read, as a
 read at keys does (`request_work.withhold_store_parts_under`): under a scope that reads a
