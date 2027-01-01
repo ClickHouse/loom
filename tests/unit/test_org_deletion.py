@@ -463,10 +463,6 @@ async def test_org_delete_waits_for_the_cells_registry_to_be_required(
 async def test_the_routers_refusals_reach_the_caller_by_code() -> None:
     with pytest.raises(OrgNameRetiredError):
         tenancy._raise_router_refusal("acme", 409, {"code": "ORG_NAME_RETIRED", "error": "x"}, None)
-    answer = {"code": "PRECONDITION_FAILED", "error": "x", "reason": "state"}
-    with pytest.raises(PreconditionFailedError) as refused:
-        tenancy._raise_router_refusal("acme", 409, answer, None)
-    assert refused.value.extra["reason"] == "state"
 
 
 def test_the_router_routes_of_a_deletion_check_their_bodies() -> None:

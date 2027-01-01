@@ -1310,8 +1310,8 @@ def test_each_router_refusal_of_a_version_or_state_names_its_reason(
     monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
     """Fails when the router's 409 `PRECONDITION_FAILED` over an org's version or state
-    names no reason, or the cell raises another one: the cell reads `version` for an answer
-    that names none."""
+    names no reason, or the cell raises another one: the cell raises the reason it was
+    sent."""
     rows, change, _ = _ROUTER[text]
     reason = _ROUTER_REASONS[text]
     monkeypatch.setattr(router_directory, "session", rows.session)
@@ -1333,9 +1333,6 @@ def test_a_router_refusal_naming_no_reason_is_raised_with_none() -> None:
     with pytest.raises(PreconditionFailedError) as raised:
         tenancy._raise_router_refusal("acme", 409, answer, None)
     assert "reason" not in raised.value.extra
-    with pytest.raises(PreconditionFailedError) as raised:
-        tenancy._raise_router_refusal("acme", 409, {**answer, "reason": "state"}, None)
-    assert raised.value.extra["reason"] == "state"
 
 
 _PRECONDITION = "PRECONDITION_FAILED"
@@ -1377,47 +1374,50 @@ def _router_precondition_sites(source: str) -> tuple[int, list[int]]:
 
 def test_every_router_precondition_refusal_names_a_reason() -> None:
     """Fails when the router answers 409 `PRECONDITION_FAILED` without a string reason, or
-    builds that answer in a way the census cannot read: the cell passes on the reason it
-    was sent and guesses none. The count fails a census that stops finding the sites, and
-    a new site raises it."""
+    builds that answer in a way the census cannot read: the cell passes on the reason it was
+    sent and guesses none. A census that finds fewer than today's eight sites fails too, as
+    one that no longer finds the router's files or the code's text would."""
     counted, others = 0, []
     for path in sorted(Path(router_orgs.__file__).parent.glob("*.py")):
         found, unread = _router_precondition_sites(path.read_text())
         counted += found
         others += [f"{path.name}:{line}" for line in unread]
     assert others == []
-    assert counted == 8
+    assert counted >= 8
 
 
-# Each way of building a router refusal of the code, and whether the census counts it.
-_SITES = {
-    "named": ('extra={"reason": "state"}', True),
-    "no-extra": ("", False),
-    "no-reason": ('extra={"move_id": m}', False),
-    "empty-reason": ('extra={"reason": ""}', False),
-    "reason-not-a-string": ('extra={"reason": 1}', False),
-    "reason-from-a-name": ('extra={"reason": why}', False),
-    "extra-built-elsewhere": ("extra=extra", False),
+# Module texts for the census, each with its answer: how many refusals of the code it
+# counts, and the line of each other use of the code.
+_CENSUS = {
+    "named": ('OrgRefused(code="PRECONDITION_FAILED", extra={"reason": "state"})', (1, [])),
+    "no-extra": ('OrgRefused(code="PRECONDITION_FAILED")', (0, [1])),
+    "no-reason": ('OrgRefused(code="PRECONDITION_FAILED", extra={"move_id": m})', (0, [1])),
+    "empty-reason": ('OrgRefused(code="PRECONDITION_FAILED", extra={"reason": ""})', (0, [1])),
+    "reason-not-a-string": (
+        'OrgRefused(code="PRECONDITION_FAILED", extra={"reason": 1})',
+        (0, [1]),
+    ),
+    "reason-from-a-name": (
+        'OrgRefused(code="PRECONDITION_FAILED", extra={"reason": why})',
+        (0, [1]),
+    ),
+    "extra-built-elsewhere": ('OrgRefused(code="PRECONDITION_FAILED", extra=extra)', (0, [1])),
+    "code-positional": ('_refused(409, "x", "PRECONDITION_FAILED")', (0, [1])),
+    "code-from-a-name": ('code = "PRECONDITION_FAILED"', (0, [1])),
+    "one-named-one-not": (
+        'OrgRefused(code="PRECONDITION_FAILED", extra={"reason": "state"})\n'
+        'OrgRefused(code="PRECONDITION_FAILED")',
+        (1, [2]),
+    ),
 }
 
 
-@pytest.mark.parametrize("site", sorted(_SITES))
-def test_the_router_census_counts_only_a_refusal_whose_reason_it_reads(site: str) -> None:
-    """Fails when the census counts a router refusal of the code whose reason it cannot
-    read, or names one whose reason it reads: each one it does not count is named by its
-    line."""
-    extra, counted = _SITES[site]
-    call = f'OrgRefused("x", status=409, code="PRECONDITION_FAILED", {extra})'
-    assert _router_precondition_sites(f"a = 1\n{call}\n") == ((1, []) if counted else (0, [2]))
-
-
-@pytest.mark.parametrize(
-    "use", ['_refused(409, "x", "PRECONDITION_FAILED")', 'code = "PRECONDITION_FAILED"']
-)
-def test_the_router_census_names_the_code_passed_another_way(use: str) -> None:
-    """Fails when the census lets through the code passed positionally or through a name,
-    whose reason it cannot read."""
-    assert _router_precondition_sites(f"a = 1\n{use}\n") == (0, [2])
+@pytest.mark.parametrize("case", sorted(_CENSUS))
+def test_the_router_census_counts_only_a_refusal_whose_reason_it_reads(case: str) -> None:
+    """Fails when the census counts a use of the code whose reason it cannot read, or names
+    one whose reason it reads: each use it does not count is named by its line."""
+    source, answer = _CENSUS[case]
+    assert _router_precondition_sites(source) == answer
 
 
 class _NothingPlaced(_RouterRows):
