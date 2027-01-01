@@ -6,7 +6,7 @@ create no org row and send no org statement.
 An org's set under a model lives on the cell's ClickHouse (`loom.content_org_lists`), and
 each chunk's code row under its org list on its shard (`vector_codes_org`). A check of the
 org (`check`), under the org's lease and started by a writer's training check, deletes the
-set of a model no namespace serves any more generation by generation, in step 1's order,
+set of a model no namespace serves any more, generation by generation, in step 1's order,
 then does one step of what is due for each model its namespaces serve:
 
 1. a generation neither complete nor being built, what a stopped training or an older

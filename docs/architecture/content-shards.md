@@ -1146,7 +1146,7 @@ takes its rows, and no partition: one org's set is small beside its shards' rows
 **Training.** A writer's training check (`content_training_check_seconds`) also starts a
 check of its org, under the org's lease `content-org-lists:<org_id>`. The check counts the
 org's code rows on each shard from the bitmaps (`COUNT` rows, zero for a shard the org
-left). It deletes the set of a model no namespace serves any more generation by
+left). It deletes the set of a model no namespace serves any more, generation by
 generation, in step 1's order. Then it does one step of what is due for each model its
 namespaces serve:
 
