@@ -66,11 +66,10 @@ async def _windows(org: str, namespace: str, own: int | None) -> dict[str, int |
     window, or the plan would leave a labelled key the history still holds, or read one
     past it. The shadow's days are read on ClickHouse even when the namespace has none: a
     namespace with no directory row takes the operator's window alone, while the rows of
-    its shadow are stamped with its org's default. Under the Postgres authority, which
-    applies no memory window, a namespace with none reads its shadow with none, and
-    nothing more is read."""
+    its shadow are stamped with its org's default. The Postgres authority applies no memory
+    window: neither name has one there, and nothing is read."""
     shadow = naming.shadow_of(namespace)
-    if own is None and pg.enabled():
+    if pg.enabled():
         return {namespace: None, shadow: None}
     days = await retention_stamp.index_ttl_days("loom.memory_versions", [(org, shadow)])
     return {namespace: own, shadow: days.get((org, shadow)) or None}

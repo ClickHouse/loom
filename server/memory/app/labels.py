@@ -2147,21 +2147,31 @@ UNCONFIRMED = "the write was sent and not confirmed in"
 
 
 async def retire_landed_rows(
-    rows: Sequence[Mapping[str, Any]], *, op: str, confirmed: bool, ch: Any = None
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    op: str,
+    confirmed: bool,
+    only: Collection[str] | None = None,
+    ch: Any = None,
 ) -> None:
     """The second retirement of a write that stores `rows`, memory versions, in a derived
     shadow under labels admitting more readers (`apart_turns.retire_links_of`, one call
     per shadow): run once the write was sent, answered or not, whatever the steps after it
-    did, for a capture's link written since the retirement before the insert. The rows may
-    be in, so a retirement that fails does not fail the write: it is recorded for the
-    repair loop (`projection_failures.LINKS_RETIRE`, under `op`), which retires the rows'
-    links again. A write not `confirmed` in is recorded too, after a retirement that ran:
-    its rows may land later, past a capture's recheck, and the repair retires the links
-    written until the bound the failure records."""
+    did, for a capture's link written since the retirement before the insert. With `only`,
+    evidence ids, the links to those turns alone, for a writer that wrote those links. The
+    rows may be in, so a retirement that fails does not fail the write: it is recorded for
+    the repair loop (`projection_failures.LINKS_RETIRE`, under `op`), which retires the
+    rows' links again, every one written by the bound it records. A write not `confirmed`
+    in is recorded too, after a retirement that ran: its rows may land later, past a
+    capture's recheck, and the repair retires the links written until that bound."""
     for (org, shadow), group in _by_shadow(rows).items():
         try:
             await apart_turns.retire_links_of(
-                org, shadow, [(str(r["memory_key"]), str(r["memory_id"])) for r in group], ch=ch
+                org,
+                shadow,
+                [(str(r["memory_key"]), str(r["memory_id"])) for r in group],
+                only=only,
+                ch=ch,
             )
         except Exception as e:  # noqa: BLE001 — the rows may be in; the repair retires their links
             log.warning("retirement of links once a write was sent failed (repaired): %s", e)

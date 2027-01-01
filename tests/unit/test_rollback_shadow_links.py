@@ -51,6 +51,8 @@ TURN_APART = "00000000-0000-0000-0000-0000000000e1"
 TURN_HOME = "00000000-0000-0000-0000-0000000000e2"
 # A source memory a consolidation link names: no turn.
 SOURCE = "00000000-0000-0000-0000-0000000000f1"
+# A turn a capture stores apart beside the head that stands while a restoration runs.
+TURN_LATER = "00000000-0000-0000-0000-0000000000e3"
 APART_TEXT = "the turn read under legal"
 HOME_TEXT = "the namespace turn"
 _APART_LINKED = "2024-10-02 08:00:00"
@@ -391,8 +393,8 @@ async def test_a_write_that_may_have_landed_leaves_its_links_retired(
 async def test_a_cancelled_batch_keeps_its_links_retired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
 ) -> None:
-    """The batch's task is cancelled while its write runs: the restoration sends nothing,
-    and the links stay retired. Fails when a cancelled batch restores its links."""
+    """The batch's task is cancelled while its write runs: no restoration starts, and the
+    links stay retired. Fails when a cancelled write restores its links."""
     ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
     cancelled = AsyncMock(side_effect=asyncio.CancelledError())
     monkeypatch.setattr(store, "insert_versions_over_heads", cancelled)
@@ -402,6 +404,45 @@ async def test_a_cancelled_batch_keeps_its_links_retired(
         await _apply(SHADOW, ch, _move(3, 1))
     restored.assert_not_awaited()
     _reads(monkeypatch, LEGAL[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
+
+
+async def test_a_batch_cancelled_while_its_links_are_rechecked_waits_for_the_recheck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    """Another write puts a version under `hr` alone over the head while the batch is
+    written, the commit refuses the batch, and the restoration writes the links live. The
+    batch's task is cancelled while the recheck waits to read the heads: the restoration
+    runs on, its recheck retires the links again beside the head written since, and the
+    cancellation then reaches the caller. Fails when a cancellation leaves the links it
+    wrote live and unchecked."""
+    from server.memory.app import evidence
+
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+
+    async def moved_then_refused(batch: Any, read: Any, **_: Any) -> int:
+        for row in _versions(SHADOW, (4, HR, False)):
+            await ch.execute(row)
+        raise pg_memory.AdmissionContendedError("the memory changed while it was read")
+
+    rechecking, resumed = asyncio.Event(), asyncio.Event()
+    recheck = evidence.unlink_moved
+
+    async def waiting(*args: Any, **kwargs: Any) -> None:
+        rechecking.set()
+        await resumed.wait()
+        await recheck(*args, **kwargs)
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", moved_then_refused)
+    monkeypatch.setattr(evidence, "unlink_moved", waiting)
+    batch = asyncio.create_task(_apply(SHADOW, ch, _move(3, 1)))
+    await rechecking.wait()
+    batch.cancel()
+    await asyncio.sleep(0)
+    resumed.set()
+    with pytest.raises(asyncio.CancelledError):
+        await batch
+    _reads(monkeypatch, HR[0])
     assert await _served(monkeypatch, ch) == _RETIRED
 
 
@@ -449,6 +490,38 @@ async def test_links_given_back_whose_recheck_fails_are_retired_again(
     assert "links were not restored" in caplog.text and unread.await_count == 1
     _reads(monkeypatch, LEGAL[0])
     assert await _served(monkeypatch, ch) == _RETIRED
+
+
+async def test_a_failed_recheck_retires_only_the_links_the_restoration_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    """A capture links the head that stands to another turn stored apart while the
+    restoration's recheck runs, and the recheck fails: the links the restoration wrote are
+    retired again, the capture's stays. Fails when a failed recheck retires every link of
+    the memory."""
+    from server.memory.app import evidence
+
+    ch = _world(
+        tmp_path,
+        *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)),
+        _turn(SHADOW, TURN_LATER, "a later turn"),
+    )
+    _refusing(monkeypatch, pg_memory.AdmissionContendedError("the memory changed"))
+
+    async def captured_then_unread(*_a: Any, **_k: Any) -> None:
+        await ch.execute(_link(TURN_LATER, "2024-10-05 08:00:00"))
+        raise TimeoutError("the heads could not be read")
+
+    monkeypatch.setattr(evidence, "unlink_moved", captured_then_unread)
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await _apply(SHADOW, ch, _move(3, 1))
+    latest = await ch.query_all(
+        "SELECT toString(evidence_id) AS eid,"
+        " argMax(tombstoned_at IS NULL, (created_at, tombstoned_at IS NOT NULL)) AS live"
+        f" FROM loom.memory_belief_sources WHERE evidence_id IN ('{TURN_APART}', '{TURN_LATER}')"
+        " GROUP BY evidence_id ORDER BY evidence_id"
+    )
+    assert latest == [{"eid": TURN_APART, "live": 0}, {"eid": TURN_LATER, "live": 1}]
 
 
 @pytest.mark.parametrize("erased", ["the links", "the memory"])
@@ -503,6 +576,32 @@ async def test_a_restoration_during_an_erasure_of_the_org_writes_no_link(
         " AND created_at > '2024-10-03 00:00:00'"
     )
     assert live == [{"n": 0}]
+    _reads(monkeypatch, LEGAL[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
+
+
+async def test_the_erasure_read_follows_the_read_of_the_tombstones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    """An erasure of the org is requested once the restoration has read which tombstones
+    are still stored: the erasure read after it sees it, and no link is written. Fails
+    when the erasure is read before the tombstones, where an erasure whose delete of the
+    links runs while they are read is missed."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    _refusing(monkeypatch, pg_memory.AdmissionContendedError("the memory changed"))
+    sliced = apart_turns.query_all_sliced
+
+    async def read_then_erasing(client: Any, sql: str, *args: Any, **kwargs: Any) -> Any:
+        found = await sliced(client, sql, *args, **kwargs)
+        if sql is apart_turns._TOMBS_LEFT:
+            await ch.execute(_ERASING)
+        return found
+
+    monkeypatch.setattr(apart_turns, "query_all_sliced", read_then_erasing)
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await _apply(SHADOW, ch, _move(3, 1))
+    erasing = await ch.query_all("SELECT count() AS n FROM loom.erasure_requests")
+    assert erasing == [{"n": 1}]
     _reads(monkeypatch, LEGAL[0])
     assert await _served(monkeypatch, ch) == _RETIRED
 

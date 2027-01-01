@@ -152,11 +152,11 @@ async def test_a_namespace_with_no_window_reads_its_shadow_by_the_shadows_own(
     assert asked == [[("acme", "notes~derived")]]
 
 
-async def test_under_postgres_a_namespace_with_no_window_reads_none_for_its_shadow(
+async def test_under_postgres_neither_name_has_a_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The Postgres authority applies no memory window: a namespace with none reads its
-    shadow with none, and nothing is read for the shadow."""
+    """The Postgres authority applies no memory window: neither the namespace nor its
+    shadow has one, and no stamp is read."""
 
     async def _unread(*_a: Any, **_k: Any) -> dict[tuple[str, str], int]:
         raise AssertionError("the shadow's window is read")

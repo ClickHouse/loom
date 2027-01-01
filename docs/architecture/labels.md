@@ -4670,10 +4670,12 @@ live a second above its tombstone, the latest row every reader and a merge keep,
 links written are then judged as a capture's are (`evidence.unlink_moved`): a head written
 since that does not stand for the version the batch read, or a memory deleted or erased
 since, has them retired again, and a writer's second retirement sees them. A recheck that
-fails leaves no link known to stand, so the ids' links are retired again, or recorded for
-the repair where that fails too (`labels.retire_landed_rows`). A cancelled batch keeps its
-links retired. A restoration that fails is logged, and the write's own error reaches the
-caller.
+fails leaves no link known to stand, so the links to the turns it wrote are retired again
+(`labels.retire_landed_rows` with `only`), or recorded for the repair where that fails too.
+A write cancelled keeps its links retired, since no restoration starts; a restoration
+started runs to its end, its recheck included, when the batch is cancelled meanwhile
+(`shielded.to_its_end`). A restoration that fails is logged, and the write's own error
+reaches the caller.
 A restore retires per batch, around each batch's insert or commit, so a later batch's
 refusal leaves the earlier batches' second retirements done. Links name a key and an id, not
 an identity, and every head of the id under the key reads them. A link this build wrote
