@@ -36689,7 +36689,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_hints_store_figures.py` and `tests/unit/test_pg_records.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1380. **The held list's pages and `held_now` judge a held document by its row in
+1383. **The held list's pages and `held_now` judge a held document by its row in
       `loom.document_label_heads`, with no rows budget** (migrations
       `556_document_label_heads.sql`, the table and its view
       `loom.document_label_heads_mv`, and `557_document_label_heads_copy.sql`, a copy of
