@@ -38,10 +38,11 @@ _ARGUMENT = re.compile(
     r"(?: to (?:the )?(?:generated )?constructor)?\?)",
     re.I,
 )
-_DECLARATION = re.compile(
-    r"\b(?:what happens(?: (?:at|during) [\w ]+)? (?:if|when)\b|"
-    r"what happens(?: to (?:the )?(?:constructor|class|declaration))? *\?|"
-    r"how (?:does|will|would) (?:the )?(?:constructor|class) behave *\?)",
+_DECLARATION_TAIL = re.compile(
+    r"(?: (?:inside|within|on|for|in (?:a|an|the|my|our|your|class)) "
+    r"(?:(?:a|an|the|my|our|your) )?\w+)?"
+    r"(?P<question>,? (?:what happens(?: to (?:the )?(?:constructor|class|declaration))?|"
+    r"how (?:does|will|would) (?:the )?(?:constructor|class) behave))? *\?",
     re.I,
 )
 
@@ -223,12 +224,10 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
     # call makes the factory part of a larger expression.
     assignment = re.search(
         rf"(?<!\S)(?P<tick>`?)[^\W\d]\w* *: *{package}\.{re.escape(marker)}"
-        rf"(?P<default> *= *{package}\.{re.escape(public)} *\( *\))(?P=tick)"
-        r"(?= *\?|,? (?i:what|how|why|when|does|can|will|would|inside|within|on|for|"
-        r"in (?:a|an|the|my|our|your|class) [a-z]+)\b)",
+        rf"(?P<default> *= *{package}\.{re.escape(public)} *\( *\))(?P=tick)",
         query,
     )
-    if not assignment:
+    if not assignment or not (tail := _DECLARATION_TAIL.fullmatch(query[assignment.end() :])):
         return ""
     # Check the entire request, including imperatives ending in a period.
     # Only a request about passing an argument can precede the example.
@@ -239,22 +238,16 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
     )
     if "?" in before:
         return ""
-    after = query[assignment.end() :]
     # A request for the value of the expression still needs the factory.
     # Only transfer space for a question about the declaration's effect.
-    subject = before + " " + after
-    if (
-        not _DECLARATION.search(subject)
-        or len(re.findall(r"\b(?:what|how|why|which|where|who|whose)\b", subject, re.I)) != 1
-        or re.search(
-            r"(?:,|\b(?:and|or|also|then)) +(?:is|are|do|does|can|will|would|should|"
-            r"show|explain|describe|give|tell)\b",
-            subject,
-            re.I,
-        )
+    if not tail["question"] and not re.search(
+        r"\bwhat happens(?: (?:at|during) [\w ]+)? (?:if|when)\b", before, re.I
     ):
         return ""
-    if "?" in after.rstrip("?") or re.search(
+    subject = before + " " + tail[0]
+    if len(re.findall(r"\b(?:what|how|why|which|where|who|whose)\b", subject, re.I)) != 1:
+        return ""
+    if re.search(
         rf"\b(?:{re.escape(public)}|it|its|this|that|calls?|factory|function|initializer|"
         r"method|returns?|implementation|expression|evaluat\w*|right[- ]hand|rhs)\b",
         subject,

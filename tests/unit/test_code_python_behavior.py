@@ -220,10 +220,10 @@ def _verified_repo(
             "What value is assigned and what happens if I write size: record.NO_VALUE = record.field()?",
             False,
         ),
-        (
-            "What happens if I write size: record.NO_VALUE = record.field() on a class, is the default None?",
-            False,
-        ),
+        *[
+            (_ASSIGNMENT[:-1] + f" on a class{join} is the default None?", False)
+            for join in (",", ";", " —", " -", ":", " and", "")
+        ],
         (
             "What happens if I write size: record.NO_VALUE = record.field()? What does that call return?",
             False,
@@ -318,11 +318,16 @@ async def test_a_default_value_lookup_does_not_change_the_subject() -> None:
     assert result[0] == rows[0]
 
 
-async def test_a_spaced_selector_is_not_trailing_prose() -> None:
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What happens if I use size: record.NO_VALUE = record.field(). clone()?",
+        "What happens if I write size: record.NO_VALUE = record.field() on a class. Is the default None?",
+    ],
+)
+async def test_a_period_keeps_the_original_subject_for_the_last_sentence(query: str) -> None:
     st = _state()
-    await _window(
-        st, _pool(), "What happens if I use size: record.NO_VALUE = record.field(). clone()?"
-    )
+    await _window(st, _pool(), query)
     assert st.body_group == ("resolve",)
     assert st.marker_question == ""
 
