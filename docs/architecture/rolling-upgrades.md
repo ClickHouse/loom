@@ -35913,25 +35913,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       read skips the granules holding none of the ids; the mixed-version gate does not check
       this rule.
 
-1357. **A queued `memory.set_from_messages` replay and the observe worker's extraction are
-      judged beside only the rows every reader of the namespace reads** (no migration, no
-      setting, no stored form, no wire field; `label_scope.judged_as`,
+1357. **A queued `memory.set_from_messages` replay and the observe worker's distillation of
+      a session are judged beside only the rows every reader of the namespace reads** (no
+      migration, no setting, no stored form, no wire field; `label_scope.judged_as`,
       `namespace_labels.unattended_loader`). N binds the label scope of no principal around
-      both, whoever asked for the write, so their conflict check, the existing memories
-      the extractor is shown, the batch's read of its keys' versions and same-key
-      supersession take no row whose removal lapsed, and while the removals are unread no
-      row that carries one. N-1 replays and extracts with the plain filter and weighs every
-      row, the lapsed ones included. While both serve, a write N-1 replays or extracts can
-      be merged into such a row, stored as its duplicate, flagged `conflicted` beside it,
-      refused by it when it is pinned, or retire it under `newest_wins`, as before the
-      upgrade, where N judges the same write beside no such row and writes a fact over a
-      key whose live version carries a lapsed entry alone, not with the batch. A row N-1
-      judged so keeps its status and links after the upgrade. In a namespace with a lapsed
-      entry, N's replay reads its peers under the removal condition, so it scans rather
-      than asks the namespace's graph or clusters for keys, as a request does. Neither
-      build stores anything new, so a rollback needs no step.
-      `tests/unit/test_queued_write_label_scope.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      both, whoever asked for the write, the distillation's transition events, hint and
+      procedure as well as its facts, so their conflict check, the existing memories the
+      extractor is shown, the batch's read of its keys' versions, same-key supersession and
+      the read of the session's earlier procedures take no row whose removal lapsed, and
+      while the removals are unread no row that carries one. N-1 replays and distills with
+      the plain filter and weighs every row, the lapsed ones included. While both serve, a
+      write N-1 replays or distills can be merged into such a row, stored as its duplicate,
+      flagged `conflicted` beside it, refused by it when it is pinned, or retire it under
+      `newest_wins`, and N-1 tombstones an earlier procedure of the session that carries
+      such an entry, as before the upgrade, where N judges the same write beside no such
+      row, leaves that procedure live and writes a fact over a key whose live version
+      carries a lapsed entry alone, not with the batch. A row N-1 judged so keeps its status
+      and links after the upgrade. In a namespace with a lapsed entry, N's replay reads its
+      peers under the removal condition, so it scans rather than asks the namespace's graph
+      or clusters for keys, as a request does. Neither build stores anything new, so a
+      rollback needs no step. `tests/unit/test_queued_write_label_scope.py` checks N's side;
+      the mixed-version gate does not check this rule.
 
 ## What checks them
 

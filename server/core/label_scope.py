@@ -2620,9 +2620,10 @@ def scoped() -> bool:
 def judged_as(loader: Loader | None) -> Iterator[None]:
     """Every `scope` of the block answers through `loader`, ahead of the installed loader
     and in a process with none (the workers child), for a write that runs in no request: a
-    queued extraction's replay and the observe worker's are judged in the scope of no
-    principal (`namespace_labels.unattended_loader`), which reads only the rows every
-    reader of the namespace reads. None binds nothing, so the block reads as any other."""
+    queued extraction's replay and the observe worker's distillation are judged in the
+    scope of no principal (`namespace_labels.unattended_loader`), which reads only the rows
+    every reader of the namespace reads. None binds nothing, so the block reads as any
+    other."""
     if loader is None:
         yield
         return

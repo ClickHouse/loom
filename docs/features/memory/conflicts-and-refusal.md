@@ -38,12 +38,12 @@ made in a request, same-key supersession never retires or flags a row a
 [label removal](../../architecture/labels.md#reading-labelled-rows) hides from the caller,
 and its records never name one: such a row stays live beside the write. The replay of a
 queued `memory.set_from_messages` (`defer`, or an agent on the operator's
-`extraction_defer_agents` list) and the observe worker's extraction run in no request and
-are judged, their conflict check and same-key supersession alike, as a reader that holds
-no lapsed removal: beside the rows every reader of the namespace reads, whoever asked for
-the write. An enqueuer that holds a lapsed entry gets
-no more from a queued write than any other reader: the write is judged beside, and
-supersedes, only the rows every reader reads.
+`extraction_defer_agents` list) and the observe worker's distillation of a session (its
+facts, transition events, hint and procedure) run in no request and are judged, their
+conflict check and same-key supersession alike, as a reader that holds no lapsed removal:
+beside the rows every reader of the namespace reads, whoever asked for the write. An
+enqueuer that holds a lapsed entry gets no more from a queued write than any other reader:
+the write is judged beside, and supersedes, only the rows every reader reads.
 
 A write is compared only with rows of its own scope ([scoped
 memories](../../architecture/memory-architecture.md#scoped-memories)): a write kept for

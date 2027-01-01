@@ -146,16 +146,11 @@ async def _extract_replay(session: dict[str, Any], msgs: list[Any], observation_
     session of successful reads alone has nothing to extract. Raises LLMDisabledError when
     the extract step skipped extraction for LOOM_LLM_PROVIDER=none (`skips_watched`): read
     from what the step did, since the setting may have changed either way by the time the
-    replay returns. A queued replay runs no step, so it records no skip. No token is
-    bound, so the replay is judged as no principal (`namespace_labels.unattended_loader`),
-    as the extraction queue's replay is: every read of it that takes the request's scope
-    (`label_scope.scope`), its conflict check's and its same-key supersession's among them,
-    reads only the rows every reader of the namespace reads, so it retires, flags and names
-    no row whose removal lapsed, whether the session's writer holds the entry or not."""
+    replay returns. A queued replay runs no step, so it records no skip. The observe
+    worker calls it inside its binding of the label scope of no principal
+    (`observe_extract._distill_session`)."""
     if not msgs:
         return 0
-    from server.auth import namespace_labels
-    from server.core import label_scope
     from server.memory.app.chunk_projection import suppress_chunk_layer
     from server.memory.app.extract.handler import replay_extraction
     from server.memory.app.pipeline import skips_watched
@@ -174,8 +169,7 @@ async def _extract_replay(session: dict[str, Any], msgs: list[Any], observation_
     )
     # Facts, not verbatim chunks — the replayed lines are
     # already stored as the episodic observations themselves.
-    judged = namespace_labels.unattended_loader()
-    with suppress_chunk_layer(), skips_watched() as skipped, label_scope.judged_as(judged):
+    with suppress_chunk_layer(), skips_watched() as skipped:
         out = await replay_extraction(extract_in)
     if skipped:
         raise LLMDisabledError("LOOM_LLM_PROVIDER=none: the replay's turns were not extracted")

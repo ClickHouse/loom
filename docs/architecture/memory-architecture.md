@@ -1054,8 +1054,8 @@ against it, and no `memory.auto_supersede` or `memory.auto_supersede_refused` re
 it. So the write's status, a batch's `conflicted` keys and the request's store figures are
 those of a key that never held it, and the row stays live for the readers who hold its
 removal ([labels](labels.md#reading-labelled-rows)). The extraction queue's replay of a
-deferred `memory.set_from_messages` and the observe worker's extraction run in no request
-and read in the scope of no principal ([deferred and ambient
+deferred `memory.set_from_messages` and the observe worker's distillation of a session run
+in no request and read in the scope of no principal ([deferred and ambient
 extraction](#deferred-and-ambient-extraction)): their same-key supersession leaves out
 every row whose removal lapsed, whoever asked for the write, a holder of the entry too.
 
@@ -1893,15 +1893,17 @@ Sent to the queue while an earlier window its caller queued for the session stil
 there, it answers 503 `OVERLOADED` (`windows_queued`) before anything is stored, so its
 facts land after that window's ([drawn from restricted items](../features/memory/extraction.md#drawn-from-restricted-items)).
 
-The queue's replay and `observe_extract` run in no request and are judged in the
-[label scope](labels.md#reading-labelled-rows) of no principal, whoever asked for the
-write (`label_scope.judged_as`, `namespace_labels.unattended_loader`), also in the workers
-process, which installs no label loader. Every read of the handler that takes the
-request's label scope, the conflict check's, the existing memories the extractor is shown,
-the batch's read of its keys' versions (`labels.key_pairs`) and same-key supersession's
-among them, reads only the rows every reader of the namespace reads, and while the
-removals are unread no row that carries one. So a replay retires, flags, supersedes and
-names no row whose removal lapsed. An enqueuer that holds such an entry gets no more from
+The queue's replay and `observe_extract`'s distillation of a session, its facts and the
+transition events, hint and procedure it writes after them, run in no request and are
+judged in the [label scope](labels.md#reading-labelled-rows) of no principal, whoever
+asked for the write (`label_scope.judged_as`, `namespace_labels.unattended_loader`), also
+in the workers process, which installs no label loader. Every read of theirs that takes
+the request's label scope, the conflict check's, the existing memories the extractor is
+shown, the batch's read of its keys' versions (`labels.key_pairs`), same-key
+supersession's and the read of the session's earlier procedures among them, reads only
+the rows every reader of the namespace reads, and while the removals are unread no row
+that carries one. So neither retires, flags, supersedes or names a row whose removal
+lapsed. An enqueuer that holds such an entry gets no more from
 its queued write: the write is judged beside, and supersedes, only the rows every reader
 reads, and a fact over a key whose live version carries the entry is written alone under
 its label scope, where the holder's own request could send it with the batch. The queue

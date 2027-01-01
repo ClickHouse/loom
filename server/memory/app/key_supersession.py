@@ -162,9 +162,10 @@ async def same_key_scope(org: str, namespace: str) -> label_scope.LabelScope:
     writer does not hold. Such a row answers as missing: a write neither retires nor flags
     it and owes no judgement against it, and the write's answer, its audit rows and the
     request's store figures are those of a key that never held it. The extraction queue's
-    replay of a deferred `memory.set_from_messages` and the observe worker's extraction
-    run in no request, in the scope of no principal (`namespace_labels.unattended_loader`):
-    they leave out every row whose removal lapsed, whoever asked for the write."""
+    replay of a deferred `memory.set_from_messages` and the observe worker's distillation
+    of a session run in no request, in the scope of no principal
+    (`namespace_labels.unattended_loader`): they leave out every row whose removal
+    lapsed, whoever asked for the write."""
     return label_scope.without_shadows(await label_scope.scope(org, [namespace]))
 
 

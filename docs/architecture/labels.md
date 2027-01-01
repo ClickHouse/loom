@@ -817,8 +817,9 @@ can be read again. A failed read is logged once until a read succeeds, and tried
 watermark poll interval later rather than on every request. A request with no caller (a
 worker, auth off) has no reader to hide a row from and reads the plain filter; so does a
 process with no loader, such as the CLI. Two writes that run in no request, the replay of
-a queued `memory.set_from_messages` and the observe worker's extraction, read in the scope
-of no principal whoever asked for them, in the workers process too
+a queued `memory.set_from_messages` and the observe worker's distillation of a session
+(its facts, transition events, hint and procedure), read in the scope of no principal
+whoever asked for them, in the workers process too
 (`label_scope.judged_as`, `namespace_labels.unattended_loader`, [deferred and ambient
 extraction](memory-architecture.md#deferred-and-ambient-extraction)): only the rows every
 reader of the namespace reads. A read there whose scope was never loaded is refused, as

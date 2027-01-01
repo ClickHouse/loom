@@ -3,20 +3,22 @@ namespace reads.
 
 The extraction queue replays a deferred `memory.set_from_messages` (`defer`, or an agent on
 the operator's `extraction_defer_agents` list) with no token bound, and the observe worker
-replays a session's observations the same way. Each reads the namespace's rows to judge
-its facts through `label_scope.scope`: the conflict check's peers, the versions of the keys
-a batch writes (`labels.key_pairs`), the existing memories the extractor is shown and,
-under `newest_wins`, the rows of a same-key write's key. A row that carries a removal entry
-whose rule lapsed is served only to a reader the gate admits to the removed namespace. Both
-replays are judged as no principal (`namespace_labels.unattended_loader`), whoever asked for
-the write, so neither retires, flags, supersedes or names such a row, nor answers the
-asker's row `conflicted` beside it, whether the asker holds the entry or not. No identity is
-stored for the replay, so none can widen it. With auth off every caller reads every row,
-and so does the replay.
+distills a session's observations the same way: it replays them for facts, then writes
+the session's transition events, hint and procedure. Each reads the namespace's rows to
+judge its writes through `label_scope.scope`: the conflict check's peers, the versions of
+the keys a batch writes (`labels.key_pairs`), the existing memories the extractor is shown
+and, under `newest_wins`, the rows of a same-key write's key. A row that carries a removal
+entry whose rule lapsed is served only to a reader the gate admits to the removed
+namespace. Both are judged as no principal (`namespace_labels.unattended_loader`), whoever
+asked for the write, so neither retires, flags, supersedes or names such a row, nor
+answers the asker's row `conflicted` beside it, whether the asker holds the entry or not.
+No identity is stored for the replay, so none can widen it. With auth off every caller
+reads every row, and so does the replay.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -27,8 +29,9 @@ from server.auth import namespace_labels
 from server.core import label_scope
 from server.core.label_scope import LabelScope, Primitives, Removal
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.api.models_bulk import MemorySetFromMessagesInput, _Message
-from server.memory.app import extraction_queue, observe_replay
+from server.memory.api.models_bulk import MemorySetFromMessagesInput
+from server.memory.app import extraction_queue
+from server.memory.app import write as write_mod
 from server.memory.app.extract import handler
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
@@ -150,6 +153,20 @@ async def test_with_auth_off_a_replay_reads_every_row(monkeypatch: pytest.Monkey
     monkeypatch.setattr(settings, "auth_required", False)
     scope = await _replayed_scope(monkeypatch, row)
     assert scope == LabelScope(targets=(NS,))
+
+
+async def test_a_replay_in_a_process_with_a_loader_reads_what_every_reader_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process that serves requests installs the request loader, and may run the workers
+    too. Here it answers the holder's scope, which serves the hidden row; the replay still
+    reads in the scope of no principal, the binding answering ahead of the installed
+    loader. Fails when `scope` asks the installed loader first."""
+    monkeypatch.setattr(label_scope, "_labels_possible", None)
+    label_scope.install(namespace_labels.principal_loader((HOLDER,)))
+    assert _reads_hidden(await label_scope.scope(ORG, [NS]))
+    scope = await _replayed_scope(monkeypatch, _queued(HOLDER))
+    assert not _reads_hidden(scope)
 
 
 # --- what the write leaves, in two worlds -------------------------------------------------
@@ -339,7 +356,7 @@ async def _batched(monkeypatch: pytest.MonkeyPatch, auth: Any, removed: str | No
     monkeypatch.setattr(bulk_labels, "write_labelled", alone)
     steps = [{"step_id": "loom.llm_extract"}, {"step_id": "loom.bulk_write"}]
     await extraction_queue.replay_row(_queued(auth, pipeline_steps=steps))
-    ((pair,),) = [list(p.values()) for p in split] or [[None]]
+    ((pair,),) = [list(p.values()) for p in split]
     (path,) = went
     return pair, path
 
@@ -417,24 +434,72 @@ async def test_the_default_pipeline_reads_the_existing_memories_under_the_bound_
     assert any("reach_removed" in sql for sql, _ in ch.query_all_calls)
 
 
-# --- the observe worker's replay -----------------------------------------------------------
+# --- the observe worker's distillation ------------------------------------------------------
+
+_SESSION = {"org": ORG, "namespace": NS, "agent": "cursor", "user_id": "-", "session_id": "s"}
+
+
+class _Notes:
+    """The model of a session's notes: it answers `reply` to every call."""
+
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+
+    async def complete(self, *_: Any, **__: Any) -> Any:
+        return SimpleNamespace(text=self.reply)
+
+
+async def _distilled(monkeypatch: pytest.MonkeyPatch, replay: Any, commands: int = 1) -> None:
+    """The observe worker's distillation of a session of `commands` commands' observations
+    (`observe_extract._distill_session`): `replay` in place of the extraction of its turns
+    (`replay_extraction`), then its events and notes (`_distill_extras`), with the marks
+    of its observations DONE left out. Two commands make one transition event."""
+    import server.memory.store as memory_repo
+    from server.memory.store.rows import MemoryRow
+    from server.memory.workers import observe_extract
+
+    async def context(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def heads(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    async def marks(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(handler, "replay_extraction", replay)
+    monkeypatch.setattr(observe_extract, "_load_session_context", context)
+    monkeypatch.setattr(observe_extract, "get_client_for_context", lambda: None)
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", marks)
+    narrative = "[command_run] tool=Bash\ninput: pytest -q\noutput: 1 failed"
+    value = {"kind": "command_run", "tool_name": "Bash", "narrative": narrative}
+    observations = [
+        MemoryRow.model_construct(
+            **_SESSION, memory_key=f"obs-{i}", value=value, content_sha256=f"c{i}", version=10
+        )
+        for i in range(commands)
+    ]
+    await observe_extract._distill_session(_SESSION, observations)
+
+
+async def _no_facts(request: Any, **_: Any) -> Any:
+    return SimpleNamespace(written=[])
 
 
 async def _observed_write(
     monkeypatch: pytest.MonkeyPatch, verdict: str, removed: str | None
 ) -> dict[str, Any]:
-    """What a write of `verdict`'s case leaves when the observe worker's replay of a session
-    makes it, beside a peer carrying `removed` (None: no such row)."""
+    """What a write of `verdict`'s case leaves when the observe worker's replay of a
+    session's turns makes it, beside a peer carrying `removed` (None: no such row)."""
     left: list[dict[str, Any]] = []
 
     async def replay(request: Any, **_: Any) -> Any:
         left.append(await _set(monkeypatch, verdict, removed))
         return SimpleNamespace(written=[])
 
-    monkeypatch.setattr(handler, "replay_extraction", replay)
-    session = {"org": ORG, "namespace": NS, "agent": "cursor", "user_id": "-", "session_id": "s"}
-    turn = _Message(role="user", content="[command_run] tool=Bash\noutput: 1 failed")
-    await observe_replay._extract_replay(session, [turn], "")
+    monkeypatch.setattr("server.llm.client.get_llm_client", lambda: _Notes(""))
+    await _distilled(monkeypatch, replay)
     (out,) = left
     return out
 
@@ -443,10 +508,77 @@ async def _observed_write(
 async def test_an_observed_write_beside_a_row_some_reader_is_not_served_leaves_what_it_leaves_without_it(
     monkeypatch: pytest.MonkeyPatch, verdict: str
 ) -> None:
-    """Two worlds for the observe worker: the write leaves the same beside the hidden peer
-    as beside none. Fails when the verdict is reached on that peer."""
+    """Two worlds for the observe worker's facts: the write leaves the same beside the
+    hidden peer as beside none. Fails when the verdict is reached on that peer."""
     hidden = await _observed_write(monkeypatch, verdict, LAPSED)
     missing = await _observed_write(monkeypatch, verdict, None)
+    assert hidden == missing
+    assert missing["answer"][0] == "clear"
+
+
+# `memory.set` as the distillation's notes call it, before a test wraps it.
+_HANDLE_SET = write_mod.handle_memory_set
+
+
+def _note(kind: str, value: str) -> str:
+    """The model's answer that words the note `kind` as `value`: a session hint (its
+    title the value's first words and its text the last, which read as the value once the
+    check folds the line break), or a transition event titled with it."""
+    if kind == "hint":
+        title, content = value.rsplit(" ", 1)
+        return json.dumps({"hint": {"title": title, "content": content}})
+    return json.dumps({"title": value, "transition": "The test run reports it."})
+
+
+async def _noted(
+    monkeypatch: pytest.MonkeyPatch, kind: str, verdict: str, removed: str | None
+) -> dict[str, Any]:
+    """What the note `kind` the observe worker writes after a session's facts leaves, the
+    session hint or its one transition event, worded as `verdict`'s case's value
+    (`_note`), beside a peer carrying `removed` (None: no such row). The write is the real
+    one of `trajectory_notes.distill_notes` or `distill_events`, answering once judged."""
+    monkeypatch.setattr(settings, "observe_extract_notes_min_observations", 0)
+    monkeypatch.setattr(settings, "memory_set_verdict_steps_max", 0)
+
+    async def note(value: str) -> Any:
+        answered: list[Any] = []
+
+        async def handle(request: Any) -> Any:
+            try:
+                answered.append(await _HANDLE_SET(request))
+            except Exception as e:  # a refusal is what the note leaves
+                answered.append(e)
+                raise
+            return answered[-1]
+
+        reply = _note(kind, value)
+        monkeypatch.setattr(write_mod, "handle_memory_set", handle)
+        monkeypatch.setattr("server.llm.client.get_llm_client", lambda: _Notes(reply))
+        await _distilled(monkeypatch, _no_facts, commands=1 if kind == "hint" else 2)
+        (out,) = answered
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    return await _set(monkeypatch, verdict, removed, write=note)
+
+
+# An event worded as the conflict case's value is judged clear beside the peer even where
+# the peer is read, so that pair would tell nothing.
+_NOTES = [(v, k) for v in _CASES for k in ("hint", "event") if (v, k) != ("conflict", "event")]
+
+
+@pytest.mark.parametrize(("verdict", "kind"), _NOTES)
+async def test_an_observed_note_beside_a_row_some_reader_is_not_served_leaves_what_it_leaves_without_it(
+    monkeypatch: pytest.MonkeyPatch, verdict: str, kind: str
+) -> None:
+    """Two worlds for the hint and the transition event the observe worker writes after
+    the session's facts, in the same pass: each leaves the same beside the hidden peer as
+    beside none. Fails when the notes are written outside the binding, where a note is
+    judged with the plain filter: stored as a duplicate of, refused by or flagged beside
+    the hidden peer."""
+    hidden = await _noted(monkeypatch, kind, verdict, LAPSED)
+    missing = await _noted(monkeypatch, kind, verdict, None)
     assert hidden == missing
     assert missing["answer"][0] == "clear"
 
@@ -454,17 +586,22 @@ async def test_an_observed_write_beside_a_row_some_reader_is_not_served_leaves_w
 async def test_the_observe_worker_reads_what_every_reader_of_the_namespace_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the observe worker's replay reads a row that some reader of the namespace
-    is not served."""
+    """Fails when the observe worker's replay of a session's turns, or its events and
+    notes after it, read a row that some reader of the namespace is not served."""
+    from server.memory.app import trajectory_notes
+
     seen: list[LabelScope] = []
 
     async def replay(request: Any, **_: Any) -> Any:
         seen.append(await label_scope.scope(request.org, [request.namespace]))
         return SimpleNamespace(written=[])
 
-    monkeypatch.setattr(handler, "replay_extraction", replay)
-    session = {"org": ORG, "namespace": NS, "agent": "cursor", "user_id": "-", "session_id": "s"}
-    turn = _Message(role="user", content="[command_run] tool=Bash\noutput: 1 failed")
-    await observe_replay._extract_replay(session, [turn], "")
-    (scope,) = seen
-    assert not _reads_hidden(scope)
+    async def events(session: dict[str, Any], *_: Any, **__: Any) -> None:
+        seen.append(await label_scope.scope(session["org"], [session["namespace"]]))
+
+    monkeypatch.setattr(trajectory_notes, "distill_events", events)
+    monkeypatch.setattr(trajectory_notes, "distill_notes", events)
+    monkeypatch.setattr("server.llm.client.get_llm_client", lambda: _Notes(""))
+    await _distilled(monkeypatch, replay)
+    assert len(seen) == 3
+    assert not any(_reads_hidden(scope) for scope in seen)
