@@ -36248,7 +36248,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1130. **A copy rule's preview and owner's run judge a key less the rows their caller is
+1368. **A copy rule's preview and owner's run judge a key less the rows their caller is
       not served** (no migration, no stored form, no wire field). N judges a candidate of
       a preview or of the owner's run less every row at its key the caller is not served.
       Beside a live row of another identity, or another memory at the copy's identity
