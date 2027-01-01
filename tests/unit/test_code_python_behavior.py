@@ -175,6 +175,8 @@ def _verified_repo(
         ("What happens if I use size: record.NO_VALUE = record.field() in values?", False),
         ("What happens if I use size: record.NO_VALUE = record.field() is None?", False),
         ("If I use size: record.NO_VALUE = record.field(), what happens to the constructor?", True),
+        ("What happens to the constructor if I use size: record.NO_VALUE = record.field()?", True),
+        ("What happens to my field if I use size: record.NO_VALUE = record.field()?", False),
         ("With size: record.NO_VALUE = record.field() what happens?", True),
         ("Given `size: record.NO_VALUE=record.field()`, how does the constructor behave?", True),
         (

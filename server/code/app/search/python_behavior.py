@@ -38,10 +38,11 @@ _ARGUMENT = re.compile(
     r"(?: to (?:the )?(?:generated )?constructor)?\?)",
     re.I,
 )
+_EFFECT = r"what happens(?: to (?:the )?(?:constructor|class|declaration))?"
 _DECLARATION_TAIL = re.compile(
     r"(?: (?:inside|within|on|for|in (?:a|an|the|my|our|your|class)) "
     r"(?:(?:a|an|the|my|our|your) )?\w+)?"
-    r"(?P<question>,? (?:what happens(?: to (?:the )?(?:constructor|class|declaration))?|"
+    rf"(?P<question>,? (?:{_EFFECT}|"
     r"how (?:does|will|would) (?:the )?(?:constructor|class) behave))? *\?",
     re.I,
 )
@@ -241,7 +242,7 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
     # A request for the value of the expression still needs the factory.
     # Only transfer space for a question about the declaration's effect.
     if not tail["question"] and not re.search(
-        r"\bwhat happens(?: (?:at|during) [\w ]+)? (?:if|when)\b", before, re.I
+        rf"\b{_EFFECT}(?: (?:at|during) [\w ]+)? (?:if|when)\b", before, re.I
     ):
         return ""
     subject = before + " " + tail[0]
