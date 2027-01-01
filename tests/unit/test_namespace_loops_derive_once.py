@@ -55,7 +55,7 @@ from server.memory.app import (
     decision_extract,
     for_file,
 )
-from server.memory.store.code_links import LinkRow, link_row
+from server.memory.store.code_links import LinkRow, link_row, stored_at
 from server.operations.base import Role, grant_rank
 from server.settings import settings
 from server.tracker.app import binding
@@ -395,15 +395,15 @@ async def _file_lookup(
                 h["memory_key"],
                 json.dumps(h["value"]),
                 namespace=h["namespace"],
+                agent=h["agent"],
                 tags=h["tags"],
                 matched_files=[],
             )
             for h in heads
-            if (h["namespace"], h["mid"]) in params["linked"]
-            and h["namespace"] == params.get("ls_t0")
+            if stored_at(h) in params["linked"] and h["namespace"] == params.get("ls_t0")
         ]
 
-    ch = listings._directory().on("(namespace, memory_id) IN {linked:", linked)
+    ch = listings._directory().on("memory_key, memory_id) IN {linked:", linked)
     ch.install(monkeypatch, "server.memory.app.for_file")
     monkeypatch.setattr(code_link_reads.store, "for_paths", for_paths)
     monkeypatch.setattr(code_link_reads.store, "heads_by_identity", heads_by_identity)

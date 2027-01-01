@@ -2589,16 +2589,20 @@ names, re-hashes links after a rules change, records the [called code that
 changed](#called-code-that-changed) and runs the policies
 ([following code](living-documents.md#following-code)).
 
-A link stores the name its row is stored under and the memory id, and every read and
-pass that joins links to memory heads matches them on that pair
-(`store.code_links.stored_at`), but for the copies a moved row takes, below. A person's
-kept version in the derived shadow holds the shared row's id and, with the same text,
-files, repository and user, the same inputs hash, and keeps links of its own.
-`memory.get`, `memory.list`, `memory.bulk_get`, `memory.get_by_id` and `memory.for_file`
-serve the code state of each row they read from the links stored at its name and id
-alone, a symbol's lessons and the path lessons take a served row's state and times from
-them, and a pass over a rewritten or deleted row writes or tombstones those links and
-leaves the other name's as they are. `memory.for_file` reads the links stored under the
+A link stores the row it was made from: the name the row is stored under, its writer
+(agent, user, session and key) and the memory id, which end the sort keys of
+`memory_code_links` and `memory_event_refs`. Every read and pass that joins links or refs
+to memory heads matches them on those (`store.code_links.stored_at`), but for the copies
+a moved row takes, below. A person's kept version in the derived shadow holds the shared
+row's id and, with the same text, files, repository and user, the same inputs hash, and
+keeps links of its own. `memory.get`, `memory.list`, `memory.bulk_get`,
+`memory.get_by_id` and `memory.for_file` serve the code state of each row they read from
+the links made from that row alone, one page of rows of one id included
+(`code_state.state_of`), a symbol's lessons and the path lessons take a served row's
+state and times from them, and a pass over a rewritten or deleted row writes or
+tombstones those links and leaves other rows' as they are. The guidance reads
+(`guidance_code_states`, `guidance_event_flags`) match by name, id and inputs hash: two
+rows of one id under one name made from the same inputs say the same of the same code. `memory.for_file` reads the links stored under the
 names it addresses and not under their derived shadows, so it shows a shadow's row with
 no code state. A relabel in place keeps the name, so the links stay.
 
@@ -2623,10 +2627,15 @@ anew.
 
 `namespace.restore` with `rebind_agent` writes a snapshot of a namespace into that
 namespace with each memory's id under the other agent, so one id has rows under two keys
-of one name. Those rows share the links stored there, since the sort keys of
-`memory_code_links` and `memory_event_refs` end at the namespace and the id, with no
-writer, user, session or key: both rows read those links, and a pass over either writes
-them. Telling them apart needs those keys to hold the row's identity.
+of one name. Each row keeps the links and refs made from it, a merge of the tables'
+parts keeps both, and the pass links the copy from its own text as it links any row with
+none. The sweep, the uncovered links and the stale fingerprints page on the key before
+the writer, so a cursor names no writer: a full page leaves the rows of its last place
+and memory to the next page, which starts after the page's last whole one
+(`store.code_links._whole_places`). A `LIMIT ... WITH TIES` would end a page after them
+instead, but ClickHouse stops a read in key order early only at a plain `LIMIT`: with
+ties it reads on toward the table's end. The pending names, read in version order, end a
+page after every row of its version and place (`LIMIT ... WITH TIES`).
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition

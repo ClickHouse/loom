@@ -165,8 +165,8 @@ async def _link_org(
         await _relink_rewritten(org, linked, read, result, rereads - 1)
 
 
-def _live(heads: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, str]]:
-    """The org, name and id each of `heads` that is not deleted is stored at."""
+def _live(heads: Sequence[Mapping[str, Any]]) -> set[tuple[str, ...]]:
+    """The org and where each of `heads` that is not deleted is stored (`store.stored_at`)."""
     return {(str(h["org"]), *store.stored_at(h)) for h in heads if h["tombstoned_at"] is None}
 
 
@@ -182,12 +182,13 @@ class _Sorted:
     stale: list[LinkRow] = field(default_factory=list)
     across: list[tuple[str, dict[str, Any], list[LinkRow]]] = field(default_factory=list)
 
-    def other_names(self) -> set[tuple[str, str, str]]:
-        """The org, name and id each row the copies of `across` come from is stored at."""
+    def other_names(self) -> set[tuple[str, ...]]:
+        """The org and where each row the copies of `across` come from is stored: the same
+        writer and id under the other name."""
         return {(self.org, *store.other_name(store.stored_at(r))) for _, r, _ in self.across}
 
     def settle(
-        self, live: Collection[tuple[str, str, str]]
+        self, live: Collection[tuple[str, ...]]
     ) -> tuple[list[LinkRow], list[dict[str, Any]]]:
         """The copies of the memories of `across` that moved, whose row under the other
         name is no longer `live`, and those memories. A move tombstones the old name's row
@@ -209,8 +210,8 @@ def _sort_out(
     org: str, rows: list[dict[str, Any]], existing: Mapping[StoredAt, list[LinkRow]]
 ) -> _Sorted:
     """Sort one org's memories (`_Sorted`). `existing` holds the live links of their ids
-    under both names of each namespace, by name and id. Each memory sent to link or to
-    copy carries its inputs hash."""
+    under both names of each namespace, by the stored row they were made from
+    (`store.stored_at`). Each memory sent to link or to copy carries its inputs hash."""
     out = _Sorted(org)
     for r in rows:
         links = existing.get(store.stored_at(r), [])
@@ -239,9 +240,9 @@ def _sort_out(
 def _copied_across(
     memory: dict[str, Any], existing: Mapping[StoredAt, list[LinkRow]]
 ) -> list[LinkRow]:
-    """The links of `memory`, which holds none under its name, copied from the other name
-    of its namespace (`store.other_name`) when every live link its id holds there was made
-    from the same inputs. A pass writes them only for a row moved there with its text, a
+    """The links of `memory`, which holds none of its own, copied from its row under the
+    other name of its namespace (`store.other_name`) when every live link that row holds
+    was made from the same inputs. A pass writes them only for a row moved there with its text, a
     labelled restatement or a declassification, whose row under the old name is deleted
     (`_Sorted.settle`): the copies say what the old links say of the code. Each keeps its
     state, baseline, `changed_since` and changed callees; the pass of the row left behind
@@ -379,7 +380,7 @@ async def _relink_rewritten(
 ) -> None:
     """Relink those of `linked` rewritten since they were read with inputs `read`: a
     writer of the newer value may have linked it before this one replaced its links."""
-    heads = await store.memory_heads(org, sorted({mid for _, mid in linked}))
+    heads = await store.memory_heads(org, sorted({at[-1] for at in linked}))
     newer: list[dict[str, Any]] = []
     for h in heads:
         was = read.get(store.stored_at(h))
@@ -407,7 +408,7 @@ async def may_name_code(heads: list[dict[str, Any]]) -> HeadsToLink:
     refs, whatever the number of orgs."""
     links = await store.for_memories_in([(str(h["org"]), str(h["mid"])) for h in heads])
     refs = await refs_store.refs_for_memories_in(
-        [(str(h["org"]), str(h["namespace"]), str(h["mid"])) for h in heads]
+        [(str(h["org"]), *store.stored_at(h)) for h in heads]
     )
     held = {tuple(str(row[c]) for c in IDENTITY) for row in [*links, *refs]}
     code_namespaces = set(code.code_namespaces())
@@ -446,7 +447,7 @@ async def _link_page(
     for h in heads:
         by_org[str(h["org"])].append(h)
     sorts = [_sort_out(org, org_heads, existing[org]) for org, org_heads in by_org.items()]
-    others = sorted({at for s in sorts for at in s.other_names()})
+    others = sorted({(o, ns, mid) for s in sorts for o, ns, *_, mid in s.other_names()})
     live = _live(await store.memory_heads_in(others) if others else [])
     rows: list[LinkRow] = []
     todo: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -469,7 +470,9 @@ async def _link_page(
     )
     linked = copied + await _insert_page(built, rows, result)
     if linked and rereads:
-        read = {(str(r["org"]), *store.stored_at(r)): r["inputs"] for r in linked}
+        read: dict[tuple[str, ...], str] = {
+            (str(r["org"]), *store.stored_at(r)): r["inputs"] for r in linked
+        }
         await _relink_page(linked, read, result, rereads - 1)
 
 
@@ -540,7 +543,7 @@ async def _leases(repositories: list[tuple[str, str]]) -> AsyncIterator[set[tupl
 
 async def _relink_page(
     linked: list[dict[str, Any]],
-    read: dict[tuple[str, str, str], str],
+    read: dict[tuple[str, ...], str],
     result: link_pass.PassResult,
     rereads: int,
 ) -> None:
@@ -780,8 +783,8 @@ def _beside(named: dict[str, Definition], cited: str, held: list[LinkRow]) -> Fi
 
 
 async def cited(org: str, memory_ids: Sequence[str]) -> dict[StoredAt, list[str]]:
-    """The names each stored row of these memories cites in a file it is linked to, by its
-    name and id (`store.stored_at`)."""
+    """The names each stored row of these memories cites in a file it is linked to, by
+    where it is stored (`store.stored_at`)."""
     if not memory_ids:
         return {}
     heads = await store.memory_heads(org, list(memory_ids))

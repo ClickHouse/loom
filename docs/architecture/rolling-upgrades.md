@@ -36585,6 +36585,64 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_unlinked.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1380. **Each stored row of a memory keeps its own code links and event refs** (migration
+      `559_memory_code_link_identity_keys.sql`): the sort keys of `loom.memory_code_links`
+      and `loom.memory_event_refs` gain the writer of the row a link or a ref was made
+      from (`agent`, `user_id`, `session_id`, `memory_key`), columns every build already
+      writes, so nothing is gated. A sort key is CREATE-only, so the file declares a
+      rebuild of each table: a boot rebuilds an empty table, and on a table with rows it
+      stops with `RebuildBlocked` until the operator has run
+      `python -P -m scripts.ops.table_rebuild --table memory_code_links --dry-run` and the
+      same for `memory_event_refs`, then each again with `--yes` in place of `--dry-run`.
+      N-1 serves through that rebuild, the columns being unchanged;
+      `loom migrate --dry-run --strict` fails until then. Loom Lite copies the rows at
+      boot. Under the old key one row of a place and memory id stood for every writer, the
+      newest, and parts not yet merged can still hold an older writer's row there, which
+      the new key would read as that writer's live link. So each table's statement before
+      its target tombstones, one version below the newest row of its place, each writer's
+      live row older than that newest row, reading only the memories with rows of more
+      than one writer under one name. It is a step on the old key: the tool runs it on the
+      live table before its copy and again before its swap, then reads the old table into
+      the new one with it after the swap; Loom Lite runs it before its copy, and the
+      runner skips it after the tool's swap. Its tombstone is never a place's newest row
+      under the old key, so it changes no read there, and a rerun finds each such row's
+      newest a tombstone and writes nothing. N joins links and refs to a memory head by
+      the stored row: its name, writer and id (`store.code_links.stored_at`). So the
+      original and a copy restored into the namespace under another agent each read the
+      links and refs made from their own text, a merge keeps both, and N's pass links the
+      copy as it links any row with none. On one page of `memory.list` or
+      `memory.bulk_get` each row takes its own code state (`code_state.state_of`). The
+      guidance reads keep joining by name, id and inputs hash: rows of one id under one
+      name made from the same inputs say the same of the same code. N pages the sweep, the
+      uncovered links and the stale fingerprints on the key before the writer and leaves a
+      full page's last place and memory to the next page (`_whole_places`), and the
+      pending names end a page after every row of its version and place
+      (`LIMIT ... WITH TIES`), so the cursors it stores in `loom.code_index_state` keep
+      the shape both builds read and the erasure saga scrubs. N's purge of old tombstones
+      matches the whole sort key.
+      N-1 on the rebuilt table joins by name and id: where a copy shares an id and a name
+      with its original it serves both rows' links and refs as each row's, and its pass
+      over one row tombstones the other's links and refs where its text names other code,
+      as under the old key; such a link stays tombstoned until a write of its row links it
+      again. N-1's purge matches the old key, so once one writer's link at a place is a
+      tombstone older than seven days it deletes the other writer's versions up to that
+      tombstone too, a row the old key merged away as well. N-1's pages end at a page's
+      size, so a page can pass over another writer's row at its last place and memory
+      until its next round. Nothing N-1 writes differs in shape, so nothing is left to do
+      once every replica runs N. **Rollback**: N-1 runs on the rebuilt tables as above, or
+      the tool's `--rollback` puts the old keys back while
+      `loom.memory_code_links_pre_rebuild` and `loom.memory_event_refs_pre_rebuild` exist,
+      with the rows written since; the old keys merge the writers of a place again, as N-1
+      reads them. The erasure step `code_links.delete` deletes by org, namespace and
+      memory and does not reach the rollback copies, which hold link anchors and the PRs
+      and issues a memory's text names: drop each with `--drop-pre-rebuild` once the
+      result is checked, before an erasure runs. A link or a ref a merge dropped before
+      the rebuild comes back at its row's next write.
+      `tests/unit/test_code_link_identity_keys.py` checks the merge, the refs pass, the
+      steps and the pages, `tests/unit/test_migrations_additive.py` the targets,
+      `tests/unit/test_code_links_own_row.py` and `tests/unit/test_code_state_page.py` N's
+      reads and pass; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

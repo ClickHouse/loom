@@ -30,6 +30,7 @@ from server.memory.domain.code_change import (
     dependency_fields,
     without_dependencies,
 )
+from server.memory.domain.code_link_keys import WRITER
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.store.code_links import LINK_COLS
 from server.settings import settings
@@ -229,7 +230,9 @@ def _excerpt(mid: str, key: str, *, pinned: int = 0) -> dict:
         "mid": mid,
         "memory_id": mid,
         "content_sha256": b"a" * 64,
+        "agent": "a",
         "user_id": "user",
+        "session_id": "-",
         "files": [],
         "tags": [],
         "memory_key": key,
@@ -264,6 +267,13 @@ async def _lessons(
     from server.memory.store import code_links
     from server.memory.store import code_plane_reads as store
 
+    # each link is made from the stored row its memory's excerpt is read from
+    rows = {e["mid"]: e for e in excerpts}
+    links = [
+        a | {c: rows[a["memory_id"]][c] for c in WRITER} if a["memory_id"] in rows else a
+        for a in links
+    ]
+
     async def for_paths(org, cns, paths, *, include_former, namespaces):
         assert cns == ["code-a"] and paths == [path] and include_former
         return links
@@ -284,7 +294,7 @@ async def _lessons(
     async def served(org, nss, memories, *, limit, changed):
         assert nss == list(scopes)  # the lesson scope bounds the read
         # each memory is read by the identity its link was made from
-        assert set(memories) <= {code_links.linked_memory(a) for a in links}
+        assert set(memories) <= {code_links.stored_at(a) for a in links}
         assert limit == 3
         if changed_read is not None:
             changed_read.append(set(changed))
@@ -842,7 +852,7 @@ async def test_a_lesson_reads_changed_where_the_definition_differs_from_the_link
     # each says the day it was first written beside its state
     assert {o["first_written"] for o in out} == {"2026-03-02"}
     # the read ranks a changed memory last before its cut, at its place
-    assert changed_read == [{("agent-a", "m2")}]
+    assert changed_read == [{("agent-a", "a", "user", "-", "k2", "m2")}]
     # a branch still holding the definition k2 was written against reads it fresh
     branch = [("src/a.py", "src.a::Reader::read", "h0")]
     out = await _lessons(monkeypatch, links, excerpts, branch, ns="code-a-26-8")
