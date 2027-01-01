@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import ast
-import builtins
 import re
 from typing import NamedTuple
 
 from server.code.app.search.definitions import _MAX_NAMES
+from server.code.app.search.factory_member import _imports
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _source_mention, is_generated_file
 from server.code.app.search.python_bindings import binding_counts
@@ -83,7 +83,8 @@ def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> ast.FunctionDef | N
     fn = python_function("".join(lines))
     if not isinstance(fn, ast.FunctionDef) or fn.name != name:
         return None
-    return None if fn.decorator_list or fn.col_offset else fn
+    method = unit.symbol.count("::") == 2
+    return None if fn.decorator_list or bool(fn.col_offset) != method else fn
 
 
 def _subject(query: str) -> tuple[str, str] | None:
@@ -137,24 +138,9 @@ def _reraises(stmt: ast.stmt, error: str, handler: ast.ExceptHandler | None = No
     )
 
 
-def _can_propagate(fn: ast.FunctionDef, error: str, base: str) -> bool:
-    # A decorator can delegate through a nested wrapper returned to the caller.
-    nodes: list[ast.AST] = []
-    for stmt in fn.body:
-        nodes.extend(ast.walk(stmt))
-        if isinstance(stmt, _EXITS):
-            break
-    constructors = {n.exc for n in nodes if isinstance(n, ast.Raise)}
+def _can_propagate(nodes: list[ast.AST], error: str, base: str) -> bool:
     caught = {error, base, "Exception", "BaseException"}
-    calls = False
     for node in nodes:
-        # A builtin conversion can wrap the actual call to the validator.
-        if _raises(node, error) or (
-            isinstance(node, ast.Call)
-            and node not in constructors
-            and not (isinstance(node.func, ast.Name) and node.func.id in vars(builtins))
-        ):
-            calls = True
         if isinstance(node, ast.Try | ast.TryStar) and any(
             isinstance(s, _EXITS) and not _reraises(s, error) for s in node.finalbody
         ):
@@ -169,6 +155,36 @@ def _can_propagate(fn: ast.FunctionDef, error: str, base: str) -> bool:
         ):
             if not _reraises(node.body[-1], error, node):
                 return False
+    return True
+
+
+def _calls(fn: ast.FunctionDef, error: str, base: str) -> set[str]:
+    """A decorator can call a local wrapper or return it for the caller to apply."""
+    bound = binding_counts(ast.walk(fn))
+    local = {s.name: s for s in fn.body if isinstance(s, ast.FunctionDef) and not s.decorator_list}
+    calls = set()
+    pending = [fn]
+    for scope in pending:
+        body = []
+        for stmt in scope.body:
+            if not isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                body.append(stmt)
+            if isinstance(stmt, _EXITS):
+                break
+        nodes = _binding_nodes(ast.Module(body=body, type_ignores=[]))
+        if not _can_propagate(nodes, error, base):
+            return set()
+        for node in nodes:
+            match node:
+                case ast.Call(func=ast.Name(id=name)) | ast.Return(value=ast.Name(id=name)):
+                    if not bound[name] and isinstance(node, ast.Call):
+                        calls.add(name)
+                    elif name in local and bound[name] == 1 and local[name].lineno < node.lineno:
+                        pending.append(local.pop(name))
+                case ast.Call(
+                    func=ast.Attribute(value=ast.Call(func=ast.Name(id=owner)), attr=method)
+                ) if not bound[owner]:
+                    calls.add(f"{owner}::{method}")
     return calls
 
 
@@ -185,10 +201,12 @@ def _reads(expr: ast.AST, terms: set[str]) -> set[tuple[str, str]]:
 
 
 def _site(
-    fn: ast.FunctionDef, error: str, terms: set[str], visible: int
+    fn: ast.FunctionDef, error: str, base: str, terms: set[str], visible: int
 ) -> tuple[ast.stmt | None, str, str] | None:
     """A checked attribute occurs in the raise itself or in the preceding default."""
     nodes = _binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
+    if not _can_propagate(nodes, error, base):
+        return None
     matches = []
     for body in [fn.body, *(b.body for b in nodes if isinstance(b, ast.For | ast.If))]:
         for i, check in enumerate(body):
@@ -277,7 +295,68 @@ def _binding(
 
 
 def _retained(ranked: list[CodeUnit], unit: CodeUnit) -> bool:
-    return _binding(ranked, unit.path, bare_name(unit.symbol), after=unit.end_line)
+    name, _, method = unit.symbol.partition("::")[2].partition("::")
+    end = unit.end_line
+    if method:
+        owner = unit.symbol.rpartition("::")[0]
+        for cls in ranked:
+            if cls.path != unit.path or cls.symbol != owner:
+                continue
+            if (
+                cls.kind != "class_skeleton"
+                or not cls.start_line <= unit.start_line <= cls.end_line
+            ):
+                return False
+            end = cls.end_line
+    return _binding(ranked, unit.path, name, after=end)
+
+
+def _reaches(
+    ranked: list[CodeUnit],
+    duplicates: list[CodeUnit],
+    entry: CodeUnit,
+    public_fn: ast.FunctionDef,
+    target: CodeUnit,
+    error: str,
+    base: str,
+) -> bool:
+    """Follow unique direct calls in the package, parsing only the callees we visit."""
+    if entry is target:
+        return True
+    package = entry.path.rpartition("/")[0]
+    definitions: dict[str, CodeUnit | None] = {bare_name(target.symbol): target}
+    for row in ranked:
+        if row is target or row.kind != "function" or row.path.rpartition("/")[0] != package:
+            continue
+        name = row.symbol.partition("::")[2].removesuffix("::__init__")
+        definitions[name] = row if name not in definitions else None
+
+    pending = [(entry, public_fn)]
+    seen = {entry.symbol}
+    remaining = _MAX_CANDIDATES
+    for source, fn in pending:
+        calls = _calls(fn, error, base)
+        for name, unit in definitions.items():
+            if name not in calls or not unit or unit.symbol in seen:
+                continue
+            if (
+                not _production(unit, methods=True)
+                or not _ranked(unit)
+                or is_generated_file(unit.path)
+            ):
+                continue
+            if not remaining:
+                return False
+            remaining -= 1
+            owner = name.partition("::")[0]
+            if source.path != unit.path and not _imports(ranked, source.path, unit.path, owner):
+                continue
+            if unit is target:
+                return True
+            seen.add(unit.symbol)
+            if _retained(ranked, unit) and (child := _function(unit, duplicates)):
+                pending.append((unit, child))
+    return False
 
 
 def _value(
@@ -457,7 +536,6 @@ def select_failure(
         )
         or any(u.symbol == cls.symbol for u in duplicates)
         or not (public_fn := _function(entry, duplicates))
-        or not _can_propagate(public_fn, error, declaration[1])
         or not _retained(ranked, entry)
         or not _retained(ranked, cls)
     ):
@@ -524,7 +602,7 @@ def select_failure(
         return None
     # The attribute must add evidence beyond the words in the type name.
     terms = words.intersection(code_tokens(cls.body)).difference(code_tokens(error))
-    match = _site(fn, error, terms, unit.end_line - unit.start_line + 1)
-    if not match:
+    match = _site(fn, error, declaration[1], terms, unit.end_line - unit.start_line + 1)
+    if not match or not _reaches(ranked, duplicates, entry, public_fn, unit, error, declaration[1]):
         return None
     return FailureSource(owner, api_index, (i, *_inputs(ranked, duplicates, unit.path, fn, match)))

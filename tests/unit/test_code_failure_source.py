@@ -151,6 +151,10 @@ def test_a_competing_raiser_or_class_keeps_the_order() -> None:
         "    return 42\n",
         "    return 42\n    validate(address)\n",
         "    return str(address.code)\n",
+        "    return unrelated(address)\n",
+        "    def unused(): return validate(address)\n    return unrelated(address)\n",
+        "    validate = unrelated\n    return validate(address)\n",
+        "    return foreign.validate(address)\n",
         "    raise ValueError('no route')\n",
         "    raise RouteError('no route')\n",
         "    try: return validate(address)\n    except PostalCodeError: return None\n",
@@ -188,6 +192,88 @@ def test_a_method_can_also_raise_the_error() -> None:
         "        return validate(address)\n",
     )
     assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+    replacement = _unit("", 55, "Router = other.Router\n", kind="other")
+    assert _helpers([*rows, replacement], _QUESTION, []) == ()
+    rows[0].body = rows[0].body.replace("route(address)", "route(address, Router)")
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+def test_follow_returned_wrappers_through_a_constructor() -> None:
+    rows = _pool()
+    rows[0] = _unit(
+        "route",
+        10,
+        "def route(address):\n"
+        "    def build(item): return make(item)\n"
+        "    def wrap(): return build(address)\n"
+        "    return wrap\n",
+        path="parcel/api.py",
+    )
+    rows.extend(
+        [
+            _unit(
+                "make",
+                50,
+                "def make(item):\n"
+                "    def construct(): return Router(item)\n"
+                "    return construct()\n",
+            ),
+            _unit(
+                "Router::__init__",
+                60,
+                "    def __init__(self, item):\n        validate(item)\n",
+            ),
+        ]
+    )
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+    rows.append(_unit("", 1, "from .rules import make\n", kind="file_header", path="parcel/api.py"))
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+    rows[-1].body = "from .other import make\n"
+    assert _helpers(rows, _QUESTION, []) == ()
+    rows.pop()
+    rows[5].body = rows[5].body.replace("return construct()", "return item")
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "def check(item): return check(item)\n",
+        "def check(item, validate=None): return validate(item)\n",
+        "def check(item):\n    try: return validate(item)\n    except ValueError: return None\n",
+    ],
+)
+def test_an_intermediate_call_must_lead_to_the_exception(body: str) -> None:
+    rows = _pool()
+    rows[0].body = rows[0].body.replace("validate", "check")
+    rows.append(_unit("check", 50, body))
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+def test_ambiguous_delegates_cannot_connect_the_public_call_to_a_raise() -> None:
+    rows = _pool()
+    rows[0].body = rows[0].body.replace("validate", "check")
+    rows.append(_unit("check", 50, "def check(item): return validate(item)\n"))
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+    rows.append(_unit("check", 10, "def check(item): return item\n", path="parcel/other.py"))
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+def test_a_public_validator_can_catch_its_own_error() -> None:
+    rows = _pool()[:-1]
+    rows[0] = _unit(
+        "route",
+        30,
+        "def route(addresses):\n"
+        "    try:\n"
+        "        for item in addresses:\n"
+        "            if not valid(item.zone):\n"
+        "                raise PostalCodeError(item.zone)\n"
+        "    except ValueError: return None\n",
+    )
+    assert _helpers(rows, _QUESTION, []) == ()
+    rows[0].body = rows[0].body.replace("return None", "raise")
+    assert _helpers(rows, _QUESTION, []) == (0,)
 
 
 @pytest.mark.parametrize(
