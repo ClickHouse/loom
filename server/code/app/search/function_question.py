@@ -9,6 +9,7 @@ from server.code.app.answers_entry import _MAX_CONTEXT_UNITS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, query_names_file
 from server.code.domain.anchor import bare_name, pathless, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.extract.lang_python import def_paths_of_scope
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.index.test_conventions import is_test_unit_path
@@ -230,7 +231,11 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
 
 
 def _owns_call(
-    query: str, unit: CodeUnit, parts: list[tuple[str, ...]], symbols: list[str]
+    query: str,
+    unit: CodeUnit,
+    parts: list[tuple[str, ...]],
+    symbols: list[str],
+    units: list[CodeUnit],
 ) -> bool:
     """A shared suffix does not make two modules or receivers interchangeable."""
     symbol = unnumbered(unit.symbol)
@@ -251,6 +256,10 @@ def _owns_call(
     # package prefix to a module at the source root.
     module = symbol.partition("::")[0].removeprefix("src.")
     package, _, leaf = module.rpartition(".")
+    requested = ".".join(path[:-1])
+    # A file header may have no symbol and a package can define its
+    # exports directly in the initializer.
+    sources = tuple("/" + p for p in def_paths_of_scope(requested))
     return (
         not method
         and unit.path.endswith(".py")
@@ -259,9 +268,8 @@ def _owns_call(
         and all(p.islower() for p in path[:-1])
         and (module == path[-2] or (leaf.startswith("_") and package == ".".join(path[:-2])))
         and path[-2] not in {bare_name(s).casefold() for s in symbols}
-        and not any(
-            ("." + s.partition("::")[0]).endswith("." + ".".join(path[:-1])) for s in symbols
-        )
+        and not any(("." + s.partition("::")[0]).endswith("." + requested) for s in symbols)
+        and not any(("/" + u.path).endswith(sources) for u in units)
     )
 
 
@@ -311,7 +319,7 @@ def called_body(query: str, units: list[CodeUnit], *, page_size: int | None = No
         unit.kind != "function"
         or not unit.body
         or called_names(query) != {name}
-        or not _owns_call(query, unit, parts, symbols)
+        or not _owns_call(query, unit, parts, symbols, units)
         # A name can occur in its own qualifier, as in parse.parse().
         or len(re.findall(rf"\b{re.escape(name)}\b(?!\s*(?:\.|::|->)\s*\w)", query)) != 1
         or unit.body.startswith(continuation_prefixes())

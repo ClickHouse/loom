@@ -77,14 +77,23 @@ async def test_the_named_call_keeps_its_body_without_spending_another_place(
     assert cost == sum(map(estimate_unit_tokens, after)) <= budget
 
 
-@pytest.mark.parametrize("later", ["compose", "sibling"])
+@pytest.mark.parametrize(
+    ("path", "symbol"),
+    [
+        ("src/library/ops.py", "src.library.ops::compose"),
+        ("src/library/ops.py", "src.library.ops::sibling"),
+        ("src/library/ops/__init__.py", "src.library.ops.__init__::compose"),
+        ("library/ops/__init__.py", ""),
+        ("src/library/ops.py", ""),
+    ],
+)
 async def test_a_better_module_below_the_page_can_disprove_a_reexport(
-    monkeypatch: pytest.MonkeyPatch, later: str
+    monkeypatch: pytest.MonkeyPatch, path: str, symbol: str
 ) -> None:
     monkeypatch.setattr(settings, "code_fusion_signals", False)
-    other = chunk_row(
-        "other", "src/library/ops.py", f"src.library.ops::{later}", 20, lex_score=1, distance=0.5
-    )
+    other = chunk_row("other", path, symbol, 20, lex_score=1, distance=0.5)
+    if not symbol:
+        other["kind"] = "file_header"
     monkeypatch.setattr(_Steps, "rows", (*_Steps.rows, other))
     query = "What does library.ops.compose(clean, save) pass to the last function?"
     page, pool, _ = await _find(query, token_budget=0)
