@@ -792,8 +792,8 @@ def _cite_stored_documents(
     names and addresses each head read asks for."""
     asked: list[tuple[str, tuple[str, ...]]] = []
 
-    async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
-        return list(uris)
+    async def withheld_for(org: str, pairs: Any, **_: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld()  # nothing withheld
 
     async def head_reach(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
         asked.append((namespace, tuple(uris)))
@@ -812,7 +812,7 @@ def _cite_stored_documents(
         return {}
 
     monkeypatch.setattr(document_reads, "readable_heads", READABLE_HEADS)
-    monkeypatch.setattr(copy_freshness, "served", served)
+    monkeypatch.setattr(copy_freshness, "withheld_for", withheld_for)
     monkeypatch.setattr(documents_repo, "head_reach", head_reach)
     monkeypatch.setattr(label_scope, "scope", current)
     monkeypatch.setattr(source_access, "prepare", prepare)

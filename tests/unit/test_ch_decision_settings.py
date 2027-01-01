@@ -289,6 +289,7 @@ from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.api.models_records import (
     MemoryRecordConflictsInput,
+    MemoryRecordQueryInput,
     MemoryRecordWriteInput,
     RecordFieldInput,
 )
@@ -720,6 +721,24 @@ async def _label_reached_step(client: _SettingsRecorder) -> None:
             await label_reach.erase_label_reached("acme", "ops")
     assert any("loom.documents" in sql for sql in read)
     assert any("FROM loom.document_open_marks" in sql for sql, _ in client.sent)
+
+
+async def _label_reached_residue(client: _SettingsRecorder) -> None:
+    """A namespace erasure's census of what its step left in one derived shadow a label of
+    the erased name reaches: the rows of each table the step erases from, and the reached
+    documents and the holds on their addresses."""
+    from server.erasure.store.mutations import recorded_scope
+
+    async def reached(org: str, names: Any, *, before: int) -> dict[str, labels.Reached]:
+        return {"team~derived": labels.Reached((), ("ops#5:everyone",))}
+
+    row: Any = {"detail": json.dumps({"label_reach": {"team~derived": [0]}})}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(labels, "label_reached_rows", reached)
+        patch.setattr(label_reach.pg, "enabled", lambda: False)
+        with recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
+            await label_reach.residue("acme", "ops", row)
+    assert any("AS t, count() AS n FROM loom." in sql for sql, _ in client.sent)
 
 
 async def _link_check(client: _SettingsRecorder) -> None:
@@ -3350,8 +3369,8 @@ async def _label_sets_holding_own_rows(client: _SettingsRecorder) -> None:
 
 
 async def _record_writers(client: _SettingsRecorder) -> None:
-    """The writers of the active records memory.record.query and memory.record.history
-    judge by their memory rows, read for a request whose label scope leaves rows out."""
+    """The writers of the active records memory.record.history judges by their memory
+    rows, read for a request whose label scope leaves rows out."""
 
     async def narrowing(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, unheld={"team": ("ops#0:default_label",)})
@@ -3381,6 +3400,30 @@ async def _record_conflicts(client: _SettingsRecorder) -> None:
     label = LabelScope(targets=("team",), unheld={"team": ("ops#0:default_label",)})
     conflicts = MemoryRecordConflictsInput(org="acme", namespace="team")
     await record_query.record_conflicts(conflicts, label, ch=client)  # type: ignore[arg-type]
+
+
+async def _record_query(client: _SettingsRecorder) -> None:
+    """memory.record.query for a request whose label scope leaves out a removal, now and
+    at a past time: its statement leaves out the records whose writer's memory row carries
+    one, as `hidden_records` judges them, before its LIMIT, and a past-time read that
+    serves nothing asks where the record history starts, judged the same way."""
+    from server.core.past_time import Instants
+    from server.memory.app import past_time, past_time_records
+
+    async def narrowing(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"team": ("ops#0:default_label",)})
+
+    async def no_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence()
+
+    query = MemoryRecordQueryInput(org="acme", namespace="team", schema_name="vendor")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(label_scope, "_loader", narrowing)
+        patch.setattr(records, "get_client", lambda: client)
+        patch.setattr(past_time_records, "get_client", lambda: client)
+        patch.setattr(past_time, "_fence", no_erasure)
+        await records._matching(query, await label_scope.scope("acme", ["team"]))
+        await past_time_records.query_at(query, Instants("record", 1_700_000_000_000_000_000))
 
 
 async def _accountable_reread(client: _SettingsRecorder) -> None:
@@ -4326,6 +4369,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # may erase, then what its step erases and counts.
     "label reach plan": lambda c: label_reach.plan_detail("acme", ["ops"]),
     "label reached step": _label_reached_step,
+    "label reached residue": _label_reached_residue,
     "label reached release runner": _label_reached_release,
     # The removal entries a reconcile stores in the restored summary, which decide whether
     # the rows carrying them read as written.
@@ -4579,6 +4623,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "team",
         ["kb/notes.md"],
+        ch=c,
+    ),
+    # The same under a reader's scope that leaves a row out: the tags of the names whose
+    # heads that scope admits (`documents.served_tags`).
+    "withheld tags under a label scope": lambda c: copy_freshness.kept(
+        Withheld(org="acme", tagged=frozenset({("team", "source:wiki")})),
+        "acme",
+        "team",
+        ["kb/notes.md"],
+        scope=LabelScope(targets=("team",), unheld={"team": ("ops#0:default_label",)}),
         ch=c,
     ),
     # A tracker binding's statement over Loom's store while a native withhold applies in a
@@ -5411,6 +5465,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "record history start under a removal": _record_history_start,
     # The record conflicts leave out the rows that quote those records.
     "record conflicts under a removal": _record_conflicts,
+    # A record query's page leaves out those records before its LIMIT.
+    "record query under a removal": _record_query,
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],

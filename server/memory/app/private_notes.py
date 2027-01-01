@@ -27,6 +27,7 @@ from server.auth import reach as audience
 from server.auth.authz import Role, check_authorized
 from server.auth.context import current_auth
 from server.auth.delegation import ceiling_role, is_primary
+from server.auth.fail_closed import unkept_in_private_work
 from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind, person_owns
 from server.auth.personal_namespace import (
@@ -258,9 +259,12 @@ async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, st
         # A token that does not reach the home reads the same before and after there is one.
         reached = _reaches_new_home(auth, Role.VIEWER, org, person)
     else:
-        # Not kept through private work: whether the person has a home is not the token's
-        # to learn, and an unverified check reads as a home the token does not reach.
-        reached = home != team and await allowed(auth, Role.VIEWER, org, home)
+        # Not kept through private work, nor by a block that keeps its checks' marks there:
+        # whether the person has a home is not the token's to learn, and an unverified
+        # check reads as a home the token does not reach.
+        reached = home != team and await unkept_in_private_work(
+            allowed(auth, Role.VIEWER, org, home)
+        )
     return (person, home) if reached else None
 
 
