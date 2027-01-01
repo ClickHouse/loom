@@ -28,7 +28,7 @@ import random
 import shutil
 import time
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -500,7 +500,7 @@ def _unkept_packs(git_dir: str) -> int:
     return sum(1 for n in names if n.endswith(".pack") and n.removesuffix(".pack") not in kept)
 
 
-async def gc_if_due(git_dir: str) -> None:
+async def gc_if_due(git_dir: str, *, hold: Sequence[int] = ()) -> None:
     """`git gc --no-prune` of a mirror or a compiler tier's checkout every
     `code_mirror_gc_interval_h`, or once its mark is gone, at low CPU and IO priority,
     only when the disk holds a second copy of what the gc rewrites plus the margin (the
@@ -508,7 +508,8 @@ async def gc_if_due(git_dir: str) -> None:
     interval. Nothing unreachable is pruned, and a kept pack (a checkout's packs shared
     with its mirror) is never rewritten. Between gcs, more than `code_mirror_gc_pack_limit`
     packs get a geometric repack, which merges the small ones and leaves the large one,
-    under the same room check."""
+    under the same room check. The git job inherits the descriptors in `hold` (the lock
+    of the checkout it runs in, `git_locks`)."""
     hours = float(settings.code_mirror_gc_interval_h)
     if hours <= 0:
         return
@@ -529,20 +530,24 @@ async def gc_if_due(git_dir: str) -> None:
         )
         return
     if not due:
-        rc = await _low_priority_git(git_dir, "repack", "-d", "-l", "--geometric=2", "-q")
+        rc = await _low_priority_git(
+            git_dir, "repack", "-d", "-l", "--geometric=2", "-q", hold=hold
+        )
         logger.info("mirror %s: repack exit %s", git_dir, rc)
         return
-    rc = await _low_priority_git(git_dir, "-c", "gc.auto=0", "gc", "--quiet", "--no-prune")
+    rc = await _low_priority_git(
+        git_dir, "-c", "gc.auto=0", "gc", "--quiet", "--no-prune", hold=hold
+    )
     logger.info("mirror %s: gc exit %s", git_dir, rc)
 
 
-async def _low_priority_git(git_dir: str, *args: str) -> int:
+async def _low_priority_git(git_dir: str, *args: str, hold: Sequence[int] = ()) -> int:
     """A housekeeping git command at the lowest CPU priority and, like a repository
     job, OOM score 1000, bounded by `code_mirror_gc_timeout_s`; its exit code, -1 when
-    it timed out."""
+    it timed out. It inherits the descriptors in `hold`."""
     argv = [*sandbox.oom_argv(), "nice", "-n", "19", "git", "--git-dir", git_dir, *args]
     proc = await asyncio.create_subprocess_exec(
-        *argv, stdout=asyncio.subprocess.DEVNULL, env=gitrepo.auth_env()
+        *argv, stdout=asyncio.subprocess.DEVNULL, env=gitrepo.auth_env(), pass_fds=tuple(hold)
     )
     rc = -1
     try:

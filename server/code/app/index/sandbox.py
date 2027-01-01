@@ -925,7 +925,10 @@ class JobOptions(TypedDict, total=False):
     `forwarded`: the values `env` carries from the worker's own environment
     (`compiler_tier.forwarded_values`); each is masked in every spelling
     `output_mask.spellings` gives, in stdout and stderr alike. When one is too short to
-    mask (`output_mask.maskable`), both read FORWARDED_WITHHELD instead."""
+    mask (`output_mask.maskable`), both read FORWARDED_WITHHELD instead.
+    `hold_fds`: descriptors a plain or Seatbelt job inherits, so that a lock they hold
+    lasts as long as any process of the job (a checkout's lock, `git_locks`): such a job
+    can outlive its worker. A bwrap job cannot, and gets none."""
 
     env: Required[Mapping[str, str]]
     timeout_s: Required[float]
@@ -939,6 +942,7 @@ class JobOptions(TypedDict, total=False):
     keep_stdout: bool
     network_git: git_proxy.NetworkGit
     forwarded: Sequence[str]
+    hold_fds: Sequence[int]
 
 
 async def run_sandboxed(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
@@ -1049,11 +1053,12 @@ async def _start_seatbelt(
     if network is not None:
         readonly = [*readonly, Path(network[1]).parent, _RELAY_SCRIPT]
     profile = _seatbelt_profile(writable, readonly, network)
+    relay = (listener.fileno(),) if listener is not None else ()
     return await asyncio.create_subprocess_exec(
         *_seatbelt_argv(argv, profile),
         env=env,
         cwd=job.get("cwd") or scratch,
-        pass_fds=(listener.fileno(),) if listener is not None else (),
+        pass_fds=(*relay, *job.get("hold_fds", ())),
         **_pipes(job),
     )
 
@@ -1338,7 +1343,12 @@ async def _run_plain(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResul
     if "network_git" in job and git_proxy.configured():
         env, secrets = await git_proxy.job_env(env, job["network_git"])
     proc = await asyncio.create_subprocess_exec(
-        *oom_argv(), *argv, env=env, cwd=job.get("cwd"), **_pipes(job)
+        *oom_argv(),
+        *argv,
+        env=env,
+        cwd=job.get("cwd"),
+        pass_fds=tuple(job.get("hold_fds", ())),
+        **_pipes(job),
     )
     done = await _result(proc, job, (*secrets, *_forwarded_spellings(job)))
     # Stdout the caller parses is the remote's refs, which git never mixes its own

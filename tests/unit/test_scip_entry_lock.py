@@ -488,6 +488,44 @@ def test_entry_lock_with_a_tier_records_the_commands_exit_while_holding_the_entr
     assert json.loads(value)["kind"] == "network"
 
 
+@pytest.mark.asyncio
+async def test_entry_lock_with_a_tier_holds_its_checkout_but_hands_the_command_none(
+    monkeypatch, tmp_path
+) -> None:
+    """While a pass holds the TypeScript checkout, `entry-lock --tier typescript` runs
+    nothing and exits 75; otherwise it holds the checkout for the run, and a daemon its
+    command leaves behind does not keep it."""
+    import signal
+
+    from server.cli import code_scip
+    from server.code.app.index import git_locks
+    from server.code.app.index.mirror_locks import try_lock
+
+    cfg = repo_config(org="acme", namespace="code-web", scip_checkout_dir=str(tmp_path / "co"))
+    checkout = tmp_path / "co.typescript"
+    (checkout / ".git").mkdir(parents=True)
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [cfg])
+    monkeypatch.setattr(_Health, "writes", [])
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _Health)
+    pid = tmp_path / "pid"
+    args = argparse.Namespace(
+        org="acme",
+        namespace="code-web",
+        tier="typescript",
+        command=["sh", "-c", f"sleep 30 >/dev/null 2>&1 & echo $! > {pid}"],
+    )
+    async with git_locks.holding(checkout, "code_scip_ts_delta", at_once=True):
+        assert await code_scip._entry_locked(args) == code_scip.ENTRY_HELD_EXIT
+    assert not pid.exists() and _Health.writes == []
+    try:
+        assert await code_scip._entry_locked(args) == 0
+        lock = try_lock(str(checkout / ".git" / git_locks.CHECKOUT_LOCK))
+        assert lock is not None, "the command's daemon keeps the checkout"
+        os.close(lock)
+    finally:
+        os.kill(int(pid.read_text()), signal.SIGKILL)
+
+
 _JVM_YIELD = ">> code-web: the code_scip_jvm_delta worker owns the jvm tier — skipping"
 _PYTHON_YIELD = ">> code-web: the code_scip_py_delta worker owns the python tier — skipping"
 
