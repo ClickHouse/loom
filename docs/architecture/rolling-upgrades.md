@@ -29866,12 +29866,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.proposal_decide`, `memory.copy_rule.run`, `memory.user_corrections.accept`,
       `memory.move`, `decision.pr_block`, `run.get`, the linked runs' decisions of
       `code.why`, `code.catch_up` and `code.review_brief`, the decision parts of knowledge
-      reads, the `working_memory.*` ops and the knowledge writes by address among them. Its
-      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
-      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
-      while both builds serve, the figures N-1 reports for such a request still grow with a
-      row at the key that the caller is not served. Both builds answer the same body and
-      write the same rows. A rollback needs no step.
+      reads but the org-wide lookup of a bare key's namespace hints
+      (`records.namespaces_holding`), the `working_memory.*` ops and the knowledge writes by
+      address among them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger
+      row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      counts them, so while both builds serve, the figures N-1 reports for such a request
+      still grow with a row at the key that the caller is not served. Both builds answer the
+      same body and write the same rows. A rollback needs no step.
       `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
@@ -30897,7 +30898,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.proposal_decide`, `memory.copy_rule.run`, `memory.user_corrections.accept`,
       `memory.move`, `decision.pr_block`, `run.get`, the linked runs' decisions of
       `code.why`, `code.catch_up` and `code.review_brief`, the decision parts of knowledge
-      reads, the `working_memory.*` ops and the knowledge writes by address among them. Its
+      reads but the org-wide lookup of a bare key's namespace hints
+      (`records.namespaces_holding`), the `working_memory.*` ops and the knowledge writes by
+      address among them. Its
       `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
       `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
       while both builds serve, the figures N-1 reports for such a request still grow with a
@@ -35398,19 +35401,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       checked and did not name notes nothing. None of its statements counts in
       `Server-Timing` or the request's ledger row under either memory authority, its reads
       hold none of the request's figures back, and a later read of the request runs the
-      statements it would have run without the pass. N-1 counts them, so the figures it
-      reports for such a request grow with the active records at the key in namespaces the
-      caller cannot reach; a later read of its request may take a gate check, an item's
-      collection or a collection's limits the pass loaded and run fewer statements, or fail
-      on a limits read that failed in the pass; its run's record takes the sets the scopes
-      of every holder it reached admit only for a reply that notes no row of its own, and,
-      for a reply that notes a row of its own, no hinted namespace, no removal of the row
-      that named it and not its set; and its per-item entry takes what those scopes count
-      and leave out. A write of a run N recorded carries the labels its hints rest on, which
-      one N-1 recorded may lack. Both builds answer the same hints, note the same checks for
-      the caller and mark the same failures. A rollback needs no step.
-      `tests/unit/test_namespace_hints_store_figures.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      statements it would have run without the pass. For the hint pass this takes the place
+      of rules 1142 and 1175, which leave the org-wide lookup (`records.namespaces_holding`)
+      out of the reads that hold a request's figures back, so that it counts, and hold them
+      back for the read of the key's rows in each namespace reached
+      (`records.decision_rows_in_scope`): N counts neither and holds nothing back for
+      either. N-1 counts the pass's statements, so the figures it reports for such a request
+      grow with the active records at the key in namespaces the caller cannot reach; a later
+      read of its request may take a gate check, an item's collection or a collection's
+      limits the pass loaded and run fewer statements, or fail on a limits read that failed
+      in the pass; its run's record takes the sets the scopes of every holder it reached
+      admit only for a reply that notes no row of its own, and, for a reply that notes a row
+      of its own, no hinted namespace, no removal of the row that named it and not its set;
+      and its per-item entry takes what those scopes count and leave out. A write of a run N
+      recorded carries the labels its hints rest on, which one N-1 recorded may lack. Both
+      builds answer the same hints, note the same checks for the caller and mark the same
+      failures. A rollback needs no step. `tests/unit/test_namespace_hints_store_figures.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
