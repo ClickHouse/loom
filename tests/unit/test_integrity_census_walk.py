@@ -1,16 +1,20 @@
 """The integrity census walks every org a bounded step at a time, keeps its place in
 `loom.worker_status`, and exports what a finished walk read (the statements' equality
-with the CLIs' is tests/integration/test_state_census_one_pass.py)."""
+with the CLIs' is tests/integration/test_state_census_one_pass.py). A pass reads a count
+back from the stored row, or that the census gives no reading."""
 
 from __future__ import annotations
 
 import re
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.observability import integrity_census, otel_probes
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptClient, ddl, run
 
 Key = tuple[str, str, str, str, str]
 
@@ -92,7 +96,7 @@ class _Store:
         p = parameters
         if sql is integrity_census.STATE_SQL:
             self.sent.append("state")
-            return _Rows([(self.rows[-1] if self.rows else "",)])
+            return _Rows([(self.rows[-1] if self.rows else "", 0)])  # the text, its age
         if sql is integrity_census.NEXT_ORG_SQL:
             self.sent.append("next_org")
             orgs = sorted(o for o in {*self.keys, *self.edges} if o > p["after"])
@@ -359,3 +363,136 @@ def test_every_statement_fixes_the_org() -> None:
     assert slice_sql.count("FROM loom.memory_embeddings FINAL") == 1
     assert "entity_vectors" not in slice_sql
     assert "GROUP BY org, namespace, agent, user_id, session_id, memory_key" in slice_sql
+
+
+class _Served:
+    """The server's client over the census's newest row: its text and its age in seconds
+    (`age_s` None: the row has none), or no row (`detail` None)."""
+
+    def __init__(self, detail: str | None, age_s: int | None = 0) -> None:
+        self.detail, self.age_s = detail, age_s
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        assert sql is integrity_census.STATE_SQL
+        if self.detail is None:
+            return None
+        row: dict[str, Any] = {"detail": self.detail}
+        return row if self.age_s is None else row | {"age_s": self.age_s}
+
+
+def _stored(**walk: Any) -> str:
+    return integrity_census._text(integrity_census.Walk(started=0, **walk))
+
+
+_NONE_COUNTED = dict.fromkeys(integrity_census.COUNTS, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("detail", "reading"),
+    [
+        (None, None),
+        ("", None),
+        ("[1, 2", None),
+        ('{"org": "o"}', None),
+        (_stored(org="o"), None),
+        (_stored(org="o", totals={"high_with_embedding": 2}), 2),
+        (_stored(last=_NONE_COUNTED), 0),
+        (_stored(last=_NONE_COUNTED | {"high_with_embedding": 4}), 4),
+        (_stored(org="o", last=_NONE_COUNTED, totals={"high_with_embedding": 3}), 3),
+    ],
+    ids=[
+        "no row",
+        "an empty text",
+        "a text cut short",
+        "a text that is no walk",
+        "a first walk that has counted none yet",
+        "a first walk that has counted some",
+        "a walk that counted none",
+        "a walk that counted some",
+        "a later walk that has counted some",
+    ],
+)
+async def test_the_stored_reading_tells_no_reading_from_a_count_of_none(
+    detail: str | None, reading: int | None
+) -> None:
+    got = await integrity_census.stored_reading("high_with_embedding", ch=_Served(detail))
+    assert got == reading and (got is None) is (reading is None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("probe_s", "step_s", "age_s", "reading"),
+    [
+        (3600, 30, 3 * 3600, 0),
+        (3600, 30, 3 * 3600 + 1, None),
+        (0, 30, 180, 0),
+        (0, 30, 181, None),
+        (0, 100, 300, 0),
+        (0, 100, 301, None),
+        (3600, 30, None, None),
+    ],
+    ids=[
+        "as old as three walk intervals",
+        "older than three walk intervals",
+        "walks back to back, as old as three metric exports",
+        "walks back to back, older than three metric exports",
+        "walks back to back, as old as three steps",
+        "walks back to back, older than three steps",
+        "a row with no age",
+    ],
+)
+async def test_a_stopped_census_gives_no_reading(
+    monkeypatch: pytest.MonkeyPatch,
+    probe_s: int,
+    step_s: int,
+    age_s: int | None,
+    reading: int | None,
+) -> None:
+    """A census whose newest row is older than three of its longest wait between two rows
+    (a walk's start to the next, a step or a metric export) has stopped, and its last
+    count is no reading; a row as old as three waits is one. A row with no age is no
+    reading either, rather than a fresh one."""
+    monkeypatch.setattr(settings, "otel_invariants_probe_s", probe_s)
+    monkeypatch.setattr(settings, "otel_invariants_step_s", step_s)
+    monkeypatch.setattr(settings, "otel_metrics_export_interval_s", 60)
+    served = _Served(_stored(last=_NONE_COUNTED), age_s=age_s)
+    got = await integrity_census.stored_reading("high_with_embedding", ch=served)
+    assert got == reading and (got is None) is (reading is None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_row_the_census_stored_is_read_back_through_the_servers_client(
+    tmp_path: Path,
+) -> None:
+    """The census stores its walk in `loom.worker_status` with its own statement, and the
+    reading comes back from the newest row, with the row's age, as the server's client
+    answers it."""
+    run([ddl("worker_status")], "SELECT 1", path=tmp_path)
+    census = KeptClient(tmp_path)
+    answered: list[dict[str, Any]] = []
+
+    class _Server:
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            rows = run(["USE loom"], sql, params, path=tmp_path)
+            answered.extend(rows)
+            return rows[0] if rows else None
+
+    read = partial(integrity_census.stored_reading, "high_with_embedding", ch=_Server())
+    assert await read() is None  # no row
+    walk = integrity_census.Walk(started=0, org="o", totals={"high_with_embedding": 2})
+    integrity_census._store(census, walk, None)  # a step of a first walk
+    assert await read() == 2
+    integrity_census._finish(walk, 5)
+    integrity_census._store(census, walk, None)  # the row that ends it
+    assert await read() == 2
+    integrity_census._finish(walk, 9)  # a walk after it that counted none
+    integrity_census._store(census, walk, None)
+    assert await read() == 0
+    assert [set(row) for row in answered] == [{"detail", "age_s"}] * 3
+    assert all(0 <= int(row["age_s"]) < 3600 for row in answered)
+    # The walk's own read of the statement takes the text, its first column.
+    newest = integrity_census._first_row(census, integrity_census.STATE_SQL, {})
+    assert newest[0] == integrity_census._text(walk)
+    integrity_census.forget()

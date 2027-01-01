@@ -112,13 +112,16 @@ async def stale_links(
     *,
     limit: int,
     states: Sequence[str] = code_change.STALE,
+    counted: bool = False,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's links in `states` (changed, unresolved and
     missing unless given), a cleared mark's left out (`code_change.standing`), into
     repositories the caller may read, of its served memories (those under `keys` when
     given) as they are now, one per memory, newest check first; each with its memory_key,
     memory_id, code_namespace, path, qualified_name, state, changed_since, checked_at and
-    `total`, the number of memories they are of."""
+    `total`, the number of memories they are of. With `counted`, for a caller that reports
+    a count of them: `store.ListedRowsLeft` where every link listed has left the
+    authority's heads (`store.stale_of_served`)."""
     with derived_once():  # each entry is asked for its trunk, and the gate for each trunk
         trunk = code.trunk_namespace(org, namespace)
         tagged = [] if trunk else _tag_namespaces(org)
@@ -134,6 +137,7 @@ async def stale_links(
         tag_namespaces=tagged,
         readable=sorted(seen),
         limit=limit,
+        counted=counted,
     )
 
 
