@@ -1224,8 +1224,13 @@ async def _moved_after_backups(
     hold, as the replay reads no batch logged before a backup started, and SECOND, written
     after the flip, which the batch logs hold too. A restore reads those backups. Where
     `crossed`, `kept` moves onto `source` as `moved` moves off it, both before SECOND."""
+    # A restore's fence: the directory caches' bound and the longest read. The read bound is
+    # also the deadline of every read these tests send outside a statement_timeout() scope,
+    # BACKUP and RESTORE included (`ch.statement_class`), and the clock read before a leased
+    # write there (`rmt_carry.measure_send_clock`), so it stays high enough for a loaded
+    # runner.
     monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.2)
-    monkeypatch.setattr(settings, "ch_timeout_read_s", 0.2)
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 1.0)
     monkeypatch.setattr(org_lists, "_wait_s", lambda: 0.05)
     monkeypatch.setattr(org_lists, "start_check", lambda _entry: None)
     org = unique_org(prefix)

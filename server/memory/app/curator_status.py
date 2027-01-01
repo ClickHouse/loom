@@ -738,7 +738,7 @@ async def _flagged(org: str, ns: str, limit: int) -> _Section:
     cap = store.SCAN_CAP
     harmed, failed, (reported, reports) = await asyncio.gather(
         store.harmed(org, ns, limit=cap + 1),
-        store.failed_keys(org, ns, limit=cap + 1),
+        store.failed_keys(org, ns, statuses=_ACCEPTED, limit=cap + 1),
         _reported(org, ns, limit),
     )
     if max(len(harmed), len(failed)) > cap:
@@ -932,6 +932,7 @@ async def _broad_keys(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]]
             min_readers=codes.PIN_MIN_READERS,
             min_days=codes.PIN_MIN_DAYS,
             limit=cap + 1,
+            statuses=SERVED_STATUSES,
         )
     except Exception as e:  # noqa: BLE001 — an unread record is said, never shown as no broad fact
         degradations.partial("curator.status", codes.BREADTH_UNREAD, e)
