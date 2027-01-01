@@ -556,8 +556,8 @@ async def test_dependents_total_counts_the_edges_whose_source_holds_a_live_row(
     store.versions.append(ver("other/0", "id-other", -10, "d"))
     assert await upstream_worklist.dependents_total("o", "n", "up/0", scope=WHOLE_NAMESPACE) == 2
     assert await upstream_worklist.dependents_total("o", "n", "up/x", scope=WHOLE_NAMESPACE) == 0
-    # Whether a source key holds a live row reads no kind state: a decision resting on the
-    # key sends no state statement.
+    # The count asks the ladder for no kind state: whether a source key holds a live row
+    # reads none.
     assert store.states_read == [False]
 
 

@@ -2230,15 +2230,15 @@ prints before a change, it reads the key check and `dependents_total` side by si
 nothing else, and answers 0 for a key the caller is not served. The count's reads (the
 edges into the key, then the versions at their source keys) run either way, so a key
 that only rows the caller cannot read hold sends the statements of a key no row holds.
-Its `evidence_count` reads a key's memories as the evidence
-support count of `memory.search` reads a hit's (`evidence_support.key_support_count`): of
-each identity of the key, under the namespace and each shadow set the caller reads, the
-memory of its newest version while the label condition admits that version and it is no
-tombstone, with its links under its name and, for a shadow, the target, each link judged
-by its latest row. It counts each turn once, however many of those names and memories
-link it; `memory.evidence` lists a memory's turn once across both names. A row of the key
-the caller is not served adds nothing, and neither does a deleted memory or one whose head
-a revision under a set the caller does not read moved to the shadow, which leaves a
+`memory.backlinks`' `evidence_count` reads a key's memories as the evidence support count
+of `memory.search` reads a hit's (`evidence_support.key_support_count`): of each identity
+of the key, under the namespace and each shadow set the caller reads, the memory of its
+newest version while the label condition admits that version and it is no tombstone, with
+its links under its name and, for a shadow, the target, each link judged by its latest
+row. It counts each turn once, however many of those names and memories link it;
+`memory.evidence` lists a memory's turn once across both names. A row of the key the
+caller is not served adds nothing, and neither does a deleted memory or one whose head a
+revision under a set the caller does not read moved to the shadow, which leaves a
 tombstone on the namespace's version. The read prunes by the names and judges the versions
 after, so it holds the request's store figures back by its scope.
 

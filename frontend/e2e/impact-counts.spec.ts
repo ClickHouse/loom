@@ -19,7 +19,7 @@ async function answerCounts(page: Page, edges: boolean): Promise<Record<string, 
   );
   await page.route("**/v1/memory.backlinks", (r) => {
     counts.push(posted(r));
-    return r.fulfill({ json: { found: true, links_in: [], links_out: [], dependents_total: 12 } });
+    return r.fulfill({ json: { dependents_total: 12 } });
   });
   return counts;
 }
