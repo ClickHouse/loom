@@ -2857,19 +2857,21 @@ def _curator_row(
     }
 
 
-async def close_pass(row: RunLedgerRow, *, failed: bool, metadata: dict[str, Any]) -> None:
+async def close_pass(
+    row: RunLedgerRow, *, failed: bool, metadata: dict[str, Any], duration_ms: int
+) -> None:
     """Write the closing version of the pass row `row`, as `open_pass` returned it or
-    `pass_rows` read it: `failed` or `completed`, with `metadata` in place of the row's
-    and the time since its start."""
-    now = _now()
+    `pass_rows` read it: `failed` or `completed`, with `metadata` in place of the row's,
+    `duration_ms` as the time it ran and its start plus that time as its end. A pass
+    starts at its tick's start, so the clock at the close would also count the work
+    the tick did before the pass."""
+    duration_ms = max(0, duration_ms)
     closed = RunLedgerRow(**row)
     closed.update(
         {
             "status": "failed" if failed else "completed",
-            "completed_at": now,
-            "duration_ms": max(
-                0, int((now - to_naive_utc(row["started_at"])).total_seconds() * 1000)
-            ),
+            "completed_at": to_naive_utc(row["started_at"]) + timedelta(milliseconds=duration_ms),
+            "duration_ms": duration_ms,
             "metadata": _dumps(metadata),
             "version": PASS_VERSION_BASE + time.time_ns(),
         }
@@ -2918,8 +2920,12 @@ async def take_request(row: RunLedgerRow, taken_s: int) -> RunLedgerRow:
 
 async def close_request(row: RunLedgerRow, *, failed: bool, metadata: dict[str, Any]) -> None:
     """Write the closing version of the request row `row`, as `close_pass` closes a
-    pass's: `failed` or `completed`, with `metadata` in place of the row's."""
-    await close_pass(row, failed=failed, metadata=metadata)
+    pass's: `failed` or `completed`, with `metadata` in place of the row's and the time
+    since its filing. No read of runs serves a request's row."""
+    ran = _now() - to_naive_utc(row["started_at"])
+    await close_pass(
+        row, failed=failed, metadata=metadata, duration_ms=int(ran.total_seconds() * 1000)
+    )
 
 
 async def run_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
