@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-from textwrap import dedent
 from typing import Any
 
 UNMAPPABLE_SOURCE_ENDINGS = ("\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\u0085", "\u2028", "\u2029")
@@ -15,12 +14,18 @@ def python_function(source: str) -> ast.FunctionDef | ast.AsyncFunctionDef | Non
     if len(source) > 16384:
         return None
     try:
-        tree = ast.parse(dedent(source))
+        try:
+            body = ast.parse(source).body
+        except IndentationError:
+            # Stripping a method's indentation can change multiline strings.
+            tree = ast.parse("if True:\n" + source)
+            if len(tree.body) != 1 or not isinstance(block := tree.body[0], ast.If) or block.orelse:
+                return None
+            ast.increment_lineno(block, -1)
+            body = block.body
     except (SyntaxError, ValueError, RecursionError):
         return None
-    if len(tree.body) == 1 and isinstance(
-        fn := tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)
-    ):
+    if len(body) == 1 and isinstance(fn := body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
         return fn
     return None
 

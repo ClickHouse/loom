@@ -2413,6 +2413,20 @@ def test_the_parent_must_define_the_function_directly(source: str, expected: boo
     assert not _defines_inner(dict(row, kind="class_skeleton"), "pkg::factory::fetch_value")
 
 
+def test_an_unindented_line_in_a_method_string_preserves_the_inner_source_lines() -> None:
+    from server.code.domain.symbol_body import python_function
+
+    method = (
+        '    def install(self):\n        """First line.\nSecond line.\n        """\n'
+        "        def status_hook(obj): return obj.status\n        return status_hook\n"
+    )
+    fn = python_function(method)
+    assert fn and fn.name == "install" and fn.lineno == 1 and fn.end_lineno == 6
+    assert fn.body[1].lineno == 5
+    assert python_function(method + "unrelated()\n") is None
+    assert python_function(method + "else:\n    unrelated()\n") is None
+
+
 def test_the_leg_serves_the_definitions_of_the_first_name_that_has_a_chunk() -> None:
     class _Many(_Repo):
         async def symbols_named(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
