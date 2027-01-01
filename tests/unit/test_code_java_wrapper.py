@@ -133,6 +133,26 @@ def test_matching_abstract_signature_is_not_an_overload() -> None:
     assert not select_java_wrapper(rows, _QUERY, [extra])
 
 
+@pytest.mark.parametrize("parent", ["extends Base<T>", "implements Loader<T>"])
+@pytest.mark.parametrize("declared", [False, True])
+async def test_superclass_or_interface_can_supply_another_overload(
+    parent: str, declared: bool
+) -> None:
+    rows = _rows()
+    rows[6].body = rows[6].body.replace("Source<T>", f"Source<T> {parent}")
+    if declared:
+        rows.append(_base_load(rows, "public abstract T load(InputKey item);"))
+        rows[-1].unit_id = "9"
+    owner = "Base" if parent.startswith("extends") else "Loader"
+    rows[4].path = f"pkg/{owner}.java"
+    rows[4].symbol = f"pkg.{owner}::{owner}.load"
+    rows[4].body = "public T load(int code) { return null; }\n"
+    query = _QUERY.replace("ready.load(item)", "ready.load(1)")
+    state = _state(1, 2)
+    assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
+
+
 @pytest.mark.parametrize("query", [_QUERY, _QUERY.replace("I set", "I   set")])
 async def test_the_returned_type_identifies_the_right_namesake_on_every_page(query: str) -> None:
     rows = _rows()

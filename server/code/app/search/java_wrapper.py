@@ -178,7 +178,7 @@ def _inside(
         and (factory.end_line < inner.start_line or inner.end_line < factory.start_line)
         and bool(
             re.match(
-                rf"\s*(?:public )?(?:abstract )?class {re.escape(owner)}\b",
+                rf"\s*(?:public )?(?:abstract )?class {re.escape(owner)}(?:<[\w, ]+>)?\s*\{{",
                 outer.body[:MAX_BODY_CHARS],
             )
         )
