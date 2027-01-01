@@ -1,14 +1,20 @@
 """`pytest -p tests._leakage_section --leakage-section FILE`: the content scale ladder's
-leakage section, `{"cross_org_reads": n}` (`bench/content_scale_gates.py` `leakage`), from
-a run of tests/integration/test_cross_principal_leakage.py on the ladder's stack.
+leakage section (`bench/content_scale_gates.py` `leakage`), from a run of
+tests/integration/test_cross_principal_leakage.py on the ladder's stack:
+`{"cross_org_reads": n, "ran": m, "left_out": [case, ...]}`.
 
 n is the number of the file's cases that failed or errored. A case fails on a response that
 holds another tenant's canary, or on a status the suite takes for a leak of another kind,
 and the suite cannot tell a case that never reached its check from one that leaked, so
-either counts. A skipped case proved nothing, so every case must run: the file named is
-removed as the run starts and written only when a case of the leakage file ran and none
-skipped. Otherwise the run leaves no section, and the gate fails it as not measured. A case
-the stack cannot run is left out with `--deselect`, where the command shows it.
+either counts. m is the number of its cases that ran, and `left_out` names those the run
+deselected (`--deselect`, `-k`, `-m`): each fails the gate unless the gate lists it with
+the reason the stack cannot serve it.
+
+A skipped case proved nothing, so every case must run: the file named is removed as the run
+starts and written only when the run finished, a case of the leakage file ran and none
+skipped. An interrupted run, or one with a skip, leaves no section, and the gate fails it
+as not measured. The run names the file whole and runs without xdist, whose workers
+deselect where this plugin cannot see it.
 """
 
 from __future__ import annotations
@@ -22,15 +28,25 @@ import pytest
 SUITE = "test_cross_principal_leakage.py"
 
 
+def _case(nodeid: str) -> str | None:
+    """The case's name within the leakage file, or None for another file's case."""
+    path, _, name = nodeid.partition("::")
+    return name if Path(path).name == SUITE else None
+
+
 class _Count:
     def __init__(self, out: Path) -> None:
         self.out = out
         self.ran: set[str] = set()
         self.failed: set[str] = set()
         self.skipped: set[str] = set()
+        self.left_out: set[str] = set()
+
+    def pytest_deselected(self, items: list[pytest.Item]) -> None:
+        self.left_out.update(c for item in items if (c := _case(item.nodeid)) is not None)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        if Path(report.nodeid.split("::", 1)[0]).name != SUITE:
+        if _case(report.nodeid) is None:
             return
         if report.skipped:
             self.skipped.add(report.nodeid)
@@ -39,9 +55,15 @@ class _Count:
         elif report.when == "call":
             self.ran.add(report.nodeid)
 
-    def pytest_sessionfinish(self, session: pytest.Session) -> None:
-        if (self.ran or self.failed) and not self.skipped:
-            self.out.write_text(json.dumps({"cross_org_reads": len(self.failed)}) + "\n")
+    def pytest_sessionfinish(self, session: pytest.Session, exitstatus: int) -> None:
+        finished = exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED)
+        if finished and (self.ran or self.failed) and not self.skipped:
+            section = {
+                "cross_org_reads": len(self.failed),
+                "ran": len(self.ran | self.failed),
+                "left_out": sorted(self.left_out),
+            }
+            self.out.write_text(json.dumps(section) + "\n")
 
     def pytest_terminal_summary(self, terminalreporter: Any) -> None:
         if self.skipped:
@@ -63,9 +85,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def pytest_configure(config: pytest.Config) -> None:
     out = config.getoption("leakage_section")
-    # An xdist worker's reports reach the controller, which counts and writes.
-    if out is None or hasattr(config, "workerinput"):
+    if out is None:
         return
+    # Cases named by id leave the others uncollected rather than deselected.
+    if any(_case(arg) for arg in config.args):
+        raise pytest.UsageError(f"--leakage-section: name {SUITE} whole, not cases of it")
+    if getattr(config.option, "dist", "no") != "no":
+        raise pytest.UsageError("--leakage-section: run without xdist")
     path = Path(out)
     path.unlink(missing_ok=True)
     config.pluginmanager.register(_Count(path), "leakage-section")

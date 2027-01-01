@@ -997,12 +997,27 @@ def clickhouse_only(results: Results, model: Model) -> GateResult:
     return outcome("clickhouse_only", checks, ["fix the change that moved them"])
 
 
+# The leakage suite's cases the ladder's stack cannot serve, by name within
+# tests/integration/test_cross_principal_leakage.py, each with the reason. A run may leave
+# these out; any other case left out fails the gate.
+LEAKAGE_LEFT_OUT: dict[str, str] = {}
+
+
 def leakage(results: Results, model: Model) -> GateResult:
+    """No case of the leakage suite read another tenant's rows, and every case ran but those
+    LEAKAGE_LEFT_OUT names."""
     found = results.get("leakage")
-    if found is None:
+    if not found or not found.get("ran") or "left_out" not in found:
         return outcome("leakage", [_missing("cross-org reads")])
-    n = int(found.get("cross_org_reads", -1))
-    return outcome("leakage", [_check("cross-org reads", n == 0, str(n))], ["the rung fails"])
+    n, ran, left_out = int(found.get("cross_org_reads", -1)), int(found["ran"]), found["left_out"]
+    named = [f"{case} ({LEAKAGE_LEFT_OUT.get(case, 'not listed')})" for case in left_out]
+    checks = [
+        _check("cross-org reads", n == 0, f"{n} over {ran} cases"),
+        _check(
+            "cases left out", set(left_out) <= set(LEAKAGE_LEFT_OUT), ", ".join(named) or "none"
+        ),
+    ]
+    return outcome("leakage", checks, ["the rung fails"])
 
 
 def faults(results: Results, model: Model) -> GateResult:

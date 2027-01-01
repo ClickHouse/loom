@@ -45,17 +45,20 @@ REFUSED = 2
 # `bench/ch_cost_by_op.py` filters a request's statements. Statements, not rows read: the
 # rows a statement reads from a small table follow the parts background merges have left,
 # so two runs of one build on two fresh stacks read different rows. Reads of the lock table
-# are left out too: a write's work after its answer polls a lock that other calls' work
-# may hold, as often as the wait takes.
+# count once for each statement shape: a write's work after its answer polls a lock that
+# other calls' work may hold, as often as the wait takes, while a new lock read on an op's
+# path still adds one.
 READS = """
-SELECT splitByChar(' ', log_comment)[2] AS request, count() AS reads
+WITH has(tables, concat(currentDatabase(), '._migration_lock')) AS lock
+SELECT
+    splitByChar(' ', log_comment)[2] AS request,
+    countIf(NOT lock) + uniqExactIf(normalized_query_hash, lock) AS reads
 FROM system.query_log
 WHERE type = 'QueryFinish'
   AND event_date >= yesterday()
   AND is_initial_query
   AND query_kind = 'Select'
   AND has(databases, currentDatabase())
-  AND NOT has(tables, concat(currentDatabase(), '._migration_lock'))
   AND query NOT ILIKE '%system.%'
   AND request IN {ids:Array(String)}
 GROUP BY request

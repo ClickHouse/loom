@@ -17,6 +17,7 @@ import pytest
 from bench import content_scale_clickhouse_only as co
 from bench import content_scale_gates as gates
 from tests.analyzer import corpus
+from tests.unit import clickhouse_local
 
 COMMITTED = corpus.read_shapes()
 
@@ -92,6 +93,41 @@ def test_an_ops_reads_are_its_calls_median_and_a_call_with_no_read_counts_zero()
         "memory.search": 0,
         "memory.delete": 0,
     }
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_request_reads_its_selects_and_each_lock_statement_once() -> None:
+    def row(
+        request: str, table: str, shape: int, type_: str = "QueryFinish", kind: str = "Select"
+    ) -> str:
+        return (
+            f"('{type_}', today(), 1, '{kind}', ['loom'], ['loom.{table}'], "
+            f"'SELECT v FROM loom.{table}', 'memory.set {request} t', {shape})"
+        )
+
+    polls = [row("r1", "_migration_lock", 10)] * 5  # one lease polled as long as it waits
+    rows = [
+        row("r1", "memory", 1),
+        row("r1", "memory", 2),
+        *polls,
+        row("r1", "_migration_lock", 11),
+        row("r1", "memory", 3, type_="QueryStart"),
+        row("r1", "memory", 4, kind="Insert"),
+        row("r2", "memory", 1),
+        row("r3", "_migration_lock", 10),  # a lock read on an op that took none
+    ]
+    setup = [
+        "USE loom",
+        "CREATE TABLE query_log (type String, event_date Date, is_initial_query UInt8, "
+        "query_kind String, databases Array(String), tables Array(String), query String, "
+        "log_comment String, normalized_query_hash UInt64) ENGINE = Memory",
+        "INSERT INTO query_log VALUES " + ", ".join(rows),
+    ]
+    sql = co.READS.replace("system.query_log", "query_log")
+
+    found = clickhouse_local.run(setup, sql, {"ids": ["r1", "r2", "r3"]})
+
+    assert {r["request"]: int(r["reads"]) for r in found} == {"r1": 4, "r2": 1, "r3": 1}
 
 
 class Stack:
