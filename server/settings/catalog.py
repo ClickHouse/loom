@@ -12978,6 +12978,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
+    # "matched_served": a call whose label scope is not plain, so its served figure is
+    # matched to the rows the caller may read (`served.read_sum`), a FINAL read of the
+    # namespace and its shadow over two scans of the window's ledger, where a plain scope's
+    # sum reads the ledger alone. The handler runs its reads side by side, so a call takes
+    # about as long as its slowest. On clickhouse-local (max_threads 8, three runs each)
+    # over 5M rows in the namespace, 1M in its shadow and 43.5M ledger rows, the matched
+    # sum took 0.95-1.41 s and the type count beside it 0.44-0.50 s under either scope; the
+    # plain sum took 77-125 ms. Priced at the base budget times the ratio of the slowest
+    # reads' medians (1.24 s against 0.46 s), so both hold to the same size of namespace.
+    "namespace.summary": {"matched_served": 800},
     # "matched_served_total": a call whose label scope is not plain, so its served total is
     # matched to the rows the caller may read (`served.read_sum`), a third FINAL read of
     # the namespace and its shadow over two scans of the window's ledger; its ranking also

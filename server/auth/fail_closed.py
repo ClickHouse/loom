@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
 from server.core import request_work
 from server.core.background import bounded_gather, close_unstarted
+from server.core.diagnostics import codes_only, private_work
 
 # `note_unreadable` and its flag live in `request_work`, so a read below the auth layer notes a
 # failure too (`public_grants.serves`); the flag is read there at each call, never by a second name.
@@ -79,6 +80,17 @@ async def noting_unverified[T](read: Awaitable[T], *, apart: bool = False) -> tu
         return await read, own.noted
 
 
+async def unkept_in_private_work[T](read: Awaitable[T]) -> T:
+    """`read`'s answer, for a check whose mark private work drops by design: under private
+    work, which hides the request's bag, a check it could not verify marks nothing, inside
+    a block that keeps its checks' marks too (`private_answer`); outside private work it
+    marks the request as any check does."""
+    if not codes_only():
+        return await read
+    answer, _ = await noting_unverified(read, apart=True)
+    return answer
+
+
 async def noting_unverified_private[T](
     work: Coroutine[Any, Any, T], *private: AbstractContextManager[object]
 ) -> T:
@@ -112,6 +124,16 @@ def keeping_unverified(*private: AbstractContextManager[object]) -> Iterator[Non
     finally:
         if heard is not None and heard.noted and not _told_apart():
             request_work.mark_answered_unverified()
+
+
+def private_answer(private: bool = True) -> AbstractContextManager[None]:
+    """The block a request runs its own answer in as private work, when `private`: a
+    request whose read plan binds a mirror, or one that acts on a mirrored source. Private
+    work keeps the block's reads off the request's figures and diagnostics, while a check
+    inside that could not verify still marks the answer the server's once the block exits
+    (`keeping_unverified`), as the same check does outside private work. No block when
+    `private` is False."""
+    return keeping_unverified(private_work()) if private else nullcontext()
 
 
 @contextmanager

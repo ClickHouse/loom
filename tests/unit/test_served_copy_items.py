@@ -186,7 +186,9 @@ async def test_a_write_that_cites_a_copy_leaves_its_run_free_for_the_next_write(
         return {STORED: copy} if (namespace, uris) == (MIRROR, [STORED]) else {}
 
     monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=_plan()))
-    monkeypatch.setattr(copy_freshness, "served", AsyncMock(return_value=[PUBLIC]))
+    monkeypatch.setattr(
+        copy_freshness, "withheld_for", AsyncMock(return_value=copy_freshness.Withheld())
+    )
     monkeypatch.setattr(documents, "head_reach", head_reach)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "r-1")
     store.begin = [{"family": "ana@example.com", "first_read_at": run_reads.naive_utc_now()}]

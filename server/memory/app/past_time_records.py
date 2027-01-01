@@ -8,6 +8,14 @@ hypothesis or experiment, whose records are each writer's own. Each item is the 
 row chosen, never the record's current row; a decision version whose maker is the
 extractor serves an empty maker, as every decision read does.
 
+Under a label scope whose condition reads a label column (`LabelScope.reads_labels`: one
+that leaves out a removal, or reads label sets of a derived shadow), the statement serves
+only the records the request reads now (`record_query._read_now`): a record whose
+current row the scope leaves out, or the key's active record when the request may not read
+its writer's memory row, since a version written before that row took a removal lacks it,
+is left out before the statement's LIMIT, so the page is that of a namespace that never
+held the record. A scope whose condition reads no label column leaves out no record.
+
 Two checks keep a removed record from coming back. An erasure deletes a record's version
 history, so a finished one leaves nothing to read; one still running, or finished since
 the read started, is found by the erasure fence, read after the content statement, and a
@@ -22,12 +30,10 @@ record chosen in each line, as the label condition does: a fenced record that de
 line gives it to no other record, so that line serves nothing while the erasure runs.
 The head check then reads the current row of each record of the page: a record with no
 current row, or with one tombstoned where the history's newest row is not (an erasure
-stamped it in place), is dropped and counted nowhere. So is the key's active record when
-the request may not read its writer's memory row (`record_query.hidden_records`): a
-version written before that row took a removal lacks it. A redaction of a decision
-deletes its record and that record's history, so nothing of it is read and no other
-record stands in. Where the record history starts, which the coverage reports, is read
-over the versions the request's label scope admits.
+stamped it in place), is dropped and counted nowhere. A redaction of a decision deletes
+its record and that record's history, so nothing of it is read and no other record
+stands in. Where the record history starts, which the coverage reports, is read over the
+versions the request's label scope admits, of the records it reads now.
 
 The read writes nothing.
 """
@@ -36,10 +42,17 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import nullcontext
 from typing import Any
 
-from server.core import label_scope, pg
-from server.core.ch import caller_shaped, get_client, sequential_reads, uncounted_in_request
+from server.core import label_scope
+from server.core.ch import (
+    caller_shaped,
+    decision_reads,
+    get_client,
+    sequential_reads,
+    uncounted_in_request,
+)
 from server.core.ifc import copied_class
 from server.core.past_time import (
     KIND_LEVELS,
@@ -59,11 +72,11 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import past_time
 from server.memory.app.past_time import Fence, HistoryStart
+from server.memory.app.record_admission import admit_record_read
 from server.memory.domain.decision_people import served_record
 from server.memory.domain.provenance import fenced_class
 from server.memory.store.record_query import (
     _build_record_query_at,
-    hidden_records,
     judges_writers,
     record_field_states,
     record_heads,
@@ -163,18 +176,13 @@ async def _history_start(
     a record: the time asked is then inside the history, and without the setting no
     statement is sent. Otherwise one statement, uncounted in a request
     (`uncounted_in_request`), reads the oldest version of the namespace's records that
-    `label` admits, the records of the fenced users left out. A fence over the whole
-    namespace answers as a history that holds nothing. Under the Postgres authority a
-    scope that leaves out a removal first waits at the namespace's delivery barrier for
-    memory rows, or answers 503 PROJECTION_BEHIND."""
+    `label` admits, of the records the request reads now, the records of the fenced users
+    left out. A fence over the whole namespace answers as a history that holds nothing.
+    The read waited at the delivery barrier before its first statement where it judges
+    the writers' rows (`admit_record_read`)."""
     dated = settings.past_time_retained_from
     if fence.whole or (held and not dated):
         return HistoryStart()
-    if pg.enabled() and judges_writers(label, namespace):
-        from server.memory.app.search import pg_validation
-
-        # ClickHouse's copy of the writers' rows trails their commits.
-        await pg_validation.admit_review_rows(org, [namespace])
     # The statement reads past the versions of records the caller may not read.
     with uncounted_in_request():
         oldest = await record_history_start(org, namespace, label, sorted(fence.users))
@@ -189,13 +197,24 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
     started_s = int(time.time())
     org, namespace, schema = input.org, input.namespace, input.schema_name
     label = await label_scope.scope(org, [namespace])
+    # Built once before the read is admitted, so a malformed query answers its 400 before
+    # any wait. The first reading sends it; a reading the fence holds writers for builds it
+    # again without their records.
+    first = _build_record_query_at(input, instants.record_ns, instants.world, label)
+    await admit_record_read(org, namespace, label)
+    judged = judges_writers(label, namespace)
 
     async def read(users: list[str], extractor: bool) -> list[dict[str, Any]]:
-        sql, params = _build_record_query_at(
-            input, instants.record_ns, instants.world, label, users, fenced_extractor=extractor
+        sql, params = (
+            _build_record_query_at(
+                input, instants.record_ns, instants.world, label, users, fenced_extractor=extractor
+            )
+            if users or extractor
+            else first
         )
+        deciding = decision_reads() if judged else nullcontext()
         # the caller's filters shape the statement: the caller-shaped ceilings apply
-        with sequential_reads(), caller_shaped():
+        with sequential_reads(), caller_shaped(), deciding:
             return [dict(r) for r in await get_client().query_all(sql, params=params)]
 
     # A fence over the whole namespace drops every record, counted nowhere.
@@ -207,14 +226,7 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
     pairs = [(str(r["memory_key"]), str(r["rid"])) for r in page]
     with sequential_reads():
         heads = await record_heads(org, namespace, schema, pairs) if pairs else {}
-        hidden = await hidden_records(
-            org,
-            namespace,
-            [rid for _, rid in pairs],
-            schema_name=schema,
-            memory_keys=[key for key, _ in pairs],
-        )
-        served = [r for r in page if not _withheld(r, fence, heads) and str(r["rid"]) not in hidden]
+        served = [r for r in page if not _withheld(r, fence, heads)]
         kept = [str(r["rid"]) for r in served]
         states = await record_field_states(org, namespace, schema, kept) if kept else {}
         history = await _history_start(

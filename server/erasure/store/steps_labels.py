@@ -21,20 +21,23 @@ erasure leaves it. The user predicate is the census's too
 An erasure of a label namespace reaches the rows of other namespaces labelled with it or
 carrying a removal entry naming it (`labels.label_reached_rows`): `erase_reached` deletes
 those its plan admits from every table that carries the label columns but the document
-tables, whose rows go with their documents (`reached_documents`), and `count_outside`
-counts the rest. A key whose latest version it takes goes whole, every version in its
-head, history and dependent tables, and so does a skill, whose reads fold every act
-(`FAMILIES`), so no older version is served again. A thread keeps its row and loses its
-title (`_untitle_threads`). A document whose latest version it takes goes whole through
-the document steps; one whose latest version stays loses its taken versions alone: their
-chunks and postings (`delete_version_chunks`), their vector copies (`version_copies`), the
-rows of the revisions only they hold (`taken_revisions`), and last their rows of
-`loom.documents` (`delete_version_documents`), with the originals only they name
-(`taken_originals`). In a derived shadow then go, each with its open row and every
-version, the episodes with a reached version the plan admits whose label no version left at
-their address carries (`reached_episodes`, `delete_episodes`), and at a release, before the
-taken versions go and again after, those of a taken version's label that no other version
-carries (`labelled_episodes`).
+tables, whose rows go with their documents (`reached_documents`), and the document drafts,
+which stay; `count_outside` counts the rest. A draft whose label carries a removal of the
+erased name stays with its text; its publish stores that removal of the erased
+incarnation, which no reader holds, and a later erasure of the name reaches the row. A key
+whose latest version it takes goes whole, every version in its head, history and dependent
+tables, and so does a skill, whose reads fold every act (`FAMILIES`), so no older version
+is served again. A thread keeps its row and loses its title (`_untitle_threads`). A
+document whose latest version it takes goes whole through the document steps; one whose
+latest version stays loses its taken versions alone: their chunks and postings
+(`delete_version_chunks`), their vector copies (`version_copies`), the rows of the
+revisions only they hold (`taken_revisions`), and last their rows of `loom.documents`
+(`delete_version_documents`), with the originals only they name (`taken_originals`). In a
+derived shadow then go, each with its open row and every version, the episodes with a
+reached version the plan admits whose label no version left at their address carries
+(`reached_episodes`, `delete_episodes`), and at a release, before the taken versions go
+and again after, those of a taken version's label that no other version carries
+(`labelled_episodes`).
 
 A publication request (`loom.publication_requests`) names the shadow of the row it asks
 about, its person and the people it asks: it goes with the shadow's namespace, and with any
@@ -51,7 +54,7 @@ from typing import Any, Final, NamedTuple
 
 from server.core import label_scope, pg
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks, chunks_multi, rendered_width
+from server.core.ch_params import chunks, chunks_multi, folded_names, rendered_width
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
@@ -82,7 +85,7 @@ REQUEST_USER: Final = f"({REQUEST_HOLDER} OR {REQUEST_REQUESTER})"
 # lower-cased spellings; a kept entry whose person is spelled like a writer identity is
 # that writer identity's, never a person's.
 LABEL_SET_USER: Final = (
-    "arrayExists(e -> startsWith(lowerUTF8(e), 'user:') AND has({spellings:Array(String)},"
+    f"arrayExists(e -> startsWith(lowerUTF8(e), 'user:') AND has({folded_names('spellings')},"
     " splitByChar('/', replaceRegexpOne(substring(lowerUTF8(e), 6), '#(0|kept)$', ''))[1])"
     " AND NOT (endsWith(lowerUTF8(e), '#kept')"
     f" AND match(substring(lowerUTF8(e), 6), '{label_scope.WRITER_IDENTITY_PATTERN}')),"
@@ -134,8 +137,9 @@ async def delete_label_settings_by_namespace(
     )
 
 
-# Every table whose rows carry the label columns, but the document tables: a reached
-# document goes with its chunks, vectors, terms and original through the document steps.
+# Every table whose rows carry the label columns, but the document tables, as a reached
+# document goes with its chunks, vectors, terms and original through the document steps,
+# and the document drafts (`label_sets.CARRYING_TABLES` names them), which stay.
 REACH_TABLES: Final = tuple(
     sorted(
         {
@@ -288,6 +292,29 @@ async def erase_reached(
         for table, key in family.deletes():
             n += await _delete_keys(client, org, table, key, keys, hit, params)
     return n + await _untitle_threads(client, org, where, params)
+
+
+async def count_reached(
+    org: str,
+    namespace: str,
+    sets: Sequence[int],
+    entries: Sequence[str],
+    admitted: Sequence[int] | None,
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """The namespace's reached rows the plan admits (`reached_where`) stored in each table
+    of `REACH_TABLES`, every row counted as `erase_reached` deletes it, a tombstone too:
+    none once the step ran, but a row stored after its read. One statement, read
+    sequentially consistent; a table that holds none is left out."""
+    where, params = reached_where(namespace, sets, entries, admitted)
+    counts = " UNION ALL ".join(
+        f"SELECT '{table}' AS t, count() AS n FROM {table} WHERE org = {{org:String}} AND {where}"
+        for table in REACH_TABLES
+    )
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(counts, {"org": org, **params})
+    return {str(r["t"]): int(r["n"]) for r in rows if int(r["n"])}
 
 
 # The columns of a thread's newest version its blank version keeps: all but the title

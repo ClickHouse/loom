@@ -138,9 +138,9 @@ def user_rows(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     asked: list[list[str]] = []
 
     async def holds_user_rows(
-        org: str, namespaces: list[str], statuses: Any, *, ch: Any = None
+        org: str, labels: list[LabelScope], statuses: Any, *, ch: Any = None
     ) -> bool:
-        asked.append(list(namespaces))
+        asked.append([ns for label in labels for ns in label.targets or ()])
         return False
 
     monkeypatch.setattr(audience_count.reach, "narrowed", lambda: True)
@@ -427,7 +427,7 @@ async def test_a_memory_of_one_user_marks_the_tally_and_keeps_the_count(
     the search serves are still asked."""
 
     async def holds_user_rows(
-        org: str, namespaces: list[str], statuses: Any, *, ch: Any = None
+        org: str, labels: list[LabelScope], statuses: Any, *, ch: Any = None
     ) -> bool:
         return True
 
@@ -448,7 +448,7 @@ async def test_the_presence_read_asks_for_the_statuses_the_search_serves(
     asked: list[tuple[str, ...]] = []
 
     async def holds_user_rows(
-        org: str, namespaces: list[str], statuses: Any, *, ch: Any = None
+        org: str, labels: list[LabelScope], statuses: Any, *, ch: Any = None
     ) -> bool:
         asked.append(tuple(statuses))
         return False
@@ -1003,22 +1003,23 @@ class _Recorder:
 
 
 async def test_the_presence_read_asks_once_and_overstates_at_most() -> None:
-    """One statement over the namespaces, without `FINAL`, stopping at the first row and
-    reading live rows in the statuses asked; nothing is sent for no namespace."""
+    """One statement over the namespaces' scopes, without `FINAL`, stopping at the first
+    row and reading live rows in the statuses asked; nothing is sent for no namespace."""
     ch = _Recorder()
     assert await _holds_user_rows("acme", [], SERVED, ch=ch) is False and ch.sent == []
-    assert await _holds_user_rows("acme", ["s", "k", "s"], SERVED, ch=ch) is False
+    plain = [LabelScope(targets=(ns,)) for ns in ("k", "s")]
+    assert await _holds_user_rows("acme", plain, SERVED, ch=ch) is False
     [(sql, params)] = ch.sent
     assert "FINAL" not in sql and sql.endswith("LIMIT 1") and "user_id != '-'" in sql
     assert "tombstoned_at IS NULL AND status IN {statuses:Array(String)}" in sql
-    assert params == {"org": "acme", "nss": ["k", "s"], "statuses": list(SERVED)}
-    assert await _holds_user_rows("acme", ["k"], SERVED, ch=_Recorder({"held": 1})) is True
+    assert params == {"org": "acme", "u0_t0": "k", "u1_t0": "s", "statuses": list(SERVED)}
+    assert await _holds_user_rows("acme", plain[:1], SERVED, ch=_Recorder({"held": 1})) is True
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_only_a_live_served_row_of_one_user_in_the_namespaces_asked_answers() -> None:
     ch = _Recorder()
-    await _holds_user_rows("o", ["n", "m"], SERVED, ch=ch)
+    await _holds_user_rows("o", [LabelScope(targets=(ns,)) for ns in ("n", "m")], SERVED, ch=ch)
     [(sql, params)] = ch.sent
 
     def setup(*rows: tuple[str, str, str, str, str]) -> list[str]:
