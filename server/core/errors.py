@@ -70,7 +70,8 @@ class ValidationError(LoomServerError):
     source of the namespace, give two classes.
     `insights.query` answers it with `reason` `labels_leave_rows_out` and the `table` for a
     report over `memory_usage_totals` or `memory_record_conflicts` by a caller whose labels
-    leave out rows of the namespace.
+    leave out rows of the namespace, and `knowledge.source.consolidate` with that reason
+    for a confirm by a caller whose labels may hide a copy in a namespace it counts.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
@@ -2085,22 +2086,33 @@ class OrgMovingError(LoomServerError):
 
 class QuotaExceededError(LoomServerError):
     """409 — the write would take its org past its limit on what it holds, under the
-    Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's
-    `usage` as counted at `measured_at` (UTC). `adding` is what the write adds. Nothing
-    was written. Revisions of live memories and sources, deletes and erasure stay open:
-    delete what the org no longer needs, or ask a platform admin to raise the org's limit
-    (`/v1/admin/tenant_quota.set`)."""
+    Postgres memory authority: `unit` (`memories`, `documents`, or `stored_bytes`, the
+    bytes its content namespaces store), `limit`, and the org's `usage` as counted at
+    `measured_at` (UTC), left out when the answering server has not counted it. `adding`
+    is what the write adds. Nothing was written. Revisions of live memories and sources,
+    deletes and erasure stay open: delete what the org no longer needs, or ask a platform
+    admin to raise the org's limit (`/v1/admin/tenant_quota.set`)."""
 
     code = "QUOTA_EXCEEDED"
     status_code = 409
 
-    def __init__(self, unit: str, limit: int, usage: int, adding: int, measured_at: str) -> None:
+    def __init__(
+        self, unit: str, limit: int, usage: int | None, adding: int, measured_at: str
+    ) -> None:
+        if usage is None:
+            message = f"adding {adding} more would pass this org's limit of {limit} {unit}"
+            counted: dict[str, Any] = {}
+        else:
+            message = (
+                f"this org holds {usage} live {unit}, and adding {adding} would pass its "
+                f"limit of {limit}"
+            )
+            counted = {"usage": usage}
         super().__init__(
-            f"this org holds {usage} live {unit}, and adding {adding} would pass its limit "
-            f"of {limit}: delete some, or ask a platform admin to raise the limit",
+            f"{message}: delete some, or ask a platform admin to raise the limit",
             unit=unit,
             limit=limit,
-            usage=usage,
+            **counted,
             adding=adding,
             measured_at=measured_at,
         )
@@ -2720,7 +2732,11 @@ class RateLimitedError(LoomServerError):
     `trust_domain`, or a bot's own `bot_rate` or `bot_daily_requests`. A bot over its own
     quota answers with `reason` `bot_rate` (its rate), `bot_daily_requests` (its requests in
     a rolling 24 hours) or `bot_daily_cost` (its spend in the last 24 hours, with
-    `limit_usd`, `spent_usd` and a 3600 s wait), each naming the `bot` and its bound."""
+    `limit_usd`, `spent_usd` and a 3600 s wait), each naming the `bot` and its bound. A
+    document write to a content namespace that would take its org past the text bytes it
+    may write in a UTC hour answers with `reason` `written_bytes_per_hour`, its `limit`,
+    what it adds (`adding`), the bytes written this hour (`usage`) when the answering
+    server has counted them, and a wait until the hour turns."""
 
     code = "RATE_LIMITED"
     status_code = 429
@@ -3025,7 +3041,13 @@ class BackendUnavailableError(LoomServerError):
     tell whether the caller reads that set, so nothing was written, whatever pinned
     memories the set holds. An update or a restore of a row whose label carries items
     answers it so too where the request's check of the item sets could not be verified and
-    neither read nor refused that row's set.
+    neither read nor refused that row's set. A `knowledge.source.consolidate` confirm
+    answers it so, before any count is read, when the caller's removal entries of a
+    namespace it counts cannot be judged: they or the caller's label scope could not be
+    read, the gate check of a lapsed one could not verify, or the org holds more of them
+    than `label_removals_max`, which hide copies from every caller. Nothing was changed,
+    so it is `retryable`, but past `label_removals_max` the same confirm is refused again
+    until the org holds fewer entries or an operator raises `LOOM_LABEL_REMOVALS_MAX`.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
     when the directory's read of that handle ended at its bound with no handle that is

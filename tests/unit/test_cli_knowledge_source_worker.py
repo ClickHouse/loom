@@ -312,7 +312,7 @@ def test_the_preview_prints_the_counts_and_the_team_sentence(
     sentences = {
         "retiring": "1 stored copies will be removed; the rest are kept.",
         "kept": "Stored copies are kept.",
-        "none": "Nothing is stored for this source.",
+        "none": "No copy you can read is stored for this source.",
     }
     for word, sentence in sentences.items():
         posted.answer = {"status": "ok", "copies": word, "retiring": int(word == "retiring")}

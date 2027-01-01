@@ -302,6 +302,267 @@ def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch)
     assert isinstance(call, CodeSearchInput) and call.annotate
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What happens when two workers claim the same job?",
+        "How does a reader handle an empty queue?",
+        "I call counter.add(2) twice. What does counter.value() return?",
+        "In my test I pass an empty path. Which error reaches the client?",
+        "With a caller in another directory, what will the second call return?",
+        "I use a URL from the examples. Which branch runs and why?",
+        "After encode('docs'), which bytes reach the stream?",
+        "What does Reader.find('path') return to the caller?",
+        "What will I see after the retry? Which action runs last?",
+        "I pass `--file docs` twice. What is the resulting state?",
+        "Which object is returned if the cache is empty?",
+        "Will an empty input throw an exception or return a default?",
+        "How many entries remain after the update?",
+        'If my test calls open("docs"), do I get the same object back?',
+        "How does the worker handle timeouts",
+        "I write to a directory in the test. What will the reader see?",
+        "If a caller passes a list of paths, what does parse() do?",
+        "What happens if a caller sends data twice?",
+        "In what order are the callbacks run?",
+        "What encoding does parse() choose for this input?",
+        "I parse two rows. What are the keys on the second record?",
+        "What does the first page contain afterward?",
+        "Which fields are on the resulting object?",
+        "Does the parser reject an empty block?",
+        "Does the parser accept trailing whitespace?",
+        "Are the buffers shared?",
+        "How long must the worker wait to retry?",
+        "How often do the handlers run?",
+        "Which handlers on the listener run first?",
+        "Which functions does the profiler report?",
+        "What does reset() return and which handler is in the slot afterward?",
+        "What happens if my service calls it twice?",
+        "What happens when a service calls pop() twice?",
+        "What happens if pop() is called twice?",
+        "What happens when pop() is called twice?",
+        "How does the List class handle duplicates?",
+        "How does the Queue class handle duplicates?",
+        "What does the caller receive when the list is empty?",
+        "Two requests overlap. What does the first caller get if the retry fails?",
+        "What does the next caller see, and what value is cached?",
+        "Does the waiting caller receive a copy?",
+        "After router.reset(), which handler responds to the request?",
+        "If I disable retries, which handler responds to failures?",
+        "After I reload the broker, which handlers respond to notifications?",
+        "With retries disabled, which handler responds to the error?",
+        "If I call parse() with line numbers enabled, what does it return?",
+        "When I run resolve() with symbolic links, what does it return?",
+        "With references enabled, what does visit() return?",
+        "With links in the HTML, what does parse() return?",
+        "With paths in multiple directories, what does resolve() return?",
+        "How does the parser handle HTML, including links and images?",
+        "If I call parse() with HTML, including links and images, what does it return?",
+        "If I call parse() and include links in the HTML, what does it return?",
+        "What happens if I call parse() and include links in the HTML?",
+        "Including symbolic links, how many entries does scan() return?",
+        "Including hard links, how does du() calculate disk usage?",
+        "Including hidden files, how many entries does scan() return?",
+        "Including empty files, how does du() calculate disk usage?",
+        "What happens if the second caller receives a stale reference?",
+        "What happens if the first caller gets the last line?",
+        "If the hook raises, how does that error reach the caller?",
+        "What does read() return? I pass an empty path.",
+        "I pass an empty path. What does read() return?",
+        "What does pop() return? The tests create an empty queue.",
+        "What does parse() do? My file has two records.",
+        "What happens if the shared cache is used after it expires?",
+        "What happens after the listener is invoked?",
+        "Which listeners get a Reset call and what order do they run in?",
+        "What happens if open() gets a missing path?",
+        "What happens if I pass an empty directory?",
+        "What happens if I call backup(data, root) with a missing directory?",
+        "What happens if a worker calls it before setup finishes?",
+        "What filename does the compressor generate?",
+        "Which path will the resolver use for the second request?",
+        "The tests create an empty queue. What does pop() return?",
+        "My class calls pop() twice. What happens on the second call?",
+        "What does pop() do? In my test a worker retries. Which error reaches it?",
+        "Which class does the factory return?",
+        "I queue three lines and call flush(). Which lines print first?",
+        "I run ship -p data /input/batch.pack.zip. Which items are created and where are they written?",
+        "When I run `ship export --compact`, what does it print by default?",
+    ],
+)
+def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: str) -> None:
+    op = OPERATIONS_BY_NAME["code.search"]
+    args = {"query": query}
+    source = {"bodies": "auto", "token_budget": 2400}
+    call = _validated_input(1, op, args, "r", toolset="coding+tracker")
+    assert isinstance(call, CodeSearchInput)
+    assert call == _validated_input(1, op, {**args, **source}, "r", toolset="coding")
+    assert args == {"query": query}
+    http = CodeSearchInput.model_validate(args)
+    assert http.bodies is None and http.token_budget is None
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "queue.pop",
+        "queue capacity limit",
+        "Where is the queue declared?",
+        "Where does dispatch run, and what happens there?",
+        "What does the documentation say about empty queues?",
+        "How is the queue tested?",
+        "How do I find the call sites of pop()?",
+        "What does the signature of pop() look like?",
+        "When is pop() called?",
+        "What happens if pop() is called twice and where is it called?",
+        "What does pop() return? Where is it used?",
+        "How does the example use pop()?",
+        "What is a queue?",
+        "What is a queue? What happens when it is full?",
+        "What is the role of a queue?",
+        "Which functions call pop()?",
+        "Which method does dispatch() use?",
+        "What does dispatch() return? Which handler is in this module?",
+        "What happens if it fails? List the files involved.",
+        "Find tests for pop(). What will happen when the list is empty?",
+        "Which example shows how pop() behaves?",
+        "What value is returned, and which test covers it?",
+        "Show the definition of pop(). Which error will it raise?",
+        "Which class defines pop() and what does it return?",
+        "What does pop() return? Show its callers.",
+        "What does pop() return? Show me the caller.",
+        "Show me a caller. What does pop() return?",
+        "Which caller receives the callback?",
+        "What does the test caller receive?",
+        "What does the second caller receive? List the callers of read().",
+        "Which handler responds to GET /status?",
+        "With file paths and line numbers, which handler responds to GET /status?",
+        "With references to the tests, what does the second caller receive?",
+        "Including exact call sites, what does the caller receive?",
+        "With source filenames, which handler responds to GET /status?",
+        "With file and line numbers, which handler responds to GET /status?",
+        "If possible, which handler responds to GET /status?",
+        "If you can provide file names and line numbers, which handler responds to GET /status?",
+        "If I need file names, which handler responds to the request?",
+        "If I need references, which handler responds to GET /status?",
+        "What does the second caller receive? Provide a link to the source.",
+        "What does the next caller receive? Include a citation.",
+        "What does the next caller receive, and give the source links?",
+        "What does the second caller receive? Please link to the source.",
+        "After app.mount(), which handler responds to GET /status? Link to the source.",
+        "What does the second caller receive? Can you provide source links?",
+        "What does the second caller receive? Show me the exact line.",
+        "With retries disabled, which handler responds to POST /foo? Give its source line.",
+        "What does the second caller receive? Include source links.",
+        "What does the second caller receive? Also provide links to the tests.",
+        "After app.mount(), which handler responds to GET /status? Where is it defined?",
+        "If I send a bad header, which handler calls validate()?",
+        "What does pop() return? Point me to the caller.",
+        "What does pop() return? List the classes.",
+        "What does pop() return and which class calls it?",
+        "What is the output according to the docs?",
+        "Where is pop() defined? What happens when the input is empty?",
+        "What does pop() return? Include the line numbers.",
+        "How do I get started? Please include usage examples.",
+        "What does pop() return? Cite the tests that verify it.",
+        "What does pop() return? Any examples?",
+        "What happens if pop() fails? Its callers?",
+        "Any docs? What happens when the queue is empty?",
+        "How does pop() behave? Tests please.",
+        "What does pop() return? Point me to the tests.",
+        "Point me to the tests. What does pop() return?",
+        "Link to the docs. What does pop() return?",
+        "Trace the call sites. What does pop() return?",
+        "What does pop() return? Which services call pop()?",
+        "Which services call pop? What does it return?",
+        "What does pop() return? Which other services invoke stack.pop()?",
+        "Which services use the stack? What does it return?",
+        "Which services call `pop()`? What does it return?",
+        "What does pop() return? Link to the docs.",
+        "What does pop() return? Trace the call sites.",
+        "What does pop() return? Trace the call chain.",
+        "What does pop() return? Which services use this function?",
+        "What does pop() return and which classes call pop()?",
+        "How does pop() behave? Which class implements pop()?",
+        "What is an exception?",
+        "Will you add a queue implementation?",
+        "What is the code for the worker? Which method handles timeouts?",
+        "What does save() do? Which method handles the result?",
+        "What happens after a retry and which functions call the worker?",
+        "What happens if a worker fails, which files should I check?",
+        "Where are the outputs written?",
+        "When I run ship --compact which tests check the output?",
+        "I run ship --compact. Which function writes the output?",
+        "I run ship --compact. Where is the output format defined?",
+        "Which module writes the output when I run ship export --compact?",
+        "When I run ship export --compact, where is the output written in the source code?",
+        "When I run ship export --compact, where is the output written in the codebase?",
+        "Which class writes the output when I run ship export --compact?",
+        "I run ship export --compact. Which line numbers control the output?",
+        "I run ship export --compact. Which script writes stdout?",
+        "I run ship export --compact. What line writes to stdout?",
+        "I run ship export --compact. Which package prints the output?",
+        "What does save() return? Which file is it in?",
+        "What does save() return and which path contains the implementation?",
+        "What does parse() do? Which class is responsible for the output?",
+        "What happens to a failed job? Which methods use it?",
+        "Who calls it if the queue is empty?",
+        "Where can I see the generated filenames?",
+        "What happens if the flag is set? Find the callers handling the result.",
+    ],
+)
+def test_coding_lookups_keep_places(query: str) -> None:
+    call = _validated_input(
+        1, OPERATIONS_BY_NAME["code.search"], {"query": query}, "r", toolset="coding"
+    )
+    assert isinstance(call, CodeSearchInput)
+    assert call.bodies is None and call.token_budget == 0 and not call.annotate
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"bodies": mode} for mode in ("none", "preview", "paths", "auto", None)]
+    + [
+        {"token_budget": 0},
+        {"token_budget": 200},
+        {"token_budget": None},
+        {"bodies": "auto", "token_budget": 0},
+        {"cursor": "page"},
+        {"namespaces": ["one"]},
+        {"namespaces": ["one", "two"]},
+        {"repo_group": "checkout"},
+        {"report": "full issue report"},
+        {"explain": True},
+    ],
+)
+def test_coding_search_preserves_explicit_controls_and_paging(options: dict[str, Any]) -> None:
+    op = OPERATIONS_BY_NAME["code.search"]
+    args = {"query": "What happens when the queue is empty?", **options}
+    assert _validated_input(1, op, args, "r", toolset="coding") == _validated_input(
+        1, op, args, "r", toolset="core"
+    )
+
+
+def test_coding_source_respects_operator_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    op = OPERATIONS_BY_NAME["code.search"]
+    args = {"query": "What does pop() return on an empty queue?"}
+    monkeypatch.setattr(settings, "mcp_toolset", "coding")
+    places = _validated_input(1, op, args, "r", toolset="core")
+    assert isinstance(places, CodeSearchInput) and places.bodies is None
+    for budget in (300, 4000):
+        monkeypatch.setattr(settings, "code_search_token_budget", budget)
+        call = _validated_input(1, op, args, "r")
+        assert isinstance(call, CodeSearchInput) and call.bodies == "auto"
+        assert call.token_budget == min(budget, 2400)
+    for field, value in (
+        ("code_search_bodies_default", "none"),
+        ("code_search_places_source_max_lines", 0),
+        ("code_search_places_source_max_lines", 8),
+        ("code_search_places_token_budget", 100),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(settings, field, value)
+            assert _validated_input(1, op, args, "r") == places
+
+
 def test_a_finite_budget_bounds_the_places_and_keeps_their_lines(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

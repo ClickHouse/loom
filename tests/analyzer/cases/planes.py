@@ -3965,6 +3965,10 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.unbacked_keys(ORG, NS, 500, after="k0", ch=ch)
     await store.unbacked_keys(ORG, NS, 500, doc=(NS, "a.md"), ch=ch)
     await store.unbacked_keys(ORG, NS, 100, doc=(NS, "pr:github.com/a/b#7"), exact=True, ch=ch)
+    # A page of the derived shadow's keys, and the page's edges, where a purge of the
+    # namespace's name alone left rows.
+    await store.shadow_keys(ORG, NS, 2000, after="k0", ch=ch)
+    await store.shadow_edges(ORG, NS, ["k1"], ch=ch)
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await store.document_fingerprints(ORG, [NS, "docs"], ch=ch)
     await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)
