@@ -9,10 +9,15 @@ from server.code.app.search.called_helpers import _place as _insert
 from server.code.app.search.emitted_hook import select_emitted_hook
 from server.code.app.search.factory_member import VerifyFactory, select_decorator
 from server.code.app.search.failure_source import select_failure
+from server.code.app.search.go_arguments import select_go_arguments
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_context import select_go_context
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
+from server.code.app.search.go_observations import select_go_observations
+from server.code.app.search.go_result import select_go_result
+from server.code.app.search.java_arguments import select_java_arguments
+from server.code.app.search.java_companions import select_java_companions
 from server.code.app.search.java_context import select_java_context
 from server.code.app.search.java_documentation import select_documentation
 from server.code.app.search.java_members import select_java_members
@@ -20,6 +25,7 @@ from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_req
 from server.code.app.search.priors import query_names_file
 from server.code.app.search.private_result import private_result
 from server.code.app.search.python_branches import select_python_branch
+from server.code.app.search.python_local_helpers import select_local_helpers
 from server.code.app.search.python_operations import select_operations
 from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.rust_evidence import select_rust
@@ -38,13 +44,14 @@ def _eligible(
     *,
     fixed: int | None = None,
     outline_parts: tuple[str, ...] = (),
+    named_outline: bool = False,
 ) -> bool:
     from server.code.app.search_fanout import FANOUT_MEMBER
 
     result = st.result
     if (
         not 1 < len(ranked) <= 3 * _POOL
-        or ranked[0].via != "both"
+        or (ranked[0].via != "both" and not named_outline)
         or result.route != "hybrid"
         or result.retrieval_risk != "low"
         or result.abstain
@@ -199,9 +206,20 @@ def place_python_operations(
     query = " ".join(query.split())
     if not _eligible(st, ranked, query, fixed=_FIRST_PAGE):
         return ranked
-    if not (selected := select_operations(ranked, query, duplicates)):
-        return ranked
+    selected = select_operations(ranked, query, duplicates)
+    priority: tuple[int, ...] = ()
     from server.code.app.search.function_question import group_subject
+
+    if not selected and not st.definition_rows and "=" in query:
+        from server.code.app.search.python_option_readers import select_readers
+
+        budget = st.result.budget
+        if budget is not None and not budget.left_ms():
+            return ranked
+        selected = select_readers(ranked, query, duplicates)
+        if budget is not None and not budget.left_ms():
+            return ranked
+        priority = selected[:2]
 
     # "My reader r calls r.seek()" supplies an input to the question.
     subject = re.sub(
@@ -209,6 +227,39 @@ def place_python_operations(
         r"\1 runs ",
         query,
     )
+    if not selected and "`" in query and len(st.definition_rows) == 1:
+        from server.code.app.search.python_instances import select_instance
+
+        budget = st.result.budget
+        if budget is not None and not budget.left_ms():
+            return ranked
+        resolved = str(st.definition_rows[0]["chunk_id"])
+        selected = select_instance(ranked, query, duplicates, resolved)
+        if budget is not None and not budget.left_ms():
+            return ranked
+    if not selected:
+        budget = st.result.budget
+        if (
+            "with " not in query
+            or len(st.definition_rows) > 1
+            or (budget is not None and not budget.left_ms())
+        ):
+            return ranked
+        if st.definition_rows:
+            from server.code.app.search.python_context_manager import select_context_manager
+
+            resolved = str(st.definition_rows[0]["chunk_id"])
+            if not (context := select_context_manager(ranked, query, duplicates, resolved)):
+                return ranked
+            selected, subject = context
+        else:
+            from server.code.app.search.python_with_block import select_with_block
+
+            if not (block := select_with_block(ranked, query, duplicates)):
+                return ranked
+            selected, priority, subject = block
+        if budget is not None and not budget.left_ms():
+            return ranked
     if not group_subject(subject, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)):
         return ranked
     ids = {str(r["chunk_id"]) for r in st.definition_rows}
@@ -218,7 +269,7 @@ def place_python_operations(
         for i, u in enumerate(ranked[:_POOL_KEEP])
         if u.unit_id in ids or (i not in selected and bare_name(unnumbered(u.symbol)) in named)
     )
-    placed = _place(st, ranked, subject, duplicates, selected, reserved=reserved)
+    placed = _place(st, ranked, subject, duplicates, selected, priority=priority, reserved=reserved)
     if placed is not ranked and subject != query:
         st.group_question = subject
     return placed
@@ -232,6 +283,15 @@ def _place_path(
     if context := select_go_context(ranked, query, duplicates):
         selected, subject = context
         order = _place(st, ranked, query, duplicates, selected, fixed=3, priority=selected[:2])
+        if order is not ranked:
+            st.group_question = subject
+        return order
+    if _eligible(st, ranked, query, fixed=2) and (
+        observations := select_go_observations(ranked, query, duplicates)
+    ):
+        selected, placement, subject = observations
+        reserved = tuple(i for i in selected if i < _FIRST_PAGE)
+        order = _place(st, ranked, placement, duplicates, selected, fixed=2, reserved=reserved)
         if order is not ranked:
             st.group_question = subject
         return order
@@ -296,13 +356,45 @@ def place_java_context(
         return ranked
     query = " ".join(query.split())
     parts = _outline_declaration(ranked[0], duplicates)
-    if not _eligible(st, ranked, query, fixed=_FIRST_PAGE, outline_parts=parts):
+    ids = {str(r.get("chunk_id")) for r in st.definition_rows}
+    resolved = ranked[0].unit_id in ids and ranked[0].kind == "class_skeleton"
+    if not _eligible(
+        st,
+        ranked,
+        query,
+        fixed=_FIRST_PAGE,
+        outline_parts=parts,
+        named_outline=resolved and ranked[0].via == "lexical",
+    ):
         return ranked
-    ids = {str(r["chunk_id"]) for r in st.definition_rows}
     reserved = tuple(i for i, u in enumerate(ranked[:_FIRST_PAGE]) if u.unit_id in ids)
+    if resolved and (arguments := select_java_arguments(ranked, query, duplicates)):
+        trial, members = arguments
+        # Keep every alternative in its original slot, including the helper's overload.
+        symbols = {trial[i].symbol for i in members}
+        keep = reserved + tuple(
+            i for i, u in enumerate(ranked[:_POOL_KEEP]) if i not in members and u.symbol in symbols
+        )
+        order = _place(st, trial, query, [], members, reserved=keep)
+        if order is not trial:
+            st.group_question = query
+            return order
+    if ranked[0].via != "both":
+        return ranked
+    if companions := select_java_companions(ranked, query, duplicates, reserved):
+        trial, members = companions
+        order = _place(st, trial, query, [], members, reserved=reserved)
+        if order is not trial:
+            st.group_question = query
+            return order
     if not (selected := select_java_context(ranked, query, duplicates)):
         documented, request = select_documentation(ranked, query, duplicates, reserved)
         if not documented:
+            return ranked
+        if len(documented) == 1:
+            # A single outline needs no change to file decay or cursor order.
+            if st.result.budget is None or st.result.budget.left_ms():
+                st.body_group = (ranked[documented[0]].unit_id,)
             return ranked
         # Evidence already on the page needs a body, not a new position.
         keep = reserved + tuple(i for i in documented if i < _FIRST_PAGE)
@@ -335,6 +427,52 @@ async def _place_private(
     return order
 
 
+def _place_local(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    if st.definition_rows or not (local := select_local_helpers(ranked, query, duplicates)):
+        return ranked
+    subject, members = local
+    order = _place(st, ranked, query, duplicates, members, entry=0)
+    if order is not ranked:
+        st.group_question = subject
+    return order
+
+
+async def _place_go(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    *,
+    allow_callback: bool,
+) -> list[CodeUnit]:
+    order = _place_path(st, ranked, query, duplicates)
+    if order is not ranked:
+        return order
+    if (
+        len(st.definition_rows) == 1
+        and _eligible(st, ranked, query, fixed=_FIRST_PAGE)
+        and (
+            steps := select_go_result(
+                ranked, query, duplicates, str(st.definition_rows[0]["chunk_id"])
+            )
+        )
+    ):
+        return _place(st, ranked, query, duplicates, steps)
+    if (
+        allow_callback
+        and "[]string" in query
+        and _eligible(st, ranked, query, fixed=_FIRST_PAGE - 1)
+        and (args := await select_go_arguments(ranked, query, duplicates, st.result.budget))
+    ):
+        selected, placement = args
+        order = _place(st, ranked, placement, duplicates, selected, fixed=_FIRST_PAGE - 1)
+        if order is not ranked:
+            return order
+    return ranked
+
+
 async def place_related(
     st: _SearchState,
     ranked: list[CodeUnit],
@@ -349,7 +487,7 @@ async def place_related(
         return ranked
     query = " ".join(query.split())
     if ranked[0].path.endswith(".go"):
-        order = _place_path(st, ranked, query, duplicates)
+        order = await _place_go(st, ranked, query, duplicates, allow_callback=allow_callback)
         if order is not ranked:
             return order
     # Some selectors reserve enough leading slots for two resolved
@@ -429,7 +567,11 @@ async def place_related(
                 return order
             selected = selected[:1]
     if not selected:
-        return ranked
+        return (
+            _place_local(st, ranked, query, duplicates)
+            if ranked[0].path.endswith(".py")
+            else ranked
+        )
     if allow_callback and ranked[0].path.endswith(".go"):
         extended = await extend_callback(ranked, selected, duplicates, st.result.budget)
         if extended != selected:

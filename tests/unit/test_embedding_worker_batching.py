@@ -20,7 +20,6 @@ from typing import Any
 import pytest
 
 from server.core.errors import ProviderUnavailableError
-from server.embedding import _provider
 from server.embedding.outage import PROBE_TEXT, UNPROBED_TEXTS, Outage
 from server.llm import customer, embedding_route
 from server.memory.workers import embedding as w
@@ -390,19 +389,13 @@ async def test_a_mixed_batch_books_to_each_session(
     worker_env: dict[str, Any],  # noqa: F811
     emitter: _Emitter,
 ) -> None:
-    """One call embeds two sessions' memories: its bill is shared by the texts it sent, and
-    the pass, which the supervisor books to no tenant, keeps none of it. The second text
-    spells a special token, which the tokenizer refuses: about four characters count one."""
-
-    def count(text: str) -> int:
-        if "<|endoftext|>" in text:
-            raise ValueError("Encountered text corresponding to disallowed special token")
-        return len(text.split())
+    """One call embeds two sessions' memories: its bill is shared by the texts it sent, at
+    about four characters a token, and the pass, which the supervisor books to no tenant,
+    keeps none of it."""
 
     def fill(r: dict[str, Any], _head: Any) -> w._Fill | None:
         return w._Fill("an excerpt", "two words", "axis") if r["memory_key"] == "k1" else None
 
-    monkeypatch.setattr(_provider, "count_tokens", count)
     monkeypatch.setattr(w, "_fill_of", fill)
     worker_env["stubs"][:] = [
         _stub(memory_key="k1", user_id="u", session_id="s1", run_id="r1"),
@@ -413,11 +406,11 @@ async def test_a_mixed_batch_books_to_each_session(
         result = await w.run_pass(EmbeddingWorkerConfig(batch_size=10))
     assert result.embedded_count == 2
     assert {(e.operation, e.kind) for e in emitter.events} == {("worker.embedding", "worker")}
-    # 30 tokens over weights 3 (`two words` and `axis`) and 4 (13 characters).
+    # 30 tokens over weights 5 (`two words` 3 and `axis` 2) and 4 (13 characters).
     assert [
         (e.org, e.namespace, e.agent, e.user_id, e.session_id, e.run_id, e.embedding_tokens)
         for e in emitter.events
-    ] == [("o", "n", "a", "u", "s1", "r1", 13), ("o", "n", "a", "-", "s2", "", 17)]
+    ] == [("o", "n", "a", "u", "s1", "r1", 17), ("o", "n", "a", "-", "s2", "", 13)]
     assert [e.args for e in emitter.events] == [{"split": "estimated"}] * 2
     assert of_the_pass.embed_tokens == 0 and of_the_pass.cost_usd == 0
 

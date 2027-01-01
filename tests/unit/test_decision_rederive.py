@@ -33,7 +33,7 @@ from server.memory.app import decision_rederive as app
 from server.memory.domain import decision_extract as dx
 from server.memory.domain import decision_rederive as rd
 from server.memory.domain.decision_removal import VersionStep
-from server.memory.domain.lineage import LineageEdge, Quote
+from server.memory.domain.lineage import RESTORED, LineageEdge, Quote
 from server.memory.store import decision_rederivations as store
 from server.memory.store import decision_sources
 from server.memory.store.decision_rederivations import Receipt, Rederivation
@@ -1479,6 +1479,42 @@ async def test_an_expiry_under_a_kept_row_redacts_its_history_before_the_purge(
     else:
         assert got == 1 and calls[2:] == [("purge", {KEY[4]: "pinned"})]
     assert failures == (["redact_other_name"] if case == "refused" else [])
+
+
+async def test_a_row_under_the_other_name_a_person_restored_is_kept_whichever_edge_comes_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The decision's row under the key's other name, which a person restored while one of
+    its documents is gone: its edge there is kept for the restore, after another kept for
+    a version a person attested. Fails when the frozen rule reads the first kept edge
+    alone: nobody stands behind the row, so the expiry purges the row a person restored
+    under both names."""
+    own = "Decided v2."
+    there = SimpleNamespace(
+        namespace="team~derived",
+        memory_key=KEY[4],
+        memory_id=MID,
+        status="active",
+        tombstoned_at=None,
+        pinned=False,
+        verified_by="",
+        verified_sha256="",
+        value=own,
+        content_sha256=sha256_value(own),
+        tags=["decision"],
+    )
+    kept: dict[str, Any] = dict(state="kept", cause="deleted")
+    edges = [
+        replace(_edge(TICKET, ("v1",)), kept_by="attested", **kept),
+        replace(_edge(MEETING, ("v2",)), kept_by="restored", **kept),
+    ]
+    monkeypatch.setattr(decision_purge, "heads_under_other_name", _async({(ORG, *KEY): there}))
+    monkeypatch.setattr(
+        decision_sources, "content_authors", _async({KEY[4]: "worker:knowledge-source-sync"})
+    )
+    monkeypatch.setattr(decision_current, "key_edges", _async(edges))
+    got = await app._kept_under_other_name(ORG, KEY, "privacy_request")
+    assert got == app._KeptThere(RESTORED, there)
 
 
 async def test_an_expiry_under_a_kept_row_that_reads_none_of_the_decisions_texts_waits(
