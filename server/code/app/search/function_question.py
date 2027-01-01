@@ -318,14 +318,6 @@ def _source_lookup(text: str) -> bool:
         re.I,
     ):
         return True
-    # "Which package prints this?" asks for the producer. A package or
-    # line can itself be the result in "which lines does it print?"
-    if re.search(
-        _SOURCE_SUBJECT + r"(?:packages?|scripts?|lines?) (?:prints?|writes?|outputs?|produces?)\b",
-        target,
-        re.I,
-    ):
-        return True
     # Check the original wording too. Replacing "the call" with "it" hides
     # an explicit request for "the call sites".
     pronouns = _pronouns(target)
@@ -341,9 +333,9 @@ def _source_lookup(text: str) -> bool:
 
 def asks_for_behavior_source(query: str) -> bool:
     """Inputs can mention a test or a path. Only the requests decide the reply."""
-    from server.code.app.search.command_reference import command_request
+    from server.code.app.search.command_reference import asks_for_command_producer, command_request
 
-    if "```" in query or "~~~" in query:
+    if "```" in query or "~~~" in query or asks_for_command_producer(" ".join(query.split())):
         return False
     # A command's output location can be the result the caller needs.
     if command_request(query) is not None:

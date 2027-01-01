@@ -58,12 +58,22 @@ _CODE_REQUEST = re.compile(
     r"code(?:base)?|in (?:the )?sources?)\b",
     re.I,
 )
+_PRODUCER = re.compile(
+    r"\b(?:which|what) (?:packages?|scripts?|lines?) (?:prints?|writes?|outputs?|produces?) "
+    r"(?:(?:the|this|that) )?(?:outputs?|stdout|stderr)\b",
+    re.I,
+)
 
 
 class CommandRequest(NamedTuple):
     prose: str
     command: str
     argument: str
+
+
+def asks_for_command_producer(query: str) -> bool:
+    """A script that writes stdout is a location. Queued lines that print are output."""
+    return bool(_PRODUCER.search(query) and _INVOCATION.search(query))
 
 
 def command_request(query: str) -> CommandRequest | None:
@@ -98,6 +108,7 @@ def command_request(query: str) -> CommandRequest | None:
         or not _implementation_request(prose)
         or asks_for_tests(query)
         or _CODE_REQUEST.search(prose)
+        or _PRODUCER.search(prose)
         or not _OUTPUT_QUESTION.search(subject)
         or spelled_names(prose, 1)[0]
         or not group_subject(subject, [], ())

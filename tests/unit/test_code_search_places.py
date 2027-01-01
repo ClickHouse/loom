@@ -361,6 +361,7 @@ def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch)
         "My class calls pop() twice. What happens on the second call?",
         "What does pop() do? In my test a worker retries. Which error reaches it?",
         "Which class does the factory return?",
+        "I queue three lines and call flush(). Which lines print first?",
         "I run ship -p data /input/batch.pack.zip. Which items are created and where are they written?",
         "When I run `ship export --compact`, what does it print by default?",
     ],
