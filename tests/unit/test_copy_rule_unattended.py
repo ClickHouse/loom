@@ -1002,14 +1002,18 @@ async def test_a_failed_write_is_counted_only_to_a_reader_of_the_source(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The run writes `a`'s copy for every reader of the destination, and the writes of
-    `b` and of `c`, which carries a removal entry, fail. A failed write left no row in the
-    destination, so `failed` counts source memories: the run record counts only `b`, which
-    every reader of the source reads, and the account that asked, which does not read the
-    source, is answered `failed` 0 by the run, by the rule list and by its audit row's
-    projection, as is a viewer of the destination. Fails when a caller outside the source
-    is told of a failed write, or the record counts `c`."""
+    `b` and of `c`, which carries a removal entry, fail once their copies' labels are
+    computed. A failed write left no row in the destination, so `failed` counts source
+    memories: the run record counts only `b`, which every reader of the source reads and
+    whose copy every reader of the destination reads, and the account that asked, which
+    does not read the source, is answered `failed` 0 by the run, by the rule list and by
+    its audit row's projection, as is a viewer of the destination. Fails when a caller
+    outside the source is told of a failed write, or the record counts `c`."""
 
-    async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
+    async def copy_one(row: Any, **named: Any) -> copy_ops.Proposed:
+        # As `copy_ops.copy_one` keeps the label it computed: `c`'s copy keeps its removal.
+        label = LabelSet((), tuple(row.reach_removed or ()), "person", "person")
+        named["label_bound"].labelled(row, copy_ops.bound_of(TEAM, label), label)
         if row.memory_key in ("b", "c"):
             raise BackendUnavailableError("the write did not answer")
         return copy_ops.Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"), everyone=True)

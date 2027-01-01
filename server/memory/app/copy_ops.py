@@ -50,7 +50,7 @@ from server.memory.domain.copy_outcome import (
     source_exclusion,
     without_hidden_rows,
 )
-from server.memory.domain.copy_rules import UNATTENDED_TRIGGERS, LabelBound, label_key
+from server.memory.domain.copy_rules import UNATTENDED_TRIGGERS, LabelBound, LabelKey, label_key
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_aside_marked
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
@@ -296,6 +296,34 @@ async def caller_served(org: str, namespace: str) -> Callable[[Any], bool]:
     return partial(label_scope.admits, scope=scope, table="loom.memory")
 
 
+def bound_of(namespace: str, label: LabelSet) -> LabelKey | None:
+    """The label whose bound of undecided proposals holds a copy of `label` into
+    `namespace` (`LabelBound`): the name the copy is stored under and its label columns.
+    None for a copy every reader of `namespace` reads, stored under its own name with no
+    label set and no removal entry, which the evaluation's bound holds."""
+    store = labels.store_namespace(namespace, label)
+    if store == namespace and not label.label_set_id and not label.reach_removed:
+        return None
+    return label_key(store, label.label_set_id, label.entries, label.reach_removed)
+
+
+def waits_for_label(read: MemoryRow, label_bound: LabelBound) -> LabelKey | None:
+    """The label whose bound a run's copy of the candidate `read` waits for with no write:
+    the label a write of the run computed for a source of `read`'s name and label columns
+    (`LabelBound.copy_of`), which holds its bound, unless it stores `read` apart as a
+    kind's or a decision's row, which the write refuses (`labels.kind_row_apart`). None
+    when the write decides."""
+    copy = label_bound.copy_of(read)
+    if copy is None:
+        return None
+    key, label = copy
+    if key is None or not label_bound.full(key):
+        return None
+    if labels.kind_row_apart(label, read.memory_type, read.tags):
+        return None
+    return key
+
+
 async def copy_one(
     read: MemoryRow,
     *,
@@ -383,14 +411,12 @@ async def copy_one(
         return Proposed(Outcome("refused", "changed", ""))
     label = await labels.label_for_copy(src.org, src, namespace, trust.subject_of(actor))
     store = labels.store_namespace(namespace, label)
-    everyone = store == namespace and not label.label_set_id and not label.reach_removed
     # A copy every reader reads took its place under the evaluation's bound.
-    bounded = (
-        None
-        if everyone
-        else label_key(store, label.label_set_id, label.entries, label.reach_removed)
-    )
+    bounded = bound_of(namespace, label)
+    everyone = bounded is None
+    label_bound.labelled(src, bounded, label)
     if bounded is not None and label_bound.full(bounded):
+        label_bound.defer(bounded)
         return Proposed(Outcome("noop", "deferred", ""))
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
     keys = [(src.org, n, "-", "-", "-", src.memory_key) for n in (store, other_name)]

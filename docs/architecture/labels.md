@@ -8332,9 +8332,11 @@ tombstoned one included.
     answered by the accepted one. The bound of 25 undecided proposals counts only those
     every reader of the destination reads, so no other proposal defers a match or makes a
     run `waiting`. Each other label holds 25 of its own, which a write judges by the
-    proposals of its copy's label alone: a caller told of a proposal the run wrote that it
-    is not served, such as a requester who reads the source, can learn from a match
-    deferred so that the rule holds 25 proposals of that label. Under the
+    proposals of its copy's label alone: a caller of the run who is not served that label,
+    such as the owner where their copy's label names a removal or a namespace they are not
+    served, or a requester who reads the source, can learn from a match deferred so that
+    the rule holds 25 proposals of that label. A match deferred so keeps its place, so no
+    other match's outcome, and no count of the run record, turns on it. Under the
     ClickHouse authority a run on another replica within its watermark poll of a new label
     set (`acl_watermark_poll_seconds`) may not read the proposal just written under that
     set, and writes the source's proposal again over it, one more version and audit row.

@@ -21,6 +21,7 @@ from server.core.input_bounds import ClosedModel
 from server.core.principals import HUMAN_PREFIX
 from server.memory.domain import trust
 from server.memory.domain.decision_filters import names_people
+from server.memory.domain.labels import LabelSet, RowLabel, row_label
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # A rule's id names it in the audit subject and on a command line.
@@ -36,9 +37,10 @@ MAX_RULES = 100
 MAX_CANDIDATES = 1000
 # Undecided proposals one rule holds in its destination under one label, at most: those
 # every reader of the destination reads, and those of each other label apart
-# (`LabelBound`). A run writes up to the room the first leave and defers the rest, so the
-# review queue a rule feeds stays one a person can read, and a run stays inside its
-# latency budget.
+# (`LabelBound`). A run writes up to the room the first leave and defers the rest, so a
+# run stays inside its latency budget, and a reviewer faces at most this many of the
+# rule's proposals for each label they read: one who reads every label faces this many
+# times one more than the labels the rule's copies carry.
 # not a setting: the owner narrows a rule that proposes more than its reviewers decide
 MAX_PENDING = 25
 # Copies whose source stopped matching that one answer lists; all of them are counted.
@@ -397,6 +399,10 @@ def rules_claim(org: str, namespace: str) -> str:
 # The label a proposal is stored under, which decides who reads it: the name it is stored
 # in (the destination or its derived shadow), its label set, its entries and its removals.
 LabelKey = tuple[str, int, tuple[str, ...], tuple[str, ...]]
+# The name a source memory is stored under and the label columns it carries
+# (`labels.row_label`). Within one run they decide its copy's label, with the rule's
+# destination and its owner, which the run holds.
+SourceLabel = tuple[str, RowLabel]
 
 
 def label_key(
@@ -406,33 +412,56 @@ def label_key(
     return (str(namespace), int(label_set_id), tuple(map(str, entries)), tuple(map(str, removed)))
 
 
+def source_label(row: Any) -> SourceLabel:
+    """The name the source memory `row` is stored under and its label columns."""
+    return (str(row.namespace), row_label(row))
+
+
 class LabelBound:
     """A rule's undecided proposals under each label some reader of the destination does
     not read, as one run writes them: at most `MAX_PENDING` a label. Whether a proposal of
     one label is written turns on the proposals of that label alone, which every reader of
     the proposal reads too. A run holds the rule's claim, so the counts its evaluation read
     stay exact while it writes.
-    `full` keeps each label it finds at the bound, whose entry the run's audit row carries
+
+    The run's writes keep the label each copy they labelled carries (`labelled`), by its
+    source's name and label columns (`source_label`), so the run knows the label of a later
+    candidate's copy before it writes (`copy_of`): one whose label holds its bound waits
+    with no write, and a failed write is known to be of a copy every reader reads. `defer`
+    keeps each label a match waited for, whose entry the run's audit row carries
     (`entries`)."""
 
     def __init__(self, held: Mapping[LabelKey, int]) -> None:
         self._held = Counter(held)
-        self._full: dict[LabelKey, None] = {}
+        self._copies: dict[SourceLabel, tuple[LabelKey | None, LabelSet]] = {}
+        self._deferred: dict[LabelKey, None] = {}
+
+    def labelled(self, source: Any, key: LabelKey | None, label: LabelSet) -> None:
+        """Keep `label`, the label a write computed for the copy of the source memory
+        `source`, and `key`, the label's bound, None for a copy every reader of the
+        destination reads."""
+        self._copies[source_label(source)] = (key, label)
+
+    def copy_of(self, source: Any) -> tuple[LabelKey | None, LabelSet] | None:
+        """The bound and the label a write of this run computed for the copy of a source
+        memory of `source`'s name and label columns, or None when no write computed one."""
+        return self._copies.get(source_label(source))
 
     def full(self, key: LabelKey) -> bool:
         """Whether the rule holds `MAX_PENDING` undecided proposals of the label `key`, so
         a proposal of it waits."""
-        if self._held[key] < MAX_PENDING:
-            return False
-        self._full[key] = None
-        return True
+        return self._held[key] >= MAX_PENDING
+
+    def defer(self, key: LabelKey) -> None:
+        """Keep the label `key`, whose bound a match waited for."""
+        self._deferred[key] = None
 
     def took(self, key: LabelKey) -> None:
         """Count a proposal written under the label `key`."""
         self._held[key] += 1
 
     def entries(self) -> list[dict[str, Any]]:
-        """The label entry of each label `full` found at the bound."""
+        """The label entry of each label a match waited for (`defer`)."""
         return [
             {
                 "namespace": name,
@@ -440,5 +469,5 @@ class LabelBound:
                 "input_namespaces": list(entries),
                 "reach_removed": list(removed),
             }
-            for name, label_set_id, entries, removed in self._full
+            for name, label_set_id, entries, removed in self._deferred
         ]

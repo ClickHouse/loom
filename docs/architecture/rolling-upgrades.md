@@ -37141,18 +37141,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `copy_rules.LabelBound`). N defers the new matches past 25 undecided proposals of
       the rule that are stored under the destination's own name with no label set and no
       removal entry, and records `waiting` only when the rule held 25 of those; a copy of
-      any other label waits when the rule holds 25 undecided proposals of that label, which
-      the write judges once the copy's label is computed. N-1 counts every undecided
-      proposal of the rule under both names against one bound of 25. So N-1 defers a match,
-      or records `waiting`, beside labelled proposals that a viewer of the destination does
-      not read, where N proposes it and records `ran`. Runs of one rule take turns under
-      its claim on both builds, so a run on N can leave the rule more than 25 undecided
-      proposals in all, and N-1's runs of it then propose nothing and are recorded
-      `waiting` while N's go on. While both serve, a preview, a run and its record follow
-      the build that served them. A rollback leaves the proposals as ordinary `proposed`
-      rows, and N-1 proposes nothing more for such a rule until reviewers decide enough
-      of them. `tests/unit/test_copy_rule_hidden_bound.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      any other label waits, keeping its place, when the rule holds 25 undecided proposals
+      of that label, which the write judges once the copy's label is computed, and a later
+      match whose copy the run knows carries that label waits with no write. N's record
+      counts in `failed` only the failed writes whose copy every reader of the destination
+      reads. N-1 counts every undecided proposal of the rule under both names against one
+      bound of 25, and counts in `failed` every failed write of a memory that carries no
+      removal entry. So N-1 defers a match, or records `waiting`, beside labelled proposals
+      that a viewer of the destination does not read, where N proposes it and records
+      `ran`, and the two can record another `failed` for one run. Runs of one rule take
+      turns under its claim on both builds, so a run on N can leave the rule more than 25
+      undecided proposals in all, and N-1's runs of it then propose nothing and are
+      recorded `waiting` while N's go on. While both serve, a preview, a run and its record
+      follow the build that served them. A rollback leaves the proposals as ordinary
+      `proposed` rows, and N-1 proposes nothing more for such a rule until reviewers
+      decide enough of them. `tests/unit/test_copy_rule_hidden_bound.py` checks N's side;
+      the mixed-version gate does not check this rule.
 
 ## What checks them
 
