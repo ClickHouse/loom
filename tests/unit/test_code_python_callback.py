@@ -111,6 +111,16 @@ def test_only_explicit_inputs_and_free_slots_can_select_a_callback(query: str) -
     assert not state.body_group
 
 
+@pytest.mark.parametrize("prefix", ["Build a wrapper.", "@other", "send", ""])
+def test_only_the_docstring_can_be_copied_above_the_definition(prefix: str) -> None:
+    rows, state = _case()
+    source = _FACTORY.replace("    def decorate", '    """Build a wrapper."""\n    def decorate')
+    rows[0] = _unit("capture", 10, source)
+    rows[0].body = prefix + "\n" + source
+    place_python_callback(state, rows, _QUERY, [])
+    assert bool(state.body_group) == (prefix in ("", "Build a wrapper."))
+
+
 @pytest.mark.parametrize(
     "source",
     [

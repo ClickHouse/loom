@@ -106,6 +106,13 @@ def _fields(fn: ast.FunctionDef) -> set[str]:
     return fields
 
 
+def _known_prefix(unit: CodeUnit, source: str, fn: ast.FunctionDef) -> bool:
+    # A function chunk may repeat its docstring above the physical lines.
+    # Other prefixes can contain decorators that would change the binding.
+    prefix = unit.body[: -len(source)].strip()
+    return not prefix or prefix == (ast.get_docstring(fn, clean=False) or "").strip()
+
+
 def place_python_callback(
     st: _SearchState, ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
 ) -> list[CodeUnit]:
@@ -134,7 +141,7 @@ def place_python_callback(
         or not asks_for_behavior_source(query)
         or not (parsed := decorator_call(query, match))
         or not (fn := plain_function(root, []))
-        or root.body[: -len(root_source)].strip() not in root_source
+        or not _known_prefix(root, root_source, fn)
         or not (target := _forwarded(fn, parsed[0]))
     ):
         return ranked
@@ -158,8 +165,8 @@ def place_python_callback(
     callback = python_function(source)
     if (
         method.kind != "function"
-        or method.body[: -len(source)].strip() not in source
         or not isinstance(callback, ast.FunctionDef)
+        or not _known_prefix(method, source, callback)
         or not callback.col_offset
         or callback.name != member
         or len(callback.decorator_list) != 1
