@@ -23,6 +23,7 @@ from server.auth import namespace_labels
 from server.auth.jwt import AuthInfo
 from server.core import diagnostics, label_scope, pg, request_work, unconfirmed
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import provenance
 from server.memory.app.retrieval import vector_search
 from server.memory.app.search import overlay, pg_validation
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -761,6 +762,12 @@ class _Search:
         self.noted: list[str] = []
         # memory_key -> (version, hidden) of the head Postgres holds of each key of "n".
         self.heads: dict[str, tuple[int, bool]] = {}
+        # memory_key -> version of a deleted head of a key of "n" the scope admits, and of a
+        # key's head under "n~derived" that the scope leaves out, (version, live).
+        self.deleted: dict[str, int] = {}
+        self.shadow: dict[str, tuple[int, bool]] = {}
+        # (namespace, seq, writer) of each revision a writer committed that is still owed.
+        self.written: list[tuple[str, int, str]] = []
         # For each private head read: whether it read none of the memos the last head read
         # outside private work read, nor those an earlier private head read read (`_memos`).
         self.private: list[bool] = []
@@ -777,6 +784,7 @@ class _Search:
         monkeypatch.setattr(pg_validation, "note_parked", lambda: self.noted.append("parked"))
         monkeypatch.setattr(pg_memory, "unpublished_any", self._any)
         monkeypatch.setattr(pg_memory, "unpublished", self._unpublished)
+        monkeypatch.setattr(pg_memory, "own_unpublished", self._own)
         monkeypatch.setattr(pg_memory, "parked_among", AsyncMock(return_value=False))
 
     def owe(
@@ -823,16 +831,18 @@ class _Search:
     async def _fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         """The store's answer, the gap statement's of the namespaces it names alone, and
         validation's read of the heads (`pg_memory.live_versions`) from `heads`."""
-        if "memory_type, version, content_sha256)" in sql:
+        if "memory_key, memory_type, version, content_sha256" in sql:
             return self._heads(sql, args)
         rows = await self.store.fetch(sql, *args)
         return rows if "memory_journal" in sql else [r for r in rows if r["namespace"] in args[1]]
 
     def _heads(self, sql: str, args: tuple[Any, ...]) -> list[dict[str, Any]]:
-        """Each document's head, every one live and of the document's type: a hidden one
-        only where the statement reads whether the label scope admits it; a key with no
-        entry has no head that shows its document. A row holds only the columns the
-        statement selects (`selected`)."""
+        """Each document's head, every one in `heads` live and of the document's type: a
+        hidden one only where the statement reads whether the label scope admits it; a
+        deleted one (`deleted`) only where the statement reads the key's head under its
+        other name and that one (`shadow`) is live or newer; a key with no entry has no
+        head that shows its document. A row holds only the columns the statement selects
+        (`selected`)."""
         if diagnostics.codes_only():
             mine = _memos()
             read = [self.public_memos, *self.private_memos]
@@ -848,15 +858,21 @@ class _Search:
             self.public_memos = _memos()
             self.store.calls.append((sql, args))
         judged = "AS admitted" in sql
+        other_name = "AS moved" in sql
         names = "namespace agent user_id session_id memory_key memory_type version content_sha256"
         found = []
         for doc in zip(*args[1:9], strict=True):
             head = self.heads.get(doc[4])
+            moved = False
+            if head is None and doc[4] in self.deleted:
+                version, other = self.deleted[doc[4]], self.shadow.get(doc[4])
+                moved = other_name and other is not None and (other[1] or other[0] > version)
+                head = (version, False) if moved else None
             if head is None or (head[1] and not judged) or not doc[6]:
                 continue
             row = dict(zip(names.split(), doc, strict=True))
             row |= {"memory_id": _MEMORY_ID, "head_version": head[0], "head_sha": "a" * 64}
-            found.append(row | {"admitted": not head[1]})
+            found.append(row | {"admitted": not head[1], "moved": moved})
         # Only the columns the statement selects, as asyncpg returns them.
         return selected(sql, found)
 
@@ -907,6 +923,24 @@ class _Search:
         # A live head is judged by its journal row, so one not found is not kept.
         held = parked is not None and any(p and row is not None for _, _, row, p, _ in kept)
         return pg_memory.Pending(found, held)
+
+    async def _own(
+        self,
+        org: str,
+        namespaces: Any,
+        owed: int,
+        *,
+        actor: str,
+        marked: bool,
+        parked: Any = None,
+    ) -> pg_memory.Pending:
+        """The owed revisions `actor` committed in `namespaces` (`written`)."""
+        found = [
+            pg_memory.Unpublished(n, seq, 0)
+            for n, seq, writer in self.written
+            if n in namespaces and writer == actor
+        ]
+        return pg_memory.Pending(found, False)
 
 
 # What a world holds: a function that adds its revisions to a search.
@@ -999,6 +1033,35 @@ async def test_a_parked_head_the_caller_reads_of_a_name_its_scope_narrows_is_nam
     search = _Search(monkeypatch)
     search.owe(1, _row("mine", 1), parked=True)
     assert await search.outcome() == ({}, False, [], [], ["parked"], 0)
+
+
+# A reader of "n" whole and of a label set of its derived shadow, where a labelled write of
+# that set is stored.
+_READS_SHADOW = label_scope.LabelScope(targets=("n",), shadows={"n~derived": (7,)})
+_ME = "human:ana"
+
+
+@pytest.mark.parametrize(
+    ("scope", "waited"),
+    [(_READS_SHADOW, [("n~derived", 9, [9])]), (label_scope.LabelScope(targets=("n",)), [])],
+    ids=["reads_the_shadow", "reads_no_set_of_it"],
+)
+async def test_the_callers_own_labelled_write_in_a_shadow_it_reads_holds_the_search(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, waited: list[Any]
+) -> None:
+    """The caller reads "n" whole; its labelled write, stored in "n~derived", is still owed
+    there beside another writer's. The gap statement reads "n" alone, so the search waits
+    for the caller's own revision there by the writer its delivery names, then reads
+    sequentially, as every other read made for a caller does, where the caller's scope reads
+    a label set of the shadow. Fails when the caller's own labelled write is not waited
+    for, so the search misses it until it is published, when the other writer's revision
+    holds the search, or when a caller whose scope reads no set of the shadow waits
+    there."""
+    monkeypatch.setattr(provenance, "writer_actor", lambda fallback="": _ME)
+    search = _Search(monkeypatch, scope)
+    search.written = [("n~derived", 9, _ME), ("n~derived", 10, "human:bo")]
+    # One statement outside the wait: the gap statement of "n", which finds no gap.
+    assert await search.outcome() == ({}, bool(waited), waited, [], [], 1)
 
 
 @pytest.mark.parametrize("cap_s", [None, 0.5])
@@ -1211,6 +1274,62 @@ async def test_a_head_the_caller_does_not_read_answers_as_no_head_and_counts_not
     # privately, apart from the request's label scopes and memos.
     reads_apart = world in ("short", "run_out") or named and world in ("page", "speakers")
     assert hidden_world.private == [True] * reads_apart
+
+
+@pytest.mark.parametrize(
+    ("world", "named"),
+    [("page", False), ("page", True), ("beside_stale", True), ("short", False)],
+)
+@pytest.mark.parametrize(
+    "shadow", [(2, True), (4, False)], ids=["live_in_the_shadow", "deleted_there_since"]
+)
+async def test_a_key_moved_to_a_head_the_caller_does_not_read_under_its_other_name_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch, shadow: tuple[int, bool], world: str, named: bool
+) -> None:
+    """Key "k" of "n" holds a revision the caller reads, which ClickHouse serves to a leg
+    the overlay does not reach. In one world a labelled write the caller does not read
+    stored the key's next revision in "n~derived" and deleted the key's head under "n", as
+    a write under the other name does (`labels.supersede_other_name`), neither published
+    yet; in the second case that revision was deleted since, under a newer version than the
+    deletion under "n". The key is one row across the two names, so its head is the one
+    the caller's scope leaves out, and "k" answers as a key with no head, as under one name.
+    Fails when validation counts the hit stale, reads the rest of the remainder for its
+    place in a statement it counts, or rejects or replaces a name in that world and not the
+    world without the labelled write; or when it serves "k", or its page, remainder or
+    candidates differ from the world where both revisions are published."""
+    ranking, (page, tail), limits = _WORLDS[world]
+    whole = label_scope.LabelScope(targets=("n",))
+    quiet = _Search(monkeypatch, whole)
+    quiet.heads = {key: (1 if key == "k" else 3, False) for key in ranking if not _stale(key)}
+    without = await _validated(quiet, ranking[:2], ranking[2:], named=named, **limits)
+    moved_world = _Search(monkeypatch, whole)
+    moved_world.heads = {key: head for key, head in quiet.heads.items() if key != "k"}
+    moved_world.deleted = {"k": 3}
+    moved_world.shadow = {"k": shadow}
+    moved = await _validated(moved_world, ranking[:2], ranking[2:], named=named, **limits)
+    published = _Search(monkeypatch, whole)
+    published.heads = moved_world.heads
+    after = await _validated(published, page, tail, named=named, **limits)
+    assert moved[4:] == without[4:]
+    assert moved[1:4] == after[1:4]
+    assert "k" not in moved[1] + moved[2]
+
+
+async def test_a_deleted_head_newer_than_the_one_left_out_under_the_other_name_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key's head under "n~derived", which the caller's scope leaves out, was deleted
+    before the key's head under "n" was: the newer deletion, which the caller reads,
+    decides, as in the world with no head under the other name. Fails when the hit answers
+    as one of a key with no head there, counted in no `stale_dropped`."""
+    worlds = []
+    for shadow in ({}, {"k": (2, False)}):
+        search = _Search(monkeypatch, label_scope.LabelScope(targets=("n",)))
+        search.heads = {"x": (3, False), "y": (3, False)}
+        search.deleted, search.shadow = {"k": 3}, shadow
+        worlds.append(await _validated(search, ["k", "x"], ["y"], named=False))
+    assert worlds[0][1:] == worlds[1][1:]
+    assert worlds[1][6] == 1
 
 
 @pytest.mark.parametrize("parked", [False, True], ids=["owed", "parked"])

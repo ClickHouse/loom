@@ -181,6 +181,44 @@ async def test_live_versions_serve_a_document_only_while_its_head_shows_it(conn:
     assert await pg_memory.live_versions("o", served + refused) == (set(served), set())
 
 
+async def test_live_versions_report_apart_a_key_moved_to_a_head_left_out_under_its_other_name(
+    conn: Any,
+) -> None:
+    """With no principal the condition is the plain filter of "n", which leaves out every
+    row of "n~derived". A document whose head under "n" is deleted is reported apart where
+    the key's head under "n~derived" is live, or deleted under a newer version, and refused
+    where that head was deleted before the one under "n", is of another session, or where
+    the head under "n" is live."""
+    shadow = {"namespace": "n~derived"}
+    for key in ("moved", "moved_deleted", "deleted_after", "other_session"):
+        await _written(conn, key, (10, SHA_A), (30, SHA_A), tombstoned_at=PAST)
+    await _head(conn, "moved", 20, SHA_B, **shadow)
+    await _head(conn, "moved_deleted", 40, SHA_B, tombstoned_at=PAST, **shadow)
+    await _head(conn, "deleted_after", 20, SHA_B, tombstoned_at=PAST, **shadow)
+    await _head(conn, "other_session", 20, SHA_B, session="s2", **shadow)
+    await _written(conn, "live_here", (10, SHA_A), (30, SHA_B))
+    await _head(conn, "live_here", 20, SHA_B, **shadow)
+    hidden = [_doc("moved", 10), _doc("moved_deleted", 10)]
+    refused = [_doc("deleted_after", 10), _doc("other_session", 10), _doc("live_here", 10)]
+    assert await pg_memory.live_versions("o", hidden + refused) == (set(), set(hidden))
+
+
+async def test_chunk_heads_report_apart_a_writer_holding_a_head_left_out_under_the_other_name(
+    conn: Any,
+) -> None:
+    """A writer whose key's head under "n" is deleted and whose head under "n~derived",
+    which the plain filter of "n" leaves out, is live is reported apart; a head under
+    another namespace's shadow is not the key's."""
+    await _head(conn, "k", 1, session="s1", value="one", tombstoned_at=PAST)
+    await _head(conn, "k", 2, session="s1", value="two", namespace="n~derived")
+    await _head(conn, "j", 3, session="s1", value="three")
+    await _head(conn, "j", 4, session="s2", value="four", namespace="m~derived")
+    await seal_as_boot(conn)
+    moved, kept = ("n", "a", "u", "k"), ("n", "a", "u", "j")
+    served, apart = await pg_memory.chunk_heads("o", [moved, kept])
+    assert list(served) == [kept] and apart == {moved}
+
+
 async def test_chunk_heads_read_each_writers_heads_in_every_session(conn: Any) -> None:
     await _head(conn, "k", 1, session="s1", value="one")
     await _head(conn, "k", 2, session="s2", value="two", memory_type="episodic")

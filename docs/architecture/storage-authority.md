@@ -2079,7 +2079,15 @@ ClickHouse retrieves and ranks; Postgres says what is current
   read, or number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may leave out rows
   of every namespace, so no search of that org is overlaid. The wait over the revisions the
   caller reads records its `loom.pg.search_wait_ms` sample once it ends, as a wait at the
-  barrier does. Under ClickHouse alone the search sends no Postgres statement
+  barrier does. The legs also serve the rows of each derived shadow of the searched
+  namespaces that the caller's scope reads a label set of, where a labelled write is
+  stored. No gap read covers a shadow, whose deliveries can be other writers' revisions the
+  caller does not read: the search waits there for the caller's own revisions alone, found
+  by the writer each delivery and marker names, as the other reads made for a caller wait
+  for such a shadow (below), on the same deadline, and reads sequentially when it found
+  one. So a search right after the caller's labelled write reads it, and a parked live head
+  of the caller's there is named; that wait records no `loom.pg.search_wait_ms` sample.
+  Under ClickHouse alone the search sends no Postgres statement
   (`tests/unit/test_search_overlay.py`).
 - **Barrier.** The other reads of a namespace's rows, `memory.search_trace` among them,
   capture, for each namespace they read, the namespace's current generation, and retrieve
@@ -2170,7 +2178,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   scope leaves out, whatever that head holds and whether or not it is published, answers
   as one of a key with no head, as `memory.get` answers that key
   (`pg_validation.Verdict.HIDDEN`): it is dropped, so the older document ClickHouse still
-  holds does not stand in for it, and it is counted nowhere. A hit showing a chunk's
+  holds does not stand in for it, and it is counted nowhere. A key is one row across a
+  target and its derived shadow, so a hit whose head under its own name is deleted answers
+  the same way when the key's head under the other name is one the scope leaves out that
+  is live, or newer than that deletion, whatever it holds. A labelled write stored in the
+  shadow deletes the key's version under the target (`labels.supersede_other_name`), and
+  until that deletion is published ClickHouse still serves the version's document to the
+  legs the overlay does not reach; a newer deletion under the hit's own name decides as
+  any deletion the caller reads. A hit showing a chunk's
   passage (a chunk made into its row's hit, judged by that row under any type, or a row
   lifting a chunk's excerpt) is served only when a live head of the chunk's writer and the
   parent key, under any session, still cuts its value into that chunk, as this build cuts it
@@ -2178,10 +2193,12 @@ ClickHouse retrieves and ranks; Postgres says what is current
   its key is written again). One whose row the hit names is judged by that row's head too,
   so a head the scope leaves out under another session changes nothing. One whose row the
   leg did not name is judged by its passage alone: when no head the scope admits cuts it and
-  the writer holds a head under some session the scope leaves out, whatever that head holds,
-  it answers as one of a key with no head. Both checks read the heads one asked key at a
-  time by index (`pg_memory.live_versions`, `pg_memory.chunk_heads`), so their cost follows
-  the page, not the org's number of heads.
+  the writer holds a head under some session the scope leaves out, under either name of the
+  key, whatever that head holds, it answers as one of a key with no head. Both checks read
+  the heads one asked key at a time by index (`pg_memory.live_versions`,
+  `pg_memory.chunk_heads`), the first with one more probe, of the key's head under its
+  other name, only under a deleted head the scope admits, so their cost follows the page,
+  not the org's number of heads.
   The recent-first and anchor-first tier rows are checked the same way and are not
   refilled; a tier does not count again a version the page's check dropped, and counts the
   rows it read, before its window. Promoted rows (`loom.shared`), standalone chunk hits

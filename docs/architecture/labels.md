@@ -3317,13 +3317,24 @@ waited for, whoever wrote it, rather than overlaid, so a slow publication lane c
 503 `PROJECTION_BEHIND` there. A parked write the caller reads is named in
 `writes_parked` but is not scored from its staged vectors. And a scope whose removals
 could not be read, or number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may
-leave out rows of every namespace, so no search of that org is overlaid.
+leave out rows of every namespace, so no search of that org is overlaid. No gap read
+covers a derived shadow either: in each one the search serves that its scope reads a label
+set of, it waits for the caller's own revisions alone, by their writer, as the reads above
+wait for a shadow they serve and do not list. So a search right after the caller's labelled
+write reads it, and another writer's revision there holds nothing.
 
 A search then judges each hit by its key's head, as a read by key does: a hit whose key's
 head the caller's scope leaves out answers as one of a key with no head, as `memory.get`
 answers that key, whatever the head holds and whether or not it is published
 (`pg_validation.Verdict.HIDDEN`). It is dropped, so the older revision ClickHouse still
-holds is not served, and it is not counted in `stale_dropped`. Its place is filled as a
+holds is not served, and it is not counted in `stale_dropped`. A key is one row across a
+target and its shadow ([one current version per key](#one-current-version-per-key)), so a
+hit whose head under its own name is deleted answers so too when the key's head under the
+other name is one the scope leaves out that is live, or newer than that deletion, whatever
+it holds. A labelled write stored in the shadow deletes the key's version under the target,
+and ClickHouse serves that version until the deletion is published, so the count would
+otherwise follow a write the caller does not read; a newer deletion under the hit's own
+name decides as any deletion the caller reads. Its place is filled as a
 stale hit's place is. Whether the check reads the rest of the remainder, what it counts in
 `stale_dropped` and the names it reports rejected or replacing are decided as if such hits
 were served. Where only their places send a page on, or leave it shorter than it is if
@@ -3336,8 +3347,8 @@ document. A passage whose row its hit names is judged by that row's head, so a h
 scope leaves out under another session of its writer changes neither. One whose row the
 hit does not name is judged by its writer, as no session is known to judge it by: when no
 head the scope admits cuts it, it answers as hidden, uncounted, if the writer holds a head
-under some session the scope leaves out, whatever that head holds, deleted or expired too,
-and as stale, counted, if it holds none. For such a passage alone, `stale_dropped`,
+under some session the scope leaves out, under either name of the key, whatever that head
+holds, deleted or expired too, and as stale, counted, if it holds none. For such a passage alone, `stale_dropped`,
 whether validation sends its second, counted heads statement (`_reads_on` on the page as
 it is if hidden hits were served) and the rejected name and replacements it reports
 (`served_kept`, `named_replacements`) can tell a writer holding a head the caller does not

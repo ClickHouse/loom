@@ -5442,13 +5442,17 @@ async def chunk_heads(
     live head under any session: what a chunk of that writer is checked by. By default only
     the heads search serves: unexpired, servable, and inside the request's label scope,
     and apart the writers that hold a head under some session the scope leaves out,
-    whatever it holds, deleted or expired too, as `live_versions` reports a document's:
-    what a passage whose row its hit does not name is judged by
-    (`pg_validation.stale_flags`). A redaction (`servable` False) reads every live head,
-    whatever its caller may read, and reports none apart."""
+    whatever it holds, deleted or expired too, under the key's name or its other one
+    (`_other_name`), as `live_versions` reports a document's: what a passage whose row its
+    hit does not name is judged by (`pg_validation.stale_flags`). A redaction (`servable`
+    False) reads every live head, whatever its caller may read, and reports none apart."""
     if not ids:
         return {}, set()
-    args: list[Any] = [org, *[[i[k] for i in ids] for k in range(4)]]
+    args: list[Any] = [
+        org,
+        *[[i[k] for i in ids] for k in range(4)],
+        [_other_name(i[0]) for i in ids],
+    ]
     writer = (
         "c.org = $1 AND c.namespace = h.namespace AND c.memory_key = h.memory_key "
         "AND c.agent = h.agent AND c.user_id = h.user_id"
@@ -5460,11 +5464,14 @@ async def chunk_heads(
         )
         live = _live_sql(include_tombstoned=False, include_expired=False) + _SERVABLE
         live += f" AND {in_label}"
-        # Whether the writer holds a head the scope leaves out: one index probe a writer,
-        # which stops at the first, and which LIMIT 1 keeps from turning into a join.
+        # Whether the writer holds a head the scope leaves out under either name of the
+        # key, which a labelled write moves between them: one index probe a writer, which
+        # stops at the first, and which LIMIT 1 keeps from turning into a join.
         apart_sql = (
             "LEFT JOIN LATERAL (SELECT true AS hidden FROM loom.memory_current c "
-            f"WHERE {writer} AND NOT coalesce({in_label}, false) LIMIT 1) w ON true "
+            "WHERE c.org = $1 AND c.namespace IN (h.namespace, h.other) "
+            "AND c.memory_key = h.memory_key AND c.agent = h.agent AND c.user_id = h.user_id "
+            f"AND NOT coalesce({in_label}, false) LIMIT 1) w ON true "
         )
         hidden = "coalesce(w.hidden, false)"
     else:
@@ -5476,8 +5483,8 @@ async def chunk_heads(
         # The writers with their probe, apart from their heads: OFFSET 0 keeps the planner
         # from joining the heads first and probing once a head.
         "FROM (SELECT h.namespace, h.agent, h.user_id, h.memory_key, "
-        f"{hidden} AS hidden FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
-        f"AS h(namespace, agent, user_id, memory_key) {apart_sql}OFFSET 0) h "
+        f"{hidden} AS hidden FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], "
+        f"$6::text[]) AS h(namespace, agent, user_id, memory_key, other) {apart_sql}OFFSET 0) h "
         # Each writer's heads by index: a plain join may hash every head of the org.
         # OFFSET 0 keeps the planner from turning the probe back into that join.
         f"LEFT JOIN LATERAL (SELECT {fields_sql('c', ('value',))} AS content, "
@@ -5732,7 +5739,13 @@ async def live_versions(org: str, ids: Sequence[Doc]) -> tuple[set[Doc], set[Doc
     Apart, the documents whose head the request's label scope leaves out, whatever that
     head holds: such a key answers as one with no head, as a read by key answers it
     (`head_by_key`), so a document of an older revision does not stand in for it, and its
-    caller is not told what the head holds."""
+    caller is not told what the head holds. A key is one row across a target and its
+    derived shadow (`labels.key_pair`), so a document whose head is deleted is reported
+    apart too when the key's other name (`_other_name`) holds a head the scope leaves out
+    that is live, or newer than the deleted one, whatever it holds: a labelled write stored
+    there deletes the key's version under the document's name
+    (`labels.supersede_other_name`), and a caller that does not read that write is not told
+    such a key apart from one that still shows the document."""
     if not ids:
         return set(), set()
     args: list[Any] = [
@@ -5740,6 +5753,7 @@ async def live_versions(org: str, ids: Sequence[Doc]) -> tuple[set[Doc], set[Doc
         *[[i[k] for i in ids] for k in range(6)],
         [int(i[6]) for i in ids],
         [i[7] for i in ids],
+        [_other_name(i[0]) for i in ids],
     ]
     targets = {target_of(i[0]) for i in ids}
     in_label = await label_scope.where_pg(
@@ -5748,16 +5762,17 @@ async def live_versions(org: str, ids: Sequence[Doc]) -> tuple[set[Doc], set[Doc
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_type, "
         "h.version, h.content_sha256, head.memory_id, head.version AS head_version, "
-        "head.content_sha256 AS head_sha, head.admitted FROM unnest($2::text[], $3::text[], "
-        "$4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[]) "
-        "AS h(namespace, agent, user_id, session_id, memory_key, memory_type, version, "
-        "content_sha256) "
+        "head.content_sha256 AS head_sha, head.admitted, other.hidden IS NOT NULL AS moved "
+        "FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], "
+        "$8::bigint[], $9::text[], $10::text[]) AS h(namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, version, content_sha256, other) "
         # One index probe a document for its head (the six columns are the primary key): a
         # plain join may hash every head of the org, and LIMIT 1 keeps the planner from
         # turning the probe back into that join. The head is read whatever it holds, so a
         # hidden one is told apart from one that shows no document.
         "CROSS JOIN LATERAL (SELECT c.memory_id, c.version, c.content_sha256, "
-        f"coalesce({in_label}, false) AS admitted, coalesce(TRUE"
+        f"coalesce({in_label}, false) AS admitted, "
+        "c.row->>'tombstoned_at' IS NOT NULL AS deleted, coalesce(TRUE"
         f"{_live_sql(include_tombstoned=False, include_expired=False)}{_SERVABLE} "
         "AND (h.memory_type = '' OR c.row->>'memory_type' = h.memory_type) "
         "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256), false) AS shows "
@@ -5765,12 +5780,22 @@ async def live_versions(org: str, ids: Sequence[Doc]) -> tuple[set[Doc], set[Doc
         "WHERE c.org = $1 AND c.namespace = h.namespace "
         "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
         "AND c.memory_key = h.memory_key "
-        "LIMIT 1) head WHERE h.version > 0 AND (head.shows OR NOT head.admitted)",
+        "LIMIT 1) head "
+        # The key's head under its other name, one probe, sent only under an admitted head
+        # that is deleted: the test reads the outer row alone, so the planner makes it once
+        # before the probe.
+        "LEFT JOIN LATERAL (SELECT true AS hidden FROM loom.memory_current c "
+        "WHERE head.admitted AND head.deleted AND c.org = $1 AND c.namespace = h.other "
+        "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
+        "AND c.memory_key = h.memory_key "
+        "AND (c.row->>'tombstoned_at' IS NULL OR c.version > head.version) "
+        f"AND NOT coalesce({in_label}, false) LIMIT 1) other ON true "
+        "WHERE h.version > 0 AND (head.shows OR NOT head.admitted OR other.hidden IS NOT NULL)",
         *args,
     )
     live, older, hidden = [], [], []
     for r in rows:
-        if not r["admitted"]:
+        if not r["admitted"] or r["moved"]:
             hidden.append(r)
         elif int(r["head_version"]) <= int(r["version"]) or r["content_sha256"]:
             live.append(r)  # the head is the newest revision at or below it, or its content
@@ -5779,6 +5804,13 @@ async def live_versions(org: str, ids: Sequence[Doc]) -> tuple[set[Doc], set[Doc
     if older:
         live += await _same_content_below(org, older)
     return {_doc(r) for r in live}, {_doc(r) for r in hidden}
+
+
+def _other_name(namespace: str) -> str:
+    """The other name a key of `namespace` is stored under: a target's derived shadow, or a
+    shadow's target."""
+    target = target_of(namespace)
+    return shadow_of(target) if target == namespace else target
 
 
 def _doc(r: Mapping[str, Any]) -> Doc:
