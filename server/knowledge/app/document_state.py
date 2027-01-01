@@ -1,7 +1,8 @@
 """The state of a namespace's documents by address: what a reader that holds a stored
 reference to a document compares it with. `head_states` answers shared documents alone,
-`head_facts` every owner's, `stored_at` the address hashes whose live head the label
-condition keeps, and `removal_events` how a deleted row last left. No text is read."""
+`head_facts` every owner's, `admitted_head_facts` those of them the label condition keeps,
+`stored_at` the address hashes whose live head the label condition keeps, and
+`removal_events` how an address last left. No text is read."""
 
 from __future__ import annotations
 
@@ -10,8 +11,9 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import ch_params
+from server.core import ch_params, label_scope, request_work
 from server.core.datetimes import as_aware_utc
+from server.core.naming import target_of
 from server.knowledge.app import copy_freshness
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.sources import json_object
@@ -94,8 +96,9 @@ def _facts(row: dict[str, Any]) -> HeadFacts:
 
 async def head_facts(org: str, namespace: str, keys: Iterable[str]) -> dict[str, HeadFacts]:
     """Every head among `keys`, any owner, a deleted one marked; a key with no row is
-    absent. Read where the last write is, one statement for each list of keys a parameter
-    carries."""
+    absent. A withheld copy is kept: the copy freshness bound is not applied, so a caller
+    that serves a document applies it itself. Read where the last write is, one statement
+    for each list of keys a parameter carries."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
@@ -105,6 +108,28 @@ async def head_facts(org: str, namespace: str, keys: Iterable[str]) -> dict[str,
             rows = await documents_repo.head_facts(org, namespace, part)
             facts.update((uri, _facts(row)) for uri, row in rows.items())
     return facts
+
+
+async def admitted_head_facts(
+    org: str, namespace: str, keys: Iterable[str]
+) -> dict[str, HeadFacts]:
+    """`head_facts` less the addresses whose newest row, a deleted one included, the
+    request's label condition leaves out (`documents.label_hidden`): each answers as an
+    address with no row, for a count its caller reads. A withheld copy is kept: the copy
+    freshness bound is not applied, so a caller that serves a document applies it itself.
+    Every head is read whatever the condition keeps, so the scope of the namespace's
+    target and the org decide, before the read, whether the request holds its store
+    figures back (`request_work.withhold_store_parts_under`), and the condition's own
+    read is decided by the scope alone: none while it leaves no row of the namespace
+    out."""
+    from server.knowledge.store import documents as documents_repo
+
+    wanted = sorted(set(keys))
+    scope = await label_scope.scope(org, [target_of(namespace)])
+    await request_work.withhold_store_parts_under(org, scope)
+    facts = await head_facts(org, namespace, wanted)
+    hidden = await documents_repo.label_hidden(org, namespace, wanted, scope=scope)
+    return {uri: f for uri, f in facts.items() if uri not in hidden}
 
 
 async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) -> frozenset[str]:
@@ -119,10 +144,14 @@ async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) ->
     addresses a parameter carries. Left out though stored: a copy in the namespace's
     mirror, which is not read, so the answer shows no admin whether the mirror stores an
     item their access may not admit, and, under the Postgres authority, a document stored
-    again until its commit is published to ClickHouse."""
+    again until its commit is published to ClickHouse. Both reads count whatever label
+    columns the rows carry, and the heads are read only where the first found an address,
+    so the request holds its store figures back by the target's scope and the org before
+    the first (`documents.judged_scope`)."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
+    await documents_repo.judged_scope(org, namespace)
     uris = await documents_repo.uris_at_address_sha256(org, namespace, list(address_sha256s))
     stored: set[str] = set()
     with own_write_reads():
@@ -132,10 +161,9 @@ async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) ->
 
 
 class RemovalEvent(NamedTuple):
-    """How a deleted row left, by the audit row that counts for its tombstone
-    (`removal_events`): a `knowledge.delete`, `knowledge.bulk_delete` or `knowledge.move`,
-    who wrote it and when (UTC), and for a move the namespace it went to ('' for a
-    delete)."""
+    """How an address last left its namespace, by its audit row: a `knowledge.delete`,
+    `knowledge.bulk_delete` or `knowledge.move`, who wrote it and when (UTC), and for a move
+    the namespace it went to ('' for a delete)."""
 
     event_type: str
     actor: str
@@ -144,50 +172,38 @@ class RemovalEvent(NamedTuple):
 
 
 async def removal_events(
-    org: str,
-    namespace: str,
-    deleted_at: Mapping[tuple[str, str], datetime],
-    *,
-    until: Mapping[tuple[str, str], datetime] | None = None,
-) -> dict[tuple[str, str], RemovalEvent]:
-    """The move, else the newest delete or bulk delete, that counts for each deleted row's
-    tombstone at `deleted_at[(name, address)]`, `name` being `namespace` or its derived
-    shadow (`deletions.removal_events`): the delete rows of `namespace`, which tell of the
-    address under both names, each before the key's time in `until` when it has one, and
-    each move's own row, written where the documents went, that names `name` as where they
-    came from. Only an audit row whose labels the current request is served counts
-    (`audit_label.served_labels`), and the labels of the rows answered are noted on the
-    request as a reader that shows audit rows notes them (`audit_label.answered_labels`).
-    A row with none is absent, and so is one whose candidates carry more than
-    `deletions.LABEL_SETS_MAX` distinct label lists, the unlabelled one included, served or
-    not: those inside its time in `until`, which the caller takes from the rows it is
-    served."""
+    org: str, namespace: str, deleted_at: Mapping[str, datetime]
+) -> dict[str, RemovalEvent]:
+    """The move, else the newest delete or bulk delete, of each address that counts for
+    its tombstone at `deleted_at[address]` (`deletions.removal_events`): the source
+    namespace's rows, and each move's own row, written where the documents went, that
+    names this namespace as where they came from. Only an audit row whose labels the
+    current request is served counts (`audit_label.served_labels`), and the labels of the
+    rows answered are noted on the request as a reader that shows audit rows notes them
+    (`audit_label.answered_labels`). An address with none is absent, and so is one whose
+    candidates carry more than `deletions.LABEL_SETS_MAX` distinct label lists, the
+    unlabelled one included, served or not."""
     from server.core import audit_label
     from server.knowledge.store import deletions
 
-    found = await deletions.removal_events(org, namespace, deleted_at, until=until)
-    lists = Counter(_event_key(r) for r in found)
-    rows = [r for r in found if lists[_event_key(r)] <= deletions.LABEL_SETS_MAX]
+    found = await deletions.removal_events(org, namespace, deleted_at)
+    lists = Counter(str(r["source_uri"]) for r in found)
+    rows = [r for r in found if lists[str(r["source_uri"])] <= deletions.LABEL_SETS_MAX]
     shown = await audit_label.served_labels(org, (str(r["labels"]) for r in rows))
-    out: dict[tuple[str, str], tuple[RemovalEvent, str]] = {}
+    out: dict[str, tuple[RemovalEvent, str]] = {}
     for r in rows:
         if (labels := str(r["labels"])) not in shown:
             continue  # as for no such row
         event = RemovalEvent(
             str(r["event_type"]), str(r["actor"]), as_aware_utc(r["ts"]), str(r["moved_to"])
         )
-        key = _event_key(r)
-        if (held := out.get(key)) is None or _rank(event) > _rank(held[0]):
-            out[key] = event, labels
+        uri = str(r["source_uri"])
+        if (held := out.get(uri)) is None or _rank(event) > _rank(held[0]):
+            out[uri] = event, labels
     await audit_label.answered_labels(org, (labels for _, labels in out.values()))
-    return {key: event for key, (event, _) in out.items()}
-
-
-def _event_key(row: Mapping[str, Any]) -> tuple[str, str]:
-    """The deleted row an events row is of: its name and address."""
-    return str(row["doc_namespace"]), str(row["source_uri"])
+    return {uri: event for uri, (event, _) in out.items()}
 
 
 def _rank(event: RemovalEvent) -> tuple[bool, datetime]:
-    """A move first, then the newest, as the statement ranks the rows of one label set."""
+    """A move first, then the newest, as the statement ranks the rows of one label list."""
     return event.event_type == "knowledge.move", event.ts

@@ -12,10 +12,10 @@ by a document deleted in the derived shadow at the same address. A defect these 
 an answer, a count, an id, a degradation note, a restore or an audit row, or the
 request's `Server-Timing` that differs between the two worlds; a hidden decision that
 takes a place under the restore's cap; a worker or an auth-off call that leaves the
-hidden decision out, or holds its figures back; a label scope that cannot be built and
-is answered as no hidden decision; and a deleted document stored in the derived shadow
-that is offered the target's decisions at its address, which no restore of it brings
-back.
+hidden decision out, or, in an org that holds no labelled row, holds its figures back; a
+label scope that cannot be built and is answered as no hidden decision; and a deleted
+document stored in the derived shadow that is offered the target's decisions at its
+address, which no restore of it brings back.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.knowledge.app.document_state import RemovalEvent
+from server.knowledge.store import documents
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
 from server.memory.store import decision_sources
@@ -107,6 +108,21 @@ def _request(*, caller: bool = True) -> Iterator[request_work.RequestWork]:
             yield request_work.begin()
     finally:
         current_auth_var.reset(token)
+
+
+async def _run(call: str) -> None:
+    """One of the three functions over `a.md`, deleted now."""
+    if call == "restorable_counts":
+        await decision_lineage.restorable_counts("o", "docs", {"a.md": datetime.now(UTC)})
+    elif call == "restore_for_document":
+        await decision_lineage.restore_for_document("o", "docs", "a.md")
+    else:
+        await decision_lineage.removal_effects("o", "docs", ["a.md"])
+
+
+async def _unlabelled(org: str) -> bool:
+    """An org that holds no removal entry and no label set."""
+    return False
 
 
 def _counting_reads(monkeypatch: pytest.MonkeyPatch, heads_of: Any) -> None:
@@ -265,13 +281,19 @@ async def test_removal_effects_count_no_decision_the_caller_is_not_served(
     decisions count, and the same unfrozen decision with a removal the caller does not
     hold counts in neither."""
     fake = _Removal(monkeypatch)
+
+    async def label_hidden(org: str, ns: str, uris: Any, **kw: Any) -> set[str]:
+        return set()  # no other document of the decisions is hidden from the caller
+
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
     alone = await decision_lineage.removal_effects("o", "docs", ["a.md", "c.md"])
     _unfrozen(fake).reach_removed = [REMOVED]
     beside = await decision_lineage.removal_effects("o", "docs", ["a.md", "c.md"])
     assert alone == {"a.md": (1, 1), "c.md": (0, 0)}
     assert beside == {"a.md": (0, 1), "c.md": (0, 0)}
-    # The caller's scope over the namespaces it reads, built in the request.
-    assert lapsed and set(lapsed) == {("ns",)}
+    # The caller's scopes of the decisions' namespace and of the other documents', built in
+    # the request.
+    assert lapsed and set(lapsed) == {("ns",), ("docs",)}
 
 
 @pytest.mark.usefixtures("no_caller")
@@ -301,29 +323,88 @@ async def test_the_store_figures_do_not_tell_a_hidden_decision_from_none(
     namespace, read whatever the caller is served, so the request's `Server-Timing` is
     the same with and without the hidden decision's edge and head."""
     timings, heads_of = [], decision_lineage._heads
-
-    async def run() -> None:
-        if call == "restorable_counts":
-            await decision_lineage.restorable_counts("o", "docs", {"a.md": datetime.now(UTC)})
-        elif call == "restore_for_document":
-            await decision_lineage.restore_for_document("o", "docs", "a.md")
-        else:
-            await decision_lineage.removal_effects("o", "docs", ["a.md"])
-
     for beside in (False, True):
         served, hidden = _served(), _hidden()
         rows = [served, hidden] if beside else [served]
         _Restore(monkeypatch, [_retired(r) for r in rows], rows)
         _counting_reads(monkeypatch, heads_of)
         with _request():
-            await run()
+            await _run(call)
             timings.append(server_timing_header(1, narrowed=False))
     assert timings[0] == timings[1], timings
     assert timings[0] == "app;dur=1"
-    # With no caller no row is hidden, and the request keeps its figures.
+    # With no caller no row is hidden: the platform's loader reads the plain filter, and in
+    # an org that holds no labelled row the request keeps its figures.
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(label_scope, "_labels_possible", _unlabelled)
     with _request(caller=False):
-        await run()
+        await _run(call)
         assert "ch;" in server_timing_header(1, narrowed=False)
+
+
+@pytest.mark.parametrize(
+    "call",
+    ["restorable_counts", "restore_for_document", "removal_effects"],
+)
+async def test_a_callers_figures_do_not_tell_a_decision_of_a_namespace_it_may_not_read(
+    monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """In an org that holds no labelled row, under the platform's loader, no scope reads a
+    label column and the org check holds nothing back (`_admitted_heads`), while the
+    edges at the document's address include a decision of a namespace the caller may not
+    read (`secret`). Three worlds: a decision the caller is served, the same beside a
+    retired edge whose row is in `secret`, and that edge alone, where no key is in a
+    namespace the caller reads. With a caller, the request's `Server-Timing` is the same
+    in all three and carries no store figure: fails when a call holds none
+    (`_hold_figures`); the next case fails when it holds them only after its first
+    read."""
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(label_scope, "_labels_possible", _unlabelled)
+    heads_of = decision_lineage._heads
+    walled = _row("decision:walled", namespace="secret", memory_id=M4, **_gone())
+    timings = []
+    for rows in ([_served()], [_served(), walled], [walled]):
+        _Restore(monkeypatch, [_retired(r) for r in rows], rows)
+        _counting_reads(monkeypatch, heads_of)
+        with _request():
+            await _run(call)
+            timings.append(server_timing_header(1, narrowed=False))
+    assert timings == ["app;dur=1"] * 3, timings
+
+
+@pytest.mark.parametrize("fails", ["in the edges read", "at the label scope"])
+@pytest.mark.parametrize(
+    "call",
+    ["restorable_counts", "restore_for_document", "removal_effects"],
+)
+async def test_a_call_that_fails_answers_no_store_figure_of_what_it_read(
+    monkeypatch: pytest.MonkeyPatch, call: str, fails: str
+) -> None:
+    """With a caller, a call that fails inside the edges read at the document's address,
+    once a statement of that read has noted its figures, or at a label scope that cannot
+    be built after that read: the request's error answer carries no store figure. Fails
+    when a call holds the figures back only after its edges read, or only after its label
+    scope is built, which the raise then never reaches (`_hold_figures`)."""
+
+    async def unread(org: str, targets: Any) -> LabelScope:
+        raise RuntimeError("label state unread")
+
+    async def cut(*args: Any, **kw: Any) -> Any:
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 4096, "elapsed_ns": 1})
+        raise RuntimeError("edges read cut")
+
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    served = _served()
+    _Restore(monkeypatch, [_retired(served)], [served])
+    if call == "removal_effects":
+        _Removal(monkeypatch)  # its live edges, which a removal preview reads
+    _counting_reads(monkeypatch, decision_lineage._heads)
+    if fails == "in the edges read":
+        monkeypatch.setattr(decision_sources, "edges_of_documents", cut)
+    with _request():
+        with pytest.raises(RuntimeError, match="edges read cut|label state unread"):
+            await _run(call)
+        assert server_timing_header(1, narrowed=False) == "app;dur=1"
 
 
 def _shadow_doc(uri: str, at: datetime) -> dict[str, Any]:

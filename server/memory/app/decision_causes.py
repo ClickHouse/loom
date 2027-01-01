@@ -26,7 +26,6 @@ from datetime import datetime
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc
-from server.core.naming import target_of
 from server.identity.app import registration
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts, RemovalEvent
@@ -137,16 +136,19 @@ async def _events(
     org: str, gone: Sequence[LineageEdge], facts: Mapping[DocRef, HeadFacts]
 ) -> dict[DocRef, RemovalEvent]:
     """The move row, else the newest delete row, of each tombstoned address that counts
-    for its tombstone (`deletions.removal_events`), one read per document namespace and
-    its derived shadow."""
-    by_ns: dict[str, dict[DocRef, datetime]] = defaultdict(dict)
+    for its tombstone (`deletions.removal_events`), one read per document namespace."""
+    deleted_at: dict[DocRef, datetime] = {}
     for e in gone:
         head = facts.get(e.address)
         if head is not None and head.superseded_at is not None:
-            by_ns[target_of(e.doc_namespace)][e.address] = as_aware_utc(head.superseded_at)
+            deleted_at[e.address] = as_aware_utc(head.superseded_at)
+    by_ns: dict[str, dict[str, datetime]] = defaultdict(dict)
+    for (dns, uri), at in deleted_at.items():
+        by_ns[dns][uri] = at
     out: dict[DocRef, RemovalEvent] = {}
-    for ns, deleted_at in sorted(by_ns.items()):
-        out.update(await document_state.removal_events(org, ns, deleted_at))
+    for dns, uris in sorted(by_ns.items()):
+        for uri, event in (await document_state.removal_events(org, dns, uris)).items():
+            out[(dns, uri)] = event
     return out
 
 

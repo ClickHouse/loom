@@ -78,8 +78,9 @@ def _served(
 
 
 def _listed(key_id: tuple[str, str, str, str], version: int, sha256: str) -> LadderVersion:
-    """A version the memory ladder lists, in the namespace, readable, live and active."""
-    return LadderVersion(key_id, version, sha256, "n", True, False, "active")
+    """A version the memory ladder lists, in the namespace, readable, live and active, counting
+    from its stamp."""
+    return LadderVersion(key_id, version, sha256, "n", True, False, "active", version)
 
 
 def _triples(seen: list[tuple[str, int]]) -> list[tuple[str, int, bool]]:

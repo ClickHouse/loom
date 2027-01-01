@@ -34,6 +34,7 @@ from server.knowledge.domain.anchor_grammar import (  # noqa: E402
     row_inputs,
 )
 from server.knowledge.domain.sections import DOCUMENT_KEY, keyed, to_record  # noqa: E402
+from tests.integration import _erasure_counts as erasure_counts  # noqa: E402
 from tests.integration._indexed_repo import Repo, index_commit  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
@@ -450,7 +451,9 @@ async def test_erasure_leaves_no_parse_record_and_no_anchor(
         by_user = await a.erasure.request_user_id(user, requester="ops@example.com")
     for result in (by_ns, by_user):
         assert result["status"] == "completed", result
-        steps = {s["step"]: s for s in result["steps"]}
+        # The answer withholds its counts from its signed-in caller; the audit row keeps them.
+        erasure_counts.withheld(result)
+        steps, _ = erasure_counts.kept(ch_client, result["erasure_id"])
         assert steps["living_documents.delete"]["rows_affected"] == 3  # a record, two anchors
     for ns, uri in docs:
         assert _rows(ch_client, "loom.document_parses", ns, uri) == []

@@ -66,4 +66,5 @@ def test_the_app_imported_after_the_stand_ins_serves_the_registrys_ops(
     result = pytester.runpytest_subprocess(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
     )
+    assert result.ret == pytest.ExitCode.OK, result.stdout.str() + result.stderr.str()
     result.assert_outcomes(passed=2)

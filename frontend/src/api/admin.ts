@@ -1252,6 +1252,10 @@ export interface ErasureListRow extends ErasureHoldFields {
   /** Rows tombstoned by this erasure that were later restored. Non-zero
    *  means "completed" status overstates what's actually erased. */
   reversals_count: number;
+  /** The row leaves the receipt's counts out, as `ErasureStatus.counts_withheld` says,
+   *  false where an org admin is told the scope counts; absent from a server a release
+   *  behind. */
+  counts_withheld?: boolean;
   /** The request's ticket id; '' when none was given (absent from a server a release behind). */
   reference?: string;
   /** A speaker erasure's counts; null for other scopes. */
@@ -1291,6 +1295,8 @@ export interface WaitingOnHold {
   hold_id: string | null;
   /** The namespace of the hold and its documents. */
   namespace: string;
+  /** 0 where the receipt withholds its hold counts (`holdCountsWithheld`): the hold is
+   *  named alone. */
   documents: number;
   /** Turns of a speaker erasure the hold keeps. */
   turns: number;
@@ -1299,8 +1305,9 @@ export interface WaitingOnHold {
 /** The hold fields of `erasure.status` and `erasure.list`, answered to an admin of the
  *  namespaces they count only (absent otherwise, and from a server a release behind). */
 export interface ErasureHoldFields {
-  /** Documents the erasure skipped because a legal hold covered them, finished or not. */
-  held_skipped?: number;
+  /** Documents the erasure skipped because a legal hold covered them, finished or not;
+   *  null where the receipt withholds its counts and tells no scope counts. */
+  held_skipped?: number | null;
   /** Per hold, the documents not erased yet; absent when none waits. */
   waiting_on_holds?: WaitingOnHold[];
   /** The scope reaches namespaces whose holds the caller may not read, so both fields
@@ -1322,8 +1329,8 @@ export interface ErasureListPage {
   user_erasure_sentence?: string | null;
 }
 
-/** Audit roll-up of every erasure ever issued in this org. Scoped
- *  by caller: platform/org admin sees all; others see only
+/** Audit roll-up of every erasure ever issued in this org. Scoped by caller: an org admin's
+ *  own token (`authz.org_reach`), or a call with sign-in off, sees all; others see only
  *  namespace-scoped erasures on their accessible namespaces. */
 export async function listErasures(
   id: Pick<Identity, "org">,
@@ -1412,9 +1419,16 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   residue_count: number;
   residue: Record<string, number>;
   verified_at: string | null;
-  /** Every store the saga reached, with what it left; `null` while it runs, without a
-   *  complete census and for a receipt written without it, `[]` for a withheld mirror
-   *  receipt; absent from a server a release behind. */
+  /** The answer leaves the receipt's counts out, so an empty residue proves nothing: a
+   *  mirror's and a session erasure's for every reader, and a namespace, namespace-list or
+   *  user erasure's for a signed-in caller, since they count rows the caller may not read;
+   *  absent from a server a release behind, which counts them. */
+  counts_withheld?: boolean;
+  /** Every store the saga reached, with what it left, each without `residue` and `rows`
+   *  where `counts_withheld` is true, but for a store of the scope counts an org admin is
+   *  told; `null` while it runs, without a complete census and
+   *  for a receipt written without it; `[]` for a withheld mirror receipt; absent from a
+   *  server a release behind. */
   copies_reached?: CopyReached[] | null;
   /** For a user erasure: the organization's sources in collections no one can read now
    *  (its present state, no part of the receipt). `null` could not be read; absent from a
@@ -1540,7 +1554,7 @@ export interface CopyReached {
   /** The census key, kept for scripts; the dashboard shows `label`. */
   store: string;
   label: string;
-  /** Rows or objects left; `null` when not counted (`note` says why). */
+  /** Rows or objects left; `null` when not counted (`note` says why) or withheld. */
   residue: number | null;
   rows?: number | null;
   step?: string;
@@ -1566,7 +1580,9 @@ export async function getErasureStatus(erasureId: string, opts: RequestOpts = {}
 
 /** Mirrors `server/memory/api/models_crud.py::MemoryClearOutput`. */
 export interface MemoryClearResult {
-  /** Rows tombstoned per table; `loom.memory` is the memories. */
+  /** Rows tombstoned per table; `loom.memory` is the memories. A counted clear names every
+   *  table, 0 rows too; `{}` says the counts are withheld, since the caller's label scope
+   *  leaves out a row of the namespace, and `total` and `locked_skipped` are then 0. */
   rows_affected: Record<string, number>;
   total: number;
   locked_skipped: number;
@@ -2030,8 +2046,7 @@ export interface CostSummary {
   total_estimated_cost_usd?: number | null;
   // True when a measure read has a unit price: each estimated cost is an estimate at those prices.
   estimated?: boolean;
-  // The first day whose compute is counted: the query log holds none before it, and for a
-  // caller who is not an org admin the org's ledger retention allows none before it.
+  // The first day the query log holds in the window; compute before it is not counted.
   compute_from?: string | null;
   // The request fields the server did not apply: `measures` from a server a release behind.
   ignored_args?: string[] | null;
@@ -2062,8 +2077,8 @@ export async function listCostRollup(
     // bytes).
     include_cache: opts.includeCache ?? false,
   };
-  // Omit namespace for the org-wide operator view — the backend then scopes by
-  // role (platform/org admin → every namespace; everyone else → their own).
+  // Omit namespace for the org-wide view: the backend then scopes by `resolve_org_scope`
+  // (an org admin's own token → every namespace it may read; everyone else → their own).
   if (!opts.orgWide) body.namespace = id.namespace;
   if (opts.operation) body.operation = opts.operation;
   // The measures read every org-keyed table and the query log: sent only when asked for.

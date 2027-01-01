@@ -31,6 +31,7 @@ ModelJob = Literal[
     "memory_ask_synth_model",
     "memory_ask_synth_model_cheap",
     "memory_ask_mid_model",
+    "memory_extract_model",
     "profile_consolidation_model",
     "reflection_distill_model",
     "code_link_revise_model",

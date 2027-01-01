@@ -31,6 +31,47 @@ from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_wi
 from server.core.final_reads import keyed_by_index
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
+PendingSymbols = dict[str, list[dict[str, Any]]]
+
+
+class UnorderedSymbols(Exception):
+    """Only the store can settle a collision at the same version."""
+
+
+def _live_groups(
+    rows: list[dict[str, Any]], pending: PendingSymbols, keys: list[str], *, by_name: bool
+) -> list[dict[str, Any]]:
+    """Use the statement's grouping key and version order before dropping tombstones."""
+
+    def group(r: dict[str, Any]) -> tuple[str, ...]:
+        if by_name:
+            return (r["name"], r["tier"], r["qualified_name"], r["symbol_id"])
+        return (r["qualified_name"],)
+
+    latest = {group(r): r for r in rows}
+    for key in set(keys):
+        for row in pending.get(key, ()):
+            if not by_name and row["tier"] != "treesitter":
+                continue
+            identity = group(row)
+            version = int(row["version"])
+            current = latest.get(identity)
+            if current is not None:
+                previous = int(current["latest_version"])
+                if version < previous:
+                    continue
+                if version == previous:
+                    raise UnorderedSymbols
+            latest[identity] = {
+                **row,
+                "latest_version": version,
+                "is_live": row.get("tombstoned_at") is None,
+                "rt": row.get("return_type"),
+                "sig": row.get("signature"),
+            }
+    return [r for r in latest.values() if r["is_live"]]
+
+
 # The kinds `functions_for_paths` reads unless asked for others.
 FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 # not a setting: the paths one `functions_for_paths` call reads; it drops the rest
@@ -149,7 +190,12 @@ class SymbolsMixin(CodeRepoBase):
     """Symbol definitions, both tiers."""
 
     async def return_types_for_qualified(
-        self, org: str, ns: str, qualified_names: list[str]
+        self,
+        org: str,
+        ns: str,
+        qualified_names: list[str],
+        *,
+        pending: PendingSymbols | None = None,
     ) -> dict[str, str]:
         """qualified_name -> the type the function returns: the
         `return_type` column when the parser wrote one, else the return
@@ -161,7 +207,7 @@ class SymbolsMixin(CodeRepoBase):
             return {}
         rows = await self._ch.query_all(
             """
-            SELECT qualified_name,
+            SELECT qualified_name, max(version) AS latest_version,
                    argMax(return_type, version) AS rt,
                    argMax(signature, version) AS sig,
                    argMax(tombstoned_at IS NULL, version) AS is_live
@@ -170,10 +216,12 @@ class SymbolsMixin(CodeRepoBase):
               AND tier = 'treesitter'
               AND qualified_name IN {qns:Array(String)}
             GROUP BY qualified_name
-            HAVING is_live = 1
+            HAVING is_live = 1 OR {buffered:Bool}
             """,
-            {"org": org, "ns": ns, "qns": sorted(set(qualified_names))},
+            {"org": org, "ns": ns, "qns": sorted(set(qualified_names)), "buffered": bool(pending)},
         )
+        if pending:
+            rows = _live_groups(rows, pending, qualified_names, by_name=False)
         out: dict[str, str] = {}
         for r in rows:
             rt = str(r["rt"] or "") or return_type_from_signature(str(r["sig"] or ""))
@@ -382,7 +430,7 @@ class SymbolsMixin(CodeRepoBase):
         return merged
 
     async def name_candidate_views(
-        self, org: str, ns: str, names: list[str]
+        self, org: str, ns: str, names: list[str], *, pending: PendingSymbols | None = None
     ) -> tuple[NameCandidates, NameCandidates]:
         """Return merged and parser-preferred candidates from one name-keyed read, sent in
         parts that each fit one HTTP form field (`chunks`). A name's rows are grouped within
@@ -401,17 +449,19 @@ class SymbolsMixin(CodeRepoBase):
         for part in chunks(list(dict.fromkeys(names))):
             rows += await self._ch.query_all(
                 """
-                SELECT name, tier, qualified_name, symbol_id,
+                SELECT name, tier, qualified_name, symbol_id, max(version) AS latest_version,
                        argMax(kind, version) AS kind,
                        argMax(tombstoned_at IS NULL, version) AS is_live
                 FROM loom.code_symbol_names
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND name IN {names:Array(String)}
                 GROUP BY name, tier, qualified_name, symbol_id
-                HAVING is_live = 1
+                HAVING is_live = 1 OR {buffered:Bool}
                 """,
-                {"org": org, "ns": ns, "names": part},
+                {"org": org, "ns": ns, "names": part, "buffered": bool(pending)},
             )
+        if pending:
+            rows = _live_groups(rows, pending, names, by_name=True)
         merged: dict[str, set[tuple[str, str, str]]] = {}
         parser: dict[str, set[tuple[str, str, str]]] = {}
         for r in rows:

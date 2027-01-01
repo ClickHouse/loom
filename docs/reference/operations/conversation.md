@@ -23,7 +23,7 @@ Log one chat turn (role + content) to a thread.
 | `thread_id` | `str` | required | The thread to append to; it need not have been created first. |
 | `msg_id` | `str` | `''` | optional; server derives a content hash when omitted |
 | `role` | `Literal['user', 'assistant', 'system', 'tool']` | required | Who spoke: `user`, `assistant`, `system` or `tool`. |
-| `content` | `str` | required | The message text, stored verbatim; a user or assistant turn is also embedded for `conversation.search`, unless its text reads as high. |
+| `content` | `str` | required | The message text, with inline base64 data URI payloads replaced by `[elided]` before storage and search. |
 | `reasoning` | `str` | `''` | The model's reasoning for this turn, stored beside `content`; empty = none. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
@@ -109,7 +109,7 @@ Delete one session for good: its recorded turns, thread row and embeddings, and 
 | `erasure_id` | `str` | The erasure saga's id; `erasure.status` and `erasure.list` answer it. |
 | `status` | `Literal['in_progress', 'completed', 'failed']` | `completed`, `in_progress` (a delete of the same session already running, answered as it stands, or one handed to the recovery worker) or `failed` (the recovery worker retries it). |
 | `deleted_at` | `datetime \| None` | When the delete finished (UTC); None while it has not. |
-| `rows_affected` | `dict[str, int]` | {saga step: rows it deleted}; {} for a delete already running. |
+| `rows_affected` | `dict[str, int]` | {saga step: rows it deleted}, never the org's transfer bundles the erasure drops; {} for a delete already running, and in an org that may hold a row not every reader of its namespace reads, where a count could tell of one the caller is not… |
 | `total` | `int` | Sum of `rows_affected`. |
 
 ## `conversation.get`
@@ -174,7 +174,7 @@ Historical turn import payload (keeps `conversation.append` wire-unchanged).
 | `thread_id` | `str` | required | The thread to append to; it need not have been created first. |
 | `msg_id` | `str` | `''` | optional; server derives a content hash when omitted |
 | `role` | `Literal['user', 'assistant', 'system', 'tool']` | required | Who spoke: `user`, `assistant`, `system` or `tool`. |
-| `content` | `str` | required | The message text, stored verbatim; a user or assistant turn is also embedded for `conversation.search`, unless its text reads as high. |
+| `content` | `str` | required | The message text, with inline base64 data URI payloads replaced by `[elided]` before storage and search. |
 | `reasoning` | `str` | `''` | The model's reasoning for this turn, stored beside `content`; empty = none. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |

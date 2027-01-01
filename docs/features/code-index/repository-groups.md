@@ -1,13 +1,13 @@
 # Repository groups
 
-A repository group is a named set of 2 to 16 code namespaces of one org, such as the services that call each other. A maintainer of every member creates, changes and deletes it, on the [Repositories page](repositories.md#repository-groups), with `loom repo-group` or with the `code.repo_group.*` operations, and a reader of every member searches them all in one call. This page covers what a group holds, who sees and edits one, the reads that take one, the commands, the limits, the refusals and the callers a group finds in other repositories. How groups are stored and kept consistent is in [repository groups architecture](../../architecture/repository-groups.md).
+A repository group is a named set of 2 to 64 code namespaces of one org, such as the services that call each other. A maintainer of every member creates, changes and deletes it, on the [Repositories page](repositories.md#repository-groups), with `loom repo-group` or with the `code.repo_group.*` operations, and a reader of every member searches them all in one call. This page covers what a group holds, who sees and edits one, the reads that take one, the commands, the limits, the refusals and the callers a group finds in other repositories. How groups are stored and kept consistent is in [repository groups architecture](../../architecture/repository-groups.md).
 
 ## What a group holds
 
 | Field         | Holds                                                                                                                                   |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `repo_group`  | the name: lowercase letters, digits and `-`, starting with a letter or a digit, at most 63 characters                                   |
-| `members`     | 2 to 16 indexed code namespaces of the org ([one namespace is one branch](overview.md#one-namespace-is-one-branch)), in the order given |
+| `members`     | 2 to 64 indexed code namespaces of the org ([one namespace is one branch](overview.md#one-namespace-is-one-branch)), in the order given |
 | `description` | at most 280 characters                                                                                                                  |
 | `version`     | changes with every edit; send it as `if_version` to replace the group only while nobody else has changed it                             |
 
@@ -32,7 +32,7 @@ A namespace can be a member of several groups. `code.repos` and `code.index_stat
 
 `if_version` makes an edit conditional: `0` creates the group only if no live group has the name, and a version replaces the group only while it is at that version. Otherwise the edit answers 409 `PRECONDITION_FAILED` with `current_version`, 0 when no live group has the name: list the group again and decide.
 
-Each edit is written to the audit log with the group, its members, the members added and removed, and, for a set, the version it wrote; the description is recorded as its length. The row belongs to no single member, so `audit.list` over the org shows it to a platform admin or an org admin whose token claims `*`, and not to a member's readers. It names to each reader only the members `code.repos` lists to that reader, and counts the others in `hidden_members`. MCP does not serve the edits; a session lists groups with `code.repo_group.list` through `loom_op`.
+Each edit is written to the audit log with the group, its members, the members added and removed, and, for a set, the version it wrote; the description is recorded as its length. The row belongs to no single member, so `audit.list` over the org shows it to a caller that reads the org whole (an org admin on its own token, or one whose token claims `*`), and not to a member's readers. It names to each reader only the members `code.repos` lists to that reader, and counts the others in `hidden_members`. MCP does not serve the edits; a session lists groups with `code.repo_group.list` through `loom_op`.
 
 `code.repo_group.list` shows an edit at once. The `groups` field of `code.repos` and `code.index_status`, and `code.callers` and `code.impact` given the group, show it within 30 seconds.
 
@@ -103,7 +103,7 @@ The full flags are in the [CLI reference](../../reference/cli.md).
 
 | Limit                         | Value |
 | ----------------------------- | ----- |
-| Members of a group            | 2–16  |
+| Members of a group            | 2–64  |
 | Characters of a member's name | 200   |
 | Characters of a description   | 280   |
 | Live groups of an org         | 200   |
@@ -160,7 +160,7 @@ Each row of `cross_repo.rows` is one call site:
 | `key`       | the contract key that matched, such as `^GET /v1/orders/{}`                  |
 | `hint`      | the `code.read` call that shows the site, with `namespace` set to the member |
 
-The block also carries `per_member`, the rows shown for each other member, zero included; `keys`, how many contract keys the target has; `note`, the block in words; `truncated`; and `causes`:
+The block also carries `per_member`, the rows shown for each other member, zero included; `keys`, how many contract keys the target has; `unread_members`, the other members not read when the lookup ran past its deadline; `note`, the block in words; `truncated`; and `causes`:
 
 | Cause                          | Means                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -168,7 +168,7 @@ The block also carries `per_member`, the rows shown for each other member, zero 
 | `deployment_unknown`           | the lookup ran: a gateway, a rewrite, a dynamic URL or a client the index does not extract hides a caller                                                                                                                                                                                                                                                                         |
 | `truncated`                    | a member had more than 10 sites, the 50 in all cut some, or past 40 targets, 40 changed IDL files or 400 contract keys some were not looked up                                                                                                                                                                                                                                    |
 | `calls_not_extracted:<member>` | the member holds no extracted call, reference or import (at most 5 named); a member indexed before contract facts were extracted needs `loom code backfill --contract-facets`, after which the cause clears within a minute, and one with no TypeScript, JavaScript, Python, Go, Java, protobuf, Thrift or GraphQL code, or that calls no route, IDL type or package, stays named |
-| `deadline`                     | the lookup ran past 1.5 seconds and answered nothing                                                                                                                                                                                                                                                                                                                              |
+| `deadline`                     | the lookup ran past 1.5 seconds and answered nothing; `unread_members` names the other members not read                                                                                                                                                                                                                                                                           |
 
 The block is always `lower_bound`. When the target has a contract key, the answer's own `epistemic` is `lower_bound` too and its `causes` end with `contract_match`, since callers in other repositories are not in `edges`. A member that indexes the same repository as the call's namespace, another branch of it, is not searched. A lookup that fails answers `deployment_unknown` and lists `code_index: cross_repo_failed` in `degraded`; one past its deadline lists `code_index: cross_repo_deadline`. The rest of the answer is the same either way.
 
