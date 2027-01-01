@@ -282,9 +282,13 @@ def _appenders(
             continue
         if unit.elided or len(unit.body) > MAX_BODY_CHARS:
             return None
-        if not any(field in unit.body for field in observed):
+        if "*" not in unit.body and not any(field in unit.body for field in observed):
             continue
         if not (source := _clean(_lines(unit))):
+            return None
+        # Assigning through a pointer can replace the entire receiver,
+        # even when the replacement mentions none of its fields.
+        if re.search(r"(?:^|[;{,\n])\s*\(*\s*\*\s*\w+\s*\)*\s*(?:=(?!=)|,)", source):
             return None
         # A helper can redirect both visitors without writing either list.
         destinations = _possible_writes(source)

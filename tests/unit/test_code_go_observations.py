@@ -231,6 +231,10 @@ async def test_a_changed_option_cannot_select_the_writer(index: int, old: str, n
         "j.Sorted = true",
         "j.ready, j.Sorted = true, true",
         "j.Sorted, j.ready = true, true",
+        "*j = EventLog{Sorted: true}",
+        "(*j) = replacement",
+        "err, *j = nil, replacement",
+        "*j, err = replacement, nil",
     ],
 )
 async def test_a_helper_writing_only_the_option_can_change_both_visitors(change: str) -> None:
