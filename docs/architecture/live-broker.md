@@ -779,7 +779,8 @@ mirrored copy's turns and an assigned source's switch preview over its mirror. T
 source worker's setup, approval and authorization handlers keep the mark of their caller
 check (`mcp_worker_approval._require_caller`): a caller whose grant could not be read is
 refused as the server's failure. Every grant the source viewer of `knowledge.source.list`
-and `knowledge.source.inspect` reads, the owner's and the administrator's, keeps its mark
+and `knowledge.source.inspect` reads, the caller's administrator grant and, on a worker
+registration the caller owns, its writer grant, keeps its mark
 (`sources._WorkerViewer._role`, through `fail_closed.keeping_unverified`): a grant it
 could not verify withholds the fields it gates and counts the request as the server's
 failure. Inside the block, a read over rows the caller is not served keeps its mark to
