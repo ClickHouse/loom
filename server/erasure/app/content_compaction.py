@@ -7,12 +7,12 @@ service, first runs the masking pass's daily step (`content_masking.mask_posting
 postings and pairs of the ended versions the hourly runs handed over leave, so step 6 of the
 same run rewrites them out of their parts when the shard's bound is due. The step waits for
 no writer replica: its bound is an erasure's, as the hourly deletes' is. One that fails
-fails the shard once the run's other steps went through, so the worker's next look runs
-the shard again, and names the shard in the pass's `late` shards once its keys have waited
-past the interval plus a day. A look that runs a failed shard again runs the step only if
-none went through since the pass started, and step 6 only if no rewrite did, so a step that
-keeps failing does not rewrite the shard at each look. Then, over the namespaces the masking
-pass works on:
+fails the shard once the run's other steps went through, so the worker's next look runs the
+shard again, and names the shard in the pass's `late` shards once its keys have waited past
+the interval plus a day. A look that runs a failed shard again runs the step only if none
+went through since the pass started, and step 6 only if no rewrite did, so a step that keeps
+failing does not rewrite the shard at each look. Then, over the namespaces the masking pass
+works on:
 
 1. Each slice with a version erased since its `compaction` watermark, up to the earliest
    head time a masking run of the namespace can still stage from
@@ -82,7 +82,7 @@ from server.core.content_directory import Entry
 from server.erasure.app.content_masking import (
     EPOCH,
     NO_NONCE,
-    last_daily_step,
+    LateStep,
     mask_postings,
     placements,
     starts_from,
@@ -96,6 +96,7 @@ from server.erasure.store.content_passes import (
     EVIDENCE,
     HEAD,
     MASKING,
+    POSTINGS,
     REWRITE,
     SPACE,
     TRAINING,
@@ -242,7 +243,7 @@ async def compact_shard(
     if daily_error is not None:
         # The next look runs a failed shard again, so the step gets another try within
         # minutes rather than at the next pass.
-        raise RuntimeError("daily step failed") from daily_error
+        raise RuntimeError(f"daily step failed: {daily_error}") from daily_error
 
 
 async def _daily_step(
@@ -256,17 +257,20 @@ async def _daily_step(
     raised; `compact_shard` fails the shard with it after its other steps, none of which
     waits on the step."""
     try:
+        marks = await store.marks(c, [MASKING, POSTINGS])
         # The pass's start is the worker's clock and the mark the shard's: a shard clock
         # behind it can run the step twice in a pass, the second with little to delete.
-        if since is not None and await last_daily_step(c) >= since:
+        if since is not None and _last(marks, POSTINGS) >= since:
             return {}, None
-        masked = await store.marks(c, [MASKING])
-        result.daily_runs += await mask_postings(c, shard_id, await store.now(c), result.late)
+        result.daily_runs += await mask_postings(c, await store.now(c))
     except Exception as e:  # noqa: BLE001 — every other step must still meet its bound
+        if isinstance(e, LateStep):
+            result.late.append(shard_id)
         # Logged here: a later step that fails leaves the run before it raises this one.
         log.warning("content compaction: shard %d's daily step failed: %s", shard_id, e)
         return {}, e
-    return {(m.org_id, m.ns_id): m.watermark for m in masked.values()}, None
+    masked = [m for m in marks.values() if m.pass_ == MASKING]
+    return {(m.org_id, m.ns_id): m.watermark for m in masked}, None
 
 
 async def rewrite_shard(shard_id: int, result: Result, ends: datetime) -> None:

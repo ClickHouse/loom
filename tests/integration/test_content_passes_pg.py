@@ -9,23 +9,23 @@ vectors too, and both lose their code rows, chunk terms and queued chunks. Every
 version keeps its postings and pairs, a headless one's too, until the daily step that starts
 the compaction pass, whose rewrite then leaves no masked posting part, and that step leaves
 a deleted version restored since the run. A compaction run whose daily step failed keeps an
-erased head, and a step whose keys have waited two days past the interval stages the erased
-version whose handed run the TTL took again and deletes its postings and pairs. A version
-restored while a run deletes keeps the rows its restore wrote, one whose restore was between
-its rows and its head included, and one whose restore failed after its marker keeps them
-until its head could no longer land, then loses them; no TTL takes a restore's marker, as it
-does an abandoned run's keys. A headless version that no head insert can still land for
-loses its segments. A dropped namespace's old id loses its rows of every table but its
-`dropped` `placement` row, and its restore markers, batch logs, term statistics and lease
-rows. An erased head leaves only once the masking pass and the centre recompute have read
-it, and one whose version kept an earlier row stays. An access group a record a day old
-found unreferenced goes with its members, under the writer leases, which go back. The
-retired-version purge takes an `imported` document's superseded version past the retirement
-window, and its deleted one past the restore window, from every table, and keeps another
-class's. The space pass takes a partition's masked segments out of its parts, once within
-its days; a writer replica that does not answer holds the rewrite until one interval past
-the shard's bound; and the compaction bound reads each org's stored bytes at the shard's
-newest metered hour."""
+erased head and names the error, and a step whose keys have waited the TTL less the interval
+and two days stages the erased version whose handed run the TTL took again and deletes its
+postings and pairs. A version restored while a run deletes keeps the rows its restore wrote,
+one whose restore was between its rows and its head included, and one whose restore failed
+after its marker keeps them until its head could no longer land, then loses them; no TTL
+takes a restore's marker, as it does an abandoned run's keys. A headless version that no
+head insert can still land for loses its segments. A dropped namespace's old id loses its
+rows of every table but its `dropped` `placement` row, and its restore markers, batch logs,
+term statistics and lease rows. An erased head leaves only once the masking pass and the
+centre recompute have read it, and one whose version kept an earlier row stays. An access
+group a record a day old found unreferenced goes with its members, under the writer leases,
+which go back. The retired-version purge takes an `imported` document's superseded version
+past the retirement window, and its deleted one past the restore window, from every table,
+and keeps another class's. The space pass takes a partition's masked segments out of its
+parts, once within its days; a writer replica that does not answer holds the rewrite until
+one interval past the shard's bound; and the compaction bound reads each org's stored bytes
+at the shard's newest metered hour."""
 
 from __future__ import annotations
 
@@ -191,9 +191,9 @@ async def _mask(shard_id: int) -> content_masking.Result:
     return result
 
 
-async def _daily_step(c: ch.ContentShardClient, shard_id: int) -> int:
-    """The masking pass's daily step on shard `shard_id`, behind `c`, at the shard's clock."""
-    return await content_masking.mask_postings(c, shard_id, await store.now(c), [])
+async def _daily_step(c: ch.ContentShardClient) -> int:
+    """The masking pass's daily step on the shard behind `c`, at the shard's clock."""
+    return await content_masking.mask_postings(c, await store.now(c))
 
 
 async def test_a_user_erasures_rows_are_masked_then_compacted_out_of_their_parts(
@@ -439,7 +439,7 @@ async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_can
     # The run that stages the deleted head finds the marker, whose restore's head could
     # still land: every row of the version stays, through the daily step too.
     await _mask(shard_id)
-    assert await _daily_step(c, shard_id) == 1
+    assert await _daily_step(c) == 1
     rows = await _version_rows(c, entry, THEIRS, version)
     assert all(rows.values()), rows
 
@@ -448,7 +448,7 @@ async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_can
     _clock_ahead(monkeypatch, timedelta(seconds=content_masking.orphan_lag_s() + 60))
     result = await _mask(shard_id)
     assert result.staged >= 1
-    assert await _daily_step(c, shard_id) == 1
+    assert await _daily_step(c) == 1
     rows = await _version_rows(c, entry, THEIRS, version)
     derived = {"vector_codes": 0, "chunk_terms": 0, "postings": 0, "embed_queue": 0}
     assert {t: rows[t] for t in derived} == derived, rows
@@ -539,21 +539,22 @@ async def test_ended_versions_keep_their_postings_and_pairs_until_the_compaction
     masked = {m.table for m in await store.masked_tables(c) if m.masked}
     assert not masked & set(POSTING_TABLES), masked
     # The step dropped the run's partition: the next step deletes nothing.
-    assert await _daily_step(c, shard_id) == 0
+    assert await _daily_step(c) == 0
 
 
 async def test_a_late_daily_step_stages_again_an_erased_version_whose_handed_run_the_ttl_took(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a compaction run whose daily step failed deletes an erased head whose
-    postings and pairs no step has deleted, or leaves the shard out of its `late` shards
-    and `loom doctor`'s findings once its keys have waited a day past the interval; or when
-    a step whose keys have waited two days past it leaves the postings and pairs of an
-    erased version whose handed run the TTL of `pass_sets` took."""
+    postings and pairs no step has deleted, loses the step's error, or leaves the shard out
+    of its `late` shards and `loom doctor`'s findings once its keys have waited a day past
+    the interval; or when a step whose keys have waited the TTL of `pass_sets` less the
+    interval and two days leaves the postings and pairs of an erased version whose handed
+    run that TTL took."""
     entry = await _namespace("cp-restage")
     shard_id, c = await _shard(entry)
     # The shard's last step went through before the erasure.
-    assert await _daily_step(c, shard_id) == 0
+    assert await _daily_step(c) == 0
     assert await cw.submit(entry, [_write(entry, MINE, "ann's notes", user_id="ann")]) == [None]
     assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 1
     version = (await _stored(c, entry, MINE)).content_version
@@ -583,22 +584,22 @@ async def test_a_late_daily_step_stages_again_an_erased_version_whose_handed_run
     result = content_compaction.Result()
     with monkeypatch.context() as m:
         m.setattr(store, "mask_handed", fails)
-        with pytest.raises(RuntimeError, match="daily step failed"):
+        with pytest.raises(RuntimeError, match="daily step failed: memory limit exceeded"):
             await content_compaction.compact_shard(shard_id, result, 24)
     assert result.late == [shard_id] and await _heads(c, entry, MINE) == erased_head
     found = await content_masking.findings()
     assert any(g == "FAIL" and t.startswith(f"content shard {shard_id}'s") for g, t in found)
 
     # The TTL takes the handed run's keys, as it does 30 days after a step that never went
-    # through; past two days the next step stages the erased version again by its head.
+    # through; before then the next step stages the erased version again by its head.
     await store.drop_run(c, handed)
-    clock(interval + timedelta(days=2, hours=1))
-    late: list[int] = []
-    assert await content_masking.mask_postings(c, shard_id, await store.now(c), late) == 1
-    assert await _postings(c, entry, MINE, version) == (0, 0) and late == []
+    restage = content_masking.restage_after() + timedelta(hours=1)
+    clock(restage)
+    assert await _daily_step(c) == 1
+    assert await _postings(c, entry, MINE, version) == (0, 0)
     assert (0, 0, store.RESTAGED) in await store.marks(c, [store.RESTAGED])
     # The step went through: the compaction's next run deletes the erased head.
-    clock(interval + timedelta(days=2, hours=2))
+    clock(restage + timedelta(hours=1))
     await content_compaction.compact_shard(shard_id, content_compaction.Result(), 24)
     assert await _heads(c, entry, MINE) == []
 
@@ -876,7 +877,7 @@ async def test_the_retired_purge_takes_an_imported_documents_ended_versions_past
     assert await cw.submit(entry, [delete]) == [None]
     new = await _stored(c, entry, MINE)
     await _mask(shard_id)
-    await _daily_step(c, shard_id)
+    await _daily_step(c)
     none = {t: 0 for t in ("heads", "segments", "vectors", "vector_codes", "chunk_terms")}
     none |= {"embed_queue": 0, "postings": 0}
     ended = {**none, "heads": 2, "segments": 1}
