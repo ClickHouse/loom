@@ -184,8 +184,8 @@ def _key(table: str) -> tuple[str, str]:
     if table in ("segments", "vectors", "chunk_terms"):
         cols = "content_version, org_id, ns_id, doc_key"
         return f"({cols})", cols
-    if table == "postings":
-        # A posting names its document by the first 8 bytes of the key, big-endian.
+    if table in ("postings", "pair_postings"):
+        # A posting or a pair names its document by the key's first 8 bytes, big-endian.
         key8 = "reinterpretAsUInt64(reverse(substring(doc_key, 1, 8)))"
         return (
             "(org_id, ns_id, doc_key8, content_version)",

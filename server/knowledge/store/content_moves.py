@@ -618,11 +618,11 @@ class Buckets:
 
 def bucket_term(table: Table, buckets: Buckets | None) -> str:
     """The term that keeps a table's rows of a split's buckets by document key (its first 8
-    bytes in `postings`); '' for a whole move, and for a table no document key places.
-    `document_blobs` keeps the originals the buckets' heads name (`_copied_blobs`); a split
-    copies the other tables whole: sync entries, group members, and the access groups and
-    writer epochs, whose bucket numbers name other documents after a change of bucket
-    count."""
+    bytes in `postings` and `pair_postings`); '' for a whole move, and for a table no
+    document key places. `document_blobs` keeps the originals the buckets' heads name
+    (`_copied_blobs`); a split copies the other tables whole: sync entries, group members,
+    and the access groups and writer epochs, whose bucket numbers name other documents after
+    a change of bucket count."""
     if buckets is None:
         return ""
     cols = set(table.columns)
@@ -695,8 +695,8 @@ async def spans(
 
 @dataclass(frozen=True)
 class PostingKey:
-    """Where a posting sorts in its table's key after (org_id, ns_id): a range of the
-    namespace's postings ends at one."""
+    """Where a posting or a pair sorts in its table's key after (org_id, ns_id): a range of
+    the namespace's rows of the table ends at one."""
 
     term: int
     level: int
@@ -724,24 +724,30 @@ def _keys(side: str, key: PostingKey | None) -> dict[str, int]:
     return {f"{side}_term": key.term, f"{side}_level": key.level, f"{side}_doc": key.doc_key8}
 
 
-def bound_sql(after: bool, rows: int) -> str:
-    """The key of the namespace's postings row `rows` rows on, past the key `lo` when
-    `after`, read in the table's key order, which the shard reads its parts in."""
+def bound_sql(table: str, after: bool, rows: int) -> str:
+    """The key of the namespace's row of `table`, `postings` or `pair_postings`, `rows` rows
+    on, past the key `lo` when `after`, read in the table's key order, which the shard reads
+    its parts in."""
     return (
-        "/* content:move_postings_bound */ SELECT term, level, doc_key8 FROM postings "
-        f"WHERE {_NS}{f' AND {_AFTER}' if after else ''} "
+        "/* content:move_postings_bound */ SELECT term, level, doc_key8 "
+        f"FROM {quote_identifier(table)} WHERE {_NS}{f' AND {_AFTER}' if after else ''} "
         f"ORDER BY term, level, doc_key8 LIMIT 1 OFFSET {int(rows) - 1}"
     )
 
 
 async def postings_bound(
-    c: ch.ContentShardClient, org_id: int, ns_id: int, after: PostingKey | None, rows: int
+    c: ch.ContentShardClient,
+    table: str,
+    org_id: int,
+    ns_id: int,
+    after: PostingKey | None,
+    rows: int,
 ) -> PostingKey | None:
-    """The key of the namespace's postings row `rows` rows past `after` (from the first, for
-    None) on the shard behind `c`, None when no more than `rows` are left: the postings past
+    """The key of the namespace's row of `table` `rows` rows past `after` (from the first,
+    for None) on the shard behind `c`, None when no more than `rows` are left: the rows past
     `after` up to it are `rows` rows, and those that share its key."""
     params = {"org_id": org_id, "ns_id": ns_id, **_keys("lo", after)}
-    row = await c.query_one(bound_sql(after is not None, rows), params)
+    row = await c.query_one(bound_sql(table, after is not None, rows), params)
     if row is None:
         return None
     return PostingKey(int(row["term"]), int(row["level"]), int(row["doc_key8"]))
@@ -813,9 +819,9 @@ async def copy(
 def postings_sql(
     table: Table, source: Source, after: bool, upto: bool, buckets: Buckets | None = None
 ) -> str:
-    """The copy of the namespace's `postings` past the key `lo` when `after` and up to the
-    key `hi` when `upto`, of a split's `buckets` alone when given, that the target lacks
-    (`copy_sql`)."""
+    """The copy of the namespace's rows of `table`, `postings` or `pair_postings`, past the
+    key `lo` when `after` and up to the key `hi` when `upto`, of a split's `buckets` alone
+    when given, that the target lacks (`copy_sql`)."""
     where = _NS + (f" AND {_AFTER}" if after else "") + (f" AND {_UPTO}" if upto else "")
     return copy_sql(table, source, where, buckets)
 
@@ -830,9 +836,9 @@ async def copy_postings(
     upto: PostingKey | None,
     buckets: Buckets | None = None,
 ) -> int:
-    """Copy the namespace's `postings` past the key `after` (from the first, for None) up to
-    the key `upto` (to the last, for None), of `buckets` alone when given, that the target
-    behind `c` lacks. The rows written."""
+    """Copy the namespace's rows of `table` past the key `after` (from the first, for None)
+    up to the key `upto` (to the last, for None), of `buckets` alone when given, that the
+    target behind `c` lacks. The rows written."""
     params = {**source.params(), "org_id": org_id, "ns_id": ns_id}
     params |= _keys("lo", after) | _keys("hi", upto)
     if buckets is not None:
