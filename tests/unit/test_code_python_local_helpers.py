@@ -252,6 +252,21 @@ async def test_ambiguous_binding_keeps_the_original_page(method: bool, issue: st
     assert not state.body_group
 
 
+async def test_a_discarded_callback_does_not_displace_the_returned_helper() -> None:
+    rows, state = _case(False), _state()
+    root = rows[0]
+    root.body = (
+        "def describe(value, path='', trace=_trace):\n"
+        "    trace(value)\n    return _show(value) + path\n"
+    )
+    root.end_line += 1
+    rows[4], rows[-1] = rows[-1], _unit("_trace", 7, "def _trace(value):\n    log(value)\n")
+    query = _DEFAULT.replace("packets.", "codec.")
+    assert await place_related(state, rows, query, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("qualifier", ["codec.", "packets.", ""])
 @pytest.mark.parametrize("where", ["module", "package"])
 @pytest.mark.parametrize(
     "replacement",
@@ -264,7 +279,9 @@ async def test_ambiguous_binding_keeps_the_original_page(method: bool, issue: st
         "_show.__code__ = other.__code__",
     ],
 )
-async def test_runtime_overrides_keep_the_original_order(where: str, replacement: str) -> None:
+async def test_runtime_overrides_keep_the_original_order(
+    where: str, replacement: str, qualifier: str
+) -> None:
     rows, state = _case(False), _state()
     if "__kwdefaults__" in replacement:
         rows[0].body = rows[0].body.replace("formatter=_show", "*, formatter=_show")
@@ -276,7 +293,7 @@ async def test_runtime_overrides_keep_the_original_order(where: str, replacement
         exports = next(u for u in rows if u.unit_id == "exports")
         exports.body += replacement + "\n"
         exports.end_line += len(replacement.splitlines())
-    assert await place_related(state, rows, _DEFAULT, []) is rows
+    assert await place_related(state, rows, _DEFAULT.replace("packets.", qualifier), []) is rows
     assert not state.body_group
 
 

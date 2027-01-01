@@ -9,6 +9,7 @@ from server.code.app.search.constructors import _initializer, named_owner
 from server.code.app.search.factory_member import _wildcard, decorator_call
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.public_import import (
+    _changes_export,
     _changes_receiver,
     _class_body,
     _module,
@@ -42,8 +43,9 @@ def _exported(
     spellings = tuple("/" + p for p in module_files(package))
     if any(("/" + other).endswith(spellings) for other in others):
         return False
-    if package != directory.rpartition("/")[2]:
-        return package == file.removesuffix(".py")
+    direct = package != directory.rpartition("/")[2]
+    if direct and package != file.removesuffix(".py"):
+        return False
     # A package can shadow the module, and importing a submodule can
     # replace an earlier export even without a visible assignment.
     if root.path.removesuffix(".py") + "/__init__.py" in others or others.intersection(
@@ -51,7 +53,9 @@ def _exported(
     ):
         return False
     parts = sorted((u for u in rows if u.path == path), key=lambda u: u.start_line)
-    if not parts or parts[0].start_line != 1 or sum(len(u.body) for u in parts) > MAX_BODY_CHARS:
+    if not parts:
+        return direct
+    if parts[0].start_line != 1 or sum(len(u.body) for u in parts) > MAX_BODY_CHARS:
         return False
     # An import list can straddle two adjacent file chunks.
     text = ""
@@ -67,6 +71,9 @@ def _exported(
         text += "".join(lines)
         end = part.end_line
     try:
+        # Importing the submodule also executes its package initializer.
+        if direct:
+            return not _changes_export(ast.parse(text), {name, *related})
         return (
             imported_function(path, name, {path: text}, {root.path}, related=related) == root.path
         )
@@ -92,6 +99,28 @@ def _supplied(fn: ast.FunctionDef, call: ast.Call, *, bound: bool) -> set[str] |
     return supplied if all(a.arg in supplied for a in required) else None
 
 
+def _result_calls(fn: ast.FunctionDef) -> set[str]:
+    """Trace a returned value or the elements appended to a returned list."""
+    nodes = _binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
+    values = [node.value for node in nodes if isinstance(node, ast.Return) and node.value]
+    outputs = {value.id for value in values if isinstance(value, ast.Name)}
+    for node in nodes:
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"append", "extend"}
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in outputs
+        ):
+            values.extend(node.args)
+    return {
+        node.func.id
+        for value in values
+        for node in _binding_nodes(ast.Module(body=[ast.Expr(value=value)], type_ignores=[]))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+
+
 def _callback(fn: ast.FunctionDef, supplied: set[str]) -> str:
     args = fn.args
     positional = [*args.posonlyargs, *args.args]
@@ -100,12 +129,7 @@ def _callback(fn: ast.FunctionDef, supplied: set[str]) -> str:
         *zip(args.kwonlyargs, args.kw_defaults, strict=True),
     ]
     bindings = binding_counts(ast.walk(fn))
-    calls = {
-        n.func.id
-        for stmt in fn.body
-        for n in ast.walk(stmt)
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-    }
+    calls = _result_calls(fn)
     targets = [
         value.id
         for param, value in defaults
@@ -336,7 +360,8 @@ def select_local_helpers(
     related.update({"__defaults__", "__code__"})
     if owner:
         related |= {"__init__", *_OVERRIDES}
-    if match[2] and not _exported(root, rows, match[2], owner or name, frozenset(related)):
+    module = match[2] or root.path.rsplit("/", 1)[-1].removesuffix(".py")
+    if not _exported(root, rows, module, owner or name, frozenset(related)):
         return None
     for unit in units[:2]:
         if sum(unnumbered(u.symbol) == unit.symbol for u in local) != 1 or any(
