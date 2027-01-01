@@ -157,6 +157,14 @@ def _constructor(
         or not _binding(rows, manager.path, name, module)
     ):
         return None
+    headers = {
+        u.start_line: _outline_source(u).partition("\n")[0].strip()
+        for u in rows
+        if u.path == unit.path
+        and u.symbol == scope
+        and u.kind == "class_skeleton"
+        and len(u.body) <= MAX_BODY_CHARS
+    }
     for u in rows:
         if u.path == unit.path.removesuffix(".py") + "/__init__.py":
             return None
@@ -165,14 +173,14 @@ def _constructor(
         symbol = unnumbered(u.symbol)
         if u is not unit and symbol in (unit.symbol, f"{scope}::{action}"):
             return None
-        if _replaced(u, {name: {}}, {"__init__", action}):
+        if _replaced(u, {name: headers}, {"__init__", action}):
             return None
         if symbol == scope and _conflicting_outline(u, [unit], {"__init__", action}):
             return None
     return i
 
 
-def _declares(manager: CodeUnit, pieces: list[CodeUnit]) -> bool:
+def _declares(manager: CodeUnit, pieces: list[CodeUnit], *, qualified: bool) -> bool:
     """An outline can retain a class assignment even when its own chunk was dropped."""
     if len(pieces) > 4 or any(
         u.elided
@@ -207,11 +215,17 @@ def _declares(manager: CodeUnit, pieces: list[CodeUnit]) -> bool:
     if len(body) != 1 or not isinstance(cls := body[0], ast.ClassDef) or cls.name != owner:
         return False
     nodes = _binding_nodes(ast.Module(body=cls.body, type_ignores=[]))
-    return (
-        any(isinstance(stmt, ast.FunctionDef) and stmt.name == method for stmt in cls.body)
-        and binding_counts(nodes)[method] == 1
-        and not writes_attribute(nodes, {method})
-    )
+    if binding_counts(nodes)[method] != 1 or writes_attribute(nodes, {method}):
+        return False
+    # Decorators resolve in the class namespace as it stood at the definition.
+    for i, stmt in enumerate(cls.body):
+        if isinstance(stmt, ast.FunctionDef) and stmt.name == method:
+            prior = _binding_nodes(ast.Module(body=cls.body[:i], type_ignores=[]))
+            names = {"classmethod", "contextlib" if qualified else "contextmanager"}
+            return not names.intersection(binding_counts(prior)) and not (
+                qualified and writes_attribute(prior, {"contextmanager"})
+            )
+    return False
 
 
 def _shadows_contextlib(unit: CodeUnit) -> bool:
@@ -228,10 +242,9 @@ def _shadows_contextlib(unit: CodeUnit) -> bool:
     )
 
 
-def _available(manager: CodeUnit, rows: list[CodeUnit]) -> bool:
+def _available(manager: CodeUnit, rows: list[CodeUnit], *, qualified: bool) -> bool:
     """Visible replacements invalidate even an otherwise resolved manager."""
     module, owner, method = manager.symbol.split("::")
-    qualified = "contextlib" in manager.body
     outlines = []
     for u in rows:
         if u.path != manager.path:
@@ -256,7 +269,7 @@ def _available(manager: CodeUnit, rows: list[CodeUnit]) -> bool:
             u.path, u.body
         ).imports.get("contextmanager") != ("contextlib", "contextmanager"):
             return False
-    return not outlines or _declares(manager, outlines)
+    return not outlines or _declares(manager, outlines, qualified=qualified)
 
 
 def _competing_import(query: str, module: str, owner: str) -> bool:
@@ -320,10 +333,10 @@ def select_context_manager(
         return None
     rows = ranked + duplicates
     if (
-        not _available(manager, rows)
-        or not (fn := _method(manager))
+        not (fn := _method(manager))
         or not (values := _arguments(fn, parsed[0], bound=True))
         or not (call := _yielded(fn))
+        or not _available(manager, rows, qualified=isinstance(fn.decorator_list[1], ast.Attribute))
         or not isinstance(call.func, ast.Name)
         or (index := _constructor(rows, ranked, manager, call.func.id, use[2])) is None
         or not (init := _method(ranked[index]))

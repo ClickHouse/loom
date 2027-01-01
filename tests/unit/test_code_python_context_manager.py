@@ -259,25 +259,12 @@ def test_resolved_first_method_keeps_its_slot_with_visible_decorators() -> None:
     assert st.body_group == ("manager", "init")
 
 
-@pytest.mark.parametrize("width", [6000, 480])
-@pytest.mark.parametrize("replacement", ["", "    observe = Alternate.observe\n"])
-def test_only_the_owner_outline_exposes_a_replaced_method(width: int, replacement: str) -> None:
+def _chunks(path: str, source: str, width: int) -> list[CodeUnit]:
     from server.code.domain.extract.lang_python import parse_python
     from server.code.domain.extract.py_decorated_chunks import python_chunks
 
-    st, rows = _example()
-    source = (
-        "from contextlib import contextmanager\nfrom .adapter import Adapter\n\n"
-        'class Meter:\n    """Info.\n'
-        + "    One line of class documentation.\n" * 8
-        + '    """\n'
-        + _MANAGER
-        + replacement
-    )
-    chunks = python_chunks(parse_python("meter/core.py", source.encode()), max_chars=width)
-    # The assignment's independent chunk was not retrieved. Only the outline
-    # and any continuations discarded during deduplication carry that line.
-    units = [
+    chunks = python_chunks(parse_python(path, source.encode()), max_chars=width)
+    return [
         CodeUnit(
             unit_id=f"chunk{i}",
             path=c.path,
@@ -289,8 +276,69 @@ def test_only_the_owner_outline_exposes_a_replaced_method(width: int, replacemen
             via="both",
         )
         for i, c in enumerate(chunks)
-        if c.kind != "other"
     ]
+
+
+@pytest.mark.parametrize("header", ["class Adapter:", "class Adapter(Other):", "Adapter = Other"])
+def test_matching_extracted_header_and_wrapper_outline(header: str) -> None:
+    st, rows = _example()
+    units = _chunks("meter/adapter.py", "class Adapter:\n" + _INIT, 6000)
+    other = next(u for u in units if u.kind == "other")
+    assert other.body == "class Adapter:\n"
+    other.body = header + "\n"
+    rows[-1:] = units
+    result = place_python_operations(st, rows, _QUERY, [])
+    if header == "class Adapter:":
+        assert st.body_group == ("manager", next(u.unit_id for u in units if u.kind == "function"))
+    else:
+        assert result is rows
+        assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("prefix", "qualified", "conflict"),
+    [
+        ("from other import contextmanager", False, True),
+        ("classmethod = custom", False, True),
+        ("import other as contextlib", True, True),
+        ("contextlib.contextmanager = custom", True, True),
+        ("import other as contextlib", False, False),
+        ("from other import contextmanager", True, False),
+    ],
+)
+def test_class_bindings_precede_the_method_decorators(
+    prefix: str, qualified: bool, conflict: bool
+) -> None:
+    st, rows = _example()
+    if qualified:
+        rows[1].body = _MANAGER.replace("@contextmanager", "@contextlib.contextmanager")
+    rows[0].body = f"class Meter:\n    {prefix}\n" + rows[1].body
+    rows[0].end_line += 1
+    rows[1].start_line += 1
+    rows[1].end_line += 1
+    result = place_python_operations(st, rows, _QUERY, [])
+    if conflict:
+        assert result is rows
+        assert not st.body_group
+    else:
+        assert st.body_group == ("manager", "init")
+
+
+@pytest.mark.parametrize("width", [6000, 480])
+@pytest.mark.parametrize("replacement", ["", "    observe = Alternate.observe\n"])
+def test_only_the_owner_outline_exposes_a_replaced_method(width: int, replacement: str) -> None:
+    st, rows = _example()
+    source = (
+        "from contextlib import contextmanager\nfrom .adapter import Adapter\n\n"
+        'class Meter:\n    """Info.\n'
+        + "    One line of class documentation.\n" * 8
+        + '    """\n'
+        + _MANAGER
+        + replacement
+    )
+    # The assignment's independent chunk was not retrieved. Only the outline
+    # and any continuations discarded during deduplication carry that line.
+    units = [u for u in _chunks("meter/core.py", source, width) if u.kind != "other"]
     rows[0], *pieces = [u for u in units if u.kind == "class_skeleton"]
     assert bool(pieces) == (width == 480)
     rows[1] = next(u for u in units if u.kind == "function")
