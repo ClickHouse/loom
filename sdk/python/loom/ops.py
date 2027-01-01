@@ -24887,6 +24887,7 @@ class CatalogCard(TypedDict, total=False):
     tags: NotRequired[list[str]]
     date_kind: NotRequired[str]
     documents: NotRequired[Optional[int]]
+    counts_withheld: NotRequired[bool]
     facet_prefixes: NotRequired[list[str]]
     mode: NotRequired[Optional["ModeView"]]
     quality_tier: NotRequired[

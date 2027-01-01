@@ -39303,12 +39303,67 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_assistant_receipts.py` and `tests/unit/test_insights_doc_sets.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1457. **A namespace assignment's retirement rows and retirement records, and a narrowing
-      preview's decisions, name nothing a reader's labels may hide** (no migration, no
-      setting; one optional output field, `audit.list`'s `documents_withheld`, and one
-      subject key, `label_hmacs`, on two audit rows;
-      `failure_reason.caller_audit_subject`, `audit_repo.list_page`,
-      `served_counts.lapsed_labels`, `served_counts.served`,
+1457. **What a shared source's turns, the mining worker, the catalogue's copy counts,
+      spend and fields and a source's retirement records counted goes only to a caller
+      whose labels keep every row of the namespace, and so does an assigned source's
+      mining** (no
+      migration, no setting, no stored form; one wire field, the catalogue card's
+      `counts_withheld`, and the update answer's `counts_withheld` also marks a
+      re-derivation's, a channel's and a preview's withheld counts;
+      `source_passes.counts_decided`, `sources._uncounted`, `sources._retirements_read`).
+      To a caller whose label scope may leave out a row of the namespace or of its
+      shadow, or cannot be read, N answers in `knowledge.source.list` and
+      `knowledge.source.inspect` a shared namespace source's `sync` block with its
+      counts, error, held files, block issues and containers at their defaults, marks its
+      entry `counts_withheld`, leaves out its `progress`, `last_good_pass`, extractor,
+      re-derivation, overlap, team and channel counts, and reads no mining counts, spend
+      or discovery for it, nor for a source assigned to a worker subject whose copies live
+      in the namespace. Inspect answers such an admin no `retirements`, with
+      `counts_withheld`, for any source whose copies live in the namespace, a worker's
+      registration included. `knowledge.catalog` answers the card of any source whose
+      copies live in the namespace, a source worker's registration included, no
+      `documents` or `cost_30d`, its items no `documents`, `oldest_at` or `newest_at`, its
+      progress no figure and its `mode_advice` no `signals` and no `demote_live` move, and
+      marks the card `counts_withheld`; it reads the label scope of each namespace with
+      such a source when the request fills `items` or `mode_advice`, both filled by
+      default, `progress`, or `cost_30d` for a namespace admin, and no count generation or
+      ledger row of a source it withholds, where N-1 read the scope only when `progress`
+      was asked of a namespace with a source assigned to a worker subject with namespace
+      access. `search.query`'s catalogue section, whose item hits fill `items`, and
+      `knowledge.get` of a `catalog://` address decide the same, and hold back the
+      request's store figures where they withhold. N keeps a source's fields row, whose
+      missing fields every reader's card shows and whose probe flag follows them, over the
+      copies that carry no removal entry, where N-1 keeps it over every copy; while both
+      builds write, a card shows the fields row the last complete listing wrote, by
+      either build, and a row N-1 wrote stays until the source's next complete listing
+      under N.
+      `knowledge.source.list_org`, `knowledge.source.sync_now`'s `requeued`, and in
+      `knowledge.source.update` the channels, a re-derivation's counts and a profile
+      preview's backfill `items` decide the same, and each holds back the request's
+      statement count, rows and bytes read there; an update holds such a caller's unshare
+      bound to the sync turns' floor alone and accepts a larger one the source's pages
+      cannot hold. N-1 answers every reader those figures, reports its store figures and
+      refuses that bound. While both builds serve, the same caller can be answered a
+      source's counts, spend, advice figures, `demote_live` move and retirements by N-1
+      and none by N, and the same unshare
+      bound can be refused by N-1 and accepted by N. The dashboard and CLI of N say the
+      counts are not shown in place of N's zeros; those of N-1 show a shared source's
+      withheld zeros as counts, their mining lines print a withheld spend as $0, and they
+      show no retirements where N withholds them. A rollback needs no step.
+      `tests/unit/test_shared_turn_counts_labels.py`,
+      `tests/unit/test_source_turn_counts_labels.py`,
+      `tests/unit/test_retirement_counts_labels.py`,
+      `tests/unit/test_item_derive_pass.py`, `tests/unit/test_source_duplicates.py`,
+      `tests/unit/test_slack_private_listing.py`, `tests/unit/test_catalog_cards.py`,
+      `tests/unit/test_catalog_card_advice.py`, `tests/unit/test_catalog_uri.py`,
+      `tests/unit/test_catalog_fields.py` and `tests/unit/test_source_items_view.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1458. **A namespace assignment's retirement rows, and a narrowing preview's decisions,
+      name nothing a reader's labels may hide** (no migration, no setting; one optional
+      output field, `audit.list`'s `documents_withheld`, and one subject key,
+      `label_hmacs`, on two audit rows; `failure_reason.caller_audit_subject`,
+      `audit_repo.list_page`, `served_counts.lapsed_labels`, `served_counts.served`,
       `decision_narrowing.preview`). Both builds write the `knowledge.delete` row of a
       retirement page, and the one a released legal hold files, with the count and the
       keyed hash of each document; N's row also names the keyed hash of each lapsed
@@ -39329,26 +39384,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       op a request with no caller sends names the lapsed entries on N
       (`served_counts.counts_whole` reads them as a principal that holds none) and a null
       list on N-1, which N serves to no reader with a caller. A snapshot's audit tail from
-      N answers every caller without the count and hashes. To an admin whose labels may
-      hide a document of the namespace, or could not be read
-      (`served_counts.counts_whole`), N answers no `retirements` of any source in
-      `knowledge.source.inspect`, and to a caller whose label scope leaves a row of the
-      namespace out, a narrowing preview's `decisions` null. N-1 reads a row with the
-      `label_hmacs` key as any other: it answers every row as stored, the key included, in
-      `audit.list`, an erasure export and a snapshot's tail, matches it in a document
-      check and never sends `documents_withheld`, answers `retirements` to every namespace
-      admin and answers every preview's counts and keys. While both builds serve, the same
-      caller can be answered the rows, the records and a preview's keys from N-1 and none
-      from N, and two snapshots or exports of one namespace, one from each build, can
-      differ in those rows. N's dashboard and CLI read a missing `documents_withheld` as
-      rows not left out, which holds for N-1's answers; an N-1 dashboard or CLI ignores
-      the field and says no deletion was recorded where N left the rows out. A null
-      `decisions` shows the narrowing with no decision line, as a server that sends none.
-      A row N-1 writes after N has started names no entry, and N judges it by the label
-      state alone. Both builds retire, hold and record the same copies, and a rollback
-      needs no step: N-1 reads N's rows with the extra key as above.
-      `tests/unit/test_source_retirement_labels.py`, `tests/unit/test_source_audit_counts.py`,
-      `tests/unit/test_knowledge_sources.py` and `tests/unit/test_decision_narrowing.py`
+      N answers every caller without the count and hashes. To a caller whose label scope
+      leaves a row of the namespace out, N answers a narrowing preview's `decisions` null.
+      N-1 reads a row with the `label_hmacs` key as any other: it answers every row as
+      stored, the key included, in `audit.list`, an erasure export and a snapshot's tail,
+      matches it in a document check and never sends `documents_withheld`, and answers
+      every preview's counts and keys. While both builds serve, the same caller can be
+      answered the rows and a preview's keys from N-1 and none from N, and two snapshots
+      or exports of one namespace, one from each build, can differ in those rows. N's
+      dashboard and CLI read a missing `documents_withheld` as rows not left out, which
+      holds for N-1's answers; an N-1 dashboard or CLI ignores the field and says no
+      deletion was recorded where N left the rows out. A null `decisions` shows the
+      narrowing with no decision line, as a server that sends none. A row N-1 writes after
+      N has started names no entry, and N judges it by the label state alone. Both builds
+      retire, hold and record the same copies, and a rollback needs no step: N-1 reads N's
+      rows with the extra key as above.
+      `tests/unit/test_source_retirement_labels.py`,
+      `tests/unit/test_source_audit_counts.py` and `tests/unit/test_decision_narrowing.py`
       check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
