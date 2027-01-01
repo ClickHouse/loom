@@ -417,7 +417,9 @@ async def test_a_range_with_more_rows_of_a_key_than_the_checks_attempts_copies_t
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
     monkeypatch.setattr(settings, "content_move_check_attempts", 1)
-    monkeypatch.setattr(settings, "content_move_range_seconds", 86_400)
+    # Spans count from the epoch, so a day's ends at midnight: one of 10**9 s holds the run.
+    span_s = 10**9
+    monkeypatch.setattr(settings, "content_move_range_seconds", span_s)
     params = {"org_id": entry.org_id, "ns_id": entry.ns_id}
     clients = [await content_directory.writer_client(s) for s in (source, target)]
     for c in clients:
@@ -430,11 +432,11 @@ async def test_a_range_with_more_rows_of_a_key_than_the_checks_attempts_copies_t
         assert len(held) == 3
         assert len({(r["access_group"], r["bucket"]) for r in held}) == 1
         spans = await content_moves.spans(
-            clients[0], "access_groups", entry.org_id, entry.ns_id, 86_400, None, None
+            clients[0], "access_groups", entry.org_id, entry.ns_id, span_s, None, None
         )
         assert len(spans) == 1
         report = await content_move.move(org, "docs", target)
-        assert report.step == "dropping"
+        assert report.step == "dropping" and report.copied_again == 0
         moved = await clients[1].query_all(f"SELECT * FROM access_groups WHERE {_NS}", params)
         assert sorted(moved, key=repr) == sorted(held, key=repr)
     finally:
