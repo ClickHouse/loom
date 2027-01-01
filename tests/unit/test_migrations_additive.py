@@ -311,11 +311,30 @@ REVIEWED_KEY_CHANGES = {
     "operator_edges": "author joins the key: each author's edge between two keys is its own "
     "row, which only that author's tombstone retracts, and every reader takes an edge's "
     "author rows as one edge",
+    "memory_code_links": "the memory's writer joins the key: a copy restored under another "
+    "agent keeps the memory's id, and each stored row keeps its own links, which its pass "
+    "alone tombstones",
+    "memory_event_refs": "the memory's writer joins the key: a copy restored under another "
+    "agent keeps the memory's id, and each stored row keeps its own refs, which its pass "
+    "alone tombstones",
 }
 
 
 def _columns(stmt: str) -> list[str]:
-    return [line.strip().rstrip(",") for line in stmt.splitlines() if line.strip().startswith("`")]
+    """A CREATE statement's column definitions, one spread over lines (a tuple's fields)
+    joined into one."""
+    out: list[str] = []
+    depth = 0
+    for line in stmt.splitlines():
+        text = line.strip()
+        if depth:
+            out[-1] += f" {text}"
+        elif text.startswith("`"):
+            out.append(text)
+        else:
+            continue
+        depth += text.count("(") - text.count(")")
+    return [c.rstrip(",") for c in out]
 
 
 def _definition(name: str, rest: str) -> tuple[str, str]:

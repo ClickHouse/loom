@@ -15394,7 +15394,7 @@ export interface KnowledgeSourceSync {
   copies_withheld_at?: string;
   /** Only for a source assigned to a worker subject: when its copies are deleted unless its worker verifies the connection first, ISO UTC to the second; once it has… */
   copies_delete_at?: string;
-  /** How many live copies of an assigned source are withheld now, as a count of documents: present while `copies_withheld_at` has passed and `copies_delete_at` has… */
+  /** How many live copies of an assigned source are withheld now, as a count of the documents the caller's labels let it read: present while `copies_withheld_at`… */
   copies_withheld?: number | null;
   /** Seconds between the last two sync passes of an assigned source that ended without an error; until the first sync pass of its second listing of the source, the… */
   verified_gap_seconds?: number;
@@ -26319,6 +26319,8 @@ export interface NamespaceFindingsHistoryOutput {
   days: StoredFindingDay[];
   /** The stored keys of worklist kinds whose count the caller is not shown: named, and in no other list or map of the answer. */
   not_shown: string[];
+  /** True when your labels may hide a row of the namespace or of its shadow: the pass counted every row, so `codes`, `days` and `not_shown` are empty, not read. */
+  counts_withheld?: boolean;
 }
 
 export interface NamespaceGetInput {

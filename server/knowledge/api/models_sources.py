@@ -2145,10 +2145,10 @@ class KnowledgeSourceSync(BaseModel):
     copies_withheld: int | None = Field(
         default=None,
         description="How many live copies of an assigned source are withheld now, as a "
-        "count of documents: present while `copies_withheld_at` has passed and "
-        "`copies_delete_at` has not, and 0 when the source holds no copy. None for a "
-        "source that is not withheld, for one past its deletion time, and for every other "
-        "kind of source.",
+        "count of the documents the caller's labels let it read: present while "
+        "`copies_withheld_at` has passed and `copies_delete_at` has not, and 0 when there "
+        "is none. None for a source that is not withheld, for one past its deletion time, "
+        "and for every other kind of source.",
     )
     verified_gap_seconds: int = Field(
         default=0,

@@ -147,7 +147,9 @@ async def _link_org(
     existing = store.by_stored(await store.for_memories(org, [r["mid"] for r in rows]))
     sort = _sort_out(org, rows, existing)
     others = sort.other_names()
-    heads = await store.memory_heads(org, sorted({m for *_, m in others})) if others else []
+    heads = (
+        await store.memory_heads(org, sorted({at.memory_id for _, at in others})) if others else []
+    )
     copies, copied = sort.settle(_moved(heads))
     out = store.tombstones(sort.stale) + copies
     result.unlinked += len(sort.stale)
@@ -166,16 +168,18 @@ async def _link_org(
         await _relink_rewritten(org, linked, read, result, rereads - 1)
 
 
-def _moved(heads: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, str]]:
-    """The org, name and id where every one of `heads` stored there is the version a move
-    left (`labels.left_by_a_move`), a write that stored its key under the other name
-    deleted it, and carries no removal entry. A live head there, or one a delete left, is
-    a row of its own. So is a move's tombstone that carries a removal entry: that entry is
-    the one thing that hides a row of a target from a reader of its shadow
-    (`label_scope.admits`), so a restore into the shadow may have tombstoned it unserved,
-    and its links' state would reach readers who do not hold the entry."""
-    moved: set[tuple[str, str, str]] = set()
-    held: set[tuple[str, str, str]] = set()
+def _moved(heads: Sequence[Mapping[str, Any]]) -> set[tuple[str, ...]]:
+    """The org and stored row (`store.stored_at`: name, writer and id) where every one of
+    `heads` stored there is the version a move left (`labels.left_by_a_move`), a write
+    that stored its key under the other name deleted it, and carries no removal entry. A
+    live head there, or one a delete left, is a row of its own. So is a move's tombstone
+    that carries a removal entry: that entry is the one thing that hides a row of a target
+    from a reader of its shadow (`label_scope.admits`), so a restore into the shadow may
+    have tombstoned it unserved, and its links' state would reach readers who do not hold
+    the entry. Another writer's head of the id is another stored row, with links of its
+    own, and bears on none of these."""
+    moved: set[tuple[str, ...]] = set()
+    held: set[tuple[str, ...]] = set()
     for h in heads:
         left = left_by_a_move(h) and not h["reach_removed"]
         (moved if left else held).add((str(h["org"]), *store.stored_at(h)))
@@ -194,20 +198,23 @@ class _Sorted:
     stale: list[LinkRow] = field(default_factory=list)
     across: list[tuple[str, dict[str, Any], list[LinkRow]]] = field(default_factory=list)
 
-    def other_names(self) -> set[tuple[str, str, str]]:
-        """The org, name and id each row the copies of `across` come from is stored at."""
-        return {(self.org, *store.other_name(store.stored_at(r))) for _, r, _ in self.across}
+    def other_names(self) -> set[tuple[str, StoredAt]]:
+        """The org and where each row the copies of `across` come from is stored: the same
+        writer and id under the other name."""
+        return {(self.org, store.other_name(store.stored_at(r))) for _, r, _ in self.across}
 
     def settle(
-        self, moved: Collection[tuple[str, str, str]]
+        self, moved: Collection[tuple[str, ...]]
     ) -> tuple[list[LinkRow], list[dict[str, Any]]]:
-        """The copies of the memories of `across` that moved, whose rows in the target are
-        all `moved` (`_moved`), and those memories. A move tombstones the old name's row
-        with `labels.SUPERSEDED_TRACE` as it writes the new one. A memory beside another
-        row of its id in the target, live or deleted, holds a code state of its own: a
-        person's kept version beside the shared row, or written with the shared row's text
-        in the batch that deleted it. It goes to `todo`, to be linked anew, as does one
-        whose id holds no head there."""
+        """The copies of the memories of `across` that moved, whose row in the target, the
+        same writer and id (`store.other_name`), is `moved` (`_moved`), and those memories.
+        A move tombstones the old name's row with `labels.SUPERSEDED_TRACE` as it writes the
+        new one. A memory beside another row of its writer and id in the target, live or
+        deleted, holds a code state of its own: a person's kept version beside the shared
+        row, or written with the shared row's text in the batch that deleted it. It goes to
+        `todo`, to be linked anew, as does one whose writer and id hold no head there.
+        Another writer's row of the id in the target holds the links made from its own
+        text: it neither gives copies nor keeps them back."""
         copies: list[LinkRow] = []
         copied: list[dict[str, Any]] = []
         for cns, r, links in self.across:
@@ -223,8 +230,8 @@ def _sort_out(
     org: str, rows: list[dict[str, Any]], existing: Mapping[StoredAt, list[LinkRow]]
 ) -> _Sorted:
     """Sort one org's memories (`_Sorted`). `existing` holds the live links of their ids
-    under both names of each namespace, by name and id. Each memory sent to link or to
-    copy carries its inputs hash."""
+    under both names of each namespace, by the stored row they were made from
+    (`store.stored_at`). Each memory sent to link or to copy carries its inputs hash."""
     out = _Sorted(org)
     for r in rows:
         links = existing.get(store.stored_at(r), [])
@@ -254,9 +261,10 @@ def _copied_across(
     memory: dict[str, Any], existing: Mapping[StoredAt, list[LinkRow]]
 ) -> list[LinkRow]:
     """The links of `memory`, a row of a derived shadow that holds none under its name,
-    copied from its target when every live link its id holds there was made from the same
-    inputs. A pass writes them only for a row moved into the shadow with its text, a
-    labelled restatement, whose row in the target is the version the move left
+    copied from its row in the target, the same writer and id (`store.other_name`), when
+    every live link that row holds was made from the same inputs. Another writer's row of
+    the id there gives none. A pass writes them only for a row moved into the shadow with
+    its text, a labelled restatement, whose row in the target is the version the move left
     (`_Sorted.settle`): the copies say what the old links say of the code. A row of the
     target takes none: one that comes from the shadow, by a declassification, a restore
     over a move its caller was not served or `namespace.restore`, is linked anew, since
@@ -398,7 +406,7 @@ async def _relink_rewritten(
 ) -> None:
     """Relink those of `linked` rewritten since they were read with inputs `read`: a
     writer of the newer value may have linked it before this one replaced its links."""
-    heads = await store.memory_heads(org, sorted({mid for _, mid in linked}))
+    heads = await store.memory_heads(org, sorted({at.memory_id for at in linked}))
     newer: list[dict[str, Any]] = []
     for h in heads:
         was = read.get(store.stored_at(h))
@@ -426,7 +434,7 @@ async def may_name_code(heads: list[dict[str, Any]]) -> HeadsToLink:
     refs, whatever the number of orgs."""
     links = await store.for_memories_in([(str(h["org"]), str(h["mid"])) for h in heads])
     refs = await refs_store.refs_for_memories_in(
-        [(str(h["org"]), str(h["namespace"]), str(h["mid"])) for h in heads]
+        [(str(h["org"]), *store.stored_at(h)) for h in heads]
     )
     held = {tuple(str(row[c]) for c in IDENTITY) for row in [*links, *refs]}
     code_namespaces = set(code.code_namespaces())
@@ -465,7 +473,7 @@ async def _link_page(
     for h in heads:
         by_org[str(h["org"])].append(h)
     sorts = [_sort_out(org, org_heads, existing[org]) for org, org_heads in by_org.items()]
-    others = sorted({at for s in sorts for at in s.other_names()})
+    others = sorted({(o, at.namespace, at.memory_id) for s in sorts for o, at in s.other_names()})
     moved = _moved(await store.memory_heads_in(others) if others else [])
     rows: list[LinkRow] = []
     todo: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -488,7 +496,9 @@ async def _link_page(
     )
     linked = copied + await _insert_page(built, rows, result)
     if linked and rereads:
-        read = {(str(r["org"]), *store.stored_at(r)): r["inputs"] for r in linked}
+        read: dict[tuple[str, ...], str] = {
+            (str(r["org"]), *store.stored_at(r)): r["inputs"] for r in linked
+        }
         await _relink_page(linked, read, result, rereads - 1)
 
 
@@ -559,7 +569,7 @@ async def _leases(repositories: list[tuple[str, str]]) -> AsyncIterator[set[tupl
 
 async def _relink_page(
     linked: list[dict[str, Any]],
-    read: dict[tuple[str, str, str], str],
+    read: dict[tuple[str, ...], str],
     result: link_pass.PassResult,
     rereads: int,
 ) -> None:
@@ -799,8 +809,8 @@ def _beside(named: dict[str, Definition], cited: str, held: list[LinkRow]) -> Fi
 
 
 async def cited(org: str, memory_ids: Sequence[str]) -> dict[StoredAt, list[str]]:
-    """The names each stored row of these memories cites in a file it is linked to, by its
-    name and id (`store.stored_at`)."""
+    """The names each stored row of these memories cites in a file it is linked to, by
+    where it is stored (`store.stored_at`)."""
     if not memory_ids:
         return {}
     heads = await store.memory_heads(org, list(memory_ids))

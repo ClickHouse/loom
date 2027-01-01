@@ -1275,6 +1275,15 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.count_copies_by_source(
         ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
     )
+    # The withheld counts list and inspect answer a reader of the namespace who does not
+    # hold a removal entry a copy may carry: the same key ranges, less those copies.
+    from server.core.label_scope import LabelScope
+
+    unheld = LabelScope(targets=(NS,), unheld={NS: ("ops#0:everyone",)})
+    await sources.count_assigned_copies(ORG, NS, item.source_id, labels=unheld, ch=ch)
+    await sources.count_copies_by_source(
+        ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], labels=unheld, ch=ch
+    )
     # A mirrored source's copies whose access list is past each source's own cutoff, in
     # the namespace's mirror: several sources in one statement.
     cut = datetime(2026, 1, 1, tzinfo=UTC)

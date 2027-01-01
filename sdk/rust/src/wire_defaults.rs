@@ -22266,6 +22266,9 @@ fn default_export_partial_code_refs_hidden() -> Integer {
 fn default_export_partial_unreadable() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_namespace_findings_history_output_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_namespace_get_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
