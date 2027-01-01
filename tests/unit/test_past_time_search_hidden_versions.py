@@ -1000,7 +1000,7 @@ _FALLS_DUE, _HORIZON = _NOW + timedelta(seconds=5), _NOW + timedelta(seconds=30)
 _PAST_HORIZON = _HORIZON + timedelta(seconds=1)
 # The read class's deadline and the caller-shaped ceiling, with the margin past the start
 # at which the set tests the window: a leg deadline of 30 s from either or both, none, a
-# short one under the floor, and a long one above it.
+# short one under the floor, and a long one above it from either setting alone.
 _DEADLINES = pytest.mark.parametrize(
     ("read_s", "ceiling_s", "margin_s"),
     [
@@ -1009,9 +1009,10 @@ _DEADLINES = pytest.mark.parametrize(
         (0.0, 30.0, 30),
         (0.0, 0.0, 30),
         (5.0, 0.0, 30),
-        (60.0, 60.0, 60),
+        (60.0, 0.0, 60),
+        (0.0, 60.0, 60),
     ],
-    ids=["both", "read-class", "ceiling", "none", "short", "long"],
+    ids=["both", "read-class", "ceiling", "none", "short", "long-read-class", "long-ceiling"],
 )
 
 
@@ -1049,10 +1050,10 @@ async def test_a_readable_head_due_before_the_guards_read_is_counted_as_without_
     reads it, whichever setting bounds a leg: the guards judge at their own instant, and
     the set tests the window at the start plus the leg deadline, 30 s at least. The answer
     and the statements the request counts are that namespace's. Fails when the set tests
-    the window at the search's start, which leaves the key out, when the guards judge at
-    that start, which serves the readable version without the hidden one, or when they
-    refuse at the horizon itself, whose margin is neither the leg deadline alone (none or
-    5 s) nor the floor alone (under a 60 s deadline)."""
+    the window at the search's start, which leaves the key out; when the guards judge at
+    that start, which serves the readable version without the hidden one; when they refuse
+    at the horizon itself; or when the margin is the leg deadline alone (none or 5 s), the
+    floor alone, or one setting's deadline alone (a 60 s deadline from the other)."""
     at = _NOW + timedelta(seconds=margin_s)
     _guards_read_at(monkeypatch, at, read_s=read_s, ceiling_s=ceiling_s)
     text = "harbor crane mike, today"
