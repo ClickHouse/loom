@@ -726,10 +726,11 @@ def _raise_router_refusal(
     """Raise the caller's error for a router refusal a resend does not change, matched by
     its code: a new org past the length limit or outside the name rule, a name the org
     directory holds or retired, an org.delete of an org not suspended or in its grace, a
-    full cell, a stale version, an org the directory has no row or placement for, a spent
-    owner claim, a mail domain another org verified, a cell still reading its feed or an
-    org whose move is flipping (each retried after its Retry-After), and a router that
-    keeps no email-to-org index."""
+    full cell, a stale version or an org state no change is made in (with the router's
+    reason), an org the directory has no row or placement for, a spent owner claim, a mail
+    domain another org verified, a cell still reading its feed or an org whose move is
+    flipping (each retried after its Retry-After), and a router that keeps no email-to-org
+    index."""
     code, reason = answer.get("code"), str(answer.get("error", ""))
     if status == 400 and code in ("ORG_TOO_LONG", "VALIDATION_FAILED"):
         raise ValidationError(reason)
@@ -740,7 +741,11 @@ def _raise_router_refusal(
     if status == 409 and code == "CELL_FULL":
         raise CellFullError(reason)
     if status == 409 and code == "PRECONDITION_FAILED":
-        raise PreconditionFailedError(reason, reason=str(answer.get("reason") or "version"))
+        # Every router refusal of this code names its reason (the census in
+        # tests/unit/test_handler_refusal_names.py), so the cell passes on the one it was
+        # sent and makes up none.
+        sent = answer.get("reason")
+        raise PreconditionFailedError(reason, **({"reason": str(sent)} if sent else {}))
     if status == 409 and code == "OWNER_CLAIM_SPENT":
         raise OwnerClaimSpentError(reason)
     if status == 409 and code == "DOMAIN_CLAIMED":
