@@ -2895,7 +2895,7 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         await m._strays("acme", {"k": str(head.memory_id)}, **stores, renamed={}) == m._CopyLeft()
     )
     assert await m._versions_to_copy("acme", head, **stores, to_key="k") == m._Versions(
-        [], 0, {str(head.memory_id)}, []
+        [], 0, {str(head.memory_id)}, [], frozenset()
     )
     mid = str(head.memory_id)
 
@@ -2962,8 +2962,8 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", scrubbed)
-        versions = m._Versions([], 0, {mid}, [])
-        found = await m._redacted("acme", head, head, versions, **stores, to_key="k")
+        versions = m._Versions([], 0, {mid}, [], frozenset())
+        found = await m._target_redacted("acme", head, head, versions, **stores, to_key="k")
         assert found.scrubbed
         landed = await m._records_redacted("acme", {"k": "k"}, {"k": [mid]}, {"k"}, **stores)
         assert landed == set()

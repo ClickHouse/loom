@@ -39237,31 +39237,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1454. **A decision move writes back no record, proposal, search document, chunk or code
       link suggestion a redaction of a copy in its target removed before the move read
-      it** (no migration, no setting, no wire field, no stored field). On N every move that
-      finds a head in its target reads the versions it holds at the key, with the
+      it** (no migration, no setting, no wire field, no stored field). On N every move
+      that finds a head in its target reads the versions it holds at the key, with the
       journal's under Postgres, before it copies, and where a redaction scrubbed one it
       copies none of the source's records of the scrubbed versions
-      (`redaction_lineage.records_of_versions`, each record paired at a stamp above every
-      version an earlier copy wrote, as that copy wrote its records), none of the proposals
-      built on them, no search document but a fence and one holding the live head's text
-      once the copy lands, no chunk but one the target holds at the same index and text
-      and a live one of the source head's value where that value is the live head's once
-      the copy lands, and every code link, one the target holds too, with its suggestion
-      and judged hash blanked unless made from a value the target's links hold a
-      suggestion from, of at most `SUGGESTED_MAX` such values read. A redaction that runs
-      after that read is not seen, and the rows it deletes may be written again. A copy
-      that holds no record counts as landed while each of the source's records belongs to
-      a version the target holds scrubbed, or while the source holds none and every
-      version the target holds of the copy is scrubbed: a move of its key left `purging`
-      keeps the stamp rule 1453 stores and copies the change requests above it alone, and
-      a later call whose source head is gone finishes that purge rather than removing the
-      copy. N-1 copies the source's search documents, chunks, proposals, code links and
-      records whole on every move, so while N-1 serves, a move an N-1 process runs writes
-      back what such a redaction removed, every change request included, and stores no
-      stamp; once the source's head is gone, N-1 reads a copy whose records a redaction
-      took as one stopped before its records and removes it. A stamp N stored stays
-      through an N-1 move of the key, so N's next move of it counts the change requests
-      from that older stamp, and a request the N-1 move copied since that a later
+      (`redaction_lineage.records_of_versions`, against the versions the target holds: a
+      record the source stamped below the first version it holds above the newest the
+      target holds of its versions, or at any stamp where it holds none above, is paired
+      at that newest version, as the earlier copy wrote its records, and one stamped at or
+      above that version was written since and is copied), none of the proposals built on
+      them, no search document but a fence and one holding the live head's text once the
+      copy lands, no chunk but one the target holds at the same index and text and a live
+      one of the source head's value where that value is the live head's once the copy
+      lands, and every code link, one the target holds too, with its suggestion and judged
+      hash blanked unless made from a value the target's links hold a suggestion from, of
+      at most `SUGGESTED_MAX` such values read. A redaction that runs after that read is
+      not seen, and the rows it deletes may be written again. Nor does the pairing count a
+      version written in the target while a copy ran, between its versions and its
+      records, or a record's own copy stamp once a later repeat copied versions the source
+      wrote since that copy: the record is paired at the newest of those, so one a
+      redaction took with an earlier version of a text a later version repeats may be
+      written again. A copy that holds no record counts as landed while the source holds a
+      record the earlier copy could have written and each of those belongs to a version
+      the target holds scrubbed, or while the source holds none and, for each text of the
+      versions the target holds up to the newest of the source's, the newest version
+      holding it is scrubbed and the live head holds another text: a move of its key left
+      `purging` keeps the stamp rule 1453 stores and copies the change requests above it
+      alone, and a later call whose source head is gone finishes that purge rather than
+      removing the copy. N-1 copies the source's search documents, chunks, proposals, code
+      links and records whole on every move, so while N-1 serves, a move an N-1 process
+      runs writes back what such a redaction removed, every change request included, and
+      stores no stamp; once the source's head is gone, N-1 reads a copy whose records a
+      redaction took as one stopped before its records and removes it. A stamp N stored
+      stays through an N-1 move of the key, so N's next move of it counts the change
+      requests from that older stamp, and a request the N-1 move copied since that a later
       redaction deleted comes back. Both builds hold the decision's review lease through a
       move, so no N-1 and N move of one decision overlap; the rows N writes are rows N-1
       writes, and a rollback needs no step. `tests/unit/test_decision_moves.py` checks N's

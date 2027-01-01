@@ -2051,7 +2051,7 @@ def test_a_repeat_copies_a_record_a_redaction_of_an_earlier_version_of_its_text_
 
 
 @pytest.mark.parametrize(
-    ("held", "stamps", "gone"),
+    ("held", "source", "stamps", "named"),
     [
         # A pin repeats the text of the version that stamped the record: the copy's
         # record, written after both, is paired with the pin, which the redaction of the
@@ -2062,63 +2062,120 @@ def test_a_repeat_copies_a_record_a_redaction_of_an_earlier_version_of_its_text_
                 Version(42, NOW, redacted=True),
                 Version(110, NOW, tombstoned=True, redacted=True),
             ],
+            {40, 41, 42},
             [RecordStamp(_RID, 41, _NOW_JSON, SCHEMA_NAME)],
-            {_RID},
+            {_RID: True},
         ),
         # The head restates the text of the first version, whose record is paired with
         # the head in the target, and the redaction of the first version keeps it.
         (
             [Version(40, NOW, redacted=True), Version(41, EARLIER), Version(42, NOW)],
+            {40, 41, 42},
             [
                 RecordStamp(_RID, 40, _NOW_JSON, SCHEMA_NAME),
                 RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME),
             ],
-            set(),
+            {_RID: False, _OLD: False},
         ),
-        # A record the source stamped after the earlier copy, of a version the copy adds,
-        # keeps its own stamp.
+        # The source restated the first version's text since the copy, whose redaction
+        # of that version took its record: paired with the target's versions alone, the
+        # record is not kept by the restatement the target never held.
+        (
+            [Version(40, NOW, redacted=True), Version(41, EARLIER)],
+            {40, 41, 42},
+            [
+                RecordStamp(_RID, 40, _NOW_JSON, SCHEMA_NAME),
+                RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME),
+            ],
+            {_RID: True, _OLD: False},
+        ),
+        # A record the source stamped at a version it wrote since the copy was not there
+        # for the copy: it is not named, though at the copy's stamp it would be paired
+        # with the scrubbed version of its text.
+        (
+            [Version(40, EARLIER), Version(41, NOW, redacted=True)],
+            {40, 41, 42},
+            [RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME)],
+            {},
+        ),
         (
             [Version(40, NOW), Version(41, EARLIER, redacted=True)],
+            {40, 41, 42},
             [
                 RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME),
                 RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME),
             ],
-            {_OLD},
+            {_OLD: True},
+        ),
+        # A record is stamped after the version it was written with: the head's, stamped
+        # above every version the copy wrote and below the next one the source wrote, or
+        # with none written since, was there for the copy.
+        (
+            [
+                Version(40, FIRST),
+                Version(41, EARLIER),
+                Version(42, NOW, redacted=True),
+                Version(43, NOW, tombstoned=True, redacted=True),
+            ],
+            {40, 41, 42, 60},
+            [RecordStamp(_RID, 50, _NOW_JSON, SCHEMA_NAME)],
+            {_RID: True},
+        ),
+        (
+            [Version(41, EARLIER), Version(42, NOW, redacted=True)],
+            {41, 42},
+            [RecordStamp(_RID, 50, _NOW_JSON, SCHEMA_NAME)],
+            {_RID: True},
         ),
         # A target that holds no version of the source's holds none of its records.
-        ([Version(7, NOW, redacted=True)], [RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME)], set()),
+        (
+            [Version(7, NOW, redacted=True)],
+            {40, 41, 42},
+            [RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME)],
+            {},
+        ),
     ],
 )
 def test_the_source_records_a_redaction_there_took_are_paired_as_the_target_paired_them(
-    held: list[Version], stamps: list[RecordStamp], gone: set[str]
+    held: list[Version], source: set[int], stamps: list[RecordStamp], named: dict[str, bool]
 ) -> None:
     """Fails when a source's record is paired with the target's versions at the stamp the
-    source wrote it at, not as the redaction in the target paired the copy's record: a
-    copy writes every record at one version drawn after the versions it copies."""
-    added = [Version(42, NOW)] if not any(v.version == 42 for v in held) else []
-    assert decision_moves._records_gone(held, stamps, {40, 41, 42}, added) == gone
+    source wrote it at, or with a version the target never held, not as the redaction in
+    the target paired the copy's record: a copy writes every record at one version drawn
+    after the versions it copies. Fails too when a record the source wrote since the copy
+    is named, or the record of the newest version the copy wrote is not."""
+    assert decision_moves._records_gone(held, stamps, source) == named
+
+
+# The versions the collection holds of the copy, a redaction there having scrubbed its
+# earlier version: the head stands, or a person since deleted the key, after the source
+# wrote its head, version 42, which the copy lacks.
+_EARLIER_SCRUBBED = [Version(40, FIRST), Version(41, EARLIER, redacted=True), Version(42, NOW)]
+_DELETED_SINCE = [
+    Version(40, FIRST),
+    Version(41, EARLIER, redacted=True),
+    Version(43, EARLIER, tombstoned=True, redacted=True),
+]
 
 
 @pytest.mark.parametrize(
-    ("stamps", "took"),
+    ("history", "stamps", "took"),
     [
-        ([RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME)], {KEY}),
-        (_STAMPS, set()),
+        (_EARLIER_SCRUBBED, [RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME)], {KEY}),
+        (_EARLIER_SCRUBBED, _STAMPS, set()),
+        (_DELETED_SINCE, _STAMPS, {KEY}),
     ],
 )
 def test_a_copy_holding_no_record_landed_only_when_a_redaction_took_each(
-    world: _World, stamps: list[RecordStamp], took: set[str]
+    world: _World, history: list[Version], stamps: list[RecordStamp], took: set[str]
 ) -> None:
     """The collection holds the copy with no record, and a redaction there scrubbed its
-    earlier version. Fails when the copy reads as landed while a record of the source
-    belongs to a version the collection does not hold scrubbed (the head's), which only a
-    move stopped before its records leaves missing, or reads as cut when the source's
-    one record went with the scrubbed version."""
-    world.target_history = [
-        Version(40, FIRST),
-        Version(41, EARLIER, redacted=True),
-        Version(42, NOW),
-    ]
+    earlier version. Fails when the copy reads as landed while a record of the source the
+    copy wrote belongs to a version the collection does not hold scrubbed (the head's),
+    which only a move stopped before its records leaves missing, or reads as cut when the
+    records the copy wrote went with the scrubbed version, a record the source stamped at
+    a version it wrote since the copy among the source's."""
+    world.target_history = list(history)
     world.source_stamps = list(stamps)
     found = asyncio.run(
         decision_moves._records_redacted(
@@ -2135,17 +2192,27 @@ def test_a_copy_holding_no_record_landed_only_when_a_redaction_took_each(
             [Version(42, NOW, redacted=True), Version(43, NOW, tombstoned=True, redacted=True)],
             {KEY},
         ),
+        # A pin repeats the head's text, and the redaction of the deleted key's newest text
+        # scrubbed the pin and the tombstone: the copy's record went with the pin.
+        (
+            [
+                Version(41, NOW),
+                Version(42, NOW, redacted=True),
+                Version(43, NOW, tombstoned=True, redacted=True),
+            ],
+            {KEY},
+        ),
         ([Version(41, EARLIER, redacted=True), Version(42, NOW)], set()),
     ],
 )
-def test_a_copy_whose_source_holds_no_record_landed_when_every_version_there_is_scrubbed(
+def test_a_copy_whose_source_holds_no_record_landed_when_a_redaction_took_each_text(
     world: _World, history: list[Version], took: set[str]
 ) -> None:
     """A purge of the source deleted its records but was not confirmed, and the copy in the
-    collection holds no record either. Fails when a copy whose every version a redaction
-    there scrubbed, which took every record it held, reads as one stopped before its
-    records, which `_finish_gone` removes, or when one holding a version no redaction
-    scrubbed reads as landed."""
+    collection holds no record either. Fails when a copy whose every text a redaction there
+    scrubbed at the newest version holding it, which took every record a copy could write,
+    reads as one stopped before its records, which `_finish_gone` removes, or when one
+    whose head holds a text no redaction scrubbed reads as landed."""
     world.target_history = history
     found = asyncio.run(
         decision_moves._records_redacted(
