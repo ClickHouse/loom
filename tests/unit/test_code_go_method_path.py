@@ -62,6 +62,37 @@ async def test_two_calls_on_the_same_value_resolve_the_shared_receiver() -> None
     assert [u.lexical_rank for u in placed] == [1, 40, 30, 31, 32, 33, 41, 34]
 
 
+@pytest.mark.parametrize(
+    "query", [_PAIR, _PAIR.replace(" call", "  call"), _PAIR.replace("then ", "then\n")]
+)
+async def test_the_verified_receiver_survives_the_body_budget(query: str) -> None:
+    body = "func (p *Page) Handlers(ids ...int) {\n" + "    log(ids)\n" * 48 + "}"
+    rival = _unit("Page::Handlers", body, 2, "page.go")
+    source = _SET.model_copy(update={"body": body.replace("p *Page", "b *Bundle"), "end_line": 89})
+    rows = [_GET, rival, *_fill(), source]
+    st = _state()
+    order = await _order(st, rows, query)
+    assert order[:2] == rows[:2]
+    assert order[2].unit_id == source.unit_id
+    cards, _ = budget_units(order[:3], 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [_GET, cards[1], source]))
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=3,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert st.result.units[2].body == source.body
+    assert st.result.tokens_returned <= cap
+
+
 _VISIT = "With Bundle.Visit, what order do I get when the callback returns pack.Skip?"
 _TYPE = _unit(
     "Bundle",
@@ -79,6 +110,29 @@ _INNER = _unit(
     "    if err := fn(path); err != Skip { return err }\n    return nil\n}",
     50,
 )
+
+
+async def test_an_existing_direct_call_keeps_all_its_helpers_and_its_short_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    method = _unit(
+        "Bundle::Visit",
+        "func (b *Bundle) Visit(fn Visitor) error { b.check(); return b.visit(fn, nil) }",
+        3,
+    )
+    guard = _unit("Bundle::check", "func (b *Bundle) check() {}", 60)
+    a, *rest = _fill()
+    rows = [
+        u.model_copy(update={"score": 1 / i})
+        for i, u in enumerate([_TYPE, a, method, *rest, _INNER, guard], 1)
+    ]
+    query = "What does bundle.Visit(fn) return?"
+    for k in (2, 5):
+        st = _state()
+        order = await _order(st, rows, query, k=k)
+        assert [u.unit_id for u in order[:4]] == [u.unit_id for u in (_TYPE, method, guard, _INNER)]
+        assert st.body_group == (method.unit_id, guard.unit_id, _INNER.unit_id)
 
 
 async def test_a_named_method_keeps_its_slot_and_gets_its_private_implementation(

@@ -22,9 +22,10 @@ class GoPath(NamedTuple):
     selected: tuple[int, int]
     fixed: int
     query: str
+    subject: str
 
 
-def _question(query: str) -> str:
+def _question(query: str) -> tuple[str, str] | None:
     # The shared question parser imports search.
     from server.code.app.search.function_question import _LOCATION, group_subject
 
@@ -33,7 +34,7 @@ def _question(query: str) -> str:
         or not query.endswith("?")
         or any(mark in query for mark in ("~~~", "```", "::", "->"))
     ):
-        return ""
+        return None
     prose = _QUOTED.sub(" ", query)
     # First-person setup can explain the task without asking for its documentation.
     request = re.sub(
@@ -51,7 +52,7 @@ def _question(query: str) -> str:
             )
         )
     ):
-        return ""
+        return None
     # In "which handlers does x.Get() return?", handlers are the result.
     subject = re.sub(
         r"\b(?:which|what) \w+ does (?=\w+\.\w+\([^()]*\) (?:return|list|yield|report)\b)",
@@ -59,7 +60,7 @@ def _question(query: str) -> str:
         prose,
         flags=re.I,
     )
-    return prose if group_subject(subject, [], ()) else ""
+    return (prose, subject) if group_subject(subject, [], ()) else None
 
 
 def _selectors(first: CodeUnit, owner: str, prose: str) -> list[tuple[str, ...]]:
@@ -175,9 +176,10 @@ def select_go_path(
         first.kind not in {"function", "class_skeleton"}
         or owner.count("::") != 1
         or not go_source(first.path)
-        or not (prose := _question(" ".join(query.split())))
+        or not (question := _question(query))
     ):
         return None
+    prose, subject = question
     selectors = _selectors(first, owner, prose)
     if not selectors:
         return None
@@ -196,6 +198,11 @@ def select_go_path(
             return None
         fixed = 1
         query = _pair_query(query, selectors[0][0])
+        subject = _pair_query(subject, selectors[0][0])
+        # A namesake on a different receiver can keep its rank without
+        # claiming this qualified call's share of the source budget.
+        for obj, name in selectors:
+            subject = re.sub(rf"(?<![\w.]){obj}\.{name}(?=\()", "it", subject)
     else:
         i = symbols.index(root.symbol)
         if (
@@ -212,4 +219,4 @@ def select_go_path(
     ):
         return None
     pair = (symbols.index(root.symbol), symbols.index(other.symbol))
-    return GoPath(pair, fixed, query) if max(pair) < _POOL_KEEP else None
+    return GoPath(pair, fixed, query, subject) if max(pair) < _POOL_KEEP else None
