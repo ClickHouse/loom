@@ -484,13 +484,13 @@ async def test_a_visible_receiver_must_inherit_the_method(
     assert st.supporting_ids == (("Engine::expand",) if inherited else ())
 
 
-def _public_module(rows: list[CodeUnit], source: str) -> None:
-    root = rows[0]
+def _extracted_module(rows: list[CodeUnit], root: CodeUnit, source: str) -> None:
+    index = rows.index(root)
     for i, chunk in enumerate(chunk_file(parse_python(root.path, source.encode()))):
-        public = chunk.scope == root.symbol
+        target = chunk.scope == root.symbol
         row = root.model_copy(
             update={
-                "unit_id": root.unit_id if public else f"header{i}",
+                "unit_id": root.unit_id if target else f"chunk{i}",
                 "symbol": chunk.scope,
                 "kind": chunk.kind,
                 "start_line": chunk.start_line,
@@ -498,11 +498,11 @@ def _public_module(rows: list[CodeUnit], source: str) -> None:
                 "body": chunk.content,
             }
         )
-        if public:
-            rows[0] = row
+        if target:
+            rows[index] = row
         else:
             rows.append(row)
-    assert rows[0] is not root
+    assert rows[index] is not root
 
 
 @pytest.mark.parametrize(
@@ -523,7 +523,9 @@ async def test_an_inherited_method_requires_consistent_receiver_imports(
     header: str, inherited: bool
 ) -> None:
     rows, st = _inherited_rows()
-    _public_module(rows, f"{header}\n\ndef decode(data):\n    return read(data, Reader)\n")
+    _extracted_module(
+        rows, rows[0], f"{header}\n\ndef decode(data):\n    return read(data, Reader)\n"
+    )
     result = await _two_results(rows, st)
     assert st.supporting_ids == (("Engine::expand",) if inherited else ())
     assert st.body_group == ("decode", "test_choice_order")
@@ -545,7 +547,9 @@ async def test_only_a_component_forwarded_with_the_input_can_supply_a_method(
     expression: str, forwarded: bool
 ) -> None:
     rows, st = _rows()
-    _public_module(rows, f'def decode(data):\n    """Read the input."""\n    return {expression}\n')
+    _extracted_module(
+        rows, rows[0], f'def decode(data):\n    """Read the input."""\n    return {expression}\n'
+    )
     result = await _two_results(rows, st)
     assert st.supporting_ids == (("Reader::expand",) if forwarded else ())
     assert st.body_group == ("decode", "test_choice_order")
@@ -575,4 +579,101 @@ async def test_an_import_cannot_hide_a_receiver_assignment_in_the_same_chunk() -
     result = await _two_results(rows, st)
     assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
     assert st.body_group == ("decode", "test_choice_order")
+    assert not st.supporting_ids
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "def setup_module():\n    tools.decode = alternative.decode",
+        "def setup_function():\n    global tools\n    tools = alternative",
+        "def setup_module():\n    global dict\n    dict = alternative.dict",
+        "def setup_module():\n    del tools.decode",
+        "def setup_module():\n    setattr(tools, 'decode', alternative.decode)",
+        "def setup_module():\n    globals()['tools'] = alternative",
+        "def setup_module():\n    tools.__dict__['decode'] = alternative.decode",
+        "def setup_module():\n    patch('tools.decode', alternative.decode).start()",
+        "def setup_module():\n    patch.object(tools, 'decode', alternative.decode).start()",
+        "def setup_module():\n    patch.multiple(tools, decode=alternative.decode).start()",
+        "class Setup:\n    tools.decode = alternative.decode",
+        "class Setup:\n    def install(self):\n        tools.decode = alternative.decode",
+    ],
+)
+async def test_extracted_setup_writes_can_replace_the_call(setup: str) -> None:
+    rows, st = _rows()
+    imports = "import tools\nimport alternative\nfrom unittest.mock import patch"
+    source = f"{imports}\n\n{setup}\n\n{_EXAMPLE}"
+    _extracted_module(rows, rows[-1], source)
+    # A search can return the outline or method without its file-level copy.
+    rows = [u for u in rows if u.kind != "other"]
+    assert any(setup.splitlines()[-1].strip() in u.body and u.symbol for u in rows)
+    result = await _two_results(rows, st)
+    assert "test_choice_order" not in [u.unit_id for u in result[:2]]
+    assert not st.body_group
+
+
+async def test_a_local_binding_in_a_sibling_function_leaves_the_call_intact() -> None:
+    rows, st = _rows()
+    source = f"import tools\n\ndef helper():\n    tools = local\n    return tools.decode('test')\n\n{_EXAMPLE}"
+    _extracted_module(rows, rows[-1], source)
+    result = await _two_results(rows, st)
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "other.tools.decode",
+        "other.tools.decode.more",
+        "other. tools.decode",
+        "other . tools . decode",
+        "other . decode",
+        "other::tools.decode",
+    ],
+)
+@pytest.mark.parametrize("location", ["setup", "request"])
+async def test_another_qualified_reference_blocks_the_example(
+    reference: str, location: str
+) -> None:
+    rows, st = _rows()
+    if location == "setup":
+        query = _QUERY.replace("this input", f"this input alongside {reference}")
+    else:
+        query = _QUERY.replace("do I get for item?", f"does {reference} return?")
+    result = await _two_results(rows, st, query)
+    assert "test_choice_order" not in [u.unit_id for u in result[:2]]
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["other. tools.decode", "other . tools.decode", "tools.decode . other", "other::tools.decode"],
+)
+async def test_the_entire_qualified_name_must_match(reference: str) -> None:
+    rows, st = _rows()
+    assert await place_related(st, rows, _QUERY.replace("tools.decode", reference), []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("reference", ["tools . decode", "tools. decode", "tools .decode"])
+async def test_spaces_within_the_single_target_are_unambiguous(reference: str) -> None:
+    rows, st = _rows()
+    result = await _two_results(rows, st, _QUERY.replace("tools.decode", reference))
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "tools.Reader = alternative.Reader",
+        "tools.Reader.expand = alternative.expand",
+        "setattr(tools, 'Reader', alternative.Reader)",
+    ],
+)
+async def test_a_setup_change_to_the_reader_only_drops_the_supporting_method(write: str) -> None:
+    rows, st = _rows()
+    source = f"import tools\nimport alternative\n\ndef setup_module():\n    {write}\n\n{_EXAMPLE}"
+    _extracted_module(rows, rows[-1], source)
+    result = await _two_results(rows, st)
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
     assert not st.supporting_ids

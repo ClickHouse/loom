@@ -8,8 +8,12 @@ import re
 from server.code.app.search.factory_member import _wildcard
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _source_mention
-from server.code.app.search.public_import import _changes_export, _module, imported_function
-from server.code.app.search.python_bindings import binding_counts, writes_attribute
+from server.code.app.search.public_import import _module, imported_function
+from server.code.app.search.python_bindings import (
+    binding_counts,
+    namespace_access,
+    writes_attribute,
+)
 from server.code.app.search.python_branches import _function
 from server.code.app.search.python_local_helpers import _local_method, _supplied
 from server.code.app.search.ranked_python import plain_function, production_source, source_lines
@@ -25,13 +29,14 @@ from server.code.domain.extract.lang_python import module_files, module_scope
 from server.code.domain.extract.py_layouts import is_vendored
 from server.code.domain.extract.py_member_reads import _binding_nodes
 from server.code.domain.index.test_conventions import is_test_unit_path
+from server.code.domain.symbol_body import python_function
 from server.code.domain.units import CodeUnit
 
 # A separator on its own is common to unrelated inputs. Keep the opening
 # delimiter too, since accepting a sequence can differ from accepting a scalar.
 _SIGNS = r"[!$%&*+/:<=>?@^|~-]"
 _OPERATOR = re.compile(rf"(?<!{_SIGNS})({_SIGNS}{{2,}})\s*([\[({{])")
-_QUALIFIED = re.compile(r"(?<![\w.])(\w+)\.(\w+)\b(?!\.\w)")
+_QUALIFIED = re.compile(r"\b\w+(?:\s*(?:\.|::)\s*\w+)+\b")
 
 
 def _literal(value: ast.expr) -> bool:
@@ -95,18 +100,65 @@ def _asserts(
     return False
 
 
+def _changes_test_call(tree: ast.AST, targets: set[str]) -> bool:
+    # Setup hooks and fixtures can run before the assertion. A local name in
+    # a sibling function cannot change it, but a write through an alias can.
+    nodes = list(ast.walk(tree))
+    if writes_attribute(nodes, targets):
+        return True
+    # writes_attribute already checked the target of each explicit setter.
+    # Keep rejecting setters passed around as values.
+    setters: set[ast.AST] = set()
+    for node in nodes:
+        match node:
+            case ast.Call(
+                func=ast.Name(id="setattr" | "delattr") | ast.Attribute(attr="setattr" | "delattr"),
+                args=[_, ast.Constant(value=str()), *_],
+            ):
+                setters.add(node.func)
+            case ast.Global(names=names) if targets.intersection(names):
+                return True
+            case ast.Call(func=ast.Attribute(attr="multiple")) if any(
+                k.arg in targets for k in node.keywords
+            ):
+                return True
+            case ast.Call(func=ast.Name(id="patch") | ast.Attribute(attr="patch" | "object")):
+                if any(
+                    isinstance(arg, ast.Constant)
+                    and isinstance(arg.value, str)
+                    and arg.value.rpartition(".")[2] in targets
+                    for arg in [*node.args, *(k.value for k in node.keywords)]
+                ):
+                    return True
+    return any(node not in setters and namespace_access(node) for node in nodes)
+
+
+def _named_test_change(unit: CodeUnit, targets: set[str]) -> bool:
+    if unit.kind == "function":
+        fn = python_function("".join(source_lines(unit)))
+        return fn is None or _changes_test_call(fn, targets)
+    # Methods have separate chunks. An outline can still show a class-level
+    # assignment, even when the corresponding file-level chunk is absent.
+    if unit.kind == "class_skeleton" and not targets.isdisjoint(re.findall(r"\w+", unit.body)):
+        source = _outline_source(unit)
+        module = _module(source, unit.path) if source else None
+        return module is None or _changes_test_call(module[0], targets)
+    return False
+
+
 def _test_scope(parts: list[CodeUnit], package: str, name: str) -> bool:
     """Accept a direct import. Reject a visible alias or a replacement."""
+    targets = {package, name, "dict"}
     for unit in parts:
         if unit.symbol:
-            if unnumbered(unit.symbol).partition("::")[2] in {package, "dict"}:
+            defined = unnumbered(unit.symbol).partition("::")[2]
+            if defined in {package, "dict"} or _named_test_change(unit, targets):
                 return False
             continue
         if unit.kind not in {"other", "file_header"}:
             continue
-        if not (source := "".join(source_lines(unit))) or not (
-            module := _module(source, unit.path)
-        ):
+        source = "".join(source_lines(unit))
+        if not source or not (module := _module(source, unit.path)):
             return False
         tree, _, nodes = module
         direct = {
@@ -117,7 +169,7 @@ def _test_scope(parts: list[CodeUnit], package: str, name: str) -> bool:
             if alias.name == package and not alias.asname
         }
         counts = binding_counts(n for n in nodes if n not in direct)
-        if counts[package] or counts["dict"] or _changes_export(tree, {name}):
+        if counts[package] or counts["dict"] or _changes_test_call(tree, targets):
             return False
     return True
 
@@ -246,7 +298,7 @@ def _owner_available(
             if _replaced(u, owner, targets):
                 return False
         elif u.path == test.path:
-            if _replaced(u, declarations, targets):
+            if _replaced(u, declarations, targets) or _named_test_change(u, targets):
                 return False
         elif u.path == root.path:
             if unnumbered(u.symbol).partition("::")[2] in {cls, component}:
@@ -376,15 +428,19 @@ def select_input_example(
     ):
         return ()
     setup, request = query[: block.start()], query[block.end() :]
-    names = _QUALIFIED.findall(setup)
+    # Match the whole reference first. Otherwise an extra qualifier can
+    # hide a second target or leave a two-part suffix looking like the call.
+    names = list(_QUALIFIED.finditer(setup))
     if (
         len(names) != 1
+        or setup[: names[0].start()].rstrip().endswith(".")
+        or not (target := re.fullmatch(r"(\w+)\s*\.\s*(\w+)", names[0][0]))
         or _QUALIFIED.search(request)
         or called_names(setup + request)
         or "=" in setup
     ):
         return ()
-    package, name = names[0]
+    package, name = target.groups()
     rows = [*ranked, *hidden]
     if public.name != name or not _available(rows, package, name):
         return ()
