@@ -1,0 +1,272 @@
+"""A package helper can fill two fields read through the same Go result."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.related_methods import place_related
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import _POOL_KEEP
+from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.units import CodeUnit
+from server.settings import settings
+from tests.unit.test_code_go_method_path import _fill, _pin, _unit
+from tests.unit.test_code_related_methods import _order, _state
+
+_QUERY = (
+    'I use t := pack.Load(data, "a") and v := t.Filter("b"). '
+    "What is in v.Text? What positions does v.Items() report?"
+)
+_METHODS = ("Sheet::Filter", "Sheet::Items", "Sheet::items")
+_HEADER = "func collect(b *builder, mode string) {"
+_BRANCH = """    if enabled(mode) {
+        var words []string
+        var starts []int
+        for i, word := range b.input {
+            if keep(word) {
+                words = append(words, word)
+                starts = append(starts, i)
+            }
+        }
+        b.sheet.Text = join(words)
+        b.sheet.Starts = starts
+        return
+    }
+"""
+_SOURCE = """    b := &builder{input: split(data)}
+    if enabled(mode) {
+        collect(b, mode)
+    }
+    return b.sheet
+}
+"""
+
+
+def _rows(*, split: bool = False) -> list[CodeUnit]:
+    head = _unit("Sheet::Summary", "func (s Sheet) Summary() string { return s.Text }", 1)
+    source = _unit(
+        "Load",
+        "func Load(data, mode string) Sheet {\n" + "    check(data)\n" * 180 + _SOURCE,
+        50,
+    )
+    first = _unit(
+        "Sheet::Filter",
+        """func (s Sheet) Filter(mode string) Sheet {
+    r := Load(s.Text, mode)
+    for i := range r.Starts {
+        r.Starts[i] += s.Offset
+    }
+    return r
+}""",
+        300,
+    )
+    second = _unit("Sheet::Items", "func (s Sheet) Items() []Item { return s.items() }", 320)
+    helper = _unit(
+        "Sheet::items",
+        """func (s Sheet) items() []Item {
+    list := unpack(s.Text)
+    for i := range list {
+        list[i].Start = s.Starts[i]
+    }
+    return list
+}""",
+        330,
+    )
+    context = _unit("builder", "type builder struct {\n    input []string\n    sheet Sheet\n}", 350)
+    rows = [head, *_fill()[:3], source, first, second, helper, context]
+    body = "    check(mode)\n" * 280 + _BRANCH + "}\n"
+    if split:
+        prefix = continuation_prefix("//") + _HEADER + "\n"
+        rows.append(
+            _unit("collect", prefix + body, 401).model_copy(
+                update={"end_line": 681 + _BRANCH.count("\n")}
+            )
+        )
+        rows.extend(_unit(f"other{i}", f"func other{i}() {{}}", 800 + i) for i in range(_POOL_KEEP))
+        rows.append(_unit("collect", _HEADER + "\n", 400).model_copy(update={"unit_id": "head"}))
+    else:
+        rows.append(_unit("collect", _HEADER + "\n" + body, 400))
+    return rows
+
+
+@pytest.mark.parametrize("split", [False, True])
+async def test_the_answer_shows_both_writes_without_losing_the_readers(
+    split: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    rows, st = _rows(split=split), _state()
+    _pin(st, rows[4])
+    order = await _order(st, rows, _QUERY)
+    assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
+    assert order[4] == rows[4]
+    assert st.result.pool == order[:_POOL_KEEP]
+    assert [u.score for u in order] == [u.score for u in rows[: len(order)]]
+    assert sorted(u.unit_id for u in order) == sorted(
+        u.unit_id for u in rows if u.unit_id != "head"
+    )
+    for k in (1, 3, 8):
+        retry = _state()
+        _pin(retry, rows[4])
+        assert await _order(retry, rows, _QUERY, k=k) == order
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=2400,
+        question=_QUERY,
+        track_path="",
+        embedder=None,
+    )
+    page = st.result.units
+    assert page[:3] == order[:3]
+    assert page[3].granularity == "window"
+    assert page[3].body == _BRANCH
+    assert (page[3].start_line, page[3].end_line) == (681, 680 + _BRANCH.count("\n"))
+    assert "collect(b, mode)" in page[4].body
+    assert st.result.tokens_returned <= 2400
+    assert st.result.pool[3].body == rows[9].body
+
+
+@pytest.mark.parametrize(
+    ("i", "old", "new"),
+    [
+        (0, "Sheet", "Line"),
+        (4, "b := &builder", "b := &store"),
+        (4, "check(data)", "collect := log"),
+        (4, "collect(b, mode)", "collect(other, mode)"),
+        (4, "collect(b, mode)", "go collect(b, mode)"),
+        (4, "if enabled(mode)", "b = backup; if enabled(mode)"),
+        (4, "return b.sheet", "return b.last"),
+        (5, "Load(s.Text", "Load(s.Title"),
+        (5, "for i := range r.Starts", "r.Starts = nil; for i := range r.Starts"),
+        (7, "s.Starts[i]", "s.Positions[i]"),
+        (8, "sheet Sheet", "sheet Page"),
+        (9, "*builder", "builder"),
+        (9, "b.sheet.Text", "other.sheet.Text"),
+        (9, "b.sheet.Starts = starts", 'print("b.sheet.Starts = starts")'),
+        (9, "starts = append(starts, i)", "log(i) // starts = append(starts, i)"),
+        (9, "join(words)", "join(labels)"),
+        (9, "b.sheet.Text = join(words)", "starts = nil; b.sheet.Text = join(words)"),
+        (9, "b.sheet.Starts = starts", "b.sheet.Starts = nil"),
+    ],
+)
+async def test_a_broken_field_path_keeps_the_leading_hit(i: int, old: str, new: str) -> None:
+    rows, st = _rows(), _state()
+    assert old in rows[i].body
+    rows[i] = rows[i].model_copy(update={"body": rows[i].body.replace(old, new)})
+    _pin(st, rows[4])
+    order = await place_related(st, rows, _QUERY, [])
+    assert order[0] == rows[0] and order[4] == rows[4]
+    assert st.body_group == _METHODS
+    assert not st.go_result_windows
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("v.Text", "v.Label"),
+        _QUERY.replace("v.Text", "other.Text"),
+        _QUERY.replace("v.Text", '"v.Text"'),
+        _QUERY.replace("v.Text", "v.Text and v.Label"),
+        _QUERY.replace("I use", "After checking Summary, I use"),
+    ],
+)
+async def test_both_observations_must_identify_the_same_result(query: str) -> None:
+    rows, st = _rows(), _state()
+    _pin(st, rows[4])
+    order = await place_related(st, rows, query, [])
+    assert order[0] == rows[0]
+    assert not st.go_result_windows
+
+
+@pytest.mark.parametrize(
+    "change", ["gap", "namespace", "file", "id", "extra", "missing", "mismatch", "truncated"]
+)
+async def test_a_continuation_needs_one_adjacent_header(change: str) -> None:
+    rows, st = _rows(split=True), _state()
+    _pin(st, rows[4])
+    header = rows.pop()
+    hidden = {
+        "gap": [header.model_copy(update={"start_line": 399, "end_line": 399})],
+        "namespace": [header.model_copy(update={"namespace": "other"})],
+        "file": [header.model_copy(update={"path": "other.go"})],
+        "id": [header.model_copy(update={"unit_id": rows[9].unit_id})],
+        "extra": [header, header],
+        "missing": [],
+        "mismatch": [header.model_copy(update={"body": _HEADER.replace("mode", "key") + "\n"})],
+        "truncated": [header.model_copy(update={"body": _HEADER})],
+    }
+    order = await place_related(st, rows, _QUERY, hidden[change])
+    assert order[0] == rows[0] and not st.go_result_windows
+
+
+@pytest.mark.parametrize("ambiguous", [True, False])
+async def test_another_branch_below_the_cursor_limit_still_counts(ambiguous: bool) -> None:
+    rows, st = _rows(split=True), _state()
+    head = rows.pop()
+    source = rows[4]
+    rows[4] = source.model_copy(
+        update={
+            "body": source.body.replace(
+                "collect(b, mode)", "collect(b, mode)\n        emit(b, mode)"
+            ),
+            "end_line": source.end_line + 1,
+        }
+    )
+    body = _BRANCH if ambiguous else "    b.sheet.Text = mode\n"
+    rows.append(_unit("emit", "func emit(b *builder, mode string) {\n" + body + "}", 1000))
+    _pin(st, rows[4])
+    order = await place_related(st, rows, _QUERY, [head])
+    if ambiguous:
+        assert order[0] == rows[0] and not st.go_result_windows
+    else:
+        assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
+
+
+async def test_a_tight_budget_keeps_the_direct_methods_whole() -> None:
+    from server.code.domain.units import budget_units, estimate_unit_tokens
+
+    rows, st = _rows(), _state()
+    _pin(st, rows[4])
+    order = await place_related(st, rows, _QUERY, [])
+    cards, _ = budget_units(order[:5], 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [*order[:3], *cards[3:]]))
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        question=_QUERY,
+        track_path="",
+        embedder=None,
+    )
+    assert st.result.units == [*order[:3], *cards[3:]]
+    assert st.result.tokens_returned <= cap
+
+
+async def test_a_short_pool_keeps_the_same_order_when_it_refills(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    rows = _rows(split=True)
+    del rows[10:-1]
+    first, later = _state(), _state()
+    _pin(first, rows[4])
+    _pin(later, rows[4])
+    short = await _order(first, rows, _QUERY, k=5)
+    wide = await _order(later, rows, _QUERY, k=len(rows))
+    assert short[0] == rows[0] and short[4] == rows[4]
+    assert short == wide[:-1] and wide[-1] == rows[-1]
+    assert first.body_group == later.body_group == _METHODS
+    assert not first.go_result_windows and not later.go_result_windows

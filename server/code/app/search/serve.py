@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.search.go_result_fields import fit_result_fields
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.java_documentation import fit_documentation
 from server.code.app.search.private_result import fit_private
@@ -142,6 +143,24 @@ def _deferred_body(
     return DeferredBody(card, source, estimate_unit_tokens(source) - estimate_unit_tokens(card))
 
 
+async def _fit_group(
+    st: _SearchState, page: list[CodeUnit], group: tuple[int, ...], budget: int
+) -> tuple[list[CodeUnit], int] | None:
+    """Try smaller source ranges when the complete bodies do not fit."""
+    deadline = st.result.budget
+    if deadline is None or deadline.left_ms():
+        if st.go_result_windows:
+            return fit_result_fields(page, st.go_result_windows, group, budget)
+        if st.group_question:
+            if page[0].path.endswith(".java") and len(group) in (2, 3, _FIRST_PAGE):
+                return fit_documentation(page, group, budget)
+            if len(group) == 2:
+                return fit_private(page, group, budget)
+    if len(group) == 3:
+        return await factory_page(page, group, budget, deadline)
+    return None
+
+
 async def _serve_page(
     repo: CodeRepo,
     org: str,
@@ -243,25 +262,12 @@ async def _serve_page(
         if (
             group
             and len(result.units) == min(len(ranked), top_k)
-            and any(result.units[i].elided for i in group)
+            and any(
+                unit.elided and (i in group or unit.unit_id in st.go_result_windows)
+                for i, unit in enumerate(result.units)
+            )
         ):
-            alternative = None
-            if (
-                st.group_question
-                and ranked[0].path.endswith(".java")
-                and len(group) in (2, 3, _FIRST_PAGE)
-                and (result.budget is None or result.budget.left_ms())
-            ):
-                alternative = fit_documentation(ranked[:top_k], group, token_budget)
-            elif (
-                st.group_question
-                and len(group) == 2
-                and (result.budget is None or result.budget.left_ms())
-            ):
-                alternative = fit_private(ranked[:top_k], group, token_budget)
-            elif len(group) == 3:
-                alternative = await factory_page(ranked[:top_k], group, token_budget, result.budget)
-            if alternative:
+            if alternative := await _fit_group(st, ranked[:top_k], group, token_budget):
                 result.units, result.tokens_returned = alternative
         elif prefer and preferred is None and not group:
             if alternative := fit_resolved_method(

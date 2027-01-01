@@ -1,0 +1,270 @@
+"""Show where a Go package function fills the fields the caller observes."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from typing import Any
+
+from server.code.app.search.go_callbacks import (
+    _binding,
+    _body,
+    _field,
+    _one,
+    _parse,
+    _parts,
+    _returned,
+    _text,
+    callback_lookup,
+)
+from server.code.app.search.go_evidence import _INERT, _QUOTED, _declaration, _lines
+from server.code.app.search.go_method_path import _field as field_type
+from server.code.app.search.go_method_path import _members, receiver_body
+from server.code.app.search.state import _POOL_KEEP
+from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.deadline import Budget
+from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.extract.tree_walk import named_descendants
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit, budget_units
+
+
+def _observed(
+    query: str, producer: CodeUnit, method: CodeUnit, reader: CodeUnit, helper: CodeUnit
+) -> set[str]:
+    """One method reuses the package function, then both paths index the same field."""
+    text = _QUOTED.sub("_", query).replace("`", "")
+    read = bare_name(reader.symbol)
+    objects = re.findall(rf"(?<![\w.])(\w+)\.{read}\(", text)
+    if len(objects) != 1:
+        return set()
+    obj = objects[0]
+    fields = re.findall(rf"(?<![\w.]){obj}\.([A-Z]\w*)\b(?!\s*[=(])", text)
+    if (
+        len(fields) != 1
+        or not re.search(rf"(?<![\w.]){obj}\s*:=\s*\w+\.{bare_name(method.symbol)}\(", text)
+        or not (decl := _declaration(method))
+        or not (outer := receiver_body(decl))
+        or not (inner := _declaration(helper))
+        or not (delegate := receiver_body(inner))
+    ):
+        return set()
+    name = bare_name(producer.symbol)
+    field = fields[0]
+    call = re.fullmatch(
+        rf"(\w+) := {name}\({outer[0]}\.{field}(?:, \w+)*\) (.*) return \1 }}", outer[1]
+    )
+    if (
+        not call
+        or re.search(rf"\b{name}\b(?!\()", decl[1].partition("{")[0])
+        or re.search(rf"\b{call[1]}\b(?!\.)|\b{call[1]}\.{field}\b", call[2])
+        or not re.search(rf"(?<![\w.]){delegate[0]}\.{field}\b", delegate[1])
+    ):
+        return set()
+    left = set(re.findall(rf"(?<![\w.]){call[1]}\.(\w+)\[", call[2]))
+    right = set(re.findall(rf"(?<![\w.]){delegate[0]}\.(\w+)\[", delegate[1]))
+    shared = left & right
+    if len(shared) != 1 or field in shared:
+        return set()
+    indexed = next(iter(shared))
+    if re.search(rf"\b{call[1]}\.{indexed}\s*=(?!=)", call[2]):
+        return set()
+    return {field, indexed}
+
+
+def _collects(steps: list[Any], targets: set[str]) -> bool:
+    """Each field takes its value from a different accumulator in the same loop."""
+    outputs: dict[str, str] = {}
+    for step in reversed(steps):
+        if step.type == "for_statement":
+            if outputs.keys() != targets or len(set(outputs.values())) != len(targets):
+                return False
+            code = _INERT.sub(" ", _text(step))
+            appends = set(re.findall(r"(?m)^[ \t]*(\w+) = append\(\1,", code))
+            return not re.search(r"\bfunc\b", code) and set(outputs.values()) <= appends
+        name, value = _binding(step, "assignment_statement")
+        if name in outputs.values() and _text(value, "function") != "append":
+            return False
+        if name in targets:
+            if name in outputs or _text(step, "operator") != "=":
+                return False
+            if value and value.type == "call_expression":
+                value = _one(value, "arguments")
+            if not value or value.type != "identifier":
+                return False
+            outputs[name] = _text(value)
+    return False
+
+
+def _branch(node: Any, typ: str, member: str, fields: set[str]) -> list[tuple[int, int]]:
+    params = _parts(node, "parameters")
+    if not params or _text(params[0], "type") != "*" + typ:
+        return []
+    obj = _text(params[0], "name")
+    body = _INERT.sub(" ", _text(_field(node, "body")))
+    # A closure can capture another pointer. A binding can shadow this one.
+    if obj in {"", "_"} or re.search(rf"\b{obj}\b(?:\s*,\s*\w+)*\s*:?=(?!=)|\bvar\s+{obj}\b", body):
+        return []
+    targets = {f"{obj}.{member}.{field}" for field in fields}
+    matches = []
+    for block in named_descendants(node, stop_at="func_literal"):
+        if block.type != "if_statement":
+            continue
+        if _collects(_body(block, "consequence"), targets):
+            # Keep a guard enclosing the loop so the reader can identify its input.
+            parent = block.parent.parent.parent
+            if parent.type == "if_statement" and _body(parent, "consequence")[:1] == [block]:
+                block = parent
+            matches.append((block.start_point.row, block.end_point.row))
+    return matches
+
+
+def _chunks(
+    ranked: list[CodeUnit], duplicates: Sequence[CodeUnit], symbol: str, path: str
+) -> tuple[CodeUnit, CodeUnit | None] | None:
+    """A ranked continuation needs its own header in the deduplicated tail."""
+    hits = [u for u in ranked if unnumbered(u.symbol) == symbol]
+    if len(hits) != 1 or hits[0].path != path or hits[0].symbol != symbol:
+        return None
+    unit = hits[0]
+    hidden = [u for u in duplicates if unnumbered(u.symbol) == symbol]
+    if not hidden:
+        return unit, None
+    head = hidden[0]
+    if (
+        len(hidden) != 1
+        or not head.unit_id
+        or any(u.unit_id == head.unit_id for u in ranked)
+        or head.path != path
+        or head.symbol != symbol
+        or head.kind != "function"
+        or head.end_line + 1 != unit.start_line
+        or not head.body.endswith("\n")
+        or not (lines := _lines(head))
+        or not unit.body.startswith(continuation_prefix("//") + lines[0].strip()[:160] + "\n")
+    ):
+        return None
+    return unit, head
+
+
+def _writer(
+    ranked: list[CodeUnit],
+    duplicates: Sequence[CodeUnit],
+    producer: CodeUnit,
+    owner: str,
+    fields: set[str],
+    deadline: Budget | None,
+) -> tuple[int, ...]:
+    if not (source := _parse(producer, 0, deadline)) or not (steps := _body(source.node)):
+        return ()
+    result = re.fullmatch(r"(\w+)\.(\w+)", _text(_returned(steps[-1])))
+    if not result:
+        return ()
+    local, member = result.groups()
+    bindings = [
+        (step, m[1])
+        for step in steps
+        if step.type in {"short_var_declaration", "var_declaration"}
+        and (m := re.match(rf"(?:var )?{local} :?= &(\w+){{", _text(step)))
+    ]
+    if len(bindings) != 1:
+        return ()
+    binding, typ = bindings[0]
+    package = producer.symbol.partition("::")[0]
+    units = _members(producer, ranked, duplicates)
+    if field_type(units, f"{package}::{typ}", member, embedded=False) != owner:
+        return ()
+    code = _INERT.sub(" ", source.source[binding.end_byte :].decode())
+    declaration = _INERT.sub(" ", source.source.decode())
+    if re.search(
+        rf"\b(?:func|go|defer)\b|\b{local}\b(?:\s*,\s*\w+)*\s*:?=(?!=)|\bvar\s+{local}\b", code
+    ):
+        return ()
+    calls = dict.fromkeys(re.findall(rf"(?m)^[ \t]*([a-z]\w*)\({local}[,)]", code))
+    if not 1 <= len(calls) <= 4:
+        return ()
+    matches = []
+    for name in calls:
+        symbol = f"{package}::{name}"
+        if re.search(rf"(?<![\w.]){name}\b(?!\()", declaration):
+            return ()
+        if not (pair := _chunks(ranked, duplicates, symbol, producer.path)):
+            return ()
+        unit, head = pair
+        i = ranked.index(unit)
+        if not (fn := _parse(unit, i, deadline, previous_chunk=head)):
+            return ()
+        base = (head or unit).start_line
+        for start, end in _branch(fn.node, typ, member, fields):
+            if base + start < unit.start_line or base + end > unit.end_line:
+                return ()
+            matches.append((i, base + start, base + end))
+    if len(matches) != 1 or matches[0][0] >= _POOL_KEEP:
+        return ()
+    return *matches[0], producer.start_line + binding.start_point.row
+
+
+async def result_writer(
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: Sequence[CodeUnit],
+    producer: CodeUnit,
+    steps: tuple[int, ...],
+    deadline: Budget | None,
+) -> tuple[int, ...]:
+    if len(steps) != 3 or max(steps) >= _POOL_KEEP or any(u.namespace for u in duplicates):
+        return ()
+    method, reader, helper = (ranked[i] for i in steps)
+    owner = method.symbol.rpartition("::")[0]
+    # Only an unrelated method on this type can yield the leading slot.
+    first = ranked[0]
+    if (
+        any(
+            u.path != producer.path or u.symbol.rpartition("::")[0] != owner
+            for u in (first, method, reader, helper)
+        )
+        or not _declaration(first)
+        or bare_name(first.symbol).casefold() in re.findall(r"\w+", query.casefold())
+        or any(bare_name(first.symbol) + "(" in u.body for u in (producer, method, reader, helper))
+        or not (fields := _observed(query, producer, method, reader, helper))
+    ):
+        return ()
+    return await callback_lookup(
+        lambda: _writer(ranked, duplicates, producer, owner, fields, deadline), deadline
+    )
+
+
+def fit_result_fields(
+    page: list[CodeUnit],
+    windows: dict[str, tuple[int, int]],
+    group: tuple[int, ...],
+    budget: int,
+) -> tuple[list[CodeUnit], int] | None:
+    """Try the complete package function before using just its dispatch and return."""
+    positions = {u.unit_id: i for i, u in enumerate(page)}
+    if not windows.keys() <= positions.keys():
+        return None
+    trial = page.copy()
+    required = (*group, *(positions[key] for key in windows))
+    for key, (start, end) in windows.items():
+        i = positions[key]
+        unit = page[i]
+        lines = retained_source_lines(
+            dict(start_line=unit.start_line, end_line=unit.end_line, content=unit.body)
+        )
+        if not lines or not unit.start_line <= start <= end <= unit.end_line:
+            return None
+        trial[i] = unit.model_copy(
+            update={
+                "body": "".join(lines[start - unit.start_line : end - unit.start_line + 1]),
+                "start_line": start,
+                "end_line": end,
+                "granularity": "window",
+                "signature": "",
+                "description": "",
+            }
+        )
+        units, used = budget_units(trial, budget, body_group=required)
+        if len(units) == len(page) and all(units[j].body and not units[j].elided for j in required):
+            return units, used
+    return None
