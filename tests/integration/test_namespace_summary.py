@@ -205,8 +205,11 @@ async def test_a_namespace_with_a_million_served_rows_sums_inside_the_bound(ch_c
     read = max(read for _, read in runs)
     print(f"read_sum over {rows_each} rows: p95={p95:.0f} ms, read_rows={read}")
     assert p95 <= 150, runs
-    # The namespace's own rows and the granules at its two ends: not the neighbour's.
-    assert read <= int(own) + 2 * 8192, (read, own)
+    # The namespace's own rows and the granules at its two ends in each monthly partition
+    # the window's days reach, two on the first six days of a month: not the neighbour's.
+    window = {since + timedelta(days=n) for n in range(1, (today - since).days + 1)}
+    partitions = len({(day.year, day.month) for day in window})
+    assert read <= int(own) + 2 * 8192 * partitions, (read, own, partitions)
 
 
 @pytest.mark.slow

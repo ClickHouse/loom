@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.naming import target_of
@@ -46,15 +46,17 @@ async def evidence_for(
     for a row past its expiry or its stated validity too) is absent too, whatever the
     pair's other rows hold: the pair names a key, not one identity's row at it, so a
     window that held one such row cannot be told from one that read another identity's row
-    there."""
+    there. A key is no prefix of the sort key past the namespace, so the read scans the
+    namespaces by their names and holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     if not idents:
         return Evidence({})
     ch = ch or _default_client()
     namespaces = sorted({target_of(ns) for ns, _k in idents})
     params: dict[str, Any] = {"org": org, "keys": sorted({k for _ns, k in idents})}
-    names = await label_scope.where(
-        params, org=org, targets=namespaces, table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     # Under the hold a row probation holds is read whatever its time: its pair is absent.
     in_time = f"({CURRENT_ROWS})"
     if hold_unattested:
@@ -115,7 +117,9 @@ async def record_classes(
     namespace's target under its label scope, as `evidence_for` reads a pair. A key is a
     record's memory key, or `record:<schema>:<id>` for a record that names none, as the
     record leg keys its hits. A key with no such record is absent. One statement, one row
-    a key."""
+    a key, which scans the namespaces' records by their names (a key follows the schema in
+    the sort key), so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`)."""
     wanted = set(keys)
     if not wanted:
         return {}
@@ -129,9 +133,8 @@ async def record_classes(
         "schemas": sorted({schema for schema, _ in lone}),
         "ids": sorted({record_id for _, record_id in lone}),
     }
-    names = await label_scope.where(
-        params, org=org, targets=sorted({target_of(ns) for ns in namespaces})
-    )
+    label = await request_work.decided_scope(org, sorted({target_of(ns) for ns in namespaces}))
+    names = label_scope.namespaces_sql(label, params)
     rows = await ch.query_all(
         f"""
         SELECT if(memory_key = '',

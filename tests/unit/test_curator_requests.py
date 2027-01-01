@@ -165,11 +165,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         named = sorted((p for p in w.proposals if p["id"] in ids), key=lambda p: -p["version"])
         return [{k: v for k, v in p.items() if k != "text"} for p in named]
 
-    async def opinion_texts(org: str, namespace: str, rows: Any, *, chars: int) -> dict[str, str]:
+    async def opinion_texts(
+        org: str, namespace: str, rows: Any, *, chars: int
+    ) -> dict[tuple[str, int], str]:
         assert chars == codes.OPINION_TEXT_MAX
         named = {(r["id"], r["version"]) for r in rows}
         return {
-            p["id"]: p["text"][:chars]
+            (p["id"], p["version"]): p["text"][:chars]
             for p in w.proposals
             if (p["id"], p["version"]) in named and p["text"] is not None
         }
@@ -459,7 +461,7 @@ async def test_a_proposal_filed_under_a_user_or_marked_high_is_passed_over(
     read: list[str] = []
     cut = store.opinion_texts
 
-    async def texts(org: str, namespace: str, rows: Any, *, chars: int) -> dict[str, str]:
+    async def texts(org: str, namespace: str, rows: Any, *, chars: int) -> dict[Any, str]:
         read.extend(r["id"] for r in rows)
         return await cut(org, namespace, rows, chars=chars)
 
@@ -551,7 +553,7 @@ async def test_a_request_filed_while_the_plan_was_read_is_refused_under_the_leas
     other = _request_row(0)
     texts = store.opinion_texts
 
-    async def filed_meanwhile(*a: Any, **kw: Any) -> dict[str, str]:
+    async def filed_meanwhile(*a: Any, **kw: Any) -> dict[Any, str]:
         world.requests.insert(0, other)
         return await texts(*a, **kw)
 
@@ -562,7 +564,7 @@ async def test_a_request_filed_while_the_plan_was_read_is_refused_under_the_leas
 
     world.requests.clear()
 
-    async def mode_set_meanwhile(*a: Any, **kw: Any) -> dict[str, str]:
+    async def mode_set_meanwhile(*a: Any, **kw: Any) -> dict[Any, str]:
         world.mode = "findings"
         return await texts(*a, **kw)
 
@@ -728,14 +730,14 @@ async def test_a_proposal_stored_in_the_shadow_is_passed_over_by_its_own_code(
     assert alone.state == "nothing_to_ask" and len(world.rows) == 1
 
 
-async def test_the_plan_judges_the_row_of_an_id_the_worker_reads(world: _World) -> None:
-    """Fails when the plan judges another row of an id than the worker's read takes. A
-    namespace restored into itself under another agent holds a pending proposal's id
-    under a second key at a higher version, and the copies' texts can differ. The
-    worker reads the newest row of the id that a model may be sent; a plan that asked
-    with another row's hash prefix would count, price and file an id the worker then
-    skips, and one that judged a row the worker does not read would pass over or ask
-    about the id wrongly."""
+async def test_the_plan_judges_the_row_of_an_id_the_status_judges(world: _World) -> None:
+    """Fails when the plan judges another row of an id than `curator.status` judges for
+    the caller. A namespace restored into itself under another agent holds a pending
+    proposal's id under a second key at a higher version, and the copies' texts can
+    differ. The status judges the newest row of the id that a model may be sent, and
+    the worker asks about the copy whose content has the prefix filed; a plan that
+    judged another row would price and file an opinion the status never serves the
+    caller, and pass over or ask about the id wrongly."""
     newer = _proposal(
         1,
         version=2,
@@ -753,8 +755,8 @@ async def test_the_plan_judges_the_row_of_an_id_the_worker_reads(world: _World) 
     )
     world.requests.clear()
 
-    # The worker's read leaves out a row marked high or filed under a user: the newest
-    # row it reads is judged.
+    # A row marked high or filed under a user is no proposal a model may be sent: the
+    # newest row that is one is judged.
     for mark in ({"high": True}, {"scoped": True}):
         world.proposals = [_proposal(1), {**newer, **mark}]
         plan = await _call([_id(1)])
@@ -764,8 +766,9 @@ async def test_the_plan_judges_the_row_of_an_id_the_worker_reads(world: _World) 
     assert _passed(await _call([_id(1)])) == [
         (_id(1), "deploy/fact-1-copy", "sensitive", "Marked or read as sensitive")
     ]
-    # The newest row the worker reads holds no content hash: the worker drops the id
-    # rather than read an older row, and so does the plan.
+    # The newest row a model may be sent holds no content hash, so it has no content to
+    # ask about: the status judges that row, and the plan passes the id over rather than
+    # ask about an older copy.
     world.proposals = [_proposal(1), {**newer, "content_sha256": ""}]
     assert _passed(await _call([_id(1)])) == [
         (_id(1), "", "not_pending", "Not a pending proposal of this namespace")

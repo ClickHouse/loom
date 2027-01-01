@@ -32,6 +32,7 @@ jobs:
           - External documentation links
           - fault-gate
           - Go SDK API compatibility
+          - Homebrew
           - http-contract
           - endpoint-identity-endpoint identity probes
           - Langflow extension package

@@ -220,9 +220,10 @@ never writes, also reads as unreadable. A `knowledge.add`, a `knowledge.upsert` 
 wire, and each `knowledge.bulk_add` entry written alone read the target's holds before
 the claim whatever the address holds, and again under the claim once the write reaches
 its commit; a `knowledge.bulk_add` call's batch, when the caller's label scope leaves out
-rows of the target, reads them before its claims and under them whatever its addresses
-hold. So a hold on a document the caller isn't served is decided after the statements of
-a write at an empty address
+rows of the target or the target may hold a tombstone a labelled write left
+(`documents.judges_deleted_heads`), reads them before its claims and under them whatever
+its addresses hold. So a hold on a document the caller isn't served is decided after the
+statements of a write at an empty address
 ([one current version per key](labels.md#one-current-version-per-key)): while the holds
 can't be read, more than 200 of them included, every such write answers 503 and stores
 nothing.
@@ -591,13 +592,52 @@ the targets the change removes, with no count, so the confirm goes stale only wh
 change. What a caller reads in a hold's answers is judged with their own label scope: the
 document list of `get` (`documents_page` takes the caller's removal condition) and a
 document target's title (`page_document_presence`), so a document they cannot read is
-neither listed nor titled.
+neither listed nor titled. For a caller whose counts are withheld, in an org that may
+hold a labelled row, a deleted head is also judged by its rows under the namespace and
+its derived shadow. A labelled write over a document of the namespace stores it in the
+shadow and leaves a tombstone under the namespace that carries no label: the tombstone
+of a document moved under a set the caller does not read is neither listed by `get` nor
+counted (`documents.deleted_heads_and`), and a document target at its address answers as
+an address that holds nothing, with no title (`documents.label_hidden` with
+`deleted_heads`). A person's kept version the caller does not read hides nothing: a
+shared document deleted beside it is listed and titled as a deleted document. The labels
+of the document targets are read under both names whatever the addresses hold, the
+namespaces of a `list` page side by side (up to eight at once), and the page and the
+counts read, in their one statement, the shadow's rows at the addresses of the
+namespace's deleted rows. A caller whose counts are answered reads every set of the
+shadow, and a request with no caller has no reader to hide a row from: neither sends such
+a read. A label read that fails refuses a dry run, a `get` and a `list`. A placement, an
+update or a release that stored its change answers instead, each document target it was
+to judge with a `null` title, and `degraded` names `hold_titles_unread`: under it, a
+`null` title means the title was not read, not that the address holds nothing. The
+answer's other reads after the write refuse it when they fail.
+
+An erasure's hold fields count the documents it skipped wherever they sit, and an
+erasure reaches namespaces its scope does not name: a user's erasure every namespace, a
+namespace erasure's label reach the rows of other namespaces labelled with an erased
+name, a person erasure its mirrors and the namespaces its preview searched. Where they
+sit is what a hidden document would tell, so no namespace's label scope can vouch for
+them before they are read, and the org's label state decides. In an org that may hold a
+labelled row, or whose label state cannot be read
+(`label_scope.may_hold_labelled_rows`), `erasure.request`, `erasure.status` and
+`erasure.list` answer a caller with a principal no `held_skipped` and no
+`waiting_on_holds`, and `hold_counts_withheld: true` (`hold_waits.hold_counts_withheld`).
+No wait row is read for them: the fields come from the erasure's scope and the caller's
+access alone, for an org-wide caller on every erasure and for any other on one whose
+scope names a namespace whose holds it reads, with `holds_partial`. In any other org the
+receipt's own rule decides
+([counts withheld](../features/memory/retention-and-erasure.md#counts-withheld)): a
+caller with a principal reads a namespace, namespace-list or user erasure's holds named
+without a count, unless the receipt tells an org admin the erased namespaces' counts, and
+a person erasure's counted. A request with no caller counts every held document. Either way the erasure keeps every held document and finishes it once its
+hold is released.
 
 `knowledge.source.list` and `knowledge.source.inspect` count `documents_on_hold` over the
 documents the caller is served (`on_hold_by_source` takes the caller's removal
-condition). A source's `deferred_deletions` counts the deferred records of every document,
-so a caller whose labels may hide a document of the namespace gets none, and
-`hold_counts_withheld: true`.
+condition, and the shadow's judgement of a deleted head for a caller who may not read
+every row of the namespace and its shadow). A source's `deferred_deletions` counts the
+deferred records of every document, so a caller whose labels may hide a document of the
+namespace gets none, and `hold_counts_withheld: true`.
 
 A hold op's audit row is the record of what a placement covered and of what a change let
 run, so its subject records its counts over every document they cover, whoever sent the
@@ -616,7 +656,7 @@ it beside its answer. An applied change takes its counts under the lease either 
 its row records what ran.
 
 Every reader of the namespace's audit lists the row, so each count is cut for its reader
-when the row is read (`legal_holds.audit_counts_shown`,
+when the row is read (`served_counts.audit_counts_shown`,
 `failure_reason.caller_audit_subject`). `audit.list`, `erasure.export` and the evidence
 pack, which reads through `audit.list`, serve the counts over the namespace's documents to
 a reader whose label scope keeps every row of the namespace and of its shadow
@@ -663,10 +703,29 @@ meanwhile is then that target alone, and a link added meanwhile keeps the forms 
 with a narrowed caller's removal, whose confirm, bound to the targets removed, then
 answers `preview_stale`. Only an admin whose labels hide no row of the namespace has a
 link held as the one address it resolves to, and is refused a value that names no
-document with `unknown_document`, the answer a mistyped address gets. An admin whose
-labels may hide a row of the namespace is answered every count null
-([counts and labels](#counts-and-labels)), and a document target's title as they are
-served its head, so a copy they cannot read answers as an address that holds nothing.
+document with `unknown_document`, the answer a mistyped address gets. Such an admin is
+still not served a document a labelled write moved into the derived shadow under a set
+they do not read, so its address, where the move left a tombstone, holds nothing for
+them: a value at it is refused as one at an empty address, and a link moves on to its
+next form, in a placement, an added or removed target and get's `if_removed` alike
+(`_Counted.judged`, `sources.judged_document_addresses`). Another person's kept version
+they do not read hides nothing: a shared document deleted beside it is held as a
+deleted document. In an org that may hold a labelled row, each form of each document
+value is so judged under the namespace and its shadow whatever the addresses hold, and
+an admin who reads the set is held the address as before. An admin who reads every set
+of the shadow, an org that holds no labelled row and a request with no caller send no
+label read. An admin whose scope cannot tell which rows of the shadow they read has each
+document value taken as every form, no document read, as an admin whose labels hide a
+row of the namespace does (`_Counted.narrowed`): a hold errs toward holding more. Such
+a scope lacks a set the admin may read (`label_scope.sets_unvouched`): its label sets or
+a grant one names could not be read (`shadows_unread`), or a set that carries items was
+refused with an item check unread or unverified (`items_unchecked`) or past the bound on
+what the request checks (`items_past_bound`); or a capped shadow's term binds only the
+set ids the loader read. Their titles, `get`'s page and the counts are still judged
+under that scope, which serves them fewer rows. An admin whose labels may hide a row of
+the namespace is answered every count null ([counts and labels](#counts-and-labels)), and
+a document target's title as they are served its head, so a copy they cannot read answers
+as an address that holds nothing.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform
@@ -1189,10 +1248,12 @@ removed, and the release leg erases them on its next pass, except a document wit
 delivery not yet settled at its address that names an original or an artifact: its row
 waits until that delivery lands or is deleted, and a parked delivery lands only after a
 retry. `holds_partial` says the scope reaches namespaces whose holds the caller may not
-read, so both count only the others. `knowledge.legal_hold.get` answers `waiting_erasures`
-on the hold, which names each erasure by its id and the reference its waiting rows carry,
-and `waiting_erasure` on each document, which is that reference, else the id; a release's
-`would_run.erasures` names the erasures it lets finish.
+read, so both count only the others. In an org that may hold a labelled row a caller with
+a principal is answered neither, with `hold_counts_withheld: true`
+([counts and labels](#counts-and-labels)). `knowledge.legal_hold.get` answers
+`waiting_erasures` on the hold, which names each erasure by its id and the reference its
+waiting rows carry, and `waiting_erasure` on each document, which is that reference, else
+the id; a release's `would_run.erasures` names the erasures it lets finish.
 
 **The release.** The release leg (`hold_release.run_pass`) walks every namespace with a
 waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers and
@@ -1294,13 +1355,16 @@ sealed it.
 
 **A user erasure** skips each version of a document an active hold names, with a
 `hold_waits` row per hold, naming the erasure's saga and the erased user, which the
-document's writer writes into the batch log as well as the shard. The erasure reports
-`completed` while such a row still waits: the hold fields of its status (`held_skipped`,
-`waiting_on_holds`) and the hold's waiting erasures (`legal_holds.waiting_by_hold`) count
-the cell's `erasure_hold_waits` alone, so a wait on a shard shows in none of them. **The
-masking and compaction passes** read no holds, and work on a held namespace, or one whose
-holds cannot be read, as on any other: a version whose newest head is `erased` or
-`withdrawn` is never held, and a superseded or deleted version keeps its segments.
+document's writer writes into the batch log as well as the shard. A content restore that
+writes what a user erasure may have missed over a batch of unknown outcome skips a held
+document the same way, with the same rows on the shard
+([restore](content-shards.md#restore)). The erasure reports `completed` while such a row
+still waits: the hold fields of its status (`held_skipped`, `waiting_on_holds`) and the
+hold's waiting erasures (`legal_holds.waiting_by_hold`) count the cell's
+`erasure_hold_waits` alone, so a wait on a shard shows in none of them. **The masking and
+compaction passes** read no holds, and work on a held namespace, or one whose holds cannot
+be read, as on any other: a version whose newest head is `erased` or `withdrawn` is never
+held, and a superseded or deleted version keeps its segments.
 
 **The release leg** (`content_holds.release_holds`, run by the source governance worker)
 takes, each pass, up to `content_hold_release_page` holds with a key and no active record,

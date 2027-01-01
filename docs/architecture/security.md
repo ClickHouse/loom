@@ -1181,21 +1181,23 @@ tokens and sessions are revoked up to the current time, never outright, and agai
 release, since the person's password and single sign-on link signed them in until then. The
 second revocation runs after a release that fails too: one that rewrote the account leaves
 the person holding nothing, and a retry answers 404 before it revokes anything. Nor does a
-retry finish that release, which ends the tokens of the bots registered on the namespace,
-so its 503 names the namespace: unless the retry's answer lists it in `released`, the org
-admin releases it with `/v1/admin/claim_release`. The 503 of the second revocation, when it
-fails as well, names the namespace too, and the op is not idempotent, so no SDK resends a
-503 and hides it behind the retry's answer. The second revocation's 503 names a removal to
-send again for each spelling, and a platform admin's revocation of each spelling that no
-removal's answer lists in `subjects`: a release of the person's account unties their email
-from them, so a removal of their handle that still finds them, by a shared namespace they
-own, revokes the handle alone, and one of the email answers 404. A 404 alone does not call
-for the platform admin: while the email still ties the person, the removal of their handle
-revokes the email too, and its release of their account can make the email's own removal
-answer 404. The platform admin revokes up to the current time, as the removal does, with
-`/v1/admin/revoke_subject` and `issued_before`: the host command
-`loom revoke-token --subject` revokes outright without `--issued-before`, and with it ends
-neither the service accounts the person created nor their connected accounts.
+retry finish that release, which ends the tokens of the bots registered on the namespace, so
+its 503 names the namespace, and a removal to send again for each spelling, since the
+account's release unties the person's email from them once it rewrote the row: unless the
+retry's answer lists the namespace in `released`, the org admin releases it with
+`/v1/admin/claim_release`. The 503 of the second revocation, when it fails as well, names
+the namespace too, and the op is not idempotent, so no SDK resends a 503 and hides it behind
+the retry's answer. The second revocation's 503 names a removal to send again for each
+spelling, and a platform admin's revocation of each spelling that no removal's answer lists
+in `subjects`: a release of the person's account unties their email from them, so a removal
+of their handle that still finds them, by a shared namespace they own, revokes the handle
+alone, and one of the email answers 404. A 404 alone does not call for the platform admin:
+while the email still ties the person, the removal of their handle revokes the email too,
+and its release of their account can make the email's own removal answer 404. The platform
+admin revokes up to the current time, as the removal does, with `/v1/admin/revoke_subject`
+and `issued_before`: the host command `loom revoke-token --subject` revokes outright without
+`--issued-before`, and with it ends neither the service accounts the person created nor
+their connected accounts.
 
 After the second revocation the person's grants are revoked again and their namespaces read
 again: a token they got after the first cutoff, by signing in before the release or from an
@@ -1243,12 +1245,12 @@ such a token made, and a token issued after the last revocation belongs to a new
 whom a repeat finds the same way and deprovisioning at the identity provider stops. So one
 more round, with no loop. When the account's release ran, a repeat no longer ties the
 person's email to them, so it is sent for each spelling the answer lists in `subjects`, and
-the second round's 503s and 403 name a removal for each spelling. The `user_id` erasure of
-`erase_rows` is `erasure.request`'s, whose steps read the spellings again at each step and
-on resume. What the person wrote into shared namespaces stays, as the namespace's content,
-and so does a shared namespace they own, with their name as its owner until an org admin
-gives it another; the answer names both (`memories_written_left`, `shared_owned`). A SCIM
-`DELETE` ends the person's access the same way, grants included
+the 503s from the releases on and the second round's 403 name a removal for each spelling.
+The `user_id` erasure of `erase_rows` is `erasure.request`'s, whose steps read the spellings
+again at each step and on resume. What the person wrote into shared namespaces stays, as the
+namespace's content, and so does a shared namespace they own, with their name as its owner
+until an org admin gives it another; the answer names both (`memories_written_left`,
+`shared_owned`). A SCIM `DELETE` ends the person's access the same way, grants included
 (`account_lifecycle.revoke_grants`, bound to `person_remove.revoke_grants`), but erases and
 releases nothing and leaves the org admin row: the provider re-creating the user brings the
 account back, which an erasure would not.
@@ -3793,7 +3795,10 @@ processes reaches the check at most the limit's number of times (10 per identifi
 address, per 15 minutes). A good password that starts a session is counted too, whatever
 becomes of the session, before a token, a code or a signed-in device grant is handed out: a
 dashboard sign-in, a sign-up once its account is written, the OAuth authorize form before
-its consent page or code, and the device page before its approval page. At most 20 an hour
+its consent page or code, and the device page before its approval page. It is counted once
+the provisioning read answered: a read that fails admits nothing (503) and spends none, and
+a person the policy refuses is counted as well, since a good password releases its sign-in
+attempt and this count is what bounds the audit rows of their refusals. At most 20 an hour
 per account (org and subject) and 100 an hour per address (`oauth.admit_password_session`),
 since each session holds a sign-in state key for 30 days ([sign-in
 state](../operations/sso.md#sign-in-state)). Past either, a sign-in answers 429 with
@@ -5432,10 +5437,11 @@ no search leg returns it. The other reads that could serve its value follow thre
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is
-  `high`), the preview of a `memory.move` dry run, and `erasure.speaker_preview` (an empty
-  `outcome` for a `high` decision it lists). A `high` decision that a read serves without
-  its value carries no people field and no check flag either, and the reads, filters and
-  tag counts that
+  `high`), the preview of a `memory.move` dry run, the titles of a `governance.declassify`
+  dry run and of `governance.labelled_list` (a memory's title is its key), and
+  `erasure.speaker_preview` (an empty `outcome` for a `high` decision it lists). A `high`
+  decision that a read serves without its value carries no people field and no check flag
+  either, and the reads, filters and tag counts that
   [who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)
   lists serve none of its people tags (`decision:owner:<key>`, `decision:maker:<key>`),
   keep it under no person and count it under no people tag.

@@ -794,6 +794,25 @@ describe("Assistant: the audit card", () => {
     expect(screen.getAllByTestId("audit-finding")).toHaveLength(3);
   });
 
+  // Fails when counts the server withheld from the caller's labels read as a namespace with
+  // nothing stored yet, or the card offers a window whose read would show nothing.
+  it("counts withheld from the caller's labels are said, with no table and no Over time select", async () => {
+    vi.mocked(namespaceFindingsHistory).mockResolvedValueOnce({
+      ...HISTORY,
+      codes: [],
+      days: [],
+      not_shown: [],
+      counts_withheld: true,
+    });
+    const card = await openAudit();
+    const section = overTimeSection();
+    expect(section).toHaveTextContent("Stored counts are not shown: your labels may hide a memory they count.");
+    expect(section).not.toHaveTextContent("The first count is stored");
+    expect(within(section).queryByRole("table")).toBeNull();
+    expect(overTimeSelect(card)).toBeNull();
+    expect(screen.getAllByTestId("audit-finding")).toHaveLength(3);
+  });
+
   it("leaves the section out when the server does not serve the op", async () => {
     vi.mocked(namespaceFindingsHistory).mockRejectedValueOnce(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
     const card = await openAudit();

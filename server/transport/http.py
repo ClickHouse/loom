@@ -66,6 +66,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, shown_name
 from server.core.naming import present
+from server.core.numbers import FROM_THE_WIRE
 from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
 from server.identity.app.namespace_autoregister import NewNameRefused
@@ -505,11 +506,12 @@ async def _idempotency_gate(
 
 
 def _validate_payload(op: Operation, request_id: str, raw_body: Any) -> Any:
-    """The body as the op's input model, or a 422 naming the failing field. The refusal
-    is recorded, and traced, under the identity its ledger row takes (`ledger_identity`):
-    one naming an org the token may not act in is in the token's org."""
+    """The body as the op's input model, validated as a call's body (`FROM_THE_WIRE`),
+    or a 422 naming the failing field. The refusal is recorded, and traced, under the
+    identity its ledger row takes (`ledger_identity`): one naming an org the token may not
+    act in is in the token's org."""
     try:
-        payload = op.input_model.model_validate(raw_body)
+        payload = op.input_model.model_validate(raw_body, context=FROM_THE_WIRE)
     except ValidationError as e:
         # The row names the failing field, and a code.*
         # request leaves a trace row with error_code / error_text.

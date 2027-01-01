@@ -13,7 +13,7 @@ from functools import partial
 from typing import Any, NamedTuple
 
 from server.core import label_scope, pg, request_work
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, decision_reads, get_client, sequential_reads
 from server.core.escaped_text import escaped_len
 from server.core.hashing import hash_text
 from server.core.naming import SENTINEL, target_of
@@ -45,6 +45,7 @@ from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain import recall
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, excerpt_value, query_snippet
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.memory_kinds import served_by_its_head, served_whole
 from server.memory.domain.probation import is_probationary, turn_is_probationary
 from server.memory.domain.provenance import strictest_of
@@ -954,7 +955,9 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     and, for a shadow, its target's (`named_memories.fill_terms`, `link_names`), the turns
     of every name in one read keyed by name and id. Both reads prune by the names and keys
     alone and judge the rows after, so before the first the request's store figures are
-    held back by the scope it reads under (`request_work.withhold_store_parts_under`)."""
+    held back by the scope it reads under (`request_work.withhold_store_parts_under`). The
+    links read is sequential with the decision settings (`apart_turns.retire_links`;
+    docs/architecture/labels.md)."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     # Each name a link is stored in, beside the name of a memory it may join.
@@ -976,7 +979,8 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     # takes 20.28 MiB under FINAL and 2.71 MiB without.
     links_sql = fill_terms(_source_links_sql([*by_key, *by_id], in_scope), labels, params)
     await request_work.withhold_store_parts_under(input.org, labels)
-    links = await ch.query_all(links_sql, params)
+    with sequential_reads(), decision_reads():
+        links = await ch.query_all(links_sql, params)
     if not links:
         return {}
     scope_sql = ""
@@ -1004,12 +1008,12 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
         SELECT namespace, toString(evidence_id) AS eid,
                argMax(content, created_at) AS body,
                argMax(source_class, created_at) AS source_class,
-               argMax(tombstoned_at, created_at) AS tomb_latest
+               argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live
         FROM loom.memory_evidence
         WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
           AND (namespace, evidence_id) IN {{pairs:Array(Tuple(String, UUID))}}{scope_sql}
         GROUP BY namespace, evidence_id
-        HAVING tomb_latest IS NULL
+        HAVING live
         """,
         {**asked, "nss": sorted({name for name, _ in pairs}), "pairs": pairs},
     )

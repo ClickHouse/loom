@@ -3,12 +3,14 @@ key (memory.backlinks)."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any
 
 from server.core import label_scope, request_work
-from server.core.ch import CHClient, get_client
-from server.core.naming import target_of, target_sql
+from server.core.ch import decision_reads, get_client, sequential_reads
+from server.core.naming import is_shadow, target_of, target_sql
+from server.core.repo_base import _CHClient
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.memory.api.models_search import MemorySearchInput
@@ -33,6 +35,23 @@ from server.memory.domain.search_types import hit_row, is_shared_row
 _KEYED_APART = frozenset({"chunk", "observation"})
 
 
+@contextmanager
+def _counted_reads(linked: Sequence[str]) -> Iterator[None]:
+    """The read of a count of the links stored under the names `linked`: at sequential
+    consistency with the decision settings when one of them is a derived shadow, as the
+    readers that serve the links' turns read (docs/architecture/labels.md). A write that
+    stores a memory's id in its shadow under a label admitting more readers retires the
+    links there first (`apart_turns.retire_links_of`), and a replica that trails the
+    retirement would count them beside that version. A retirement tombstones links under a
+    shadow's name alone, so a count under targets alone reads plainly and costs no sync.
+    `linked` comes of the rows a caller is served or the sets its labels read."""
+    if not any(is_shadow(name) for name in linked):
+        yield
+        return
+    with sequential_reads(), decision_reads():
+        yield
+
+
 def _served_sql(
     terms: Sequence[MemoryTerm], in_scope: str, *, live: bool = False, where: str = ""
 ) -> str:
@@ -54,16 +73,23 @@ def _served_sql(
 _SCANNED = "has(served, (namespace, memory_key, link_memory))"
 _SET = "(namespace, memory_key, link_memory) IN (SELECT arrayJoin(served))"
 
-# The columns of a link the count reads, and the links of the served memories' keys under
-# each name they can be stored in.
+# The columns of a link the counts read.
 _LINK_COLUMNS = (
     "namespace, memory_key, memory_id AS link_memory, evidence_id,"
     " tombstoned_at IS NOT NULL AS tombstoned"
 )
-_LINKS_OF_SERVED = (
-    "org = {org:String} AND namespace IN {linked:Array(String)}"
+
+# The links under each name a memory's links can be stored in (`{linked}`): at the served
+# memories' keys, or at the names and keys the hits name (`{pairs}`).
+_LINKED = "org = {org:String} AND namespace IN {linked:Array(String)}"
+_LINKS_OF_SERVED = _LINKED + (
     " AND (namespace, memory_key) IN (SELECT arrayJoin(arrayMap(link -> (link.1, link.2), served)))"
 )
+_LINKS_OF_PAIRS = _LINKED + " AND (namespace, memory_key) IN {pairs:Array(Tuple(String, String))}"
+
+# The memories under the names the hits name.
+_HIT_NAMES = """
+                    WHERE name IN {names:Array(Array(String))}"""
 
 
 def _count_sql(served: Sequence[str], member: str = _SCANNED, counted: str = "count()") -> str:
@@ -96,18 +122,53 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
     (`names`), its links read under that name and, for a derived shadow, the target
     (`_served_sql`); the memory a shared copy was promoted from (`copied`) is named exactly
     by its entry, in the copy's namespace, while its newest version there is live. The
-    statement is filled by `fill_terms`."""
+    statement is filled by `fill_terms`.
+
+    It serves a page that names a memory by id or holds a copy, and judges every memory in
+    one read before it reads a link: a cited memory's key and a copy's source key come of
+    their rows, so a links-first read (`_links_first_sql`) would read those rows, then the
+    links, then the memories named by key, each read waiting for the one before."""
     served: list[str] = []
     if named:
-        hit_names = """
-                    WHERE name IN {names:Array(Array(String))}"""
-        served.append(_served_sql(named, in_scope, where=hit_names))
+        served.append(_served_sql(named, in_scope, where=_HIT_NAMES))
     if copied:
         served.append(f"""
                     SELECT name[1] AS link_name, memory_key, mid
                     FROM ({memories_sql(copied, in_scope, named=True, live=True)}
                     )""")
     return _count_sql(served)
+
+
+def _links_first_sql(by_key: Sequence[MemoryTerm], in_scope: str) -> str:
+    """The count `_support_sql` gives of a page whose hits all name their memories by key
+    (`by_key`), read links first. `live_links` holds the live links at the names and keys
+    the hits name (`{pairs}`), one entry a memory with its count of links, each link judged
+    by its latest row (`named_memories.latest_links_sql`), and the memories are read only
+    when it holds one: a page whose keys hold no live link reads no `loom.memory` row. A
+    link counts only for a memory the hits name, so the count is the one `_support_sql`
+    gives. Pruning the memories to the keys that hold a link would cost more in index
+    analysis than the rows it saves."""
+    guarded = [term._replace(where=f"{term.where} AND notEmpty(live_links)") for term in by_key]
+    return f"""
+        WITH (
+            SELECT groupArray((namespace, memory_key, link_memory, n))
+            FROM (
+                SELECT namespace, memory_key, link_memory, count() AS n
+                FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_PAIRS)}
+                )
+                WHERE NOT tombstoned
+                GROUP BY namespace, memory_key, link_memory
+            )
+        ) AS live_links
+        SELECT arraySum(
+            link -> if(has(served, (link.1, link.2, link.3)), link.4, 0), live_links
+        ) AS n
+        FROM (
+            SELECT groupUniqArray((link_name, memory_key, mid)) AS served
+            FROM ({_served_sql(guarded, in_scope, where=_HIT_NAMES)}
+            )
+        )
+    """
 
 
 def _key_support_sql(term: MemoryTerm, in_scope: str) -> str:
@@ -136,11 +197,14 @@ async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any])
     none sends no statement. A label scope or read scope that cannot be read raises before
     any statement is sent, and a caller names the count it could not read.
 
-    The statement prunes by the names and keys alone and judges the rows after, so the rows
-    and bytes it reads grow with a row at a hit's key the caller is not served and with its
-    links. Before it is sent, the request's store figures are held back by the scope it
-    reads under (`request_work.withhold_store_parts_under`): always where its condition
-    reads a label column, else where the org may hold a labelled row."""
+    A page whose hits all name their memories by key (row hits, and records that name their
+    writer's row) reads the live links at those keys first, and no version when none is live
+    (`_links_first_sql`). The statement prunes by the names and keys alone and judges the
+    rows after, so the rows and bytes it reads grow with a row at a hit's key the caller is
+    not served and with its links. Before it is sent, the request's store figures are held
+    back by the scope it reads under (`request_work.withhold_store_parts_under`): always
+    where its condition reads a label column, else where the org may hold a labelled row. It
+    reads as `_counted_reads` says."""
     named: list[Any] = []
     copies: set[tuple[str, str]] = set()
     for hit in hits:
@@ -161,21 +225,33 @@ async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any])
     if named:
         params["names"] = [list(name) for name in names]
     copied = [copy_source_term(sorted(copies), input, params)] if copies else []
+    if by_id or copied:
+        support = _support_sql([*by_key, *by_id], copied, in_scope)
+    else:
+        # Every hit names its memory by key, which ends the name (`memory_name`): the
+        # memory's links are stored at that key under each name they can be stored in.
+        params["pairs"] = sorted(
+            {(linked, name[-1]) for name in names for linked in link_names(name[0])}
+        )
+        support = _links_first_sql(by_key, in_scope)
     labels = await label_scope.scope(input.org, sorted({target_of(name) for name in stored}))
-    sql = fill_terms(_support_sql([*by_key, *by_id], copied, in_scope), labels, params)
+    sql = fill_terms(support, labels, params)
     await request_work.withhold_store_parts_under(input.org, labels)
     from server.observability.otel import traced
 
-    with traced(
-        "ch.query.memory_belief_sources",
-        op="evidence_support",
-        keys=len(names) + len(copies),
+    with (
+        traced(
+            "ch.query.memory_belief_sources",
+            op="evidence_support",
+            keys=len(names) + len(copies),
+        ),
+        _counted_reads(params["linked"]),
     ):
         rows = await get_client().query_all(sql, params=params)
     return int(rows[0]["n"]) if rows else 0
 
 
-async def key_support_count(org: str, namespace: str, memory_key: str, *, ch: CHClient) -> int:
+async def key_support_count(org: str, namespace: str, memory_key: str, *, ch: _CHClient) -> int:
     """The live belief sources of the live memories at `memory_key` in `namespace` that the
     request is served (`_key_support_sql`), as memory.backlinks counts them: none of
     another row of the key the request's label scope or read scope leaves out, such as a
@@ -184,7 +260,7 @@ async def key_support_count(org: str, namespace: str, memory_key: str, *, ch: CH
     shadow. The read prunes by the names and judges the versions after, so the rows it reads
     grow with a version at the key the request is not served: it holds the request's store
     figures back by its scope (`request_work.scope_and_withhold`). A label scope that
-    cannot be read raises before any statement is sent."""
+    cannot be read raises before any statement is sent. It reads as `_counted_reads` says."""
     labels = await request_work.scope_and_withhold(org, [namespace])
     names = terms_names(labels)
     params: dict[str, Any] = {
@@ -193,5 +269,6 @@ async def key_support_count(org: str, namespace: str, memory_key: str, *, ch: CH
     }
     in_scope = scope_and(request_scope(), params)
     sql = fill_terms(_key_support_sql(key_term(memory_key, params), in_scope), labels, params)
-    rows = await ch.query_all(sql, params=params)
+    with _counted_reads(params["linked"]):
+        rows = await ch.query_all(sql, params=params)
     return int(rows[0]["n"]) if rows else 0

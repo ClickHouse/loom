@@ -786,7 +786,7 @@
         "ch_caller_shaped_max_execution_s": {
           "default": 30.0,
           "type": "number",
-          "description": "Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so the loom_reader profile's cap applies."
+          "description": "Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so a read run as the reader user takes the loom_reader profile's cap. It also bounds run.reliance's receipt read, which runs as ch_user under no other ceiling of this group and no profile cap: at 0 that read has only ch_timeout_read_s, and no bound when that is 0 too."
         },
         "ch_caller_shaped_max_memory_bytes": {
           "default": 4000000000,
@@ -807,7 +807,7 @@
           "default": "default",
           "pattern": "^[A-Za-z0-9_.-]*$",
           "type": "string",
-          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name, and an org deletion reads every replica's cache of a dedicated warehouse it drops there, waiting on a service that does not know the name rather than read one replica. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold. A failed knowledge write waits for its unanswered sends on every replica of this cluster, and on self-hosted ReplicatedMergeTree reads whether its document landed on each of them. On a replicated or Shared ClickHouse the write keeps its chunks, with a warning, when this is '' or a name the server does not know, a cluster of more than one shard, or on ReplicatedMergeTree one that lists fewer replicas than Loom's tables have (`default` on ClickHouse Cloud lists every replica)."
+          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name, the compaction pass counts the writer replicas that answer there, and an org deletion reads every replica's cache of a dedicated warehouse it drops there, waiting on a service that does not know the name rather than read one replica. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold. A failed knowledge write waits for its unanswered sends on every replica of this cluster, and on self-hosted ReplicatedMergeTree reads whether its document landed on each of them. On a replicated or Shared ClickHouse the write keeps its chunks, with a warning, when this is '' or a name the server does not know, a cluster of more than one shard, or on ReplicatedMergeTree one that lists fewer replicas than Loom's tables have (`default` on ClickHouse Cloud lists every replica)."
         },
         "ch_database": {
           "default": "loom",
@@ -870,7 +870,7 @@
         "ch_read_your_writes_window_s": {
           "default": 20.0,
           "type": "number",
-          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way, and under Postgres so do the conversation reads after a tombstone of its turns landed. Under Postgres a memory search reads no window: its gap read decides, and it reads sequentially only when an unconfirmed marker stands or it waited for a namespace past the overlay's cap. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
+          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way, and under Postgres so do the conversation reads after a tombstone of its turns landed. Under Postgres a memory search reads no window: its gap read decides, and it reads sequentially only when an unconfirmed marker stands or it waited for a write it did not overlay. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
         },
         "ch_reader_user": {
           "default": "",
@@ -3571,7 +3571,7 @@
           "default": 20000000,
           "minimum": 1,
           "type": "integer",
-          "description": "The `postings` rows of a content namespace a move copies in one statement, a range in the order of their key that ends at the key the source reads that many rows on: the copy holds the hash of each target row of its range in memory, about 16 bytes a row. Read at each range; the default is an estimate."
+          "description": "The `postings` or `pair_postings` rows of a content namespace a move copies in one statement, a range in the order of their key that ends at the key the source reads that many rows on: the copy holds the hash of each target row of its range in memory, about 16 bytes a row. Read at each range; the default is an estimate."
         },
         "content_move_range_seconds": {
           "default": 86400,
@@ -3741,14 +3741,14 @@
           "default": 67108864,
           "minimum": 1,
           "type": "integer",
-          "description": "Logged payload bytes a content shard's restore reads at once while it replays a namespace, shared by its writer buckets, and holds of the batches it decided before it inserts what the shard lacks of them; a read or a page passes this by at most one batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and the heads of the batches whose outcome no record names; a parsed batch takes several times its payload. Read at each namespace; the default is an estimate."
+          "description": "Logged payload bytes a content shard's restore reads at once while it replays a namespace, shared by its writer buckets, and holds of the batches it decided before it inserts what the shard lacks of them; a read or a page passes this by at most one batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and the heads of the batches whose outcome no record names; a parsed batch takes several times its payload. Each namespace the restore brings back at once holds its own. Read at each namespace; the default is an estimate."
         },
         "content_restore_page_rows": {
           "default": 100,
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Batch log rows a content shard's restore reads at once while it replays a namespace (docs/architecture/content-shards.md#restore), shared by its writer buckets as content_restore_page_bytes is: each bucket holds the rows it read until their batches are decided. One row is one batch, whose size no setting bounds. Read at each namespace; the default is an estimate."
+          "description": "Batch log rows a content shard's restore reads at once while it replays a namespace (docs/architecture/content-shards.md#restore), shared by its writer buckets as content_restore_page_bytes is: each bucket holds the rows it read until their batches are decided. One row is one batch, whose size no setting bounds. Each namespace the restore brings back at once (knowledge_content_recount_now_concurrency) reads its own. Read at each namespace; the default is an estimate."
         },
         "content_restore_queue_page_rows": {
           "default": 10000,
@@ -4576,7 +4576,7 @@
         "erasure_mutation_wait_s": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation."
+          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations until every replica lists it done); past it the saga fails naming the mutation. A wait inside a worker pass ends a minute before the worker pass's deadline at the latest, without counting the attempt, so in the erasure recovery worker a value over about 840 has no effect."
         },
         "erasure_preview_org_max_namespaces": {
           "default": 100000,
@@ -5248,6 +5248,13 @@
           "type": "number",
           "description": "The share of a search scope's chunks above which a query term draws no lexical candidates on content shards: the leg reads none of its postings, and its IDF stays in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg)."
         },
+        "knowledge_content_lexical_pair_reads": {
+          "default": 6,
+          "maximum": 12,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Reads of the query's adjacent-term pairs one shard's candidate statement holds, fewer when its words leave less room under the parse limits; 0 reads none (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
         "knowledge_content_lexical_postings_per_term": {
           "default": 16384,
           "maximum": 1000000,
@@ -5301,6 +5308,13 @@
           "minimum": 600,
           "type": "integer",
           "description": "Seconds between passes of the recount that corrects the term counts of each content namespace marked after a retried or lost count write (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_now_concurrency": {
+          "default": 8,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Statements a content restore runs at once across its namespaces, and term ranges a split's or a cutover's recount reads at once. In a restore, a namespace's steps hold one slot, and during its term_df recount each of its term ranges holds one instead. At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. The restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones its recount takes about 5 hours and slows the shard's other writes (docs/architecture/content-shards.md#restore)."
         },
         "knowledge_content_recount_pass_seconds": {
           "default": 3600,
@@ -6177,12 +6191,6 @@
           "type": "integer",
           "description": "Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval."
         },
-        "knowledge_source_held_max_rows_to_read": {
-          "default": 5000000,
-          "minimum": 100000,
-          "type": "integer",
-          "description": "Rows a held list's page or held_now's count may read where the caller's labels hide documents of the namespace; past it the list answers 422 held_list_too_large, held_now null."
-        },
         "knowledge_source_linear_comment_reconcile_days": {
           "default": 7,
           "maximum": 30,
@@ -6628,7 +6636,7 @@
           "maximum": 1000000,
           "minimum": 100,
           "type": "integer",
-          "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed)."
+          "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed), and every document write and delete of the org is refused 503 until it holds fewer entries or this is raised past them."
         },
         "labels_token_run_window_s": {
           "default": 28800,
@@ -9897,7 +9905,7 @@
           "default": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs; a search of a namespace with more waits for the publication of those not parked."
+          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs, in a namespace its caller's label scope reads whole; a search of such a namespace with more waits for the publication of those not parked. Under a read scope narrowed to a user or a session only that user's or session's revisions count, and no more than 1000 of a kind: past 1000 owed deliveries, or markers on self-managed replicas, in the namespace, whoever's, the search waits until fewer are pending or answers 503 PROJECTION_BEHIND, and past 1000 parked deliveries it names writes_parked."
         },
         "pg_statement_timeout_ms": {
           "default": 5000,
@@ -10567,7 +10575,7 @@
         "self_signup_org": {
           "default": "dev",
           "type": "string",
-          "description": "Default org for self-signed tokens, and the only org a sign-up without an org admin's invitation link makes accounts in."
+          "description": "Default org for self-signed tokens, and the only org a sign-up without an org admin's invitation link makes accounts in. A blank value takes the default; `*` and `-` are refused: neither names an org."
         },
         "self_signup_orgs_per_domain": {
           "default": 20,

@@ -2,8 +2,10 @@
 (schedule.py), judged by the oracle (oracle.py) on zero violations.
 
     python -m scripts.gates.fault_gate --profile postgres|clickhouse|lite|content
-        --out <dir> [--seed N] [--self-check]
+        --out <dir> [--seed N] [--self-check] [--faults-section <file>]
     python -m scripts.gates.fault_gate --target hosted --rung <name> --out <dir> [--seed N]
+    python -m scripts.gates.fault_gate --target kept --results <file> --out <dir>
+        [--seed N] [--faults-section <file>]
 
 The profile picks the deployment (deployment.py) and the faults its mode has: the Postgres
 authority beside two ClickHouse replicas, ClickHouse-only on the same two replicas, Loom
@@ -17,7 +19,10 @@ on the others: each phase has its budget (schedule.py), and their sum is within 
 timeout (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the ledger, the timeline,
 the phase times, the logs and the report (report.json); the exit code is 0 on a pass, 1 on a
 violation, an overrun or an `unproven` entry (a fault that tested nothing or not all it
-should, or no read of a key judged), 2 when setup or the harness failed.
+should, or no read of a key judged), 2 when setup or the harness failed. With
+`--faults-section` a content run also writes its cases as the content scale ladder's faults
+section (cases.py `faults_section`), whatever its outcome: a case it did not judge is not
+held.
 
 `--target hosted` runs the fault timeline against a Postgres-authority cell on hosted
 services at a rung of the validation ladder, at the load of its row in rungs.py, from a Job
@@ -26,6 +31,9 @@ rung with no row or without its timed budgets, starts only with every endpoint a
 credential hosted.REQUIRED names in its environment, and fails when the cell holds well
 short of the row's documents or the steady phase offers short of its load. Each run names
 its orgs from its run id (rungs.org_names).
+
+`--target kept` runs the content profile with its shards on the ClickHouse Cloud services a
+hosted rung of the content scale ladder kept, which `--results` names (kept.py).
 """
 
 from __future__ import annotations
@@ -48,15 +56,23 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "sdk" / "python"))
 
 from scripts.gates.testsupport.fault_gate import (
+    cases,
     census,
     hosted,
+    kept,
     oracle,
     rungs,
     schedule,
     shard_backups,
 )
 from scripts.gates.testsupport.fault_gate.child import SEALED_PLANT
-from scripts.gates.testsupport.fault_gate.deployment import PEAK_GB, PROFILES, ROOT, GateError
+from scripts.gates.testsupport.fault_gate.deployment import (
+    PEAK_GB,
+    PROFILES,
+    ROOT,
+    Deployment,
+    GateError,
+)
 from scripts.gates.testsupport.fault_gate.faults import Runner, write_artifact
 from scripts.gates.testsupport.fault_gate.workload import AGENT, Workload, sign_as_the_servers
 
@@ -300,10 +316,20 @@ def _timeline(
     (out / "timeline.json").write_text(json.dumps(record, indent=2, default=str))
 
 
+def write_faults_section(path: Path, runner: Runner | None) -> None:
+    """The content run's cases as the content scale ladder's faults section; with no runner,
+    since setup failed, none of them held."""
+    section = cases.faults_section(runner.report if runner is not None else {})
+    path.write_text(json.dumps(section, indent=2) + "\n")
+
+
 async def _main(
-    args: argparse.Namespace, out: Path, run_id: str, seed: int, phases: tuple[schedule.Phase, ...]
+    args: argparse.Namespace,
+    out: Path,
+    d: Deployment,
+    seed: int,
+    phases: tuple[schedule.Phase, ...],
 ) -> int:
-    d = PROFILES[args.profile](run_id, out)
     wl: Workload | None = None
     runner: Runner | None = None
     code = 0
@@ -353,6 +379,8 @@ async def _main(
         if runner is not None and wl is not None:
             runner.report["peak_gb"] = round(d.peak_gb, 1)
             write_artifact(out / "report.json", runner)
+        if args.faults_section:
+            write_faults_section(Path(args.faults_section), runner)
     print(json.dumps({"exit": code, "report": str(out / "report.json")}))
     return code
 
@@ -361,9 +389,13 @@ def main() -> int:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    p.add_argument("--target", choices=("local", "hosted"), default="local")
+    p.add_argument("--target", choices=("local", "hosted", "kept"), default="local")
     p.add_argument("--profile", choices=schedule.PROFILES, help="The storage profile, locally")
     p.add_argument("--rung", help="The hosted rung (rungs.py) to run at, with --target hosted")
+    p.add_argument(
+        "--results",
+        help="With --target kept, the hosted rung's results that name its kept services",
+    )
     p.add_argument("--out", required=True, help="The artifact directory")
     p.add_argument("--seed", type=int, help="The workload's seed (default: random, recorded)")
     p.add_argument("--run-id", default="", help="The id every container and process carries")
@@ -372,7 +404,24 @@ def main() -> int:
         action="store_true",
         help="Plant a violation of each check, expect each named",
     )
+    p.add_argument(
+        "--faults-section",
+        metavar="FILE",
+        help="With the content profile, write its cases as the content scale ladder's faults "
+        "section",
+    )
     args = p.parse_args()
+    if args.target == "kept":
+        if not args.results or args.self_check or args.profile not in (None, "content"):
+            p.error("--target kept runs the content profile: it takes --results, no --self-check")
+        args.profile = "content"
+    if args.faults_section and (
+        args.target == "hosted" or args.profile != "content" or args.self_check
+    ):
+        p.error(
+            "--faults-section writes the content profile's cases: it takes --profile content "
+            "or --target kept, without --self-check"
+        )
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     run_id = args.run_id or secrets.token_hex(4)
@@ -395,9 +444,20 @@ def main() -> int:
         print("fault gate census:\n  " + "\n  ".join(problems), file=sys.stderr)
         return 2
     sign_as_the_servers()
+    if args.target == "kept":
+        try:
+            d: Deployment = kept.KeptDeployment(
+                run_id, out, json.loads(Path(args.results).read_text())
+            )
+        except (OSError, ValueError, GateError) as e:
+            print(f"fault gate refuses to start: {e}", file=sys.stderr)
+            return 2
+    else:
+        d = PROFILES[args.profile](run_id, out)
     phases = schedule.timeline(seed, args.profile)
-    _timeline(out, args.profile, seed, run_id, phases)
-    return asyncio.run(_main(args, out, run_id, seed, phases))
+    label = "kept:content" if args.target == "kept" else args.profile
+    _timeline(out, label, seed, run_id, phases)
+    return asyncio.run(_main(args, out, d, seed, phases))
 
 
 if __name__ == "__main__":

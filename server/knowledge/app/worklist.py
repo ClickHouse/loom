@@ -599,9 +599,12 @@ async def stale_sections(
 ) -> tuple[int, bool, list[Entry]]:
     """The namespace's document sections with an open mark that alarms (one whose open
     parts are all back to the text is left out): the count up to `STALE_COUNT_CAP`, and
-    at most `limit` of them, the oldest alarm first. Every reader of the namespace is
-    answered the same by this read, and `masked_for_request` then masks each label for
-    the request. An entry holds the document's address, the mark's id and worst
+    at most `limit` of them, the oldest alarm first. Both statements read the marks
+    under the namespace's own name of the documents the request's label condition admits
+    (`document_marks.open_count`, `open_oldest`), so a document the caller's labels hide
+    takes no place of the count or the page, and every reader of the namespace under one
+    label scope is answered the same by this read; `masked_for_request` then masks each
+    label for the request. An entry holds the document's address, the mark's id and worst
     state, and the section's address; no commit, author, path or name of the code. That
     address spells headings, so an entry that quotes one names the copied class they are
     read by (`_heading_class`), by which a reader fences the label: the live document's

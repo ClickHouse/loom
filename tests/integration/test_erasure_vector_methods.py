@@ -2,8 +2,8 @@
 a method (`exact`, `codes_first`, `hnsw` with a ready graph, `ivf` serving a generation
 beside an older one), each holding the documents of two users, read through its method.
 After the user's saga steps for the documents' chunks, their vector copies, their index
-rows and the documents themselves, the census counts no row of the user; the `ivf`
-namespace holds one generation, with the ids it had, each centroid the mean of the rows
+rows, the documents themselves and their label heads, the census counts no row of the
+user; the `ivf` namespace holds one generation, with the ids it had, each centroid the mean of the rows
 its cluster holds now and the clusters only the erased user filled emptied; and a search
 of each namespace ranks the other user's documents as before. A user erased while an
 `hnsw` build waits for its graphs in the staging table, or right before or after the
@@ -82,6 +82,7 @@ STEPS = (
     "chunk_ivf.recentre",
     "chunk_vectors.drop",
     "documents.tombstone",
+    "document_label_heads.delete",
 )
 
 Written = dict[str, tuple[str, np.ndarray]]
@@ -269,6 +270,7 @@ async def _erase(org: str) -> None:
     await saga_steps._step_delete_chunk_ivf_by_user(org, ERASED, sleep=_no_wait)
     await saga_steps._step_drop_chunk_vectors_by_user(org, ERASED, sleep=_no_wait)
     await saga_steps._step_delete_documents_by_user(org, ERASED)
+    await memory_steps.delete_label_heads_by_user(org, ERASED)
 
 
 async def test_a_user_erasure_leaves_no_row_and_no_centroid_of_the_user_in_any_method(

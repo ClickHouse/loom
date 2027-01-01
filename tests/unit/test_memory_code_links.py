@@ -120,8 +120,19 @@ def _ranges_rename_nothing_across_files(monkeypatch):
 
 
 def _full(link: dict[str, Any]) -> dict[str, Any]:
-    """A link row with every column: `link` over the table's defaults."""
-    return code_links.store.LINK_COLS | {"fingerprint_version": fingerprint_version()} | link
+    """A link row with every column: `link` over the table's defaults, made from the row
+    `_row` stores its memory at (its namespace, writer and key) unless `link` names
+    another."""
+    return (
+        code_links.store.LINK_COLS
+        | {
+            "fingerprint_version": fingerprint_version(),
+            "namespace": "agent-a",
+            "agent": "a",
+            "memory_key": link.get("memory_id", ""),
+        }
+        | link
+    )
 
 
 def _row(mid: str, **kw: Any) -> dict[str, Any]:
@@ -4346,9 +4357,9 @@ async def test_a_pending_name_resolves_by_the_files_its_memory_names(monkeypatch
     async def heads(org, ids):
         text = {"value": '"`Reader.get` returns one"', "tags": []}
         return [
-            {"mid": "m1", "files": ["src/reader.py"], **text},
-            {"mid": "m2", "files": ["src/reader.py"], **text},
-            {"mid": "m3", "files": ["tests/fake.py"], **text},
+            _row("m1", files=["src/reader.py"], **text),
+            _row("m2", files=["src/reader.py"], **text),
+            _row("m3", files=["tests/fake.py"], **text),
         ]
 
     main_thread = get_ident()
@@ -4515,6 +4526,7 @@ def _file_link_world(
             "anchored_path": path,
             "anchored_commit": "c1",
             "checked_commit": "c1",
+            "namespace": memory["namespace"],
             "memory_id": memory["mid"],
             "version": 1,
         }
@@ -4752,7 +4764,9 @@ async def test_a_file_link_is_rehashed_from_the_lines_its_memory_cites(monkeypat
     path = "src/provider.py"
     src = "from http import http_date\n\n\ndef _default(o):\n    return http_date(o)\n"
     edited = src.replace("return http_date(o)", "return http_date(o).lower()")
-    memory = _row("m1", value=json.dumps("Dates are serialized by `http_date`."), files=[path])
+    claim = json.dumps("Dates are serialized by `http_date`.")
+    # stored in "ns", whose policy the pass reads below
+    memory = _row("m1", value=claim, files=[path], namespace="ns")
     commits = {"c0": src.replace("http_date", "format"), "c1": src, "c2": edited, "c3": src}
     files, row = _file_link_world(monkeypatch, memory, commits)
     then, now = (cited_fingerprint(text.split("\n"), ["http_date"]) for text in (src, edited))
@@ -5691,6 +5705,7 @@ async def test_an_unlinkable_memory_is_never_linked_and_its_links_are_tombstoned
     held = _full(
         {
             "memory_id": "held",
+            "memory_key": memory("held")["memory_key"],
             "code_namespace": "code-r",
             "inputs_hash": code_link_reads.memory_inputs(memory("held"), "code-r"),
             "suggestion": "rewrite",

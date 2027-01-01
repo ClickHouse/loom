@@ -11,10 +11,11 @@ step; a flip cut short before its commit leaves the namespace serving from the s
 one cut short after it is finished by the next run while erasures wait for it; queue rows
 parked at the epoch or stamped ahead of the source's clock reach the target; a namespace
 erasure before the flip aborts the move and drops what the target holds, whenever it read
-the namespace's row, and one after the flip drops both copies; a held erasure and the hold's
-release after the flip end versions on both copies, the hold's kept key on both, and one in
-a split's window reads each document's missing kept keys on its bucket's shard; an org
-deletion's key step aborts an unflipped move, its shard step waits for the target copy's
+the namespace's row, and one after the flip drops both copies and ends the move, which a run
+or a set-back ends where an older build's erasure left it open; a held erasure and the
+hold's release after the flip end versions on both copies, the hold's kept key on both, and
+one in a split's window reads each document's missing kept keys on its bucket's shard; an
+org deletion's key step aborts an unflipped move, its shard step waits for the target copy's
 drop, and the abort of the namespace that leads a pass is cut at the pass's time left; a
 move does not start under an erasure's key step; a restore of the target before the drop
 sets the namespace back on its source copy with what it took since, whether or not the
@@ -31,9 +32,10 @@ while its kept buckets take writes, its originals go with the documents that nam
 narrowed document admits the same callers on the target, and once its drop was claimed a
 restore of the target does not set it back; each shard a split spans comes back from its
 backup with its buckets alone; an erasure of a spread namespace reaches every shard it
-spans; and a user erasure between a split's flip and its drop, and the release leg's run of
-its waits, decide each moved document on the target, a step that read the directory before
-the flip by running again
+spans; a user erasure during a split's pause runs again without counting its attempt and
+ends the user's versions after the flip; and a user erasure between a split's flip and its
+drop, and the release leg's run of its waits, decide each moved document on the target, a
+step that read the directory before the flip by running again
 (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard)."""
 
 from __future__ import annotations
@@ -52,10 +54,10 @@ import pytest
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory, content_placement, leases, pg
 from server.core.content_directory import ShardRange, ShardRefused
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, MoveHoldsWriters
 from server.core.schema import content_migrate
 from server.embedding import content as content_embedding
-from server.erasure.app import content_masking, org_delete_content
+from server.erasure.app import content_masking, org_delete_content, saga, saga_steps
 from server.erasure.store import org_deletions
 from server.erasure.store.org_deletions import CONTENT_KEYS, CONTENT_SHARDS
 from server.knowledge.app import (
@@ -76,6 +78,7 @@ from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.access_groups import list_group, namespace_group, principals
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.content_batch import Embedded, Entry, Op, StoredHead
+from server.knowledge.domain.content_postings import term_id
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.legal_holds import Target
 from server.knowledge.domain.segments import Segment
@@ -89,6 +92,7 @@ from tests.integration._resources import unique_org
 from tests.integration.test_content_holds_pg import _finish, _place, _release
 from tests.integration.test_content_restore_pg import _backed_up as _backed_up_shard
 from tests.integration.test_content_restore_pg import _drop as _drop_shard
+from tests.integration.test_content_restore_pg import _erased_on_an_older_build, _no_mark
 from tests.integration.test_vector_leg_pg import _query, _values
 from tests.unit.test_content_search import LEXICAL
 
@@ -154,10 +158,13 @@ _FROM = {
     "segments": "segments",
     "chunk_terms": "chunk_terms",
     "postings": "postings",
+    "pair_postings": "pair_postings",
     "embed_queue": "embed_queue FINAL",
     "writer_epochs": "writer_epochs",
     "access_groups": "access_groups FINAL",
 }
+# The compared tables that carry no `ins_time`.
+_UNTIMED = ("postings", "pair_postings")
 _TERM_DF = (
     "SELECT term, level, sum(chunks) AS chunks, sum(postings) AS postings "
     f"FROM term_df WHERE {_NS} GROUP BY term, level HAVING chunks != 0 OR postings != 0"
@@ -173,7 +180,7 @@ async def _rows(
     params = {"org_id": entry.org_id, "ns_id": entry.ns_id}
     found = {}
     for table, source in _FROM.items():
-        columns = "*" if times or table == "postings" else "* EXCEPT (ins_time)"
+        columns = "*" if times or table in _UNTIMED else "* EXCEPT (ins_time)"
         rows = await c.query_all(f"SELECT {columns} FROM {source} WHERE {_NS}", params)
         found[table] = sorted(rows, key=repr)
     found["term_df"] = sorted(await c.query_all(_TERM_DF, params), key=repr)
@@ -319,7 +326,9 @@ async def test_the_postings_go_in_ranges_of_a_bound_number_of_rows_whatever_thei
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every chunk has a posting of the corpus term, 0, and these documents share their
-    words too: a range ends at the key the bound's rows reach, inside a term as well."""
+    words too: a range ends at the key the bound's rows reach, inside a term as well, of
+    `postings` and of `pair_postings` alike, whose five rows are one pair's here: a pair
+    range bounded or copied from `postings` lands other rows."""
     org = unique_org("cm-terms")
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
@@ -342,13 +351,18 @@ async def test_the_postings_go_in_ranges_of_a_bound_number_of_rows_whatever_thei
         with pytest.raises(ConnectionError):
             await content_move.move(org, "docs", target)
 
-    held = (await _rows(source, entry))["postings"]
-    assert sum(r["term"] == 0 for r in held) == 5
+    held = await _rows(source, entry)
+    assert sum(r["term"] == 0 for r in held["postings"]) == 5
+    # One pair a document, "shared words": the digit is no term.
+    assert [r["term"] for r in held["pair_postings"]] == [term_id("shared words")] * 5
+    assert not {r["term"] for r in held["pair_postings"]} & {r["term"] for r in held["postings"]}
     # No range holds more than the bound's 2 rows: each document has one chunk, so no two
     # rows share a key, and the corpus term's 5 rows take several ranges.
-    assert max(copied) <= 2 and sum(copied) == len(held)
-    assert len(copied) >= len(held) // 2
-    assert (await _rows(target, entry))["postings"] == held
+    rows = len(held["postings"]) + len(held["pair_postings"])
+    assert max(copied) <= 2 and sum(copied) == rows
+    assert len(copied) >= rows // 2
+    moved = await _rows(target, entry)
+    assert (moved["postings"], moved["pair_postings"]) == (held["postings"], held["pair_postings"])
 
 
 async def test_a_write_between_the_postings_ranges_copies_reaches_the_target(
@@ -389,10 +403,48 @@ async def test_a_write_between_the_postings_ranges_copies_reaches_the_target(
     assert report.step == "dropping" and len(written) > 1
     assert served is not None
     moved = await _rows(target, entry)
-    assert moved["postings"] == served["postings"] and moved["heads"] == served["heads"]
+    for table in ("postings", "pair_postings", "heads"):
+        assert moved[table] == served[table], table
     after = await _now(org, "docs")
     for uri in written:
         assert (await _current(target, after, uri)).state == "live"
+
+
+async def test_a_range_with_more_rows_of_a_key_than_the_checks_attempts_copies_them_all(
+    shards: Shards, backed_up: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each batch inserts its group's `access_groups` row again under one key. With no merge
+    on either shard, one range holds three of them, more than the check's one attempt + 1:
+    the range's first copy takes them all, where a copy that kept one a key never passed."""
+    org = unique_org("cm-key")
+    source, target = shards.pooled
+    entry = await directory_cases.place(org, "docs", source)
+    monkeypatch.setattr(settings, "content_move_check_attempts", 1)
+    # Spans count from the epoch, so a day's ends at midnight: one of 10**9 s holds the run.
+    span_s = 10**9
+    monkeypatch.setattr(settings, "content_move_range_seconds", span_s)
+    params = {"org_id": entry.org_id, "ns_id": entry.ns_id}
+    clients = [await content_directory.writer_client(s) for s in (source, target)]
+    for c in clients:
+        await c.execute("SYSTEM STOP MERGES access_groups")
+    try:
+        # A document a batch, all in one writer bucket: the key holds the bucket.
+        for i, uri in enumerate(_in_bucket(0, entry.writer_buckets, "key", 3)):
+            assert await cw.submit(entry, [_write(entry, uri, f"notes {i}")]) == [None]
+        held = await clients[0].query_all(f"SELECT * FROM access_groups WHERE {_NS}", params)
+        assert len(held) == 3
+        assert len({(r["access_group"], r["bucket"]) for r in held}) == 1
+        spans = await content_moves.spans(
+            clients[0], "access_groups", entry.org_id, entry.ns_id, span_s, None, None
+        )
+        assert len(spans) == 1
+        report = await content_move.move(org, "docs", target)
+        assert report.step == "dropping" and report.copied_again == 0
+        moved = await clients[1].query_all(f"SELECT * FROM access_groups WHERE {_NS}", params)
+        assert sorted(moved, key=repr) == sorted(held, key=repr)
+    finally:
+        for c in clients:
+            await c.execute("SYSTEM START MERGES access_groups")
 
 
 @pytest.mark.parametrize("split", [False, True])
@@ -543,12 +595,12 @@ async def test_an_erasure_after_the_flip_runs_on_both_copies_until_the_drop(
         return None
 
     assert await content_erasure.drop_namespaces(org, ["docs"], mark=mark) == 1
+    # The key transaction ends the move: the erasure drops both copies of the old id.
+    assert await _move_row(org) == {"step": "dropped", "target": target, "ended": True}
+    assert await content_moves.open_move(org, "docs") is None
     for shard in (target, source):
         found = await _placed(shard, entry)
         assert found is not None and found.state == "dropping"
-    # The run then ends the move: the erasure drops both copies.
-    assert (await content_move.move(org, "docs")).step == "dropped"
-    assert await _move_row(org) == {"step": "dropped", "target": target, "ended": True}
     # No namespace serves the moved id from the target: a restore of it may start from a
     # backup older than the flip.
     flipped_at = await pg.fetchval("SELECT flipped_at FROM loom.content_moves WHERE org = $1", org)
@@ -557,13 +609,15 @@ async def test_an_erasure_after_the_flip_runs_on_both_copies_until_the_drop(
         await restore_store.finish(run, "done")
 
 
+@pytest.mark.parametrize("older", [False, True], ids=["ended", "left_open"])
 async def test_an_erasure_while_the_drop_waits_for_a_backup_ends_the_move_unclaimed(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, older: bool
 ) -> None:
     """An erasure gives the namespace a fresh id while the run waits for the target's
-    backup: the run's claim finds the fresh id and ends the move `dropped` unclaimed, as
-    the erasure drops both copies of the moved id, and a restore of the target may start
-    from a backup older than the flip."""
+    backup, and ends the move `dropped` unclaimed in that transaction, as it drops both
+    copies of the moved id: the run's claim finds the move ended, and a restore of the
+    target may start from a backup older than the flip. The claim ends `dropped` a move an
+    older build's erasure left open."""
     org = unique_org("cm-erase-wait")
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
@@ -572,7 +626,10 @@ async def test_an_erasure_while_the_drop_waits_for_a_backup_ends_the_move_unclai
     claim_drop = content_moves.claim_drop
 
     async def erased_meanwhile(_run: Any, _backup: str) -> str:
-        assert await content_erasure.drop_namespaces(org, ["docs"], mark=_mark) == 1
+        if older:
+            await _erased_on_an_older_build(org, "docs")
+        else:
+            assert await content_erasure.drop_namespaces(org, ["docs"], mark=_no_mark) == 1
         return ""
 
     async def claims(conn: Any, move: content_moves.Move) -> content_moves.Move:
@@ -581,8 +638,13 @@ async def test_an_erasure_while_the_drop_waits_for_a_backup_ends_the_move_unclai
 
     monkeypatch.setattr(content_move, "_backed_up", erased_meanwhile)
     monkeypatch.setattr(content_moves, "claim_drop", claims)
-    report = await content_move.move(org, "docs", target)
-    assert (report.step, report.waiting, claimed) == ("dropped", "", [])
+    if older:
+        report = await content_move.move(org, "docs", target)
+        assert (report.step, report.waiting) == ("dropped", "")
+    else:
+        with pytest.raises(content_moves.MoveEnded):
+            await content_move.move(org, "docs", target)
+    assert claimed == []
     assert await _move_row(org) == {"step": "dropped", "target": target, "ended": True}
     assert (await _now(org, "docs")).ns_id != entry.ns_id
     for shard in (target, source):
@@ -591,6 +653,73 @@ async def test_an_erasure_while_the_drop_waits_for_a_backup_ends_the_move_unclai
     flipped_at = await pg.fetchval("SELECT flipped_at FROM loom.content_moves WHERE org = $1", org)
     run = await restore_store.start_run(target, "", "B0", flipped_at - timedelta(seconds=1))
     await restore_store.finish(run, "done")
+
+
+async def test_an_erasure_after_the_claim_ends_the_move_and_frees_the_namespace(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run claimed the source copy's drop and stopped, then an erasure gave the namespace
+    a fresh id. The erasure's key transaction ends the move `dropped`, so no open move holds
+    the fresh namespace: it takes a change of its writer buckets, and a move of it starts
+    afresh."""
+    org = unique_org("cm-erase-claimed")
+    source, target = shards.pooled
+    entry = await directory_cases.place(org, "docs", source)
+    assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
+
+    async def backed_up(_run: Any, _backup: str) -> str:
+        return ""
+
+    claim = content_move._claim_drop
+
+    async def claimed_then_stopped(run: Any) -> str:
+        assert await claim(run) == ""
+        raise ConnectionError("the run stopped after its claim")
+
+    monkeypatch.setattr(content_move, "_backed_up", backed_up)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_move, "_claim_drop", claimed_then_stopped)
+        with pytest.raises(ConnectionError):
+            await content_move.move(org, "docs", target)
+    assert await _move_row(org) == {"step": "dropping", "target": target, "ended": False}
+
+    assert await content_erasure.drop_namespaces(org, ["docs"], mark=_no_mark) == 1
+    assert await _move_row(org) == {"step": "dropped", "target": target, "ended": True}
+    assert await content_moves.open_move(org, "docs") is None
+    assert (await cw.change_buckets(org, "docs", 2)).writer_buckets == 2
+    assert (await content_move.plan(org, "docs"))["goes_on_after"] == ""
+
+
+@pytest.mark.parametrize("ends", ["run", "set_back"])
+async def test_a_move_an_older_builds_erasure_left_open_ends_at_its_next_run_or_set_back(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """An older build's erasure gives the namespace a fresh id after the flip and leaves the
+    move open (docs/architecture/rolling-upgrades.md, rule 1434). The move's next run ends
+    it `dropped`, and so does a set-back of its target, which sets nothing back; the fresh
+    namespace then takes a change of its writer buckets."""
+    org = unique_org("cm-erase-older")
+    source, target = shards.pooled
+    entry = await directory_cases.place(org, "docs", source)
+    assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
+
+    async def waits(_run: Any, _backup: str) -> str:
+        return "a complete backup of the target shard that started after the flip"
+
+    monkeypatch.setattr(content_move, "_backed_up", waits)
+    assert (await content_move.move(org, "docs", target)).step == "flipped"
+    await _erased_on_an_older_build(org, "docs")
+    assert await _move_row(org) == {"step": "flipped", "target": target, "ended": False}
+
+    if ends == "run":
+        assert (await content_move.move(org, "docs")).step == "dropped"
+    else:
+        assert await content_restore.set_back(target) == 0
+    assert await _move_row(org) == {"step": "dropped", "target": target, "ended": True}
+    assert (await cw.change_buckets(org, "docs", 2)).writer_buckets == 2
+    for shard in (target, source):
+        found = await _placed(shard, entry)
+        assert found is not None and found.state == "dropping", shard
 
 
 async def _held_keys(shard: int, entry: content_directory.Entry, uri: str) -> list[int]:
@@ -674,7 +803,7 @@ async def test_a_held_erasure_in_a_splits_window_reads_each_documents_versions_o
         return await lacking(c, org_id, ns_id, holds)
 
     monkeypatch.setattr(shard_holds, "lacking", spy)
-    assert await content_erasure.drop_namespaces(org, ["docs"], mark=_mark, saga="") == 1
+    assert await content_erasure.drop_namespaces(org, ["docs"], mark=_no_mark, saga="") == 1
     assert sorted(asked) == sorted([(source, [doc_address(kept)]), (target, [doc_address(held)])])
     after = await _now(org, "docs")
     assert (after.ns_id, after.state) == (entry.ns_id, "active")
@@ -764,7 +893,7 @@ async def test_a_restore_of_the_target_before_the_drop_sets_the_namespace_back_o
     assert (await _current(source, back, THIRD)).state == "live"
 
 
-@pytest.mark.parametrize("when", ["drop_first", "fenced", "ending"])
+@pytest.mark.parametrize("when", ["drop_first", "fenced", "ending", "erased"])
 async def test_a_moves_drop_and_a_set_back_never_both_take_the_source_copy(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, when: str
 ) -> None:
@@ -773,7 +902,9 @@ async def test_a_moves_drop_and_a_set_back_never_both_take_the_source_copy(
     turns the row `restoring`. A set-back that listed the move before the drop's claim
     leaves the source copy to the restore; a drop that read the directory row before a
     set-back fenced the source writes no row there; and a drop once the namespace serves
-    from its source again leaves its rows alone."""
+    from its source again leaves its rows alone. An erasure that runs once the namespace
+    serves from its source again, before the set-back ends the move, ends it `dropped`, and
+    the set-back still counts the namespace."""
     org = unique_org("cm-race")
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
@@ -829,6 +960,9 @@ async def test_a_moves_drop_and_a_set_back_never_both_take_the_source_copy(
     async def ending(move: content_moves.Move, step: str, **kw: Any) -> content_moves.Move:
         if when == "ending" and step == "reverted":
             drops.append(await content_move.move(org, "docs"))
+        if when == "erased" and step == "reverted":
+            # After the set-back handed its leases back, before the move's end.
+            assert await content_erasure.drop_namespaces(org, ["docs"], mark=_no_mark) == 1
         return await finish(move, step, **kw)
 
     async def read_before(_org: str, _namespace: str) -> content_directory.Entry:
@@ -841,6 +975,15 @@ async def test_a_moves_drop_and_a_set_back_never_both_take_the_source_copy(
         monkeypatch.setattr(content_move, "_entry", read_before)
 
     assert await content_restore.set_back(target) == 1
+
+    if when == "erased":
+        assert await _move_row(org) == {"step": "dropped", "target": target, "ended": True}
+        fresh = await _now(org, "docs")
+        assert fresh.ns_id != entry.ns_id and fresh.state == "active"
+        for shard in (source, target):
+            placed = await _placed(shard, entry)
+            assert placed is not None and placed.state == "dropping", shard
+        return
 
     [report] = drops
     assert report.step == "flipped"
@@ -993,10 +1136,6 @@ async def test_a_move_does_not_flip_onto_a_shard_a_restore_runs_on(
     assert await _rows(target, entry) == await _rows(source, entry)
 
 
-async def _mark(_conn: Any) -> None:
-    return None
-
-
 async def _copied(org: str, entry: content_directory.Entry, target: int, mp: Any) -> None:
     """`entry`'s move to `target` stopped after its bulk copy, at `copied`."""
 
@@ -1023,7 +1162,7 @@ async def test_an_erasure_that_read_the_row_before_the_move_started_aborts_it(
     with pytest.MonkeyPatch.context() as mp:
         await _copied(org, entry, target, mp)
 
-    await content_erasure._drop(entry, mark=_mark, saga="")
+    await content_erasure._drop(entry, mark=_no_mark, saga="")
 
     assert await _move_row(org) == {"step": "aborted", "target": target, "ended": True}
     fresh = await _now(org, "docs")
@@ -1043,8 +1182,9 @@ async def test_an_erasure_whose_row_predates_the_flip_drops_both_copies(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The move flipped after the step read the row, while it waited for the leases: the
-    key step's read under them places the namespace on the target, which is dropped with
-    the source copy, and nothing of the old id stays `active` on either shard."""
+    key step's read under them places the namespace on the target, which is dropped with the
+    source copy, nothing of the old id stays `active` on either shard, and the key
+    transaction ends the move."""
     org = unique_org("cm-late")
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
@@ -1062,15 +1202,15 @@ async def test_an_erasure_whose_row_predates_the_flip_drops_both_copies(
 
     # The row as the step read it, before the flip.
     monkeypatch.setattr(content_erasure, "stop_move", as_read)
-    await content_erasure._drop(entry, mark=_mark, saga="")
+    await content_erasure._drop(entry, mark=_no_mark, saga="")
 
     for shard in (source, target):
         found = await _placed(shard, entry)
         assert found is not None, shard
         assert (found.state, found.generation) == ("dropping", flipped.generation + 1), shard
     assert (await _now(org, "docs")).ns_id != entry.ns_id
-    # The run then ends the move, and both masking passes drop their copy.
-    assert (await content_move.move(org, "docs")).step == "dropped"
+    assert await _move_row(org) == {"step": "dropped", "target": target, "ended": True}
+    # Both masking passes drop their copy.
     for shard in (source, target):
         await content_masking.mask_shard(shard, content_masking.Result())
         assert all(rows == [] for rows in (await _rows(shard, entry)).values()), shard
@@ -1197,10 +1337,10 @@ async def test_a_move_started_after_the_erasures_read_refuses_its_key_step_and_v
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(content_erasure, "stop_move", as_read)
         with pytest.raises(ShardRefused, match="turned moving"):
-            await content_erasure._drop(entry, mark=_mark, saga="")
+            await content_erasure._drop(entry, mark=_no_mark, saga="")
     assert (await _placed(source, entry)).state == "active"  # type: ignore[union-attr]
     assert await _move_row(org) == {"step": "copied", "target": target, "ended": False}
-    await content_erasure._drop(entry, mark=_mark, saga="")
+    await content_erasure._drop(entry, mark=_no_mark, saga="")
     assert await _move_row(org) == {"step": "aborted", "target": target, "ended": True}
     copied = await _placed(target, entry)
     assert copied is not None and copied.state == "dropping"
@@ -2010,6 +2150,49 @@ async def test_an_erasure_of_a_spread_namespace_reaches_every_shard_it_spans(
         client = await content_directory.writer_client(shard)
         held = await restore_store.held_pairs(client, content_masking.DROPPED_TABLES)
         assert (split.org_id, split.ns_id) not in held, shard
+
+
+async def test_a_user_erasure_met_by_a_splits_pause_runs_again_without_counting_its_attempt(
+    shards: Shards, backed_up: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user's erasure during a split's recount, under the moved buckets' leases, writes
+    nothing and fails with MoveHoldsWriters, whose attempt the saga gives back; once the
+    split flips, it ends the user's versions on the shard of each one's bucket."""
+    org = shards.dedicated_org
+    a = shards.pooled[0]
+    uris = _one_a_bucket(4)
+    await directory_cases.place(org, "docs", a)
+    await cw.change_buckets(org, "docs", 4)
+    entry = await _now(org, "docs")
+    # Bob wrote the documents of buckets 0 and 3, a kept and a moved one; ann the others.
+    users = ("bob", "ann", "ann", "bob")
+    writes = [
+        _write(entry, u, f"notes {i}", user)
+        for i, (u, user) in enumerate(zip(uris, users, strict=True))
+    ]
+    assert await cw.submit(entry, writes) == [None] * 4
+    met: list[MoveHoldsWriters] = []
+    recount = content_move._recount
+
+    async def erased_meanwhile(run: Any) -> None:
+        with pytest.raises(MoveHoldsWriters) as e:
+            await content_erasure.erase_user(org, "bob", ["bob"])
+        met.append(e.value)
+        await recount(run)
+
+    monkeypatch.setattr(content_move, "_recount", erased_meanwhile)
+    assert (await content_move.move(org, "docs", buckets=(2, 3))).step == "dropped"
+
+    [refused] = met
+    step = saga_steps.ErasureStepError("content_shards.erase_by_user", refused)
+    assert saga._gives_back_attempt(step)
+    split = await _now(org, "docs")
+    for uri in uris:
+        assert await _newest_state(split.shard_of(doc_address(uri)), split, uri) == "live"
+    assert await content_erasure.erase_user(org, "bob", ["bob"]) == 2
+    for uri, user in zip(uris, users, strict=True):
+        shard = split.shard_of(doc_address(uri))
+        assert await _newest_state(shard, split, uri) == ("erased" if user == "bob" else "live")
 
 
 async def _waits(shard: int, entry: content_directory.Entry) -> dict[tuple[int, bytes], int]:

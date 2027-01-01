@@ -73,6 +73,7 @@ from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
+from tests._run_record_gate import _run_reads_gate_never_opened  # noqa: E402, F401 — a fixture
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -309,6 +310,25 @@ def _no_client_config_file(tmp_path_factory: pytest.TempPathFactory) -> Iterator
 
 
 @pytest.fixture(autouse=True)
+def _erasure_mutation_reads_ask_one_server() -> Iterator[None]:
+    """An erasure's read of each replica (its system.mutations, a table's partitions, the
+    org deletion's count of `loom.namespaces`) asks every server of the cluster
+    `replicas.cluster` names, which it reads from system.databases and system.clusters
+    first: each test asks the connected server alone, so a fake client answers the reads
+    themselves, and a test of a cluster sets `mutations.replica_cluster`. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.erasure.store import mutations
+
+    async def connected(_ch: Any) -> str:
+        return ""
+
+    real = mutations.replica_cluster
+    mutations.replica_cluster = connected  # type: ignore[assignment]
+    yield
+    mutations.replica_cluster = real
+
+
+@pytest.fixture(autouse=True)
 def _decision_links_closed() -> Iterator[None]:
     """The decision links gate reads closed, with no fleet read and nothing cached
     between tests; a test that links decisions opens it with
@@ -431,28 +451,6 @@ def _copy_count_not_due() -> Iterator[None]:
     vector_copy_state._due = math.inf
     yield
     vector_copy_state._due = due
-
-
-@pytest.fixture(autouse=True)
-def _run_reads_gate_never_opened() -> Iterator[None]:
-    """No process of the deployment has found the run record's gate open: its key reads
-    absent and takes no write, with no statement, and no test carries this process's
-    answer to the next; a test of the gate replaces `run_reads.store.gate_opened` and
-    `note_gate_opened`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
-    from server.memory.app import run_reads
-    from server.memory.store import run_reads as store
-
-    async def absent() -> bool:
-        return False
-
-    async def no_write() -> None:
-        return None
-
-    real = store.gate_opened, store.note_gate_opened
-    store.gate_opened, store.note_gate_opened = absent, no_write  # type: ignore[assignment]
-    yield
-    store.gate_opened, store.note_gate_opened = real  # type: ignore[assignment]
-    run_reads._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -1937,8 +1935,8 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
 # bucket's, the blacklist matchers', the overlay's parses and bindings, the mail's sends,
-# the export reader's steps, a local embedder's loads and a budgeted or large one's
-# inferences) outlive every test by design.
+# the export reader's steps, the reply fit's measures, a local embedder's loads and a
+# budgeted or large one's inferences) outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
@@ -1950,6 +1948,7 @@ _SHARED_THREAD_PREFIXES = (
     "loom-rename-parse",
     "loom-rename-pass",
     "loom-mail",
+    "loom-reply-measure",
     "loom-embed-inference",
     "loom-embed-load",
 )
@@ -3177,6 +3176,18 @@ def _request_work_left_as_found() -> Iterator[None]:
     token = _current.set(None)
     yield
     _current.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _regex_budget_left_as_found() -> Iterator[None]:
+    """Start every test with no request's regex budget, and put back what was there: a sync
+    test that calls `blacklist_guard.begin_request_budget()` binds the main thread's, and
+    every later test's values would then add up in it instead of each having the whole."""
+    from server.memory.app.blacklist_guard import _request_work
+
+    token = _request_work.set(None)
+    yield
+    _request_work.reset(token)
 
 
 @pytest.fixture(autouse=True)

@@ -336,6 +336,7 @@ async def test_a_search_ranks_the_version_that_stands(
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         V4 + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=label,
         since_s=0,
@@ -375,6 +376,7 @@ async def test_a_search_ranks_no_version_of_a_name_whose_head_the_reader_may_not
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         V3 + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=READER,
         since_s=0,
@@ -580,6 +582,7 @@ async def test_a_search_leaves_out_a_key_as_a_read_by_key_reads_it_deleted_since
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         at + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=READER,
         since_s=0,
@@ -941,6 +944,7 @@ async def test_a_search_reads_a_retirement_overtaken_by_the_bound_as_a_read_by_k
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         at + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=HOLDER,
         since_s=0,
@@ -1050,6 +1054,7 @@ async def test_a_search_keeps_a_key_whose_pick_depends_on_unmerged_rows(
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=("episodic",)
         ),
         V3,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=HOLDER,
         since_s=0,
@@ -1071,7 +1076,7 @@ async def test_a_reader_of_no_shadow_sends_no_turns(served_by: Any) -> None:
         await _get(ch, label, served_by, V4)
         await _changed(ch, V1, V4)
         as_of = past_time_search.as_of_set(
-            search, V4, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
+            search, V4, world=None, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
         )
         statements = [*ch.sent, as_of.sql]
         assert [any("turns_every" in sql for sql in statements)] == [sent]
@@ -1255,8 +1260,29 @@ def _aware(at: datetime | None) -> datetime | None:
             ((V3 + HALF_HOUR, "A"), (V5 + HALF_HOUR, "C")),
             version_time(V5 + HALF_HOUR),
         ),
+        # A retirement of the other name the reader reads, counting from V4, above which a
+        # version the reader may not read counts first, then a revision at V5 and the other
+        # name's head the reader reads.
+        (
+            (
+                SHARED,
+                _row(SHADOW, V2, "B", label=LABELLED, invalid_s=V4 // 1_000_000_000),
+                _row(SHADOW, V3, "X", label=OTHER),
+                _row(NS, V5, "C"),
+                _row(SHADOW, V5 + HALF_HOUR, "D", label=LABELLED),
+            ),
+            READER,
+            ((V1, "A"), (V5, "C")),
+            version_time(V4),
+        ),
     ],
-    ids=["two names", "a duplicate between", "one name", "an overtaken retirement between"],
+    ids=[
+        "two names",
+        "a duplicate between",
+        "one name",
+        "an overtaken retirement between",
+        "a hidden version above a retirement between",
+    ],
 )
 async def test_a_run_revision_below_another_is_superseded_by_the_versions_between(
     history: tuple[str, ...],
@@ -1269,8 +1295,9 @@ async def test_a_run_revision_below_another_is_superseded_by_the_versions_betwee
     one: the lower one's revision is superseded when a read by key of that version says.
     Fails when the bounds read at the higher version alone date it, which find no change
     above that version, when a judged retirement between dates it by its stamp rather
-    than from when it took effect, or when a retirement of the other name that a newer
-    version of its name overtook before it took effect dates it then."""
+    than from when it took effect, when a retirement of the other name that a newer
+    version of its name overtook before it took effect dates it then, or when a version
+    of that name the reader may not read overtakes one it reads."""
     lower = seen[0][0]
     by_key = _served(await _get_version(_store(history), label, served_by, lower))
     assert by_key[2] == superseded

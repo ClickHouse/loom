@@ -2,8 +2,10 @@
 a memory, one row an asking session, and what was decided, one row a change. A change is
 open or not by its rows together (`change_requests.is_open`), so the page and the count group
 them. Every row is inserted under the refusal policy (`put`), so none holds a text that was
-deleted and none lands after an erasure of its scope. The erasure statements are
-`server/erasure/store/steps_memory.py`'s."""
+deleted and none lands after an erasure of its scope. An ask carries the label of what its
+asker read in the label columns `loom.memory` stores (`label_columns`), and each read that
+serves an ask returns its label with it. The erasure statements are
+`server/erasure/store/steps_memory.py`'s and `steps_labels.py`'s."""
 
 from __future__ import annotations
 
@@ -15,7 +17,15 @@ from typing import Any, Final
 from server.core.ch_writes import committed_insert_settings
 from server.core.hashing import canonical_json, hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.memory.domain.change_requests import DECISION, TABLE, Group, State
+from server.memory.domain.change_requests import (
+    DECISION,
+    TABLE,
+    Asked,
+    AskLabel,
+    Group,
+    State,
+)
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.protection import RefusedChange
 from server.memory.store import refusals
 from server.memory.store.rows import KeyInNamespace, next_version
@@ -36,6 +46,12 @@ OPEN_COLUMNS: Final = (
     f"anyIf(state, {_DECIDED}) AS decision, maxIf(decided_at, {_DECIDED}) AS decided"
 )
 OPEN: Final = "asked > 0 AND (decision = '' OR (decision != 'rejected' AND last_asked > decided))"
+# The columns of an ask's label (`AskLabel`), in its field order.
+_LABEL_FIELDS: Final = ("input_namespaces", "label_set_id", "reach_removed", "label_recorded")
+_LABEL: Final = ", ".join(_LABEL_FIELDS)
+# An ask whose label names a namespace, a removal or an item, which a reader of the memory
+# may not be served; every reader of it is served any other.
+LABELLED_ASK: Final = f"{_ASKED} AND (label_set_id != 0 OR notEmpty(reach_removed))"
 
 
 def _newest(column: str, name: str = "") -> str:
@@ -55,11 +71,23 @@ def _open_sql(*, one_memory: bool) -> str:
       {_newest("base_version")}, {_newest("base_sha256")},
       {_newest("agent")}, {_newest("user_id")}, {_newest("session_id")},
       {_newest("asked_by")}, {_newest("asked_agent")}, {_newest("version")},
-      uniqExactIf(asked_agent, {_ASKED}) AS agents, {OPEN_COLUMNS}
+      uniqExactIf(asked_agent, {_ASKED}) AS agents, {OPEN_COLUMNS},
+      arrayDistinct(groupArrayIf(({_LABEL}), {LABELLED_ASK})) AS labels
     FROM loom.memory_change_requests FINAL
     WHERE {_NS}{memory}
     GROUP BY memory_id, fingerprint
     HAVING {OPEN}"""
+
+
+def label_columns(label: LabelSet) -> dict[str, Any]:
+    """The columns an ask records `label`, the label of what its asker read, in: those of
+    `loom.memory` that say who reads a row of `label`, and the mark that it was recorded."""
+    return {
+        "input_namespaces": list(label.entries),
+        "label_set_id": label.label_set_id,
+        "reach_removed": list(label.reach_removed),
+        "label_recorded": 1,
+    }
 
 
 def ask_row(
@@ -74,9 +102,10 @@ def ask_row(
     asked_agent: str,
     asked_session: str,
     now: datetime,
+    label: LabelSet,
 ) -> dict[str, Any]:
     """One session's request for `change`: every column set. `identity` is the memory's own
-    (agent, user_id, session_id)."""
+    (agent, user_id, session_id), and `label` the label of what the asker read."""
     return {
         "org": change.org,
         "namespace": change.namespace,
@@ -101,6 +130,7 @@ def ask_row(
         "decided_by": "",
         "decided_at": None,
         "version": next_version(),
+        **label_columns(label),
     }
 
 
@@ -141,6 +171,11 @@ def decision_row(
         "decided_by": decided_by,
         "decided_at": group.last_asked if closed else decided_at,
         "version": group.last_version if closed else next_version(),
+        # A decision is no ask: it carries no label.
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [],
+        "label_recorded": 0,
     }
 
 
@@ -169,10 +204,10 @@ async def for_change(
     org: str, namespace: str, memory_id: str, fingerprint: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The decision on one change of one memory, first, and its newest requests, without
-    their texts."""
+    their texts, each with its label."""
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT requester, asked_agent, asked_at, state, decided_at
+        SELECT requester, asked_agent, asked_at, state, decided_at, {_LABEL}
         FROM loom.memory_change_requests FINAL
         WHERE {_NS} AND memory_id = {{mid:UUID}} AND fingerprint = {{fp:FixedString(64)}}
         ORDER BY {_ASKED}, version DESC
@@ -180,6 +215,24 @@ async def for_change(
         """,
         params={"org": org, "ns": namespace, "mid": memory_id, "fp": fingerprint},
     )
+
+
+async def labelled_asks(
+    org: str, namespace: str, memory_ids: Collection[str], *, ch: _CHClient | None = None
+) -> list[AskLabel]:
+    """The label of each ask of `memory_ids` that names a namespace, a removal or an item
+    (`LABELLED_ASK`), once each."""
+    if not memory_ids:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT DISTINCT {_LABEL}
+        FROM loom.memory_change_requests FINAL
+        WHERE {_NS} AND memory_id IN {{ids:Array(UUID)}} AND {LABELLED_ASK}
+        """,
+        params={"org": org, "ns": namespace, "ids": sorted(memory_ids)},
+    )
+    return [AskLabel.of(r) for r in rows]
 
 
 def _group(r: Mapping[str, Any]) -> Group:
@@ -200,6 +253,9 @@ def _group(r: Mapping[str, Any]) -> Group:
         agents=int(r["agents"]),
         last_asked=r["last_asked"],
         last_version=int(r["last_version"]),
+        labels=tuple(
+            sorted({AskLabel.of(dict(zip(_LABEL_FIELDS, x, strict=True))) for x in r["labels"]})
+        ),
     )
 
 
@@ -239,14 +295,15 @@ async def texts(
     changes: Collection[tuple[str, str]],
     *,
     ch: _CHClient | None = None,
-) -> dict[tuple[str, str], tuple[str, str]]:
-    """The suggested text (JSON) and the reason of the last ask of each (memory id,
-    fingerprint)."""
+) -> dict[tuple[str, str], Asked]:
+    """The last ask of each (memory id, fingerprint): its suggested text (JSON), its reason
+    and its label, read together, so the label is that of the text."""
+    newest = ", ".join(_newest(c) for c in _LABEL_FIELDS)
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
         SELECT toString(memory_id) AS mid, fingerprint AS fp,
-          {_newest("suggested_value")}, {_newest("reason")}
+          {_newest("suggested_value")}, {_newest("reason")}, {newest}
         FROM loom.memory_change_requests FINAL
         WHERE {_NS} AND (memory_id, fingerprint) IN {{pairs:Array(Tuple(UUID, String))}}
         GROUP BY memory_id, fingerprint
@@ -255,7 +312,11 @@ async def texts(
         "pairs",
     )
     return {
-        (str(r["mid"]), hash_text(r["fp"])): (str(r["last_suggested_value"]), str(r["last_reason"]))
+        (str(r["mid"]), hash_text(r["fp"])): Asked(
+            str(r["last_suggested_value"]),
+            str(r["last_reason"]),
+            AskLabel.of({c: r[f"last_{c}"] for c in _LABEL_FIELDS}),
+        )
         for r in rows
     }
 

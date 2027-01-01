@@ -117,7 +117,11 @@ async def _run(
         calls.append("saga")
         return await saga(org, namespace, completed=completed, row=row, verify=verify)
 
+    async def every_replica_done() -> None:
+        """Every replica has applied the saga's deletes before its census."""
+
     monkeypatch.setattr(h, "_saga_namespace", fake_saga)
+    monkeypatch.setattr(saga_steps, "every_replica_done", every_replica_done)
     monkeypatch.setattr(h, "checkpoint", fake_checkpoint)
     monkeypatch.setattr(h.audit, "emit", fake_emit)
     monkeypatch.setattr(erasure_census, "residue_census", fake_census)
@@ -1285,8 +1289,9 @@ def _no_living_documents(monkeypatch) -> None:
 
 
 def _no_lineage_edges(monkeypatch) -> None:
-    """The scope holds no lineage edge written before the census, and no clustered copy
-    whose centroids were named before it."""
+    """The scope holds no lineage edge written before the census, no clustered copy
+    whose centroids were named before it, and no label head of a document row it
+    deleted; no held document's release finished since."""
     from server.knowledge.app import vector_ivf_maintenance
 
     async def none_counted(org, st, sv, *, verified_at, ch=None):
@@ -1295,7 +1300,15 @@ def _no_lineage_edges(monkeypatch) -> None:
     async def none_named(org, namespaces, *, before, left, **_):
         return 0
 
+    async def no_heads(org, scope_type, scope, *, before, reach=None, ch=None):
+        return 0
+
+    async def none_released(since, *, org=None, after=None, limit, ch=None):
+        return []
+
     monkeypatch.setattr(lineage_steps, "count_before", none_counted)
+    monkeypatch.setattr(memory_steps, "label_heads_left", no_heads)
+    monkeypatch.setattr("server.erasure.store.hold_waits.released_since", none_released)
     monkeypatch.setattr(vector_ivf_maintenance, "count_stale", none_named)
     monkeypatch.setattr(vector_ivf_maintenance, "reverify", none_named)
 
@@ -3183,6 +3196,7 @@ async def test_re_verify_completed_reads_and_resumes_inside_the_erasure_request_
         "_decision_sources_left",
         "_discussion_turns_left",
         "_label_reached_left",
+        "_label_heads_left",
     )
     seen: dict[str, tuple[frozenset[str], bool]] = {}
 

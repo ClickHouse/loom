@@ -12,6 +12,7 @@ run's model alone, or the run ended when another writer changed the row."""
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import uuid
@@ -28,14 +29,17 @@ from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
 from server.core.listed_names import LISTED_BYTES, quoted_scope
 from server.knowledge.app import content_cutover
+from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
-from server.knowledge.domain import segments
-from server.knowledge.domain.content_seal import DIRECT
+from server.knowledge.domain import content_postings, segments
+from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
+from server.knowledge.store import content_cutover as cutover_store
 from server.settings import settings
 
 AT = datetime(2026, 3, 4, 5, 6, 7)
+KEY = doc_address("doc://a")
 
 
 def _chunks(text: str, *, starts: bool = True) -> list[cc.OldChunk]:
@@ -113,6 +117,39 @@ def test_segments_are_cut_from_the_text_by_the_chunks_windows() -> None:
     assert segments.join(cc.version_segments(_chunks(text, starts=False), text)) == text
 
 
+def test_a_segment_keeps_its_chunks_heading_level_index_and_noise_label() -> None:
+    """Fails when the copy drops what main's outline and the stack's noise filter read
+    from a chunk's metadata: its heading's level and index, and its noise label."""
+    text = "## Setup\nfirst\n## Setup\nsecond\n"
+    chunks = [
+        cc.OldChunk(0, "first\n", start=9, path=("Setup",), depth=2),
+        cc.OldChunk(1, "second\n", start=24, path=("Setup",), depth=2, section_idx=1, noise=True),
+    ]
+    for found in (cc.version_segments(chunks, text), cc.version_segments(chunks)):
+        kept = [(s.path, s.depth, s.section_idx, s.noise) for s in found]
+        assert kept == [(("Setup",), 2, 0, False), (("Setup",), 2, 1, True)]
+
+
+def test_the_copy_reads_a_chunks_metadata_as_mains_outline_does() -> None:
+    """Fails when the copy parses a chunk's metadata apart from `read_structure`: a bool or
+    negative level, index or start reads as none, an empty heading is no part of the path,
+    and metadata that does not parse reads empty."""
+    row = {"chunk_idx": 2, "content": "x", "context": "", "hidden": 0, "hidden_reason": "",
+           "hidden_passage": ""}  # fmt: skip
+    meta = {"section_path": ["Ops", ""], "section_depth": True, "section_idx": -1,
+            "char_start": True, "speakers": ["Ana"], "noise": True}  # fmt: skip
+    c = cutover_store._chunk({**row, "chunk_metadata": json.dumps(meta)})
+    assert (c.start, c.path, c.depth, c.section_idx, c.speakers, c.noise) == (
+        None,
+        ("Ops",),
+        0,
+        0,
+        ("Ana",),
+        True,
+    )
+    assert cutover_store._chunk({**row, "chunk_metadata": "not json"}) == cc.OldChunk(2, "x")
+
+
 def test_a_version_without_its_text_is_rebuilt_from_its_chunks() -> None:
     text = "one\ntwo\nthree\n"
     assert segments.join(cc.version_segments(_chunks(text))) == text
@@ -152,6 +189,39 @@ def test_a_hidden_passage_stays_hidden() -> None:
     ]
     spans = [(h.start, h.end) for s in cc.version_segments(both) for h in s.spans]
     assert spans == [(0, 3), (3, 8)]
+
+
+def test_a_live_version_gets_its_pairs_with_its_postings() -> None:
+    """The copy indexes a live version as a write does: the postings, pairs and
+    `chunk_terms` rows of its segments under its group's index, a hidden chunk's rows with
+    its passage."""
+    secret = "the vault code"
+    text = f"quarterly numbers\n{secret}\n"
+    mark = ChunkMark("secret", passage_sha256(secret), 1)
+    chunks = _chunks(text)
+    chunks[1] = cc.OldChunk(1, chunks[1].text, start=chunks[1].start, mark=mark)
+    start = text.index(secret)
+    span = HiddenSpan(passage_sha256(secret), "secret", "", start, start + len(secret))
+    found = cc.version_segments(chunks, text, [span])
+    passage = found[1].hidden_passage
+    assert passage
+    out = content_cutover._Page(_row((RUN_MODEL,)), RUN_MODEL, 1024)
+    content_cutover._index(out, KEY, 5, found, ["", ""], 3)
+    term_id = content_postings.term_id
+    assert {
+        (p["term"], p["content_version"], p["group_index"], p["hidden"], p["hidden_passage"])
+        for p in out.rows["pair_postings"]
+    } == {
+        (term_id("quarterly numbers"), 5, 3, 0, 0),
+        (term_id("the vault"), 5, 3, 1, passage),
+        (term_id("vault code"), 5, 3, 1, passage),
+    }
+    words = [content_postings.Posting(**p) for p in out.rows["postings"]]
+    assert {p.term for p in words} == {
+        content_postings.CORPUS_TERM,
+        *(term_id(w) for w in ("quarterly", "numbers", "the", "vault", "code")),
+    }
+    assert out.rows["chunk_terms"] == cb.chunk_terms(KEY, words)
 
 
 def test_the_vector_of_record_is_the_renormalised_prefix_as_int8() -> None:

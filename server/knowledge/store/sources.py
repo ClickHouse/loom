@@ -56,6 +56,7 @@ from server.core import (
     pg_cursors,
     pg_grants,
     pg_registry,
+    request_work,
 )
 from server.core.ch import decision_reads, mutate_org, own_write_reads, sequential_reads
 from server.core.datetimes import (
@@ -3132,7 +3133,10 @@ async def source_documents(
     """The live documents the sync wrote under `tag` (`domain.home`), newest first, at
     most DOCUMENTS_LIMIT, each with the class it stores ('' for none).
     A tag filter over the namespace's key prefix: `metadata` is a JSON string
-    the table's key does not cover."""
+    the table's key does not cover. The read scans the namespace by name, so it holds the
+    request's store figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri, title, tags, source_class, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
@@ -3161,12 +3165,14 @@ async def sample_source_uris(
     of the address: a stable sample of the source's items, whatever their age, drawn
     among the copies `labels` admits, a scope over `namespace` alone and the caller's
     label scope of it when none is given, so a copy that scope leaves out takes none of
-    the `n` places."""
+    the `n` places. The read scans the namespace by its names, so it holds the request's
+    store figures back by that scope (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n}
     if labels is None:
         labels = await label_scope.scope(org, [namespace])
     elif labels.targets != (namespace,):
         raise ValueError("a sample takes a label scope over its namespace alone")
+    await request_work.withhold_store_parts_under(org, labels)
     names = label_scope.namespaces_sql(labels, params)
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri FROM loom.documents FINAL "
@@ -3875,7 +3881,10 @@ async def count_documents(
     """How many live documents the sync wrote under `tag` (`domain.home`). A decision
     statement: the count decides an incremental turn's room for new documents, whether a
     removal left a copy, and whether a recording source's follow candidates are past the
-    absent share of its copies (`source_governance._follow_held`)."""
+    absent share of its copies (`source_governance._follow_held`). The count scans the
+    namespace by name, so it holds the request's store figures back where the org may hold
+    a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     with decision_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM loom.documents FINAL {_TAGGED_COPIES}",
@@ -3888,7 +3897,10 @@ async def count_items(org: str, namespace: str, tag: str, *, ch: _CHClient | Non
     """How many store items the live documents the sync wrote under `tag` (`domain.home`)
     came from: an item at two addresses, a moved one's held old copy beside its new one,
     counts once. A decision statement: the count decides the unshare bound a page store
-    source holds."""
+    source holds. The count scans the namespace by name, so it holds the request's store
+    figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     with decision_reads():
         row = await (ch or _default_client()).query_one(
             "SELECT uniqExact(JSONExtractString(metadata, 'ingested_from')) AS n "
@@ -4385,20 +4397,54 @@ async def uploaded_threads(
     ]
 
 
+async def _copies_served(
+    org: str, namespace: str, labels: label_scope.LabelScope | None
+) -> label_scope.LabelScope | None:
+    """The scope a count of assigned copies in `namespace` keeps them by: `labels`, the
+    caller's scope of `namespace`, over its own rows, since a copy is stored in its home
+    alone, never in a derived shadow; None for a count with no scope, which decides what
+    happens to every copy (a retirement, a turn's room) and counts each one. A copy of a
+    namespace source can carry a removal entry, so a caller's count leaves out those its
+    scope hides (`label_scope.removals_and`), as every other read of the copies answers
+    them missing. Either count reads the source's key range whole and leaves copies out
+    after the read, and the granule at the range's edge can hold rows of the names
+    sorted beside it once parts merge, so the request's store figures are held back
+    first: by the scope where it leaves rows out, else where the org may hold a labelled
+    row (`request_work.withhold_store_parts_under`, `withhold_store_parts_in`)."""
+    if labels is None:
+        await request_work.withhold_store_parts_in(org)
+        return None
+    if labels.targets != (namespace,):
+        raise ValueError("a copy count takes a label scope over its namespace alone")
+    own = label_scope.without_shadows(labels)
+    await request_work.withhold_store_parts_under(org, own)
+    return own
+
+
 async def count_assigned_copies(
-    org: str, namespace: str, source_id: str, *, besides: str = "", ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_id: str,
+    *,
+    besides: str = "",
+    labels: label_scope.LabelScope | None = None,
+    ch: _CHClient | None = None,
 ) -> int:
     """How many live copies the assigned source `source_id` owns (`assigned_copies`), the
-    one at the address `besides` left out ('' leaves none out)."""
+    one at the address `besides` left out ('' leaves none out): every one, or with
+    `labels`, the caller's scope of `namespace`, those it serves (`_copies_served`)."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "prefix": assigned_prefix(source_id),
+        "actor": SYNC_WORKER_ACTOR,
+        "besides": besides,
+    }
+    own = await _copies_served(org, namespace, labels)
+    served = label_scope.removals_and(own, namespace, params) if own else ""
     row = await (ch or _default_client()).query_one(
-        f"SELECT count() AS n {_ASSIGNED_COPIES} AND source_uri != {{besides:String}}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "prefix": assigned_prefix(source_id),
-            "actor": SYNC_WORKER_ACTOR,
-            "besides": besides,
-        },
+        f"SELECT count() AS n {_ASSIGNED_COPIES}{served} AND source_uri != {{besides:String}}",
+        params=params,
     )
     return int((row or {}).get("n") or 0)
 
@@ -4484,11 +4530,13 @@ async def _count_by_source(
     aggregate: str,
     bind: Callable[[list[str]], Mapping[str, Any]],
     ch: _CHClient | None,
+    labels: label_scope.LabelScope | None = None,
 ) -> dict[str, int]:
     """`aggregate`, an expression over one source's live copies (`assigned_copies`) that
     may read `copy_source`, for each assigned source of `source_ids` that owns a copy, by
-    the source id each copy address names. `bind(ids)` answers the parameters
-    `aggregate` reads for one statement's ids.
+    the source id each copy address names: over every copy, or with `labels`, the
+    caller's scope of `namespace`, those it serves (`_copies_served`). `bind(ids)`
+    answers the parameters `aggregate` reads for one statement's ids.
 
     Each asked source is held by its own start of the sort key, so the statement reads
     the granules the asked sources' key ranges lie in, not the rest of the namespace's
@@ -4496,7 +4544,10 @@ async def _count_by_source(
     every copy of the namespace.
     Its planning grows with the sources asked, not with the copies the namespace holds.
     One statement for up to `_COUNT_SOURCES` sources, and one more for each further
-    such list."""
+    such list; none, and no hold, for no source."""
+    if not source_ids:
+        return {}
+    own = await _copies_served(org, namespace, labels)
     client = ch or _default_client()
     counts: dict[str, int] = {}
     for at in range(0, len(source_ids), _COUNT_SOURCES):
@@ -4515,9 +4566,11 @@ async def _count_by_source(
         asked = " OR ".join(
             f"startsWith(source_uri, {{range{n}:String}})" for n in range(len(ranges))
         )
+        served = label_scope.removals_and(own, namespace, params) if own else ""
         rows = await client.query_all(
             f"SELECT {copy_source_sql(params)} AS copy_source, {aggregate} AS n "
-            f"{_ASSIGNED_COPIES} AND ({asked}) GROUP BY copy_source LIMIT {{limit:UInt32}}",
+            f"{_ASSIGNED_COPIES}{served} AND ({asked}) GROUP BY copy_source "
+            "LIMIT {limit:UInt32}",
             params=params,
         )
         counts.update({str(r["copy_source"]): int(r["n"]) for r in rows})
@@ -4525,13 +4578,19 @@ async def _count_by_source(
 
 
 async def count_copies_by_source(
-    org: str, namespace: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_ids: Sequence[str],
+    *,
+    labels: label_scope.LabelScope | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """How many live copies each assigned source of `source_ids` owns
-    (`assigned_copies`), by source id, each held to its key range (`_count_by_source`).
-    A source that owns none is absent."""
+    (`assigned_copies`), by source id, each held to its key range (`_count_by_source`):
+    every one, or with `labels`, the caller's scope of `namespace`, those it serves. A
+    source that owns none is absent."""
     return await _count_by_source(
-        org, namespace, sorted(set(source_ids)), "count()", lambda _ids: {}, ch
+        org, namespace, sorted(set(source_ids)), "count()", lambda _ids: {}, ch, labels
     )
 
 

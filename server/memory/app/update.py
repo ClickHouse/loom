@@ -392,17 +392,20 @@ def _sends_content(input: MemoryUpdateInput | MemoryUpdateByIdInput) -> bool:
 
 
 async def _label_revision(
-    input: MemoryUpdateInput | MemoryUpdateByIdInput, existing: MemoryRow
+    input: MemoryUpdateInput | MemoryUpdateByIdInput,
+    existing: MemoryRow,
+    drawn_from: Mapping[str, Any] | None = None,
 ) -> None:
     """The label the writer's reads give a revision of `existing` that sends content
-    (`write.revision_label`), computed once a keyed resend found no revision its key
-    recorded, and refused as memory.set refuses a write's label. `_write_revision` joins
-    it with the label of the head it writes over (`write.revised_label`), and the join
-    holds for the head the version lands over: the insert refuses a head that moved since
-    (`expected_heads`, under Postgres `heads_unchanged`). A revision that sends none keeps
-    the row's label and reads no run record."""
+    (`write.revision_label`), with the label it was `drawn_from` joined, computed once a
+    keyed resend found no revision its key recorded, and refused as memory.set refuses a
+    write's label. `_write_revision` joins it with the label of the head it writes over
+    (`write.revised_label`), and the join holds for the head the version lands over: the
+    insert refuses a head that moved since (`expected_heads`, under Postgres
+    `heads_unchanged`). A revision that sends none keeps the row's label and reads no run
+    record."""
     if _sends_content(input):
-        input._label = await revision_label(input.org, existing)
+        input._label = await revision_label(input.org, existing, drawn_from=drawn_from)
 
 
 def _count_labelled(
@@ -426,7 +429,12 @@ def _no_live_row() -> MemoryUpdateByIdOutput:
 
 
 async def revise_fetched_row(
-    input: MemoryUpdateByIdInput, existing: MemoryRow, *, op: str, labelled: bool
+    input: MemoryUpdateByIdInput,
+    existing: MemoryRow,
+    *,
+    op: str,
+    labelled: bool,
+    drawn_from: Mapping[str, Any] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's write of `input` over `existing`, a head its caller read,
     authorized and decided the revision on: the whole revision path (lock, expiry,
@@ -438,7 +446,9 @@ async def revise_fetched_row(
     writes text of its own (an accepted change request's), so the revision takes the
     caller's label joined with the row's, refused, handed to memory.set and counted under
     `op` as memory.update_by_id's is (`_label_revision`); otherwise
-    (memory.apply_everywhere's tags, which add no text) it keeps the row's label."""
+    (memory.apply_everywhere's tags, which add no text) it keeps the row's label.
+    `drawn_from`: the stored label of what the text came from (an accepted change request's
+    ask, `write.revision_label`), joined to a `labelled` revision's."""
     from server.memory.app.id_namespace import refuse_wildcard_row
 
     refuse_wildcard_row(existing.namespace)
@@ -450,6 +460,7 @@ async def revise_fetched_row(
             op=op,
             if_match_version=existing.version,
             labelled=labelled,
+            drawn_from=drawn_from,
         )
 
 
@@ -1206,6 +1217,7 @@ async def _update_live_row(
     own_actor: str = "",
     shared: share.Share | None = None,
     labelled: bool = False,
+    drawn_from: Mapping[str, Any] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
@@ -1227,7 +1239,7 @@ async def _update_live_row(
         if replayed is not None:
             return replayed
     if labelled:
-        await _label_revision(input, existing)
+        await _label_revision(input, existing, drawn_from)
     try:
         out = await _revise_head(
             input,

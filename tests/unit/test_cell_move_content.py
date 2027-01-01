@@ -65,6 +65,7 @@ class _Pg:
     namespaces: list[dict] = field(default_factory=list)
     shards: list[dict] = field(default_factory=list)
     clouds: list[str] = field(default_factory=list)
+    writer_replicas: dict[str, int] = field(default_factory=dict)
     orgs: list[dict] = field(default_factory=list)
     moves: list[dict] = field(default_factory=list)
     flips: list[dict] = field(default_factory=list)
@@ -84,6 +85,7 @@ class _Pg:
                 "search_replicas_min": 1,
                 "search_replicas_max": 1,
                 "cloud_service": f"svc-{w}" if w in self.clouds else "",
+                "writer_replicas": self.writer_replicas.get(w, 1),
             }
             for w in sorted({s["warehouse"] for s in self.shards})
         ]
@@ -268,19 +270,25 @@ async def test_a_shard_c2_does_not_hold_names_how_to_register_it(
     """Every shard the org's namespaces sit on and each of its dedicated shards, one with
     no namespace included, at C1's target size, with the services C1 holds for a warehouse
     C2 has not registered, which `loom content shard add` needs then."""
-    c1 = _c1(namespaces=[_namespace("docs", 11, LOCAL)], clouds=["acme-1"])
+    c1 = _c1(
+        namespaces=[_namespace("docs", 11, LOCAL)],
+        clouds=["acme-1"],
+        writer_replicas={"acme-1": 2},
+    )
     c1.shards[2]["target_bytes"] = 20
     pooled, dedicated = await cell_move_content.blockers(_Cells(c1, _Pg()), ORG)
     assert f"content shard {LOCAL} of {ORG!r} (namespaces docs) is not registered" in pooled
     assert (
         "`loom content shard add --warehouse pool --database db2 --writer pool-writer:9440 "
-        f"--search pool-search:9440 --target-bytes 10 --shard {LOCAL} --apply`"
+        f"--search pool-search:9440 --target-bytes 10 --shard {LOCAL} --apply`, or"
     ) in pooled
     assert "`loom content move`" in pooled
+    # The writer replicas C1 records for a warehouse, when more than one, are recorded too.
     assert (
         "`loom content shard add --warehouse acme-1 --database db3 --writer acme-1-writer:9440 "
         f"--search acme-1-search:9440 --cloud-service svc-acme-1 --dedicated --org {ORG} "
-        f"--target-bytes 20 --shard {DEDICATED} --apply`"
+        f"--target-bytes 20 --shard {DEDICATED} --apply`, then `loom content warehouse set "
+        "--warehouse acme-1 --writer-replicas 2 --apply`"
     ) in dedicated
     # A warehouse C2 holds already takes no services.
     _backed_up(backups, POOLED)

@@ -264,6 +264,29 @@ async def test_a_reconcile_keeps_a_row_a_live_add_wrote_within_the_grace(router_
     assert row["verified"] is True  # the pass never lowers a row seen after its t0
 
 
+async def test_a_settled_remove_spares_a_row_an_add_wrote_within_its_grace(
+    router_db: Any,
+) -> None:
+    """An account_gone's remove may land after another writer's add of the same address,
+    whose account write its read did not see: it deletes only a row last seen before
+    SETTLED_GRACE_S, well within the reconcile's grace. A plain remove deletes at once."""
+    await _org("acme")
+    p = _presented(FIRST)
+    await identity.add(FIRST, p, [_entry("bob@acme.com", "acme")])
+    assert await identity.remove(FIRST, p, "bob@acme.com", "acme", settled=True) == 0
+    assert len(await _rows(router_db)) == 1
+    assert await identity.remove(FIRST, p, "bob@acme.com", "acme") == 1
+    assert await _rows(router_db) == []
+
+    await identity.add(FIRST, p, [_entry("bob@acme.com", "acme")])
+    await router_db.execute(
+        "UPDATE loom_router.identity_orgs SET seen_at = now() - make_interval(secs => $1)",
+        identity.SETTLED_GRACE_S + 60,
+    )
+    assert await identity.remove(FIRST, p, "BOB@acme.com", "acme", settled=True) == 1
+    assert await _rows(router_db) == []
+
+
 async def test_a_reconcile_keeps_a_personal_orgs_owner_until_its_first_account(
     router_db: Any,
 ) -> None:

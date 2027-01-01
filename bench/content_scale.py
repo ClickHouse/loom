@@ -4,42 +4,67 @@ H2, H3), fits each figure's growth and judges every gate against its line.
 
     plan   --rung R               the gates R judges on this build, the ones held back and
                                   why, and the ones another harness reports
-    rig    --out F [--vectors V --real-queries Q [--real-documents D] [--check-only]]
+    rig    --out F [--vectors V --real-queries Q [--real-documents D] [--model M]
+                [--check-only]]
                                   the vector leg's records at nested sizes of the real
                                   vectors in V (an .npy of unit rows, read with the queries
                                   in Q) and of the generator, the generator's calibration
                                   and check, and the vector-growth section of a rung's
-                                  results: the shared-slope fits; no server. Its points go
-                                  to F's .npz, and each generator measurement to F's
-                                  .measured.jsonl, which a rerun reads back. With D, each
-                                  real row's document, and V holding only the held-out
-                                  rows, the generator's filtered check too. With
-                                  --check-only, it stops after the checks, and a rerun
-                                  without it to the same F measures the growth sizes and
-                                  adds the vector-growth section
+                                  results: the shared-slope fits, the held-out slice's
+                                  recall across shards against a lone slice's and, with M,
+                                  its recall after 30 days of inserts at the model's
+                                  reference ingest rate against fresh centres; no server.
+                                  Its points go to F's .npz, and each generator measurement
+                                  to F's .measured.jsonl, which a rerun reads back. With D,
+                                  each real row's document, and V holding only the
+                                  held-out rows, the generator's filtered check too. With
+                                  --check-only, it stops after the checks and removes F's
+                                  .npz, and a rerun without it to the same F measures the
+                                  growth sizes and adds the vector-growth section
+    transitions --vectors V --real-queries Q --out F [--real-documents D] [--languages L]
+                [--wide-vectors W --wide-queries WQ] [--renamed R]
+                                  rung L's transitions section from the real vectors in V
+                                  (`content_scale_rig.transitions`): each transition's list
+                                  coverage of the exact top 10 before the recall check and
+                                  once it raised the probes; a transition whose input is not
+                                  given is left out.
+                                  D gives each row's document, for the topics; L a language
+                                  label a row; W the same rows in the upgraded model's
+                                  space, with its queries WQ; R the renamed chunks' rows and
+                                  re-embedded vectors; no server
     run    --rung L --rig F --out F
                                   rung L's load and searches on a stack of the ladder's own
                                   (`content_scale_load`), its corpus drawn from the
                                   generator the rig calibrated, as load whether its check
                                   passed or not; the load_generator section, the end-to-end
                                   and cold sections of its results, saved after each row,
-                                  the get section, and with --ingest-rate the write-chain
-                                  section
+                                  the get, keyed-reads, statements and erasure-lookup
+                                  sections, the vector layout, and with --ingest-rate the
+                                  write-chain section
     run    --rung H1 --out F --writer W --search S --approve-spend --rung-l F... --model M
                                   rung H1's load and legs on services of the ladder's own
-                                  (`content_scale_hosted`): the filtered-rows, latency and
-                                  spend sections, and the growth points in F's .npz, each
-                                  saved as it is measured. It starts only on rung L's
-                                  results files (--rung-l) and sections read whole
-                                  (--rung-l-section NAME=F) that pass as judge judges them
-                                  with M
+                                  (`content_scale_hosted`): the filtered-rows, latency,
+                                  exhaustive-threshold and spend sections, and the growth
+                                  points in F's .npz, each saved as it is measured. It
+                                  starts only on rung L's results files (--rung-l) and
+                                  sections read whole (--rung-l-section NAME=F) that pass as
+                                  judge judges them with M
     run    --rung H2 ... --peak-rate R
                                   rung H2's, a shard a namespace and neighbour orgs beside
                                   its own: the filtered-rows, whole-org, latency at the 3x
-                                  peak and victim, and spend sections, and the growth points
+                                  peak and victim, cost and spend sections, and the growth
+                                  points; the cost section prices each component at M's cost
+                                  rates
     drop   --results F            the services a run kept for the rung's suites
                                   (`--keep-services`) stopped and deleted, and the hours
                                   they were kept added to F's spend
+    suite  permissions|migration|leakage --results F --out S
+                                  a suite of rung H1 on the services its run kept
+                                  (`content_scale_suites`): the permission feed's drain,
+                                  gaps and listing; the cutover copy of the loaded corpus
+                                  written into main's tables; or the leakage suite against
+                                  a server on them. Each writes its section to S, which
+                                  judge reads with --section NAME=S
     growth --points P... [--rig F] --out F
                                   the vector-growth section from every source's points: the
                                   shared-slope fit, the generator pooled only if the rig's
@@ -58,7 +83,12 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   a file that is missing or holds no JSON, or two files
                                   that hold one section with different values, a list's
                                   rows aside; rung L's answers section is
-                                  `content_scale_answers`'s results
+                                  `content_scale_answers`'s results, and its leakage,
+                                  faults, clickhouse_only and embedder sections, each read
+                                  whole, come from the leakage suite
+                                  (`tests/_leakage_section.py`), the fault gate's content
+                                  profile, `content_scale_clickhouse_only` and
+                                  `embedder_cost`'s CPU run
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing; rung H1 also refuses
@@ -67,15 +97,16 @@ L, H1 and H2. The generator is load, not evidence: rung L and H1's generator run
 growth leg alone, take it whether its check passed or not, and rung L records the figures
 that read its neighbourhoods without judging them. The harness judges rung H3, which runs on
 the generator's vectors and refuses a generator whose rows are lighter than real ones at
-H1's checkpoints; H3's legs drive namespace moves and org deletion on content shards, and
-come with the build that has them. Every run, the local one included, reads and writes only
-a stack of the ladder's own. `rig` and `run` measure: they are benchmark runs, not tests.
+H1's checkpoints; H3's legs, which drive namespace moves and org deletion on content shards,
+are not in this harness yet, and the rung waits for searches served from content shards.
+Every run, the local one included, reads and writes only a stack of the ladder's own. `rig`
+and `run` measure: they are benchmark runs, not tests.
 
 The model file holds the lines measured or priced before this harness
 (`content_scale_gates.Model`): the planning line, the vector leg's scoped p99, the lexical
 leg's cost fit, the statement counts per op, the scanned bytes a chunk, the cost model's
-other lines, the reference ingest rate and the hosted rungs' lines, rung L's draw count at
-the narrowest share among them.
+other lines and the rates rung H2's cost leg prices its components at, the reference ingest
+rate and the hosted rungs' lines, rung L's draw count at the narrowest share among them.
 """
 
 from __future__ import annotations
@@ -319,6 +350,7 @@ def rig(args: argparse.Namespace) -> int:
         order = np.random.default_rng(args.seed).permutation(len(values))
         held: dict[str, np.ndarray] = {}
         held_slice: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+        held_rows = np.sort(order[:HELD_OUT])
         for n in (*REAL_SIZES, HELD_OUT):
             rows = np.sort(order[:n])
             sliced = values[rows], scales[rows]
@@ -358,8 +390,10 @@ def rig(args: argparse.Namespace) -> int:
         out["filtered_check"] = [asdict(c) for c in filtered]
     if args.check_only:
         # A rerun without --check-only to the same --out measures the growth sizes: it reads
-        # the calibration and the held-out prediction back from the measurement file.
+        # the calibration and the held-out prediction back from the measurement file. The
+        # points an earlier full run saved beside --out may be of other settings: none stay.
         Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
+        points_path(args.out).unlink(missing_ok=True)
         print(json.dumps(out, indent=2))
         return 0
     for n in GENERATOR_SIZES:
@@ -378,6 +412,13 @@ def rig(args: argparse.Namespace) -> int:
         "fit": _fit_json(growth[0]),
         f"fit at recall {TARGET_RECALLS[1]:g}": _fit_json(growth[1]),
     }
+    if real is not None:
+        named = documents[held_rows] if documents is not None else held_rows
+        out["vector_growth"].update(
+            spread_and_drift(
+                values[held_rows], scales[held_rows], named, queries, args.model, args.seed
+            )
+        )
     Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
     rig_meta = {"rung": "rig"}
     generator_meta = {**rig_meta, "spec": asdict(spec)}
@@ -386,6 +427,87 @@ def rig(args: argparse.Namespace) -> int:
         [(p, generator_meta if p.source == fits.GENERATOR else rig_meta) for p in points],
     )
     print(json.dumps(out["vector_growth"], indent=2))
+    return 0
+
+
+def spread_and_drift(
+    values: np.ndarray,
+    scales: np.ndarray,
+    documents: np.ndarray,
+    queries: np.ndarray,
+    model_path: str | None,
+    seed: int,
+) -> dict[str, Any]:
+    """The held-out slice's recall across shards (`content_scale_rig.across_shards`), its
+    rows placed by `documents`, and with a model that gives the reference ingest rate, its
+    recall after `DRIFT_DAYS` of inserts at that rate (`content_scale_rig.drift`)."""
+    from bench import content_scale_rig as rig
+
+    held = rig.Slice(values, scales)
+    shards = rig.placed(documents, rig.SPREAD_SHARDS)
+    out: dict[str, Any] = {
+        "across_shards": asdict(rig.across_shards(held, shards, queries, seed=seed))
+    }
+    rate = gates.Model.read(model_path).ingest_docs_per_s
+    if rate is not None:
+        inserted = rate * rig.DRIFT_DAYS * 86_400 * corpus.Spec.chunks_mean
+        out["drift"] = asdict(rig.drift(held, queries, inserted, seed=seed))
+    return out
+
+
+def _per_row(path: str, rows: int, what: str) -> np.ndarray:
+    found: np.ndarray = np.load(path)
+    if len(found) != rows:
+        raise SystemExit(f"{path} holds {len(found):,} {what}, the vectors {rows:,} rows")
+    return found
+
+
+def _queries(path: str, count: int, dims: int) -> np.ndarray:
+    found: np.ndarray = np.load(path).astype(np.float32)[:count]
+    if found.shape[1] != dims:
+        raise SystemExit(f"the queries in {path} are {found.shape[1]} wide, their vectors {dims}")
+    return found
+
+
+def transitions(args: argparse.Namespace) -> int:
+    """Rung L's transitions section from the real vectors (`content_scale_rig.transitions`):
+    each transition whose input is given, the others left out."""
+    from bench import content_scale_rig as rig
+
+    if bool(args.wide_vectors) != bool(args.wide_queries):
+        raise SystemExit("--wide-vectors and --wide-queries go together")
+    real = rig.Slice(*corpus.int8_rows(np.load(args.vectors)))
+    n, dims = real.values.shape
+    queries = _queries(args.real_queries, args.queries, dims)
+    documents = _per_row(args.real_documents, n, "documents") if args.real_documents else None
+    languages = _per_row(args.languages, n, "labels") if args.languages else None
+    wide = None
+    if args.wide_vectors:
+        space = rig.Slice(*corpus.int8_rows(_per_row(args.wide_vectors, n, "rows")))
+        wide = space, _queries(args.wide_queries, args.queries, space.values.shape[1])
+    renamed = None
+    if args.renamed:
+        with np.load(args.renamed) as found:
+            rows, fresh = found["rows"].astype(np.int64), found["vectors"]
+        if len(rows) != len(fresh) or len(set(rows.tolist())) != len(rows):
+            raise SystemExit(f"{args.renamed} needs one vector for each of its distinct rows")
+        if len(rows) and not (0 <= rows.min() and rows.max() < n):
+            raise SystemExit(f"{args.renamed} names rows past the vectors' {n:,}")
+        if fresh.shape[1] != dims:
+            raise SystemExit(f"the renamed vectors are {fresh.shape[1]} wide, the vectors {dims}")
+        renamed = rows, rig.Slice(*corpus.int8_rows(fresh))
+    found = rig.transitions(
+        real,
+        queries,
+        seed=args.seed,
+        documents=documents,
+        languages=languages,
+        wide=wide,
+        renamed=renamed,
+    )
+    out = {"transitions": {name: asdict(t) for name, t in found.items()}}
+    Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
+    print(json.dumps(out, indent=2))
     return 0
 
 
@@ -667,7 +789,7 @@ def _rung_l(args: argparse.Namespace) -> int:
         print(f"refused: {e}", file=sys.stderr)
         return 2
     out = Path(args.out)
-    kept: list[dict[str, Any]] = []
+    earlier: dict[str, Any] = {}
     if args.resume:
         # The run being resumed saved its spec and draw before loading: a stack loaded from
         # another generator or count holds documents the truth would not, and rows of other
@@ -685,8 +807,7 @@ def _rung_l(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-        kept = earlier.get("searches") or []
-    results = asyncio.run(content_scale_run.rung_l(args, spec, generator, saver(out), kept))
+    results = asyncio.run(content_scale_run.rung_l(args, spec, generator, saver(out), earlier))
     saver(out)(results)
     print(f"wrote {args.out}")
     return 0
@@ -711,6 +832,20 @@ def drop(args: argparse.Namespace) -> int:
     return 0
 
 
+def suite(args: argparse.Namespace) -> int:
+    """A suite of rung H1 on the services its run kept (`content_scale_suites`), its
+    section written to `--out`."""
+    from bench import content_scale_suites
+    from server.wiring import wire
+
+    why = content_scale_suites.refusal(args)
+    if why is not None:
+        print(f"refused: {why}", file=sys.stderr)
+        return 2
+    wire()  # the stamps and observers a server's writes take, which the suites' writes need
+    return content_scale_suites.run(args)
+
+
 def _checkpoints(value: str) -> tuple[int, ...]:
     return tuple(int(float(x)) for x in value.split(","))
 
@@ -728,6 +863,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--real-documents", help="an .npy of each real vector's document: the filtered check"
     )
+    s.add_argument(
+        "--model", help="the model file, whose reference ingest rate the drift's inserts take"
+    )
     s.add_argument("--queries", type=int, default=RIG_QUERIES)
     s.add_argument("--seed", type=int, default=0)
     s.add_argument(
@@ -735,6 +873,19 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="stop after the generator's checks: no growth sizes and no points",
     )
+    s.add_argument("--out", required=True)
+    s = sub.add_parser("transitions")
+    s.add_argument("--vectors", required=True, help="an .npy of the real vectors in write order")
+    s.add_argument("--real-queries", required=True, help="an .npy of the real queries")
+    s.add_argument("--real-documents", help="an .npy of each real vector's document: topics")
+    s.add_argument("--languages", help="an .npy of each real vector's language label")
+    s.add_argument("--wide-vectors", help="an .npy of the same rows in the upgraded model's space")
+    s.add_argument("--wide-queries", help="an .npy of the real queries in that space")
+    s.add_argument(
+        "--renamed", help="an .npz of renamed chunks: their `rows` and re-embedded `vectors`"
+    )
+    s.add_argument("--queries", type=int, default=RIG_QUERIES)
+    s.add_argument("--seed", type=int, default=0)
     s.add_argument("--out", required=True)
     s = sub.add_parser("run")
     s.add_argument("--rung", choices=sorted(gates.RUNGS), default="L")
@@ -763,7 +914,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--resume",
         action="store_true",
-        help="continue a run on its stack: written documents and saved rows are kept",
+        help=(
+            "continue a run on its stack: written documents, saved rows and the statements"
+            " section are kept"
+        ),
     )
     s.add_argument("--queries", type=int, default=RIG_QUERIES)
     s.add_argument(
@@ -801,7 +955,7 @@ def parser() -> argparse.ArgumentParser:
     h.add_argument(
         "--model",
         help="the model file: H1 needs it, as rung L is judged on its lines before H1 starts; "
-        "rung L's draw count at f = 0.001, H2's peak",
+        "rung L's draw count at f = 0.001, H2's peak and cost rates",
     )
     h.add_argument("--training-wait", type=float, default=6 * 3600.0, help="seconds")
     h.add_argument(
@@ -815,6 +969,17 @@ def parser() -> argparse.ArgumentParser:
     h.add_argument("--service", action="append", help="a service id dropped on exit")
     h.add_argument("--peak-rate", type=float, help="H2: searches a second at the 3x peak")
     h.add_argument("--peak-seconds", type=float, default=600.0, help="H2: each mix's pass")
+    h.add_argument(
+        "--labelled",
+        help="H2's lexical leg: a BEIR set's directory, its passages written into the first "
+        "namespace among its real text",
+    )
+    h.add_argument(
+        "--labelled-questions",
+        type=int,
+        default=600,
+        help="H2's lexical leg: the set's questions drawn, each with a relevant passage",
+    )
     h.add_argument(
         "--neighbour-documents",
         type=int,
@@ -834,6 +999,24 @@ def parser() -> argparse.ArgumentParser:
     )
     s = sub.add_parser("drop")
     s.add_argument("--results", required=True, help="the results of a run that kept them")
+    s = sub.add_parser("suite")
+    s.add_argument("name", choices=("permissions", "migration", "leakage"))
+    s.add_argument("--results", required=True, help="the results of a run that kept them")
+    s.add_argument("--out", required=True, help="the section, which judge reads with --section")
+    s.add_argument(
+        "--documents",
+        type=int,
+        help="permissions: the copies the feed changes, one namespace's at H1 by default; "
+        "migration: the corpus's documents copied, the rung's by default",
+    )
+    s.add_argument("--texts", help="migration: the corpus the run loaded")
+    s.add_argument(
+        "--database",
+        default="content_migration",
+        help="migration: the content database the cutover copies into",
+    )
+    s.add_argument("--batch", type=int, default=200, help="documents a write")
+    s.add_argument("--in-flight", type=int, default=8, help="writes at once")
     s = sub.add_parser("growth")
     s.add_argument("--points", action="append", required=True)
     s.add_argument("--rig", help="the rig's results, whose generator check decides pooling")
@@ -856,8 +1039,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = {
         "plan": plan,
         "rig": rig,
+        "transitions": transitions,
         "run": run,
         "drop": drop,
+        "suite": suite,
         "growth": growth,
         "judge": judge,
     }

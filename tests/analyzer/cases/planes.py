@@ -2112,6 +2112,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.allowlisted_peers(ORG, NS, "k1", ch=ch)
     await C.pair_still_held(ORG, NS, "k1", "0" * 64, "k2", "1" * 64, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
+    # A page cut inside a version goes on after its last row among that version's rows.
+    after = ("a", "-", "-", "k1", NS)
+    await C.list_conflicted(ORG, NS, before_version=5, after=after, ch=ch, scope=WHOLE_NAMESPACE)
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
     await memory_reads.derived_sources(ORG, NS, _UUID, "k1", limit=65, ch=ch)
@@ -2176,6 +2179,16 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         facts = R.derived_fact_scrub(key, sha)
         await R.run_scrubs([facts], apply=False, ch=ch)
         await ch.execute(facts.update_sql(), params=facts.params)
+    # The redacted operand sweep: the next namespace that holds operands, a page of its
+    # keys, then the count and the delete of the operands the page names.
+    await R.next_operand_namespace((ORG, NS), ch=ch)
+    await R.redacted_operand_keys(ORG, NS, (AGENT, "u1", "s1", "k1"), ch=ch)
+    page = R.operand_page_scrubs(
+        ORG, NS, [(AGENT, "u1", "s1", "k1", ""), (AGENT, "u1", "s1", "k1", "a" * 64)]
+    )
+    await R.run_scrubs(page, apply=False, ch=ch)
+    for s in page:
+        await ch.execute(s.update_sql(), params=s.params)
     # A redacted kind version's records: the two reads, then each purge and its count. The
     # records with their current fields too, as a narrowing reads them.
     await R.key_versions(key, [_UUID], ch=ch)
@@ -2683,16 +2696,17 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # over other namespaces the call names.
     window, session = (_DT, _DT), "mcp-" + "0" * 40
     own, both = runs.run_label("r1", window), runs.run_label("r1", window, session)
-    report = [Reported("k1", 1)]
-    await runs.receipted_items(ch, ORG, NS, own, report)
-    await runs.receipted_items(ch, ORG, NS, both, report)
-    await runs.receipted_items(ch, ORG, NS, own, report, others=["team"])
-    await runs.receipted_items(ch, ORG, NS, both, report, others=["team"])
+    # A memory item is read only in the namespaces whose keys the caller may be served.
+    report, judged = [Reported("k1", 1)], [NS]
+    await runs.receipted_items(ch, ORG, NS, own, report, memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, both, report, memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, own, report, others=["team"], memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, both, report, others=["team"], memory_in=judged)
     # The same read narrowed to named items, and for one request in place of a run, as
     # a caller who administers the namespace is listed it.
     request = runs.request_label("q1", admin=[NS], own_subjects=["ana"])
-    await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"])
-    await runs.receipted_items(ch, ORG, NS, request, [])
+    await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"], memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, request, [], memory_in=judged)
     # Whether receipts were kept when the run began, the passages of the documents it
     # was served, and the runs one item was served to.
     await runs.receipts_kept_by(ch, ORG, NS, _DT)
@@ -3779,8 +3793,8 @@ _CURATOR_ROWS = rows_by_substring(
 
 
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The statements of `server.memory.store.curator` and the pin section's read of the
-    read record (`receipt_reads.broad_readers`). The status read of the harmed ids, the
+    """The statements of `server.memory.store.curator` and the pin section's reads of the
+    read record (`receipt_reads.broad_readers`, `row_readers`). The status read of the harmed ids, the
     stale code links and the citation read are statements of other modules."""
     from server.memory.store import curator as store
     from server.memory.store import receipt_reads, worklist
@@ -3826,7 +3840,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, window_days=7, min_days=3, statuses=("active",), limit=20, ch=ch
     )
     # The pin section's count of the readers of the memory keys, and of the keys a row it
-    # is served holds, under the installed scope.
+    # is served holds, under the installed scope; then of the rows it is served under them.
+    pin_label = label_scope.without_requested(await label_scope.scope(ORG, [NS]))
     await receipt_reads.broad_readers(
         ORG,
         NS,
@@ -3836,7 +3851,20 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         min_days=3,
         limit=1,
         statuses=("active", "conflicted"),
-        label=label_scope.without_requested(await label_scope.scope(ORG, [NS])),
+        label=pin_label,
+        ch=ch,
+    )
+    await receipt_reads.row_readers(
+        ORG,
+        NS,
+        ["k1"],
+        since=_DT,
+        recall_ops=["memory.search", "context.pack"],
+        min_readers=3,
+        min_days=3,
+        limit=1,
+        statuses=("active", "conflicted"),
+        label=pin_label,
         ch=ch,
     )
     await store.served_days_of(ORG, [(NS, pin)], window_days=7, ch=ch)
@@ -3920,6 +3948,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.set_edge_state(
         [edge], state="deleted", cause="retention", recorded_label=True, ch=ch
     )
+    # A move's clean-up, which writes no address-less row over a counted deletion.
+    await store.set_edge_state([edge], state="deleted", cause="moved", recorded_label=True, ch=ch)
     await store.rewrite_edges([(edge, 5)], form=c["rewrite"], ch=ch)
     await store.fold_edges(ORG, [edge], ch=ch)
     await store.pin_edges(ORG, [edge], _UUID, ch=ch)
@@ -4274,7 +4304,10 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     keys with the default kinds, then the unconfirmed kind with every filter and a cursor,
     its counts alone, the open decisions of departed owners and those whose owner their
     item's list does not admit; then S-Q2's marked keys, with and without a key and a
-    cursor."""
+    cursor, and under the Postgres authority, where it reads no status of `loom.memory`."""
+    from unittest import mock
+
+    from server.core import pg
     from server.memory.domain.review_state import DEFAULT_KINDS
     from server.memory.store import review_queue as store
 
@@ -4310,6 +4343,8 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
     await store.marked_keys(ORG, NS, memory_key="decision:k1", after=marked_after, limit=25, ch=ch)
+    with mock.patch.object(pg, "enabled", return_value=True):
+        await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
 
 
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4979,9 +5014,11 @@ async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _memory_evidence_memories(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The memory rows `memory.evidence` reads with their class: the key's head under a
     `*` user or session, the links of a row stored apart, read under its derived shadow and
-    its target, and the source memories a derived row's links cite."""
+    its target and judged by the newest version of the row's key there, and the source
+    memories a derived row's links cite."""
     from server.memory.api.models_lifecycle import MemoryEvidenceInput
     from server.memory.app import evidence_reads
+    from server.memory.domain.search_types import RowKey
 
     scope = (
         WHOLE_NAMESPACE
@@ -4992,7 +5029,8 @@ async def _memory_evidence_memories(ch: RecordingCH, c: dict[str, Any]) -> None:
         org=ORG, namespace=NS, agent=AGENT, user_id="*", session_id="*", memory_key="k1"
     )
     await evidence_reads._key_head(ch, inp, scope)
-    await evidence_reads._belief_links(ch, inp, _UUID, shadow_of(NS))
+    row = RowKey(shadow_of(NS), AGENT, "u1", "s1", "k1")
+    await evidence_reads._belief_links(ch, inp, _UUID, row, scope)
     await evidence_reads._source_memories(ch, inp, [_UUID], scope)
 
 
@@ -5525,6 +5563,21 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await answered_before(literal, [(NS, "policies/returns.md")], ch=ch)
     whole = DocSetFilter(contains="ERR_QUOTA_EXCEEDED", contains_whole=True)
     await recent_page(replace(literal, docset=whole), ch=ch)
+
+
+async def _rollback_links_back(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The restoration of a link a refused rollback batch retired: which of its tombstones
+    are still stored, then the link live again above the one found."""
+    from server.memory.store import apart_turns
+
+    tomb = {"org": ORG, "namespace": shadow_of(NS), "memory_key": "k", "memory_id": _UUID}
+    tomb |= {"evidence_id": _UUID, "support_type": "window", "char_start": 0, "char_end": 0}
+    tomb |= {"created_at": _DT, "tombstoned_at": _DT}
+    await apart_turns.restore_turn_links(ORG, shadow_of(NS), [tomb], ch=ch)  # type: ignore[arg-type]
+
+
+# The tombstone the restoration finds still stored, so its insert renders.
+_ROLLBACK_TOMB = {"memory_key": "k", "mid": _UUID, "eid": _UUID, "created_at": _DT}
 
 
 async def _stack_recent_read(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -6597,5 +6650,14 @@ def cases() -> list[Case]:
             ),
         ),
     ]
+    out.append(
+        Case(
+            "rollback_links_back",
+            "server.memory.store.apart_turns",
+            _rollback_links_back,
+            {},
+            rows=rows_by_substring({"memory_belief_sources": [_ROLLBACK_TOMB]}),
+        )
+    )
     out.append(Case("stack.recent", "server.memory.app.stack", _stack_recent_read, {}))
     return out

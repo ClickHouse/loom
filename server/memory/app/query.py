@@ -182,10 +182,12 @@ async def handle_memory_list(
     decisions (`_ledger_keys`): the list op is the widest read a token can make. With
     `code_states` each entry of today's list carries the state of the code it is linked
     to. Under Postgres it reads once ClickHouse holds every memory row the namespace
-    committed (503 PROJECTION_BEHIND past the wait): a write answers at
-    its commit, and the caller's own write is listed. With a time field the list is read
-    from the version history (`past_time_list`), which waits there as every read of
-    another time does (`past_time.read_scope`). A decision filter lists decisions only
+    committed that the caller's label scope admits, and every one the caller committed in
+    its derived shadow where it reads a label set (503 PROJECTION_BEHIND past the wait;
+    `pg_validation.admit`'s `scope`): a write answers at its commit, and the caller's own
+    write is listed, a labelled one too. With a time field the list is read from the
+    version history (`past_time_list`), which waits there as every read of another time
+    does (`past_time.read_scope`). A decision filter lists decisions only
     (`decision_filters.decisions_only`), and is refused at another time. A list that names
     a person, by a person filter or by a tag filter that names a people tag, withholds its
     store parts (`request_work.withhold_store_parts`), today and at another time."""
@@ -208,7 +210,12 @@ async def handle_memory_list(
         out = await past_time_list.list_at(input, *at)
     else:
         decision_filter = await decision_filters.resolve_filters(input.org, input)
-        await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+        await pg_validation.admit(
+            input.org,
+            [input.namespace],
+            owed=pg_memory.MEMORY_ROW,
+            scope=await pg_validation.caller_scope(input.org, [input.namespace]),
+        )
         # A kept list's reads check the items of the person's kept sets alone.
         kept = frozenset[int]()
         if input.kept_only:
@@ -732,7 +739,7 @@ async def _handle_memory_list(
     await _page_trust(input, pairs)
     await mark_protected(input.org, pairs)
     if code_states:
-        set_states(out.entries, await read_states("memory.list", input.org, rows))
+        set_states(pairs, await read_states("memory.list", input.org, rows))
     if input.deleted_only:  # after the link read, whose shape this one's budget covers
         await mark_restore_refused(
             input.org, input.namespace, pairs, narrowed=scope.narrowed, by=input._marks_by
@@ -1572,7 +1579,7 @@ async def _score_entries(
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
     await mark_protected(input.org, pairs)
     if code_states:
-        set_states(entries, await read_states("memory.list", input.org, rows))
+        set_states(pairs, await read_states("memory.list", input.org, rows))
     return entries
 
 
@@ -2065,7 +2072,9 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
         note_row(r)
     if wants_states(input.fields):
         states = await read_states("memory.bulk_get", input.org, list(answered.values()))
-        set_states(results.values(), states)
+        # each answer takes the state of the row it serves, its own or its parent's
+        served_by = {k: fetched[k if k in fetched else parent_of[k]][0] for k in results}
+        set_states([(out, served_by[k]) for k, out in results.items()], states)
     missing = [k for k in input.memory_keys if k not in results]
     return MemoryBulkGetOutput(results=results, missing=missing)
 

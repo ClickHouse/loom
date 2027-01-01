@@ -3273,6 +3273,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("working_for", ""),
         ],
     ),
+    (
+        "conflicts.list",
+        &[
+            ("row_cursor", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
+    ),
     ("conversation.append", &[("per_item_outcome", "")]),
     ("conversation.import", &[("per_item_outcome", "")]),
     ("conversation.save_message", &[("per_item_outcome", "")]),
@@ -4371,10 +4379,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "conflicts.allowlist_list",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
-    (
-        "conflicts.list",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     (
@@ -6132,6 +6136,8 @@ pub enum GapKind {
     Code,
     #[serde(rename = "tracker")]
     Tracker,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6153,6 +6159,10 @@ pub enum GapReason {
     BelowPrecision,
     #[serde(rename = "todays")]
     Todays,
+    #[serde(rename = "access_unchecked")]
+    AccessUnchecked,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42683,6 +42693,8 @@ pub struct ConflictsListOutput {
     pub next_before_version: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_next_version_cursor")]
     pub next_version_cursor: Option<String>,
+    #[serde(default = "default_conflicts_list_output_next_row_cursor")]
+    pub next_row_cursor: Option<String>,
     #[serde(default = "default_conflicts_list_output_total")]
     pub total: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_open_conflicts")]
@@ -42755,6 +42767,12 @@ pub struct ConflictsListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub row_cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub count_only: Option<bool>,
@@ -42800,6 +42818,7 @@ impl ConflictsListInput {
             namespace: None,
             limit: None,
             before_version: None,
+            row_cursor: None,
             count_only: None,
             fresh: None,
             keys_only: None,
@@ -42865,6 +42884,14 @@ impl ConflictsListInput {
     }
     pub fn before_version_null(mut self) -> Self {
         self.before_version = Some(None);
+        self
+    }
+    pub fn row_cursor(mut self, row_cursor: impl Into<String>) -> Self {
+        self.row_cursor = Some(Some(row_cursor.into()));
+        self
+    }
+    pub fn row_cursor_null(mut self) -> Self {
+        self.row_cursor = Some(None);
         self
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
@@ -54027,6 +54054,8 @@ pub struct ErasureListRow {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_list_row_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_list_row_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_list_row_reference")]
     pub reference: String,
     #[serde(default = "default_erasure_list_row_documents_rewritten")]
@@ -54286,6 +54315,8 @@ pub struct ErasureRequestOutput {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_request_output_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_request_output_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_request_output_purge")]
     pub purge: bool,
     #[serde(default = "default_erasure_request_output_failure_reason")]
@@ -55406,6 +55437,8 @@ pub struct ErasureStatusOutput {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_status_output_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_status_output_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_status_output_reference")]
     pub reference: String,
     #[serde(default = "default_erasure_status_output_documents_rewritten")]
@@ -62827,6 +62860,8 @@ pub struct KnowledgeBulkEntryOutcome {
     pub conflict: bool,
     #[serde(default = "default_knowledge_bulk_entry_outcome_current")]
     pub current: Option<DocumentCurrent>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_note")]
+    pub note: String,
     #[serde(default = "default_knowledge_bulk_entry_outcome_refused")]
     pub refused: Option<KnowledgeEntryRefusal>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_draft_id")]
@@ -134032,6 +134067,8 @@ pub struct NamespaceFindingsHistoryOutput {
     pub codes: Vec<StoredFindingCode>,
     pub days: Vec<StoredFindingDay>,
     pub not_shown: Vec<String>,
+    #[serde(default = "default_namespace_findings_history_output_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

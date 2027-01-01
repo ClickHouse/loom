@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, TypedDict
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, request_work
 from server.core.repo_base import _default_client
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.near_duplicates import VectorPage
@@ -66,8 +66,10 @@ def _copied(at: str) -> str:
 async def _compared(params: dict[str, Any], org: str, namespace: str) -> str:
     """The chunks a comparison reads of the namespace under the model bound as `model`:
     those the request reads (`label_scope.namespaces_sql`), live and not hidden, the
-    namespaces of their retirements bound in `params` as `nss`."""
-    scope = await label_scope.scope(org, [namespace])
+    namespaces of their retirements bound in `params` as `nss`. Each read that takes it
+    scans the namespace by its names, so the request's store figures are held back by its
+    scope (`request_work.decided_scope`) before it is built."""
+    scope = await request_work.decided_scope(org, [namespace])
     params["nss"] = label_scope.read_names(scope)
     names = label_scope.namespaces_sql(scope, params)
     return f"org = {{org:String}} AND {names} AND embedding_model = {{model:String}} AND {_LIVE}"
@@ -165,8 +167,10 @@ async def section_counts(
     """Each live document of the namespace with chunks embedded by `model`, in (source_uri,
     namespace) order, at most COUNTS_MAX, documents kept out of the content checks left
     out: a person's kept document in the derived shadow and the shared one in the target
-    at one address are two, each counted of its own chunks. Reads no text and no vector."""
-    scope = await label_scope.scope(org, [namespace])
+    at one address are two, each counted of its own chunks. Reads no text and no vector.
+    The read scans the namespace by its names, so it holds the request's store figures
+    back by its scope (`request_work.decided_scope`)."""
+    scope = await request_work.decided_scope(org, [namespace])
     params: dict[str, Any] = {
         "org": org,
         "nss": label_scope.read_names(scope),
@@ -410,8 +414,10 @@ async def section_vectors(
 async def other_model_documents(org: str, namespace: str, *, model: str, ch: Any = None) -> int:
     """How many of the namespace's documents have live chunks under another model, hidden
     passages' chunks left out as the comparison leaves them: a person's kept document and
-    the shared one at one address count as two, as the comparison counts them."""
-    scope = await label_scope.scope(org, [namespace])
+    the shared one at one address count as two, as the comparison counts them. The count
+    scans the namespace by its names, so it holds the request's store figures back by its
+    scope (`request_work.decided_scope`)."""
+    scope = await request_work.decided_scope(org, [namespace])
     params: dict[str, Any] = {"org": org, "nss": label_scope.read_names(scope), "model": model}
     names = label_scope.namespaces_sql(scope, params)
     row = await (ch or _default_client()).query_one(

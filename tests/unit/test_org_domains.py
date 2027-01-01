@@ -322,6 +322,33 @@ def test_the_router_takes_only_a_normalized_domain_no_public_provider_serves() -
         assert isinstance(identity_routes.PATHS["domains"](body), str), body
 
 
+async def test_the_router_takes_a_settled_flag_on_a_remove_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    removed: list[tuple[str, str, bool]] = []
+
+    async def remove(cell: str, presented: str, email: str, org: str, *, settled: bool) -> int:
+        removed.append((email, org, settled))
+        return 1
+
+    monkeypatch.setattr(identity_routes.identity, "remove", remove)
+    pair = {"email": "a@x.com", "org": "acme"}
+    for body in (pair, {**pair, "settled": True}, {**pair, "settled": False}):
+        work = identity_routes.PATHS["remove"](body)
+        assert callable(work), body
+        assert await work("eu-1", "presented") == {"removed": 1}
+    assert [settled for _, _, settled in removed] == [False, True, False]
+    for body in (
+        {**pair, "settled": "yes"},
+        {**pair, "settled": 1},
+        {**pair, "settled": None},
+        {**pair, "extra": 1},
+        {"email": "a@x.com", "settled": True},
+    ):
+        assert isinstance(identity_routes.PATHS["remove"](body), str), body
+    assert isinstance(identity_routes.PATHS["check"]({**pair, "settled": True}), str)
+
+
 # ── who may join a domain's org ───────────────────────────────────────────
 @pytest.mark.parametrize(
     ("authority", "email", "hd", "joins"),

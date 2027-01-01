@@ -168,15 +168,18 @@ class LabelStateUnavailable(BackendUnavailableError):
     """503: the org's namespace label state could not be read, or holds more settings rows
     than one read takes; nothing was decided. Resend after `retry_after_s`. `retryable`
     True says it was raised before the op ran, so an op that is not idempotent answers it
-    as safe to resend too."""
+    as safe to resend too. `retryable` False says the same request is refused again: it
+    carries no retry hint and is classed `configuration`, which no SDK resends."""
 
     def __init__(self, message: str = "", *, retryable: bool | None = None) -> None:
         super().__init__(
             message or "The namespace label state could not be read; nothing was changed.",
-            retry_after_s=5,
+            retry_after_s=None if retryable is False else 5,
             reason="label_state_unavailable",
             retryable=retryable,
         )
+        if retryable is False:
+            self.extra["category"] = "configuration"
 
 
 class LabelSetsPastBound(LabelStateUnavailable):
@@ -800,6 +803,12 @@ scope_memo: ContextVar[tuple[object, dict[_ScopeKey, LabelScope]] | None] = Cont
 # The gate's checks of the label namespaces the current request's scopes asked about, which
 # its scopes share (`_admission`). Bound and started again with `scope_memo`.
 reach_memo: ContextVar[GateChecks | None] = ContextVar("loom_label_reach", default=None)
+# The scopes a write or delete judged at its addresses (`judged_at`), by the principal they
+# were built for: each answers the request's reads under the key it was built for ahead of
+# `scope_memo`, within the block that judged it (`judged_in_block`).
+_address_scopes: ContextVar[tuple[object, Mapping[_ScopeKey, LabelScope]] | None] = ContextVar(
+    "loom_label_address_scopes", default=None
+)
 # The namespaces an assistant answer's audience cut that its asker reads, which a count of
 # the answer judges label sets by as its asker's own (`judged_for_asker`); None outside
 # such a count.
@@ -848,9 +857,12 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     (`request_work.note_admitted`), whose reply names their targets, on the open count
     the labelled rows the audience cut, and for the call the platform grants that admitted
     the checks its build made and the namespaces the audience cut in them
-    (`LabelScope.platform_access`, `LabelScope.withheld`, `_note_taken`). Inside
-    `item_loads_apart` a scope it builds loads its items within a bound of its own while
-    the request's `ApartLoads` allow it, and within the request's bounds after."""
+    (`LabelScope.platform_access`, `LabelScope.withheld`, `_note_taken`). A scope taken for
+    a check that serves no row (`label_scope.unnoted_scope`) notes none of these; the gate
+    checks its build makes still note what they note for the request, the namespaces the
+    audience cut among them (`_admission`). Inside `item_loads_apart` a scope it builds
+    loads its items within a bound of its own while the request's `ApartLoads` allow it,
+    and within the request's bounds after."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -863,7 +875,10 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         reach_memo.set(GateChecks())
     memo = bound[1]
     key = scope_key(org, targets)
-    found = memo.get(key)
+    judged = _address_scopes.get()
+    found = judged[1].get(key) if judged is not None and judged[0] is auth else None
+    if found is None:
+        found = memo.get(key)
     if found is not None:
         _note_taken(found)
         return found
@@ -931,7 +946,11 @@ def _note_taken(scope: LabelScope) -> None:
     some of those rows alone and notes each with its own set
     (`request_work.note_served_row`), so a row of the request noted without its set
     (`Served.fallback_shadows`) does not record the items of rows no read served. A
-    requested row's set is noted with the shadow's readable sets."""
+    requested row's set is noted with the shadow's readable sets. A scope loaded for a
+    check that serves no row notes none of this (`label_scope.unnoted_scope`); the gate
+    checks of its build still note theirs (`_admission`)."""
+    if not label_scope.noting():
+        return
     _note_admitted(scope)
     if scope.uncounted:
         reach.note_uncounted()
@@ -1022,17 +1041,56 @@ async def principal_scope(
     are unread or past their bound, every row that carries one. An answer the gate could
     not verify holds nothing; it and unread removals make the scope
     `removals_unverified`. It holds no shadow's label set, so it reads no shadow row."""
+    return await principal_loader(principals)(org, (target,))
 
-    async def reads(namespace: str) -> bool | None:
-        unverified = False
-        for principal in principals:
-            verdict = await _gate_reads(principal, org, namespace)
-            if verdict:
-                return True
-            unverified = unverified or verdict is None
-        return None if unverified else False
 
-    return await _scope(reads, org, (target,), await _removals(org))
+def principal_loader(principals: Sequence[AuthorizationClaims]) -> label_scope.Loader:
+    """`principal_scope` over any targets: the targets' own rows less each one that carries
+    an entry whose rule lapsed and whose namespace the gate admits none of `principals` to
+    when the scope loads, every row that carries one while the org's removals are unread
+    or past their bound, and no shadow row. With no principal it holds no lapsed entry: it
+    reads the rows every reader of the targets reads (`unattended_loader`). Each scope
+    loads once a loader, as a request's memo keeps it."""
+    memo: dict[tuple[str, tuple[str, ...] | None], LabelScope] = {}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        found = memo.get((org, targets))
+        if found is None:
+
+            async def reads(namespace: str) -> bool | None:
+                unverified = False
+                for principal in principals:
+                    verdict = await _gate_reads(principal, org, namespace)
+                    if verdict:
+                        return True
+                    unverified = unverified or verdict is None
+                return None if unverified else False
+
+            found = await _scope(reads, org, targets, await _removals(org))
+            memo[(org, targets)] = found
+        return found
+
+    return load
+
+
+def unattended_loader() -> label_scope.Loader | None:
+    """The loader a write that runs in no request binds (`label_scope.judged_as`): the
+    queue's replay of a deferred `memory.set_from_messages`, the observe worker's
+    distillation of a session, its facts, events, hint and procedure, the curator's dry
+    run of a drafted answer, `reflection_distill`'s contrast reflection and an instance
+    transfer's `memory.bulk_set` calls; and, for the reads of their peers alone
+    (`label_scope.peers_judged_as`), the writes that rewrite a row they read held to its
+    hash: the decision extractor, the decision cascade, re-derivation, a narrowed
+    source's split, the code link worker's revisions and the close of a correction the
+    curator prepared. It is the scope of no principal (`principal_loader`), whoever
+    asked for the write: the rows every reader of the namespace reads, so such a write
+    is judged beside, and supersedes, no row whose removal lapsed, and while the
+    removals are unread no row that carries one. The weekly reminder counts in it too,
+    since the readers of its inbox are not known. No stored identity decides it, so none
+    can widen it. None with auth off, where every caller reads every row."""
+    if not settings.auth_actually_required():
+        return None
+    return principal_loader(())
 
 
 def _gate(auth: AuthInfo, org: str) -> Callable[[str], Awaitable[bool | None]]:
@@ -2367,10 +2425,12 @@ def _scopes_in(scopes: dict[_ScopeKey, LabelScope], gates: GateChecks) -> Iterat
     auth = context.current_auth()
     memo = scope_memo.set(None if auth is None else (auth, scopes))
     checks = reach_memo.set(gates)
+    judged = _address_scopes.set(None)
     try:
         with _items_memo_apart():
             yield
     finally:
+        _address_scopes.reset(judged)
         reach_memo.reset(checks)
         scope_memo.reset(memo)
 
@@ -2499,7 +2559,7 @@ async def citing(
     writer lacks is not read, one of no items whose entries it holds is, and the items of
     one that carries them are loaded and checked. The scopes are built in memos of their own
     for the scopes, the gate checks and the item loads (`_scopes_in`) and apart from the
-    request (`_apart_from_request`): their statements, which the sets of rows the writer may
+    request (`apart_from_request`): their statements, which the sets of rows the writer may
     not read decide, count in nothing the writer is served; they note nothing as served, no
     audience cut and no check a repeat of the call must pass, since their checks decide
     which cited rows the write reads, as a label set's checks do; and they read copies of
@@ -2539,7 +2599,7 @@ async def citing(
     shadow = naming.shadow_of(namespace) if cited else ""
     scopes: dict[_ScopeKey, LabelScope] = {}
     gates = GateChecks()
-    with _apart_from_request(), _scopes_in(scopes, gates):
+    with apart_from_request(), _scopes_in(scopes, gates):
         if cited:
             # A lapsed removal the writer does not hold hides a head whatever sets a scope
             # reads: such a head is left out before a cited set is read by its id or checked.
@@ -2587,25 +2647,28 @@ def _carries_unheld(scope: LabelScope, namespace: str, row: Mapping[str, Any]) -
 
 
 @contextmanager
-def _apart_from_request() -> Iterator[None]:
+def apart_from_request(*, seeded: bool = False, logs_after: bool = False) -> Iterator[None]:
     """Inside the block, a label scope's build keeps nothing on the request that the sets
     it reads decide: its statements are private work, it notes nothing as served
     (`request_work.uncollected`), no check a repeat of the call must pass
     (`request_work.handler_checks_unnoted`) and no namespace its audience cut
-    (`reach.noted_apart`), and it reads and fills memos of its own: the request's memos
-    (`request_work.memos_apart`), those binding its principal binds
-    (`context.request_memos_apart`), the login handles its reach reads
-    (`reach.login_handle`) and the collection limits its item checks read
+    (`reach.noted_apart`), and it reads and fills memos of its own: copies of the
+    request's memos (`request_work.memos_apart`), of those binding its principal binds
+    (`context.request_memos_apart`), of the login handles its reach reads
+    (`reach.login_handle`) and of the collection limits its item checks read
     (`per_item_scope.limits_apart`), so no later read of the request takes an answer the
-    block read."""
+    block read. With `seeded`, the block's gate checks and item loads start from copies of
+    what the request judged, so a scope it builds judges as the request did, within the
+    item bound the request spent; else they start empty. With `logs_after`, the records it
+    logs are logged once it ends (`private_work`)."""
     from server.auth import context
 
     with (
-        private_work(),
+        private_work(logs_after=logs_after),
         request_work.uncollected(),
         request_work.handler_checks_unnoted(),
         request_work.memos_apart(),
-        context.request_memos_apart(),
+        context.request_memos_apart(seeded=seeded),
         reach.noted_apart(reads_apart=True),
         per_item_scope.limits_apart(),
     ):
@@ -2613,10 +2676,10 @@ def _apart_from_request() -> Iterator[None]:
 
 
 @contextmanager
-def judged_apart() -> Iterator[None]:
+def judged_apart(*, seeded: bool = False, logs_after: bool = False) -> Iterator[None]:
     """Inside the block, the label scopes a read builds and takes keep nothing on the
     request: they are built in memos of their own (`_scopes_in`) and apart from it
-    (`_apart_from_request`), and what a read under them notes stays in the block: the
+    (`apart_from_request`), and what a read under them notes stays in the block: the
     platform grants that admitted their checks (`request_work.platform_access_held`), the
     rows they leave out, the counts of them a bound or a failed read left incomplete, the
     limits they name and the reads of limits their item checks make
@@ -2629,10 +2692,15 @@ def judged_apart() -> Iterator[None]:
     the request that serves a row of such a namespace builds its scope again and notes
     what it notes, and the answer's count covers none of the block's rows. A check that
     could not verify still marks the answer the server's once the block ends
-    (`fail_closed.keeping_unverified`), as it fails closed."""
+    (`fail_closed.keeping_unverified`), as it fails closed. With `seeded`, the scopes are
+    built in the copies `apart_from_request` binds, whose gate checks and item loads start
+    from what the request judged, so a read under them judges as the request did, within
+    the item bound it spent: for a read that chooses, among rows the request's own scopes
+    admitted, those an answer serves (`pg_validation._read_apart`). With `logs_after`, the
+    records it logs are logged once it ends (`private_work`)."""
     with fail_closed.keeping_unverified(
-        _apart_from_request(),
-        _scopes_in({}, GateChecks()),
+        apart_from_request(seeded=seeded, logs_after=logs_after),
+        nullcontext() if seeded else _scopes_in({}, GateChecks()),
         request_work.platform_access_held(),
         per_item_scope.deciding(serves_nothing=True),
         reach.counting_uncounted(_unmarked, _unnoted),
@@ -2696,13 +2764,141 @@ async def _cited_scope(org: str, namespace: str) -> LabelScope:
     scope, heard = await fail_closed.noting_unverified(
         label_scope.scope(org, [namespace]), apart=True
     )
-    if heard or scope.shadows_unread or scope.items_unchecked or scope.removals_unverified:
+    unvouched = label_scope.sets_unvouched(scope)
+    if heard or scope.removals_unverified or unvouched == "unread":
         raise LabelStateUnavailable("The label sets the cited items carry went unread.")
-    if scope.items_past_bound:
+    if unvouched == "past_bound":
         raise LabelSetsPastBound(
             "The cited items carry more label sets or item rows than one read checks."
         )
     return scope
+
+
+def past_removals(done: str) -> str:
+    """The refusal's text for a scope past `label_removals_max` (`short_scope`)."""
+    return (
+        "The organization holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so"
+        f" rows the caller may read can be hidden; {done} It is refused again until the"
+        " organization holds fewer entries, or an operator raises LOOM_LABEL_REMOVALS_MAX"
+        " above them."
+    )
+
+
+def past_items(done: str) -> str:
+    """The refusal's text for a scope past the bounds on the items it checks."""
+    return (
+        "The namespace's derived shadow holds more label sets that carry items than one"
+        f" request checks ({label_scope.SHADOW_IDS_BOUND_MAX:,}), or they hold more item rows"
+        f" ({label_scope.LABEL_ITEM_ROWS_LOADED_MAX:,}), so rows the caller may read can be"
+        f" hidden; {done} It is refused again until the shadow holds fewer; no setting raises"
+        " this bound."
+    )
+
+
+def past_sets(done: str) -> str:
+    """The refusal's text for a scope whose shadow holds more sets than one read loads."""
+    return (
+        "The namespace's derived shadow holds more label sets than one read loads"
+        f" ({SETS_READ_MAX:,}), so rows the caller may read can be hidden; {done} It is"
+        " refused again until the shadow holds fewer; no setting raises this bound."
+    )
+
+
+def short_scope(
+    scope: LabelScope, done: str, *, by_id: bool = False
+) -> LabelStateUnavailable | None:
+    """The refusal of an op that decides over rows under `scope`, the caller's label scope,
+    while it may hide rows the caller reads, or None; `done` says what the op left undone
+    ("nothing was changed."). Every refusal is raised before the op ran, so it is
+    `retryable`. A failure a read again may clear left the scope short
+    (`LabelStateUnavailable`): `removals_unverified` (the removals could not be read, or
+    the gate check that holds a lapsed entry could not verify), `shadows_unread` (the
+    shadow's label sets, or the grant of a namespace one names, could not be read) or
+    `items_unchecked` (a set that carries items was refused unchecked). Or a bound left it
+    short, which refuses again until the org holds less (`LabelSetsPastBound`, whose text
+    names the bound and what lifts it): `summary_unread` (more removals than
+    `label_removals_max`, the one bound a setting raises), `items_past_bound` (more sets
+    that carry items, of those whose entries the caller holds, than one check takes,
+    `label_scope.SHADOW_IDS_BOUND_MAX`, or more item rows than it loads,
+    `label_scope.LABEL_ITEM_ROWS_LOADED_MAX`) and `capped` (more label sets in a shadow
+    than one read loads, `SETS_READ_MAX`). With `by_id` the last two refuse nothing: the
+    caller judges the sets of the rows it decides over by their ids (`judged_at`). The
+    flags of a short read come first, so a scope also past a bound is refused as a resend
+    may pass."""
+    if scope.removals_unverified or scope.shadows_unread or scope.items_unchecked:
+        return LabelStateUnavailable(
+            f"The label state of the namespace could not be read whole; {done}", retryable=True
+        )
+    # With the removals read, an unread summary is past `label_removals_max`.
+    if scope.summary_unread:
+        return LabelSetsPastBound(past_removals(done), retryable=True)
+    if by_id:
+        return None
+    if scope.items_past_bound:
+        return LabelSetsPastBound(past_items(done), retryable=True)
+    if scope.capped:
+        return LabelSetsPastBound(past_sets(done), retryable=True)
+    return None
+
+
+async def judged_at(
+    org: str, target: str, heads: Sequence[Mapping[str, Any]], done: str
+) -> LabelScope:
+    """The request's scope of `target` as a write or delete decides over the rows at its
+    addresses, `heads` the label columns of the live heads there in the target's derived
+    shadow, read whatever their label: each set of theirs is judged as a citation judges
+    it (`citing`), by its id where the shadow's loaded copy lacks it, its items checked
+    alone, so a shadow read short (`capped`) or a bound on the items the request checks
+    (`items_past_bound`) leaves none of them out of what the caller reads. The scope, which
+    holds what a citation without a hidden head holds, answers the request's later reads
+    of the target under the key the request reads it by (`_address_scopes`, ahead of
+    `scope_memo`), within the running `judged_in_block`, so each judges those rows alike;
+    a read under another key builds its own, whose split of a row there the write refuses
+    where it may hide a row the caller reads (`write_labels.unjudged`). Raises
+    `LabelStateUnavailable` (`retryable`: a read again may clear it) when a set of theirs
+    could not be read, and `LabelSetsPastBound` (not `retryable`: the same write is refused
+    again) when their own sets carry more than one check takes (`past_address_items`);
+    `done` says what the op left undone."""
+    from server.auth import context
+
+    try:
+        async with citing(org, target, heads) as scope:
+            pass
+    except LabelSetsPastBound as e:
+        raise LabelSetsPastBound(past_address_items(done), retryable=False) from e
+    except LabelStateUnavailable as e:
+        raise LabelStateUnavailable(
+            f"The label sets of the documents at the address could not be read; {done}",
+            retryable=True,
+        ) from e
+    auth = context.current_auth()
+    if auth is not None:
+        held = _address_scopes.get()
+        scopes = held[1] if held is not None and held[0] is auth else {}
+        _address_scopes.set((auth, {**scopes, scope_key(org, (target,)): scope}))
+    return scope
+
+
+@contextmanager
+def judged_in_block() -> Iterator[None]:
+    """Inside the block, a scope a write or delete judges at its addresses (`judged_at`)
+    answers the request's reads there alone: a call that reaches one address after another
+    (`draft_doc`) reads each other one under its own scope."""
+    token = _address_scopes.set(_address_scopes.get())
+    try:
+        yield
+    finally:
+        _address_scopes.reset(token)
+
+
+def past_address_items(done: str) -> str:
+    """The refusal's text for the sets at a write's addresses past the item bounds."""
+    return (
+        "The label sets of the documents at the address carry more label sets that carry"
+        f" items than one request checks ({label_scope.SHADOW_IDS_BOUND_MAX:,}), or more item"
+        f" rows ({label_scope.LABEL_ITEM_ROWS_LOADED_MAX:,}); {done} It is refused again"
+        " until they carry fewer; no setting raises this bound."
+    )
 
 
 async def scope_apart(org: str, sets: Mapping[str, Collection[int]]) -> tuple[LabelScope, bool]:

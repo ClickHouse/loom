@@ -1295,7 +1295,7 @@ async def test_integrity_counts_and_the_dim0_repair(monkeypatch) -> None:
         "active_past_valid_to": 23,
         "high_with_embedding": 0,
     }
-    assert "embedding_dim = 0 AND length(embedding) > 0" in ch.calls[0][0]
+    assert "embedding_dim = 0 AND embedding.size0 > 0" in ch.calls[0][0]
     inserted: list[list[dict[str, Any]]] = []
 
     async def _ins(rows, *, ch=None):

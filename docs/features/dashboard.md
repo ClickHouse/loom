@@ -637,10 +637,11 @@ account** and **Disconnect** for the member's account on each
 ([document sources](knowledge.md#document-sources)). A profile an operator provisions
 takes the connection's ID and generation as the operator gave them, unless its worker
 enrolls no account, where the row says to ask the operator, and **Enroll connection**
-enrolls it; a refused enrollment is said in the dialog, which keeps what was typed. A
-connected account there, and the
-row menu of a source worker's registration for its owner, open **What this server
-supports**: eight lines that each read Yes, No or Not known
+enrolls it; a refused enrollment is said in the dialog, which keeps what was typed.
+After an enrollment whose answer did not arrive, the dialog reads the list again and
+the row shows what the list answers. A connected account there, and the row menu of a
+source worker's registration for its owner, open **What this server supports**: eight
+lines that each read Yes, No or Not known
 ([what a worker account's server supports](knowledge.md#seeing-what-a-worker-accounts-server-supports)).
 A connected account there also offers **Add a source** wherever the section offers it: a
 dialog names the source, takes how it is read and its resources, typed or picked from
@@ -704,7 +705,8 @@ the approval, the source and every other reader as they are. A dialog closes onl
 the server's `ok`, and a refusal does not say which check refused. A place that takes
 no new source leaves out **Read with my account…** and keeps the two unlinks. A paused
 source, and a source where team reads are off, state another reader rule, so their rows
-list none of the three, and `loom knowledge source worker-unlink` ends a link there
+list none of the three. A pause, and team reads being off, end no link, and
+`loom knowledge source worker-unlink` ends a link there
 ([team sources](../architecture/mcp-source-worker-boundary.md#team-sources)).
 
 **Add a source** offers a third account, **A worker subject's connection**, listed
@@ -2223,8 +2225,8 @@ run would do, and a count of zero has no line:
 - How many memories would be proposed to the namespace's reviewers, or that there is
   nothing new to propose.
 - How many the namespace already holds an unchanged copy of.
-- How many wait because the rule holds 25 undecided proposals at most, counting any
-  that some readers do not see, and how many undecided ones the viewer sees.
+- How many wait because the rule holds at most 25 undecided proposals that every reader
+  of the namespace sees, and how many undecided ones the viewer sees.
 - How many are held back, with the count for each reason.
 
 Under the counts the dialog says that everyone who can read the namespace can read a
@@ -2243,7 +2245,7 @@ the server's reason.
 | Would be proposed                                               | A run would write it to the namespace as a proposal.                               |
 | Proposed                                                        | The run wrote it as a proposal.                                                    |
 | Already proposed and undecided                                  | Is a proposal of this rule nobody has decided yet.                                 |
-| Waits for room among undecided proposals                        | Is over the 25 undecided proposals a rule holds. A later run proposes it.          |
+| Waits for room among undecided proposals                        | Is over a bound of 25 undecided proposals. A later run proposes it.                |
 | The copy here and the source differ. The copy is kept as it is. | Has a copy here, and the source or the copy changed since.                         |
 | No longer selected. Its copy stays.                             | Has a copy here the rule proposed, and the rule no longer selects its source.      |
 | The key is used here by another memory                          | Has the key of another memory here, or of an earlier memory of this evaluation.    |
@@ -2325,19 +2327,19 @@ when the next is due:
 - "Next run" and a time. A due time that has passed reads "due now". A paused rule and a
   rule with no schedule keep their last run line and show no due time.
 
-| Line                                                                                                                                              | The last run                                                                                                                                  |
-| ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more. | Proposed nothing, because the rule held its 25 undecided proposals when the run started, some of them perhaps in rows a reader does not read. |
-| Stopped: the owner no longer reads the source or writes here by a grant.                                                                          | Was refused: the owner lost a grant on the source or on this namespace.                                                                       |
-| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.                                                                  | Was refused: the owner can no longer sign in.                                                                                                 |
-| Stopped: a scheduled run never reads a restricted namespace.                                                                                      | Was refused: the source or this namespace is restricted.                                                                                      |
-| Stopped: the rule selects more than 1,000 memories. Narrow it.                                                                                    | Was refused: a run never covers a part of what a rule selects.                                                                                |
-| Stopped: read receipts are off, so the served-to condition cannot be checked.                                                                     | Was refused: a condition on recorded reads cannot be checked.                                                                                 |
-| Stopped: this server cannot read what the rule selects.                                                                                           | Was refused: the stored conditions hold one this build does not know.                                                                         |
-| Failed: the owner's access, or the labels that decide what the run reads, could not be checked. It is tried again within the hour.                | Failed while reading the owner's access, or a label scope or label state the run reads.                                                       |
-| Failed. It is tried again within the hour.                                                                                                        | Failed for another reason. The server log holds it.                                                                                           |
-| Stopped. The reason is shown to the rule's owner and to readers of the source.                                                                    | Was refused or failed, and the viewer neither owns the rule nor reads its source.                                                             |
-| Stopped for a reason this dashboard does not know, with the code.                                                                                 | Has an outcome or a reason a later build of the server names.                                                                                 |
+| Line                                                                                                                               | The last run                                                                                                |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Waiting: the rule holds 25 undecided proposals that every reader here sees, its limit. Decide some and the next run proposes more. | Proposed nothing, because the rule held 25 undecided proposals that every reader sees when the run started. |
+| Stopped: the owner no longer reads the source or writes here by a grant.                                                           | Was refused: the owner lost a grant on the source or on this namespace.                                     |
+| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.                                                   | Was refused: the owner can no longer sign in.                                                               |
+| Stopped: a scheduled run never reads a restricted namespace.                                                                       | Was refused: the source or this namespace is restricted.                                                    |
+| Stopped: the rule selects more than 1,000 memories. Narrow it.                                                                     | Was refused: a run never covers a part of what a rule selects.                                              |
+| Stopped: read receipts are off, so the served-to condition cannot be checked.                                                      | Was refused: a condition on recorded reads cannot be checked.                                               |
+| Stopped: this server cannot read what the rule selects.                                                                            | Was refused: the stored conditions hold one this build does not know.                                       |
+| Failed: the owner's access, or the labels that decide what the run reads, could not be checked. It is tried again within the hour. | Failed while reading the owner's access, or a label scope or label state the run reads.                     |
+| Failed. It is tried again within the hour.                                                                                         | Failed for another reason. The server log holds it.                                                         |
+| Stopped. The reason is shown to the rule's owner and to readers of the source.                                                     | Was refused or failed, and the viewer neither owns the rule nor reads its source.                           |
+| Stopped for a reason this dashboard does not know, with the code.                                                                  | Has an outcome or a reason a later build of the server names.                                               |
 
 When the deployment makes no scheduled run
 ([the switch](../architecture/copy-rules.md#the-switch)), the page says above the rules
@@ -3220,8 +3222,10 @@ to **Namespaces**, where the mode is set in the namespace's Settings; where coun
 stopped, the stored days stay under "Counts are not being stored now."; where the
 first pass has not run yet, it says when the first count is stored. The table needs a
 token for the whole namespace: a token limited to one user or session is not asked
-for it, and the card says so under the audit. A failed read of the counts is said
-in the section and leaves the audit as it is; in front of a server that does not
+for it, and the card says so under the audit. Where your labels may hide a memory the
+pass counted, the server withholds the counts and the section says "Stored counts are not
+shown: your labels may hide a memory they count." with no table and no **Over time**
+select. A failed read of the counts is said in the section and leaves the audit as it is; in front of a server that does not
 serve the counts yet the card has no such section. A card restored from History shows
 the table it stored.
 
@@ -3694,8 +3698,11 @@ shows the same namespace.
   reason. Guardrails, Health, Holds and erasures, the Audit log, Settings and Usage keep
   what they show of the org and say why their namespace's parts are empty: Holds and
   erasures opens, and only its Legal holds tab says so. For an org admin, Health's projection
-  failures and Usage's breakdown by namespace then cover the org's namespaces they can
-  read, with each row's namespace named, and Retry says it reaches across the org.
+  failures then cover the org's namespaces they can read, with each row's namespace named,
+  and Retry says it reaches across the org. For an org admin of the org on its own token or
+  a flat `*` claim, the Audit log lists the org's events and Usage's breakdown by namespace
+  covers the org's namespaces; anyone else's Audit log events and Usage **Spend** tab read
+  nothing and say so.
 - **When the membership read fails**, a link to the saved pick still opens, since the server
   answers its reads, and any other link opens a page that says its access could not be
   checked, with Retry and a way to continue in the default namespace. A URL without
@@ -3886,11 +3893,14 @@ of the last three is shown as a chip that removes it; the term's chip reads
 the window is unavailable and the page sends none. The text field filters
 only the events already loaded, as its placeholder says, and the count then reads "3 of
 50 loaded events match". The window and the three chips are in the address (`period`,
-`actor`, `event`, `term`). An org admin, who reads the whole org, sees a **Namespace** column. A
-row's details show the request id with **Copy** and, for a row of the picked namespace,
-**What this request served**, which opens the request's panel on the Runs page. When the
-server reports audit rows it could not write, a notice above the list says "This log may
-be incomplete."
+`actor`, `event`, `term`). An org admin of the org on its own token or a flat `*` claim
+reads the org's events, with a **Namespace** column, as `audit.list` reads the whole org
+for it ([reading the trail](observability/audit.md#reading-the-trail)). Anyone else, a
+platform admin in an org it opened included, reads the picked namespace's, and with no
+namespace picked the page reads nothing and says so. A row's details show the request id
+with **Copy** and, for a row of the picked namespace, **What this request served**, which
+opens the request's panel on the Runs page. When the server reports audit rows it could
+not write, a notice above the list says "This log may be incomplete."
 ([limits and failure modes](observability/audit.md#limits-and-failure-modes)). A page that
 lists no row while older ones remain, as when its rows name labelled rows the reader does
 not read, says that no event is loaded yet, never that there are none, above **Load more**.

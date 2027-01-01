@@ -96,6 +96,21 @@ def test_a_ranges_copy_inserts_the_rows_the_target_lacks_in_the_same_range() -> 
     assert vectors.endswith("ORDER BY content_version")
 
 
+async def test_a_ranges_copy_keeps_every_row_of_a_key() -> None:
+    """A replacing table's insert keeps one row a key unless told not to: each copy of a
+    range would then add one more of a key's rows, and a range holding more than the check's
+    attempts + 1 rows of one key would never pass."""
+    seen: list[Any] = []
+
+    class Client:
+        async def execute(self, sql: str, params: dict[str, Any], **kw: Any) -> int:
+            seen.append(kw.get("settings"))
+            return 0
+
+    await moves.copy(Client(), HEADS, moves.Source("src"), 7, 11, T0, T0)  # type: ignore[arg-type]
+    assert seen == [{"optimize_on_insert": 0}]
+
+
 def test_a_ranges_check_counts_the_source_rows_the_target_lacks() -> None:
     sql = moves.check_sql(HEADS, moves.Source("src"))
     assert sql.startswith("/* content:move_check */ SELECT countIf(NOT held) AS missing FROM")
@@ -124,12 +139,15 @@ def test_the_postings_are_copied_by_a_range_of_their_key() -> None:
     assert "hi_" not in last and last.count(after) == 2
 
 
-def test_a_postings_range_ends_at_the_key_its_rows_reach_in_key_order() -> None:
-    sql = moves.bound_sql(after=True, rows=5)
-    assert sql.startswith("/* content:move_postings_bound */ SELECT term, level, doc_key8")
+@pytest.mark.parametrize("table", ["postings", "pair_postings"])
+def test_a_postings_range_ends_at_the_key_its_rows_reach_in_key_order(table: str) -> None:
+    sql = moves.bound_sql(table, after=True, rows=5)
+    assert sql.startswith(
+        f"/* content:move_postings_bound */ SELECT term, level, doc_key8 FROM `{table}` WHERE"
+    )
     assert "AND (term > {lo_term:UInt64}" in sql
     assert sql.endswith("ORDER BY term, level, doc_key8 LIMIT 1 OFFSET 4")
-    assert "{lo_" not in moves.bound_sql(after=False, rows=5)
+    assert "{lo_" not in moves.bound_sql(table, after=False, rows=5)
 
 
 def test_a_spans_read_names_each_span_of_insert_time_that_holds_a_row() -> None:
@@ -263,31 +281,33 @@ async def test_the_postings_go_in_key_ranges_that_cover_every_row_unchecked(
     monkeypatch: pytest.MonkeyPatch, ends: int
 ) -> None:
     """Each range starts past the key the last one ended at, the corpus term's several of
-    them included, and the last runs to the last row. No range is checked: the source takes
-    writes meanwhile, which the batch logs' replay carries."""
+    them included, and the last runs to the last row, of `postings` and then of
+    `pair_postings`, which no insert time ranges either. No range is checked: the source
+    takes writes meanwhile, which the batch logs' replay carries."""
     run, calls = _run(monkeypatch)
     monkeypatch.setattr(settings, "content_move_postings_rows", 10)
     keys = [moves.PostingKey(0, 0, 5), moves.PostingKey(0, 0, 9), moves.PostingKey(7, 2, 1)]
-    found = [*keys[:ends], None]
-    asked: list[moves.PostingKey | None] = []
-    ranges: list[tuple[moves.PostingKey | None, moves.PostingKey | None]] = []
+    tables_read = ("postings", "pair_postings")
+    found = {t: [*keys[:ends], None] for t in tables_read}
+    asked: list[tuple[str, moves.PostingKey | None]] = []
+    ranges: list[tuple[str, moves.PostingKey | None, moves.PostingKey | None]] = []
 
     async def tables(_t: Any, _s: Any, names: Any) -> list[moves.Table]:
         return [moves.Table(n, ("term",)) for n in names]
 
     async def bound(
-        c: Any, org_id: int, ns_id: int, after: moves.PostingKey | None, rows: int
+        c: Any, table: str, org_id: int, ns_id: int, after: moves.PostingKey | None, rows: int
     ) -> moves.PostingKey | None:
         assert (c, org_id, ns_id, rows) == ("src", 7, 11, 10)
-        asked.append(after)
-        return found.pop(0)
+        asked.append((table, after))
+        return found[table].pop(0)
 
     async def copy(
         c: Any, table: moves.Table, _s: Any, org_id: int, ns_id: int, after: Any, upto: Any, b: Any
     ) -> int:
-        assert (c, table.name, org_id, ns_id, b) == ("dst", "postings", 7, 11, None)
+        assert (c, org_id, ns_id, b) == ("dst", 7, 11, None)
         calls.append("copy")
-        ranges.append((after, upto))
+        ranges.append((table.name, after, upto))
         return 10
 
     async def check(*_a: Any) -> int:
@@ -299,10 +319,11 @@ async def test_the_postings_go_in_key_ranges_that_cover_every_row_unchecked(
     monkeypatch.setattr(moves, "check", check)
     await content_move._postings(run)
     ends_at = [None, *keys[:ends]]
-    assert asked == ends_at
-    assert ranges == list(zip(ends_at, [*keys[:ends], None], strict=True))
-    assert calls == ["announce", "copy", "answered"] * (ends + 1)
-    assert (run.report.ranges, run.report.rows) == (ends + 1, 10 * (ends + 1))
+    assert asked == [(t, key) for t in tables_read for key in ends_at]
+    spans = list(zip(ends_at, [*keys[:ends], None], strict=True))
+    assert ranges == [(t, *span) for t in tables_read for span in spans]
+    assert calls == ["announce", "copy", "answered"] * (ends + 1) * 2
+    assert (run.report.ranges, run.report.rows) == (2 * (ends + 1), 20 * (ends + 1))
 
 
 async def test_a_move_whose_row_ended_sends_nothing_more(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -700,8 +721,8 @@ async def test_the_source_copy_drops_only_after_the_runs_claim(
     back, being set back or being dropped, before the lock or under it, or a restore of the
     target unfinished, writes nothing on the source copy, and says which it waits for; a
     claimed run goes on without waiting for the backup again. One that finds the name under
-    a fresh id an erasure gave it ends the move `dropped` unclaimed: the erasure drops both
-    copies."""
+    a fresh id an older build's erasure gave it, leaving the move open, ends the move
+    `dropped` unclaimed: the erasure drops both copies."""
     calls: list[str] = []
     run = _flip_run(monkeypatch, calls)
     on_target = replace(ENTRY, state="active", shards=ENTRY.target, target=(), generation=4)
@@ -761,6 +782,47 @@ async def test_the_source_copy_drops_only_after_the_runs_claim(
     assert run.report.waiting == waiting
 
 
+async def test_a_claim_that_finds_the_name_under_a_fresh_id_raises_move_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An erasure gave the name a fresh id after the run read its row, and ended the move in
+    that transaction: the claim's end of the move finds it ended, and the claim raises
+    MoveEnded and writes nothing on the source copy."""
+    calls: list[str] = []
+    run = _flip_run(monkeypatch, calls)
+    on_target = replace(ENTRY, state="active", shards=ENTRY.target, target=(), generation=4)
+    run.entry = on_target
+    run.move = replace(run.move, step="flipped", flipped_at=T0)
+
+    async def placed(_c: str, _org_id: int, _ns_ids: Any) -> dict[int, Any]:
+        return {11: content_placement.Placed(7, 11, 4, "draining", 0, "acme", "docs")}
+
+    async def backed_up(_run: Any, _backup: str) -> str:
+        calls.append("backup?")
+        return ""
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def lock_entry(_conn: Any, _org: str, _namespace: str) -> Entry:
+        calls.append("locked")
+        return replace(on_target, ns_id=ENTRY.ns_id + 1, generation=6)
+
+    async def ended(move: moves.Move, step: str, **_kw: Any) -> moves.Move:
+        calls.append(f"finish:{step}")
+        raise moves.MoveEnded(f"the move of {move.quoted()} ended meanwhile")
+
+    monkeypatch.setattr(content_placement, "rows", placed)
+    monkeypatch.setattr(content_move, "_backed_up", backed_up)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(content_directory, "lock_entry", lock_entry)
+    monkeypatch.setattr(moves, "finish", ended)
+    with pytest.raises(moves.MoveEnded):
+        await content_move._drop_source(run, "")
+    assert calls == ["backup?", "locked", "finish:dropped"]
+
+
 async def test_a_move_an_erasure_aborted_has_its_target_copy_dropped_before_a_new_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -789,6 +851,51 @@ async def test_a_move_an_erasure_aborted_has_its_target_copy_dropped_before_a_ne
     with pytest.raises(ShardRefused, match="stop here"):
         await content_move.move("acme", "docs", 3)
     assert calls == ["drop_aborted", "start:3:None"]
+
+
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "left_open"])
+async def test_a_run_that_finds_its_namespace_renumbered_only_ends_the_move(
+    monkeypatch: pytest.MonkeyPatch, ended: bool
+) -> None:
+    """An erasure that gives the namespace a fresh id after the flip ends the move in the
+    same transaction. A run that read the open move before that commit and then finds the
+    fresh id stops with MoveEnded; one that finds a move an older build's erasure left open
+    ends it `dropped`. Neither writes another step of the move or a `placement` row, since a
+    `draining` row would name the fresh id."""
+    calls: list[str] = []
+    run, _ = _run(monkeypatch)
+    flipped: moves.Move = replace(run.move, step="flipped", flipped_at=T0)
+    run.move = flipped
+    run.entry = replace(
+        ENTRY, ns_id=12, state="active", shards=ENTRY.target, target=(), generation=1
+    )
+
+    async def open_move(_org: str, _ns: str) -> moves.Move:
+        return flipped
+
+    async def opened(move: moves.Move) -> Any:
+        assert move == flipped
+        return run
+
+    async def finish(move: moves.Move, step: str, **_kw: Any) -> moves.Move:
+        calls.append(f"finish:{step}")
+        if ended:
+            raise moves.MoveEnded(f"the move of {move.quoted()} ended meanwhile")
+        return replace(move, step=step)
+
+    async def insert(c: str, placed: Any) -> None:
+        calls.extend(f"{c}:{p.ns_id}:{p.state}" for p in placed)
+
+    monkeypatch.setattr(moves, "open_move", open_move)
+    monkeypatch.setattr(content_move, "_open", opened)
+    monkeypatch.setattr(moves, "finish", finish)
+    monkeypatch.setattr(content_placement, "insert", insert)
+    if ended:
+        with pytest.raises(moves.MoveEnded):
+            await content_move.move("acme", "docs")
+    else:
+        assert (await content_move.move("acme", "docs")).step == "dropped"
+    assert calls == ["finish:dropped"]
 
 
 @pytest.mark.parametrize(
@@ -1101,7 +1208,7 @@ async def test_a_split_copies_no_code_row_or_centre_of_the_source_slice(
     run = await content_move._open(split)
     names = {t.name for t in run.tables}
     assert {"heads", "vectors", "access_groups"} <= names
-    assert not names & {"vector_codes", "vector_centres", "postings", "term_df"}
+    assert not names & {"vector_codes", "vector_centres", "postings", "pair_postings", "term_df"}
     assert run.buckets == moves.Buckets(*content_directory.bucket_keys(1, 1, 2))
     assert (run.report.source, run.report.first, run.report.last) == (1, 1, 1)
     found[0] = ENTRY

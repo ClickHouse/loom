@@ -66,6 +66,7 @@ from server.knowledge.domain.legal_holds import (
     unreadable_message,
 )
 from server.knowledge.domain.removals import MAX_CANDIDATES, MECHANISM_OF_CAUSE
+from server.knowledge.domain.served_counts import LABELS_FIELD
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
     APPLIED_FIELDS,
@@ -952,7 +953,8 @@ async def handle_knowledge_source_set_retention(
     withheld = not await served_counts.counts_whole(
         input.org, input.namespace, op="knowledge.source.set_retention"
     )
-    out = await _retention_call(input, name, withheld=withheld)
+    # Its audit row records the counts whoever the caller (`served_counts.answered`).
+    out = served_counts.answered(await _retention_call(input, name, withheld=withheld))
     return withheld_view(out) if withheld else out
 
 
@@ -2029,8 +2031,10 @@ AUDITED_FIELDS = (*APPLIED_FIELDS, "backfill_days")
 def set_retention_audit_subject(
     input: KnowledgeSourceSetRetentionInput, response: Any
 ) -> dict[str, Any]:
-    change = response.get("pending_change") or {}
-    would = response.get("would_delete") or {}
+    # The counts of the answer before they were cut for its caller.
+    answer = served_counts.whole(response)
+    change = answer.get("pending_change") or {}
+    would = answer.get("would_delete") or {}
     in_force = {k: response[k] for k in AUDITED_FIELDS if k in response}
     asked = _asked(input, in_force)
     if input.cancel_pending:
@@ -2054,14 +2058,14 @@ def set_retention_audit_subject(
         "before": response.get("previous") or in_force,
         "after": after,
         "change_id": input.cancel_pending or (change.get("id", "") if action == "pending" else ""),
-        # Every reader of the namespace's audit lists the row: the counts only where no
-        # reader is hidden a document (`served_counts.recorded`).
-        "documents": served_counts.recorded(
-            change.get("documents", 0) if action == "pending" else would.get("documents", 0)
-        ),
-        "by_type": served_counts.recorded(
-            change.get("by_type", {}) if action == "pending" else would.get("by_type", {})
-        ),
+        # Recorded whole, with the lapsed removal entries they were decided under: each
+        # reader of the namespace's audit is served them where its labels hide no document
+        # they count (`served_counts.audit_subject`).
+        "documents": change.get("documents", 0)
+        if action == "pending"
+        else would.get("documents", 0),
+        "by_type": change.get("by_type", {}) if action == "pending" else would.get("by_type", {}),
+        LABELS_FIELD: served_counts.labels(),
         "restored": response.get("restored", ""),
         "check_id": (response.get("store_check") or {}).get("check_id", "")
         if action == "store_check"

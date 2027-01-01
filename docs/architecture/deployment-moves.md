@@ -479,14 +479,18 @@ instead of replacing:
   first single sign-on sign-in is asked to sign in again, and no personal namespace is
   made, so a private save answers 503 too and whoami's `private_notes` says `absorb`
   (`server/core/absorbs_here.py`). No [security canary](security.md#security-canary) round
-  starts there until then. With auth off here every call without a token writes in
-  `self_signup_org`, so every pass refuses that org until the absorb lands
-  (`instance_absorb._refuse_auth_off_org`): keep auth on from the first pass until it lands,
-  or let a begun absorb go with `--abandon`. An invitation is a row of its org, which the
-  checks refuse. A token of the org issued elsewhere, such as an upstream minter's, is
-  otherwise not refused: an account it registers (`namespace.register`) and its writes under
-  its namespace claims land, and the absorb's next pass deletes them, as it deletes what a
-  call that names the org writes with auth off, so point the org's clients here once it
+  starts there until then. Every call that names no org acts in the org
+  `LOOM_SELF_SIGNUP_ORG` names: with auth off each call without a token, with auth on a `*`
+  token's off an org host. So every pass refuses that org until the absorb lands or its
+  Postgres copy commits (`instance_absorb._refuse_default_org`, which reads the pass's own
+  settings, so run it with the servers'): set `LOOM_SELF_SIGNUP_ORG` to a name no org uses
+  on every process here, on ClickHouse alone land the org under another name with
+  `--as-org`, or let a begun absorb go with `--abandon`. An invitation is a row of its org,
+  which the checks refuse. A token of the org issued elsewhere, such as an upstream
+  minter's, is otherwise not refused: an account it registers (`namespace.register`) and its
+  writes under its namespace claims land, and the absorb's next pass deletes them, as it
+  deletes what a call that names the org writes with auth off, or a platform admin's write
+  under a platform grant an earlier pass copied, so point the org's clients here once it
   lands. Two cases are not covered: an import, a first account of these kinds or a security
   canary round that checked or started before the absorb's claim and writes after the pass's
   second check; and N-1, serving beside N while a rollout runs a `--live` pass, whose
@@ -989,7 +993,9 @@ instead of replacing:
 - `scripts/gates/deployment_moves.py` (CI job `deployment-moves`,
   `make test-deployment-moves`): the newest release seeds an empty ClickHouse of the
   release its chart pins and indexes a repository, a move with this build refuses the
-  deployment until it is upgraded, and this build upgrades it in place; 200,000 agent
+  deployment until it is upgraded (while this build carries a migration the release
+  lacks), and this build upgrades it in place, first running the table rebuild such a
+  migration declares for a table that holds rows; 200,000 agent
   events over three months and 3,000 memories are added; then the deployment moves onto
   another ClickHouse, takes Postgres beside it through the switch, and moves onto another
   ClickHouse and a newer Postgres major. After each step the target serves, the scenario
@@ -1001,8 +1007,9 @@ instead of replacing:
   stopped, one org at a time from a team that keeps serving its other org, which then
   refuses the absorbed one, and a third merged in by its address under another org name;
   on ClickHouse and Postgres, a team whose queues drained before it stopped. A team that
-  started on the newest release is refused until it is upgraded in place (on ClickHouse
-  and Postgres, the upgrade of that type). The teams keep their originals in buckets of
+  started on the newest release is upgraded in place first (on ClickHouse and Postgres,
+  the upgrade of that type), and is refused until then while this build carries a
+  migration the release lacks. The teams keep their originals in buckets of
   their own or under prefixes of their own, which they empty once absorbed. Every org
   reads back on the central deployment without a restart, an absorbed one whole with its
   code index and original files, and each source left empty refuses to boot; the first
