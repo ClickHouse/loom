@@ -438,9 +438,47 @@ def _receiver_word(receiver: str) -> str:
         return "slice"
     if re.fullmatch(r"\[\w+;\s*\w+\]", receiver):
         return "array"
-    if receiver.startswith("("):
+    if receiver.startswith("(") and receiver.endswith(")") and "," in receiver:
         return "tuple"
     return receiver
+
+
+def _general_impl(receiver: str, trait: str, outline: str) -> bool:
+    # A category word cannot choose a concrete element type, array length
+    # or a tuple that requires two elements to have the same type.
+    if not receiver.startswith(("[", "(")):
+        return True
+    header = " ".join(outline.partition("{")[0].split())
+    match = re.fullmatch(
+        rf"impl<([\w :,]+)> {trait} for {re.escape(receiver)}(?: where ([\w :,]+))?", header
+    )
+    if not match:
+        return False
+    fields, _, length = receiver[1:-1].partition(";")
+    elements = [item.strip() for item in fields.rstrip(",").split(",")]
+    length = length.strip()
+    if len(elements) != len(set(elements)) or length in elements:
+        return False
+    # The trait itself can be required of an element. Other bounds may
+    # exclude the values in the question, even on a generic impl.
+    types = []
+    for parameter in match[1].rstrip(",").split(","):
+        parameter = parameter.strip()
+        if length and re.fullmatch(rf"const {re.escape(length)} *: *usize", parameter):
+            length = ""
+            continue
+        declared = re.fullmatch(rf"([A-Z]\w*)(?: *: *{trait})?", parameter)
+        if not declared:
+            return False
+        types.append(declared[1])
+    if length or sorted(types) != sorted(elements):
+        return False
+    if match[2]:
+        for clause in match[2].rstrip(",").split(","):
+            bound = re.fullmatch(rf"(\w+) *: *{trait}", clause.strip())
+            if not bound or bound[1] not in elements:
+                return False
+    return True
 
 
 def _trait_pair(
@@ -480,13 +518,17 @@ def _trait_pair(
     requested = set(re.findall(r"\b\w+\b", _requests(prose)))
     if len(required) > 1 or required.intersection(called_names(prose) | requested):
         return None
+    # A specialization may inherit the default and have no method hit.
     receivers = set()
     for unit in hits:
-        if unit.kind != "function" or not unit.path.endswith(".rs"):
+        if not unit.path.endswith(".rs"):
             continue
         scope, _, member = unnumbered(unit.symbol).rpartition("::")
         owner = scope.rpartition("::")[2]
-        if member != name and member not in required:
+        if unit.kind == "function":
+            if member != name and member not in required:
+                continue
+        elif unit.kind != "class_skeleton" or member != f"impl {trait}":
             continue
         if owner != trait and _receiver_word(owner) in words:
             receivers.add(owner)
@@ -497,6 +539,7 @@ def _trait_pair(
     if (
         not (block := pool.one(f"{owner}::impl {trait}"))
         or not (outline := _outline(block, header))
+        or not _general_impl(owner, trait, outline)
         or not re.search(rf"\bfn\s+{name}\b", outline)
         or block.path != first.path
         or not (method := pool.member(block, owner, name))

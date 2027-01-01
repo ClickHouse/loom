@@ -806,7 +806,7 @@ def _measures(receiver: str) -> list[CodeUnit]:
 _MEASURE = "My Measure provides samples for the points (1, 2) and (4, 5). What does Measure::size return? Does a slice give the same result?"
 
 
-async def test_multiline_trait_default_uses_the_condensed_outline() -> None:
+def _parsed_measures(implementations: bytes) -> dict[str, CodeUnit]:
     source = b"""pub trait Measure {
     fn samples(&self) -> usize;
     fn size(&self) -> usize {
@@ -816,28 +816,37 @@ async def test_multiline_trait_default_uses_the_condensed_outline() -> None:
 
 fn estimate(m: &(impl Measure + ?Sized)) -> usize { m.samples() * 2 }
 
-impl<T> Measure for [T] {
-    fn samples(&self) -> usize { self.len() }
-    fn size(&self) -> usize { self.len() }
-}
 """
-    units = {
+    return {
         chunk.scope: unit_from_chunk(asdict(chunk) | {"chunk_id": chunk.chunk_id("ns")})
-        for chunk in chunk_file(parse_rust("src/lib.rs", source))
+        for chunk in chunk_file(parse_rust("src/lib.rs", source + implementations))
     }
-    trait = units["crate::Measure"]
-    assert len(trait.body.splitlines()) < trait.end_line - trait.start_line + 1
-    trait.via = "both"
-    rows = [
-        trait,
+
+
+def _collection_rows(params: str, receiver: str, bounds: str) -> list[CodeUnit]:
+    implementation = f"""impl{params} Measure for {receiver}{bounds} {{
+    fn samples(&self) -> usize {{ 1 }}
+    fn size(&self) -> usize {{ 3 }}
+}}
+"""
+    units = _parsed_measures(implementation.encode())
+    units["crate::Measure"].via = "both"
+    return [
+        units["crate::Measure"],
         units["crate::Measure::size"],
         _other(3),
         _other(4),
         _other(5),
-        units["crate::[T]::size"],
-        units["crate::[T]::impl Measure"],
+        units[f"crate::{receiver}::size"],
+        units[f"crate::{receiver}::impl Measure"],
         units["crate::estimate"],
     ]
+
+
+async def test_multiline_trait_default_uses_the_condensed_outline() -> None:
+    rows = _collection_rows("<T>", "[T]", "")
+    trait = rows[0]
+    assert len(trait.body.splitlines()) < trait.end_line - trait.start_line + 1
     st = _state()
     order = await _order(st, rows, _MEASURE)
     assert [u.symbol for u in order[:4]] == [
@@ -845,6 +854,98 @@ impl<T> Measure for [T] {
         "crate::Measure::size",
         "crate::estimate",
         "crate::[T]::size",
+    ]
+    assert st.body_group == tuple(u.unit_id for u in order[1:4])
+
+
+async def test_a_slice_does_not_select_an_override_for_another_element_type() -> None:
+    units = _parsed_measures(b"""impl Measure for [u16] {
+    fn samples(&self) -> usize { self.len() }
+}
+
+impl Measure for [u8] {
+    fn samples(&self) -> usize { self.len() }
+    fn size(&self) -> usize { self.len() }
+}
+""")
+    rows = [
+        units["crate::Measure"],
+        units["crate::Measure::size"],
+        units["crate::[u16]::samples"],
+        units["crate::[u16]::impl Measure"],
+        units["crate::estimate"],
+        units["crate::[u8]::impl Measure"],
+        units["crate::[u8]::size"],
+    ]
+    rows[0].via = "both"
+    question = "What does Measure::size return for a slice of three u16 values?"
+    st = _state()
+    assert await _order(st, rows, question, k=4) == rows
+    assert not st.body_group
+
+
+async def test_another_impl_can_inherit_the_default_for_a_specific_slice() -> None:
+    rows = _collection_rows("<T>", "[T]", " where T: Measure")
+    rows.append(
+        _unit(
+            "[u16]::impl Measure",
+            40,
+            "impl Measure for [u16] { fn samples(&self) -> usize { 1 } }",
+            kind="class_skeleton",
+        )
+    )
+    st = _state()
+    assert await _order(st, rows, "What does Measure::size return on a slice of u16?") == rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("word", "params", "receiver", "bounds"),
+    [
+        ("slice", "", "[u8]", ""),
+        ("slice", "<T: Copy>", "[T]", ""),
+        ("slice", "<T>", "[T]", " where T: Clone"),
+        ("slice", "<T>", "[T]", " where T: Measure + Send"),
+        ("array", "<T>", "[T; 3]", ""),
+        ("array", "<T>", "[T; COUNT]", ""),
+        ("array", "<const N: usize>", "[u8; N]", ""),
+        ("array", "<T, const N: usize>", "[T; N]", " where T: Copy"),
+        ("tuple", "", "(u8, u16)", ""),
+        ("tuple", "<T>", "(T, u16)", ""),
+        ("tuple", "<T>", "(T, T)", ""),
+        ("tuple", "<T, U: Copy>", "(T, U)", ""),
+    ],
+)
+async def test_a_collection_word_cannot_resolve_a_specialized_impl(
+    word: str, params: str, receiver: str, bounds: str
+) -> None:
+    rows = _collection_rows(params, receiver, bounds)
+    st = _state()
+    question = f"What does Measure::size return for this {word}?"
+    assert await _order(st, rows, question) == rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("word", "params", "receiver", "bounds"),
+    [
+        ("slice", "<Item>", "[Item]", " where Item: Measure,"),
+        ("array", "<const N: usize, Item>", "[Item; N]", " where Item: Measure,"),
+        ("tuple", "<A, B>", "(A, B)", ""),
+        ("tuple", "<A: Measure, B>", "(B, A)", " where B: Measure"),
+    ],
+)
+async def test_the_impl_can_bind_each_collection_parameter(
+    word: str, params: str, receiver: str, bounds: str
+) -> None:
+    rows = _collection_rows(params, receiver, bounds)
+    st = _state()
+    order = await _order(st, rows, f"What does Measure::size return for this {word}?")
+    assert [u.symbol for u in order[:4]] == [
+        "crate::Measure",
+        "crate::Measure::size",
+        "crate::estimate",
+        f"crate::{receiver}::size",
     ]
     assert st.body_group == tuple(u.unit_id for u in order[1:4])
 
