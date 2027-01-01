@@ -140,7 +140,8 @@ DECISION_PURGE_TABLES: Final = {
     "loom.memory_record_fields": "by the record ids read first",
     "loom.memory_record_conflicts": (
         "conflicts of the keys naming one of those record ids as the prior or incoming"
-        " record, before the records, then those naming the memory ids"
+        " record, after the records and before their history, then those naming the"
+        " memory ids"
     ),
     "loom.memory_chunks": (
         "a long value's chunks: its memory.set session and parent key, by agent and user"
@@ -344,15 +345,13 @@ _RECORD_FIELDS: Final = (
 )
 # The conflict rows of the keys that name one of those records as the prior or the
 # incoming one, each of which holds that record's value of a field: a kind's record names
-# no memory id, so its conflict rows go by record id, before the records a repeat reads
-# the ids from. One pairing such a record with another writer's goes too; one between
-# two other writers' records at the key stays.
+# no memory id, so its conflict rows go by record id, after the records and before the
+# record history a repeat reads the ids from (`delete_rows`).
 _RECORD_CONFLICTS: Final = (
     "loom.memory_record_conflicts",
     _NS + _KEYS + " AND (prior_record_id IN {record_ids:Array(UUID)}"
     " OR incoming_record_id IN {record_ids:Array(UUID)})",
 )
-_RECORD_TABLES: Final = ("loom.memory_record_versions", "loom.memory_records")
 # The group's agent and user at the keys no kept row holds under both (`_partial_keys`):
 # the rows of a table that names no session serve every session of that writer.
 _BY_USER: Final = (
@@ -877,10 +876,16 @@ async def delete_rows(
     }
     of_records = _RECORDS if derived else _DECISION_RECORDS
     sent = 0
+    # The records go before their conflict rows: once `loom.memory_records` holds no row
+    # of a purged record, a later record write at the key finds no prior of it to pair
+    # with, so such a write does not undo the conflict delete that follows. The record
+    # history goes after both: `record_ids` reads the record ids from it, so a call
+    # repeated after a failed statement reads the same ids.
     for table, where in (
         _RECORD_FIELDS,
+        ("loom.memory_records", of_records),
         _RECORD_CONFLICTS,
-        *((t, of_records) for t in _RECORD_TABLES),
+        ("loom.memory_record_versions", of_records),
         *_DELETES,
     ):
         if _reaches_none(where, params):

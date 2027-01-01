@@ -38878,13 +38878,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N's decision purge, of extractor decisions and of derived rows alike, sends one more
       lightweight `DELETE` for each part of a group that holds a record: the rows of
       `loom.memory_record_conflicts` at the part's keys that name one of its records as
-      their prior or incoming record, by the record ids the purge read, before the records
-      go. A row that pairs such a record with another writer's record goes too, and one
-      between two other writers' records at the key stays. Then N sends the statement both
-      builds send, which deletes the conflict rows that name one of the keys' memory ids.
-      N-1's purge deletes a decision's conflict rows by memory id only. N stores nothing
-      N-1 does not and both builds send the same statements otherwise, so an upgrade and a
-      rollback need no step. `tests/unit/test_decision_purge_record_conflicts.py` and
+      their prior or incoming record, by the record ids the purge read. N sends it after
+      the delete of the part's rows of `loom.memory_records` and before that of
+      `loom.memory_record_versions`, which N-1 sends first of the two. A row that pairs
+      such a record with another writer's record goes too, and one between two other
+      writers' records at the key stays. Then N sends the statement both builds send,
+      which deletes the conflict rows that name one of the keys' memory ids. N-1's purge
+      deletes a decision's conflict rows by memory id only. N's purge reads its record ids
+      from `loom.memory_record_versions`, so it does not reach a conflict row whose record
+      a purge of N-1 already deleted; such a row goes with its namespace's erasure. N
+      stores nothing N-1 does not and both builds send the same statements otherwise, so
+      an upgrade and a rollback need no step.
+      `tests/unit/test_decision_purge_record_conflicts.py` and
       `tests/integration/test_decision_purge.py` check N's side; the mixed-version gate
       does not check this rule.
 
