@@ -22,8 +22,8 @@ from server.code.domain.index.question_kind import QUESTION_STOPWORDS
 from server.code.domain.symbol_body import python_function, retained_source_lines
 from server.code.domain.units import CodeUnit
 
-_MAX_CANDIDATES = 6
-_MAX_PIECES = 4
+_MAX_CANDIDATES = 6  # not a setting: bound the search for a single unambiguous raise
+_MAX_PIECES = 4  # not a setting: keep the same definition limit as the search window
 _EXITS = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 _FAILURE = re.compile(r"\b(?:exceptions?|errors?|raises?|raised)\b", re.I)
 
