@@ -177,6 +177,20 @@ def _verified_repo(
             True,
         ),
         (_ASSIGNMENT + " What does record.field() return?", False),
+        (
+            "What happens if I write size: record.NO_VALUE = record.field()? What does that call return?",
+            False,
+        ),
+        ("With size: record.NO_VALUE = record.field(), what does this call return?", False),
+        ("With size: record.NO_VALUE = record.field(), what does the factory return?", False),
+        (
+            "What happens if I write size: record.NO_VALUE = record.field()? What does it return?",
+            False,
+        ),
+        (
+            "What does that function return if I write size: record.NO_VALUE = record.field()?",
+            False,
+        ),
         (_ASSIGNMENT.replace("What happens", "What does record.field() return"), False),
         (_ASSIGNMENT + " Which caller sets the size?", False),
         (_ASSIGNMENT + " How does the caller supply it?", False),

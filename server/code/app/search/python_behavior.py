@@ -215,7 +215,14 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
         r"(?= *\?|,? (?i:what|how|why|when|does|can|will|would)\b)",
         query,
     )
-    if not assignment:
+    # The question can refer back to the factory without repeating its name.
+    if not assignment or re.search(
+        r"\b(?:this|that|the|its|my|our) (?:\w+ ){0,2}"
+        r"(?:call|factory|function|initializer|method)\b"
+        r"|\b(?:it|this|that) (?:return|produce|create|raise|yield|build|do)\b",
+        query,
+        re.I,
+    ):
         return ""
     # Keep every other mention of the factory, even in the same question.
     query = query[: assignment.start("default")] + query[assignment.end("default") :]
