@@ -38001,7 +38001,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_conflicts_list.py` and `tests/unit/test_conflicts_repo.py` check
       N's side, and the mixed-version gate does not check this rule.
 
-1420. **`memory.evidence` reads a derived row's source memories from the authority** (no
+1422. **`memory.evidence` reads a derived row's source memories from the authority** (no
       migration, setting or wire field). Under the Postgres authority N reads the source
       memories a derived row's links cite from the authority's heads
       (`pg_memory.source_heads_by_ids`), and N-1 from ClickHouse. Until every replica runs
