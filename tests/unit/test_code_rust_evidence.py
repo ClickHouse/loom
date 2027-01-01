@@ -131,6 +131,8 @@ async def test_an_associated_call_keeps_the_shared_validator_under_the_cap() -> 
         "I start with Label::read. Does serialize() return an empty string?",
         "I start with Label::read. What does it.matches(text) return?",
         "What does Label::read(text).unwrap().format() return?",
+        "Given a Label::read(x) value, what does serialize::<Json>(it) return?",
+        "Given a Label::read(x) value, what does serialize!(it) return?",
     ],
 )
 async def test_another_subject_keeps_the_ranking(query: str) -> None:
@@ -260,6 +262,14 @@ async def test_an_explicit_call_can_use_a_formatter_with_an_anonymous_lifetime(c
     rows[10].body = rows[10].body.replace("Formatter", "Formatter<'_>")
     order = await _order(_state(), rows, f"What does {call}.to_string() return?")
     assert order[1].unit_id == rows[10].unit_id
+
+
+@pytest.mark.parametrize("wrapper", ["Option<Self>", "Result<Self, Fault>"])
+async def test_a_direct_call_formats_the_wrapper_itself(wrapper: str) -> None:
+    rows = _displays()
+    rows[2].body = f"fn issue() -> {wrapper} {{ todo!() }}\n"
+    query = "Why does Ticket::issue().to_string() fail to compile?"
+    assert await _order(_state(), rows, query) == [u for u in rows if u is not rows[10]]
 
 
 async def test_display_can_win_a_shared_slot_without_moving_named_hits() -> None:

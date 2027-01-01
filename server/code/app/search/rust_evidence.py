@@ -234,20 +234,28 @@ def _fields(pool: _Pool, entry: CodeUnit, owner: str, name: str, prose: str) -> 
     return [entry, *sorted(found, key=lambda u: -u.score)] if 1 <= len(found) <= 2 else []
 
 
-def _displays(pool: _Pool, first: CodeUnit, calls: list[tuple[str, str]]) -> list[CodeUnit]:
+def _displays(
+    pool: _Pool, first: CodeUnit, calls: list[tuple[str, str]], *, direct: bool
+) -> list[CodeUnit]:
     if not 1 <= len(calls) <= 2:
         return []
     selected: list[CodeUnit] = []
     for owner, name in calls:
         entry = pool.one(f"{owner}::{name}")
         value = rf"(?:Self|{owner})"
+        # A direct dot call formats the returned type itself. A description
+        # of formatting the parsed value can refer to a successful result.
+        returned = (
+            value
+            if direct
+            else (rf"(?:{value}|Option<\s*{value}\s*>|Result<\s*{value}(?:\s*,\s*[\w:]+)?\s*>)")
+        )
         if (
             not entry
             or (not selected and first is not entry and first is not pool.one(owner))
             or f"{owner}::to_string" in pool.by_name
             or not re.search(
-                rf"\)\s*->\s*(?:{value}|Option<\s*{value}\s*>|"
-                rf"Result<\s*{value}(?:\s*,\s*[\w:]+)?\s*>)\s*$",
+                rf"\)\s*->\s*{returned}\s*$",
                 _function(entry).partition("{")[0],
             )
             or not (method := pool.trait(owner, "Display", "fmt"))
@@ -280,7 +288,7 @@ def select_rust(
         rest = re.sub(r"\bto_string\(\)", " ", rest)
     elif not calls:
         rest = _METHOD.sub(" ", rest)
-    if re.search(r"\b\w+\s*\(", rest):
+    if re.search(r"::\s*<|\b\w+\s*(?:\(|!\s*[\[({])", rest):
         return None
     hits = ranked + duplicates
     pool = _Pool(first, hits)
@@ -294,7 +302,7 @@ def select_rust(
             or not all(_OUTPUT.match(prose, m.end()) for m in factories)
         ):
             return None
-        selected = _displays(pool, first, calls)
+        selected = _displays(pool, first, calls, direct=bool(re.search(r"\.\s*to_string\(", prose)))
     else:
         owner, _, name = first.symbol.rpartition("::")
         owner = owner.rpartition("::")[2]
