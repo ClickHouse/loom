@@ -474,6 +474,30 @@ async def test_a_method_needs_one_complete_factory_returning_that_binding(case: 
     assert not state.body_group
 
 
+@pytest.mark.parametrize("interface", [False, True])
+async def test_a_factory_that_uses_the_last_millisecond_cannot_start_another_parse(
+    monkeypatch: pytest.MonkeyPatch, interface: bool
+) -> None:
+    from server.code.app.search import script_factories
+    from server.code.app.search.script_evidence import parse_script
+
+    state = _state(named=not interface)
+    deadline = state.result.budget = Budget(10_000)
+
+    def expire(path: str, data: bytes) -> object:
+        result = parse_script(path, data)
+        deadline.ms = 0
+        return result
+
+    calls = Mock(side_effect=expire)
+    monkeypatch.setattr(script_factories, "parse_script", calls)
+    rows, duplicates = _canvas() if interface else (_tools(), [])
+    query = _VIEW_QUERY if interface else _TOOL_QUERY
+    assert await place_related(state, rows, query, duplicates) is rows
+    assert state.result.partial
+    calls.assert_called_once()
+
+
 async def test_the_optional_parse_respects_the_request_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

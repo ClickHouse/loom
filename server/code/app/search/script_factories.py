@@ -361,9 +361,12 @@ async def select_factory(
     deadline = st.result.budget
 
     def verify() -> bool:
+        # A worker can start after the request stopped waiting for it.
+        if deadline and not deadline.left_ms():
+            return False
         unit = ranked[selected[0]]
         factory = _function(unit, duplicates)
-        if not factory:
+        if not factory or (deadline and not deadline.left_ms()):
             return False
         if method:
             return _signature(ranked[0], method[1]) and _method(factory, unit, *method)
