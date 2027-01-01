@@ -35165,6 +35165,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_restore_existing_target.py` check N's side; the
       mixed-version gate does not check this rule.
 
+1334. **`knowledge.source.list` and `knowledge.source.inspect` name the holds a revocation
+      purge defers to a verified namespace admin alone** (no migration, no setting, no
+      stored form, no wire field; `sources._revocation_shown`). Both builds answer a
+      revocation's counts only to a request that reads every copy: it has no principal and
+      its read is not narrowed to an audience. N also names its deferring holds
+      (`hold_ids`), in a listed source's `sync.revocation` and in a `revoked_sources` entry,
+      only where that request's admin grant on the namespace is verified; where the grant is
+      refused or could not be verified, N answers the counts with `hold_ids` null. N-1 names
+      them to every such request whatever its grant. So while both builds serve, such a
+      request whose grant is refused or could not be verified reads the holds on N-1 and not
+      on N. Neither build writes a row, and N reads no grant N-1 does not. A rollback needs
+      no step. `tests/unit/test_knowledge_sources.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

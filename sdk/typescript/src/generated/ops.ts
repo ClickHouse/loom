@@ -15606,7 +15606,7 @@ export interface KnowledgeSourceRevocation {
   purged?: number | null;
   /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before; absent where `removed` is. */
   deferred?: number | null;
-  /** The legal holds that defer copies ("H-7"); null where `removed` is absent, since a hold named says a copy was deferred. */
+  /** The legal holds that defer copies ("H-7"), to a namespace admin alone; null where `removed` is absent, since a hold named says a copy was deferred. */
   hold_ids?: string[] | null;
 }
 
