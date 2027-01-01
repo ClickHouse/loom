@@ -39,6 +39,7 @@ def _qualified(method: CodeUnit, query: str) -> bool:
 
 
 def _subject(query: str, page: list[CodeUnit]) -> bool:
+    from server.code.app.answer_excerpts import called_names
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
 
     method = page[1]
@@ -49,13 +50,15 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
         or not _qualified(method, query)
     ):
         return False
-    # A method name can also be a verb in a question about the result.
-    # Only count explicitly spelled references when checking other methods.
+    # The actual question can ask for a different method that never
+    # reached the page. A plain verb alone does not name that method.
     request = " ".join(s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?"))
     parts, _ = spelled_names(request, _MAX_NAMES)
-    other = {bare_name(u.symbol) for u in page[2:] if u.kind == "function"}
-    return not any(p[-1] in other for p in parts) and group_subject(
-        request, page[:2], (method.unit_id,)
+    target = bare_name(method.symbol)
+    return (
+        all(p[-1] == target for p in parts)
+        and called_names(request) <= {target}
+        and group_subject(request, page[:2], (method.unit_id,))
     )
 
 

@@ -13,7 +13,7 @@ from server.code.app.search.state import _SearchState
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 from tests.unit.test_code_related_methods import _state
 
-_ASK = "I use garden::Queue::take_one to inspect a buffer. What value do I get if it is empty?"
+_ASK = "I use crate::Queue::take_one to inspect a buffer. What value do I get if it is empty?"
 
 
 def _example(
@@ -101,6 +101,9 @@ async def test_method_can_replace_its_outline_but_no_other_body(python: bool, qu
         "Who calls Queue::take_one, and what does it return?",
         "Show the tests for Queue::take_one. What does it return?",
         "I use Queue::take_one. What does Queue::get() return?",
+        "I use Queue::take_one. What does Queue::len() return?",
+        "I use Queue::take_one. What does Queue::len return?",
+        "I use Queue::take_one. What does count() return?",
         "Which file defines Queue::take_one?",
         "I use Queue::take_one. Where does the result appear?",
         "How does take_one handle an empty buffer?",
