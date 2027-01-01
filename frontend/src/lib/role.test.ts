@@ -19,6 +19,7 @@ import {
   hasWriterClaim,
   holdsAdminGrant,
   holdsOrgAdmin,
+  orgWideAdmin,
   restrictedMisses,
 } from "./namespaceUpdate";
 import { publicGrantAllowed } from "./publicGrantGate";
@@ -567,6 +568,27 @@ describe("holdsOrgAdmin (an org admin's own token: the grant ops, the org admins
     expect(holdsOrgAdmin(adminJwt, "dev")).toBe(false);
     expect(holdsOrgAdmin(authOff, "dev")).toBe(false);
     expect(holdsOrgAdmin(null, "dev")).toBe(false);
+  });
+});
+
+describe("orgWideAdmin (the org-wide view of an org, with sign-in on or off)", () => {
+  // Fails when a token the server refuses the org-wide view to is offered it:
+  // `authz.org_reach` asks an org admin's own reach over the org (whoami's `org_reach`),
+  // which no platform admin, third-party client's session or token of another org holds.
+  // Sign-in off checks no caller.
+  it.each([
+    ["an org admin's own token", orgAdmin, "dev", true],
+    ["a platform admin", platform, "dev", false],
+    ["an org admin's third-party session", { ...orgAdmin, org_reach: false }, "dev", false],
+    ["an org admin of another org", orgAdmin, "acme", false],
+    ["a namespace admin", adminJwt, "dev", false],
+    ["sign-in off", authOff, "dev", true],
+  ])("answers as the server admits %s", (_, whoami: WhoAmI, org, shown) => {
+    expect(orgWideAdmin(whoami, org)).toBe(shown);
+  });
+
+  it("answers no before whoami is read", () => {
+    expect(orgWideAdmin(null, "dev")).toBe(false);
   });
 });
 

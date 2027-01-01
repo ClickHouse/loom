@@ -41,7 +41,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { repoRoleWord } from "../lib/namespace";
-import { claimGap, holdsAdminGrant, holdsOrgAdmin, restrictedReason } from "../lib/namespaceUpdate";
+import { claimGap, holdsAdminGrant, holdsOrgAdmin, orgWideAdmin, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows, useRepositoryRoleRead } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -2696,7 +2696,7 @@ function RepositorySettings({
 }) {
   const reason = useRepoActionReason(id, repo, "code.repo.update");
   // Whether the whole org reads the index is its org admins' call (`authz.org_reach`).
-  const orgAdmin = useStore((s) => isAuthDisabled() || holdsOrgAdmin(s.whoami, id.org));
+  const orgAdmin = useStore((s) => orgWideAdmin(s.whoami, id.org));
   return (
     <SettingsTab
       id={id}

@@ -48,10 +48,9 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *   `administersNamespace` and `canUpdateNamespace` (a namespace's settings), the
  *   restricted gate's misses, `canCallOn` (an op on one repository row's namespace),
  *   `holdsOrgAdmin` (an org admin's own token of the org, as whoami's `org_reach` answers
- *   `authz.org_reach`: who makes and removes the org's org admins, changes its owner
- *   address and its platform grants, and sets a namespace's default label) and
- *   `orgWideAdmin` (that token, or the single user with sign-in off: the other controls of
- *   ops that check `authz.org_reach`).
+ *   `authz.org_reach`: who makes and removes the org's org admins and changes its owner
+ *   address and its platform grants) and `orgWideAdmin` (that token, or the single user
+ *   with sign-in off: the other controls of ops that check `authz.org_reach`).
  *
  * An `org_admin` claim administers every standard namespace of its org
  * (`server/auth/authz.py::org_reach`); a restricted namespace keeps its own gate

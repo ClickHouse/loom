@@ -1,6 +1,3 @@
-import type { WhoAmI } from "../../api";
-import { holdsOrgAdmin } from "../../lib/namespaceUpdate";
-
 /** The tabs a namespace's or a collection's settings open on. */
 export type SettingsTab = "general" | "answers" | "governance" | "vector_search";
 
@@ -31,15 +28,6 @@ export function tabsShown(_subject: SettingsSubject, canManage: boolean): Settin
  *  each scope's index, with no change control. */
 export function readOnlySections(_subject: SettingsSubject, canManage: boolean): SettingsTab[] {
   return canManage ? [] : ["general", "vector_search"];
-}
-
-/** Whether the fields only an org admin sets show. The server takes them only from an org
- *  admin's own token of the subject's org `org` (`label_settings._require_org_admin`), so
- *  they show for that token (`holdsOrgAdmin`) and with sign-in off, where the server checks
- *  no caller. The tabs render only for the subject's admins (`tabsShown`), so on a collection
- *  this is a collection admin who is also an org admin. */
-export function orgAdminFieldsShown(whoami: WhoAmI | null, org: string): boolean {
-  return (!!whoami && !whoami.authenticated) || holdsOrgAdmin(whoami, org);
 }
 
 /** Whether the server returned `field`: a server a release behind omits a field it does
