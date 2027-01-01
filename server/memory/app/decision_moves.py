@@ -276,7 +276,8 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
     "loom.memory": ("copied", "every version, by insert_memory_versions"),
     "loom.decision_sources": (
         "copied",
-        "every edge, its scope set as the records', after every row but the records",
+        "every edge but a deleted one, its scope set as the records', after every row but"
+        " the records",
     ),
 }
 

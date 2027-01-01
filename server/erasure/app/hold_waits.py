@@ -123,8 +123,9 @@ async def record_waits(
     each version above the stored one. An address whose row of this erasure is `done`
     stays done unless `reopen_done`. A row keeps the decision keys it holds, and gains
     those `decision_keys` gives its address: the decisions a purge for its document must
-    confirm, or for a `label_reached` row the versions its release takes
-    (`label_reach.VERSION_KEY`). The rows written."""
+    confirm, or for a row of the label reach step the versions and drafts its release
+    takes (`label_reach.VERSION_KEY`, `label_reach.DRAFT_KEY`). A row takes the scope type
+    of its latest write. The rows written."""
     if not held:
         return 0
     stored = await store.stored_rows(org, namespace, erasure_id, sorted(held))

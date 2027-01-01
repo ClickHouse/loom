@@ -1178,10 +1178,13 @@ class LabelScope:
     `namespace_labels.citing`) refuses. `removals_unverified` says the removals could not
     be read (a failed read, not `label_removals_max`) or the gate check that holds a lapsed
     entry could not verify, so a row this scope hides may be one the caller reads, and a
-    citation refuses it too. `items_judged` maps a shadow to its sets that carry items
-    whose every item the loader checked, admitted or refused: a set it lacks was checked
-    by no one (a mode that checks no item, a bound, an unverified check, a set the loader
-    did not load). `withhold` maps a shadow to the label
+    citation refuses it too, and so does a document write or delete, as under
+    `summary_unread`, `shadows_unread` and `items_unchecked` (`writes.refuse_unjudged`);
+    under `items_past_bound` or a capped shadow, one judges the sets at its addresses by
+    their ids instead (`writes.judge_addresses`). `items_judged` maps a shadow to its sets
+    that carry items whose every item the loader checked, admitted or refused: a set it
+    lacks was checked by no one (a mode that checks no item, a bound, an unverified check,
+    a set the loader did not load). `withhold` maps a shadow to the label
     sets of no items its caller reads and the request's audience does not: a search whose
     answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
     and each read that takes the scope marks its count partial for the audience until one
@@ -3015,8 +3018,9 @@ _DOCUMENT_PART = (
 _DRAFT = (
     "an agent's held edit of a document, read through the document it is held over; each "
     "version holds the label its author's write computed in the head columns "
-    "(`HEAD_COLUMNS`), with their names and types, which its publish stores on the "
-    "document and the label upkeep counts; no read condition or erasure step reads them"
+    "(`HEAD_COLUMNS`), with their names and types, which its reads judge it by beside the "
+    "document's (`drafts.label_served`), its publish stores on the document, the label "
+    "upkeep counts and an erasure of a label namespace reaches (`steps_labels.reached_drafts`)"
 )
 _SOURCE_STATE = (
     "a source's sync state (listings, statistics, members, presenters, uploads, pushes), "

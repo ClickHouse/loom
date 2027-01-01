@@ -1171,7 +1171,9 @@ class AuthSettings(BaseModel):
     identity_members_in_per_minute: Annotated[int, LIVE] = Field(default=60, ge=1, le=6000)
 
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
-    # it every row that carries a removal is hidden from every reader (fails closed).
+    # it every row that carries a removal is hidden from every reader (fails closed), and
+    # every document write and delete of the org is refused 503 until it holds fewer
+    # entries or this is raised past them.
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
     # Most rows one governance.declassify call may select; a larger selection is refused
     # 422 SCOPE_TOO_LARGE and is narrowed by run or time range.

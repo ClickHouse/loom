@@ -7,6 +7,7 @@ import re
 from server.code.app.search.called_helpers import _SCRIPT
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.priors import query_names_file
+from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.script_evidence import select_script
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
@@ -101,13 +102,22 @@ def _one_definition(unit: CodeUnit, duplicates: list[CodeUnit]) -> bool:
     )
 
 
+def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> tuple[int, ...]:
+    root = ranked[0]
+    if root.path.endswith(".go"):
+        return select_go(ranked, query, duplicates)
+    if root.path.endswith(_SCRIPT):
+        return select_script(ranked, query)
+    return select_receiver(ranked, query, duplicates)
+
+
 def place_related(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
     if (
         not ranked
-        or not ranked[0].path.endswith((".go", *_SCRIPT))
+        or not ranked[0].path.endswith((".go", ".py", *_SCRIPT))
         or not _eligible(st, ranked, query)
     ):
         return ranked
@@ -118,10 +128,7 @@ def place_related(
     query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
-    if ranked[0].path.endswith(".go"):
-        selected = select_go(ranked, query, duplicates)
-    else:
-        selected = select_script(ranked, query)
+    selected = _select(ranked, query, duplicates)
     if not selected:
         return ranked
     for i in selected:
