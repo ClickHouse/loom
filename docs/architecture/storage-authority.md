@@ -2176,8 +2176,8 @@ ClickHouse retrieves and ranks; Postgres says what is current
   each key one lookup through the primary key. ClickHouse answers the links alone
   (`code_links.live_links`), so a hit shows its link state once the link worker has written
   its links, whether or not its row's delivery has landed, and none once the authority holds
-  its delete. A failed read of either store leaves the hits without a link state, noted in
-  `degraded`.
+  its delete. A failed read of either store is noted in `degraded` and leaves the hits no
+  link state but `unlinked`, for one whose text names a file.
 - **No index on `row`.** No index of `memory_current` reads `row`, so a write that changes
   only `row` and the typed columns no index keys is a heap-only update.
   `063_drop_memory_current_newest_live.sql` drops the index `021` built on the live heads'

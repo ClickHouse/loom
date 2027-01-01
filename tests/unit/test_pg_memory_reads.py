@@ -182,13 +182,15 @@ async def test_heads_for_identity_reads_nothing_for_unstorable_text(fake: _PG) -
 async def test_served_ids_at_reads_the_served_heads_at_exact_identities(fake: _PG) -> None:
     """The ids of the heads served at exact identities: each key one lookup under the name
     its head is stored under, inside the label condition, a deleted head and a head of a
-    status no read serves left out."""
+    status no read serves left out. An identity and a target Postgres cannot store are
+    bound nowhere."""
     fake.rows = [{"mid": "b"}, {"mid": "a"}]
     idents = [("n", "a", "-", "-", "k"), ("n", "a", "u", "s", "k2"), (NUL, "a", "-", "-", "k")]
-    assert await pg_memory.served_ids_at("o", idents, LabelScope(targets=("n",))) == ["a", "b"]
+    label = LabelScope(targets=("n", NUL))
+    assert await pg_memory.served_ids_at("o", idents, label) == ["a", "b"]
     sql, args = fake.only()
     assert args == (
-        "o",
+        ["o", "o"],
         ["n", "n"],
         ["a", "a"],
         ["-", "u"],
@@ -197,9 +199,8 @@ async def test_served_ids_at_reads_the_served_heads_at_exact_identities(fake: _P
         ["active", "conflicted"],
         ["n"],
     )
-    assert "FROM loom.memory_current c JOIN unnest($2::text[], $3::text[]," in sql
-    assert "USING (namespace, agent, user_id, session_id, memory_key)" in sql
-    assert "WHERE c.org = $1 AND (namespace = ANY($8::text[])) AND" in sql
+    assert sql.startswith(f"SELECT DISTINCT c.memory_id::text AS mid {pg_memory._EXACT_KEYS} ")
+    assert "WHERE (namespace = ANY($8::text[])) AND" in sql
     assert "row->>'tombstoned_at' IS NULL" in sql
     assert "coalesce(row->>'status', 'active') = ANY($7::text[])" in sql
 
@@ -239,23 +240,32 @@ async def test_served_ids_at_reads_a_shadow_on_the_label_columns_the_scope_names
         await pg_memory.served_ids_at("o", ident, scope)
         sql, args = fake.only()
         assert args[7:] == (["n"], *bound)
-        assert f"WHERE c.org = $1 AND {condition} AND row->>'tombstoned_at' IS NULL" in sql
+        assert f" WHERE {condition} AND row->>'tombstoned_at' IS NULL" in sql
 
 
 @pytest.mark.asyncio
 async def test_served_heads_at_reads_the_served_heads_inside_the_read_scope(fake: _PG) -> None:
     """The heads served at exact identities, decoded: the statement of `served_ids_at` with
-    the head's columns, narrowed to the read scope's user and session. Fails when a
-    narrowed reader is served a head of another user or session at an identity it names."""
+    the head's typed columns and its row less the ciphertext, narrowed to the read scope's
+    user and session. Fails when a narrowed reader is served a head of another user or
+    session at an identity it names, or when the read selects a content key: it judges the
+    plain fields alone, and a head it returns holds no content in a sealed one."""
     mid = str(uuid.uuid4())
-    fake.rows = [_record({**_whole_head(mid), "tags": ["repo:x"]})]
+    typed = _head(memory_id=mid, content_sha256="ab")
+    plain = pg_memory.encode_row({"tags": ["repo:x"], "lock_until": datetime(2026, 1, 1)})
+    fake.rows = [{**{col: typed.get(col, "") for col in TYPED_HEAD_FIELDS}, "row": plain}]
     idents = [("n", "a", "u", "s", "k"), (NUL, "a", "-", "-", "k")]
     label = LabelScope(targets=("n",))
     (head,) = await pg_memory.served_heads_at("o", idents, label=label, scope=OWN_SESSION)
-    assert (str(head["memory_id"]), head["tags"]) == (mid, ["repo:x"])
+    assert (head["memory_id"], head["tags"], head["lock_until"]) == (
+        mid,
+        ["repo:x"],
+        datetime(2026, 1, 1),
+    )
+    assert (head["status"], [f for f in CONTENT_FIELDS if head.get(f)]) == ("active", [])
     sql, args = fake.only()
     assert args == (
-        "o",
+        ["o"],
         ["n"],
         ["a"],
         ["u"],
@@ -267,10 +277,11 @@ async def test_served_heads_at_reads_the_served_heads_inside_the_read_scope(fake
         "s",
     )
     assert sql.startswith(
-        f"SELECT {pg_memory.HEAD_COLUMNS} FROM loom.memory_current c JOIN unnest("
+        f"SELECT {pg_memory._HEAD_TYPED}, c.row - '{SEALED}' AS row {pg_memory._EXACT_KEYS} "
     )
+    assert "content_key" not in sql
     assert sql.endswith(
-        "WHERE c.org = $1 AND (namespace = ANY($8::text[])) AND row->>'tombstoned_at' IS NULL "
+        " WHERE (namespace = ANY($8::text[])) AND row->>'tombstoned_at' IS NULL "
         "AND coalesce(row->>'status', 'active') = ANY($7::text[]) "
         "AND user_id = $9 AND session_id = $10"
     )

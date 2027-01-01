@@ -5,15 +5,19 @@ merges stopped so every version stays in its own part."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from server.core import pg, request_work
 from server.core.ch_params import fits
+from server.core.seal import SEALED
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.store import code_links, code_plane_reads, pg_memory
 from tests.unit import clickhouse_local
+from tests.unit.memory_rows import projection_row, sealed
 from tests.unit.test_event_refs_store import _primary_keys
 from tests.unit.test_event_refs_store import _Recording as _Statements
 
@@ -213,6 +217,13 @@ async def test_under_postgres_the_links_are_those_of_the_heads_the_authority_ser
     assert len(reads) == 1
 
 
+class _Unread:
+    """A ClickHouse client that refuses every statement."""
+
+    async def query_all(self, sql: str, params: object = None) -> list:
+        raise AssertionError(sql)
+
+
 async def test_under_postgres_the_served_heads_are_the_authority_s(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -238,10 +249,6 @@ async def test_under_postgres_the_served_heads_are_the_authority_s(
     async def withhold(org: str, label: object) -> None:
         order.append("figures held")
 
-    class _Unread:
-        async def query_all(self, sql: str, params: object = None) -> list:
-            raise AssertionError(sql)
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "served_heads_at", served_heads_at)
     monkeypatch.setattr(request_work, "withhold_store_parts_under", withhold)
@@ -254,6 +261,41 @@ async def test_under_postgres_the_served_heads_are_the_authority_s(
     )  # fmt: skip
     assert asked == [("o", [idents[0]], ("n",), scope)]
     assert order == ["figures held", "heads"]
+
+
+async def test_under_postgres_a_stored_head_reads_as_the_clickhouse_row_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A head as the authority stores it (sparse, its typed columns beside it, its content
+    sealed) answers each column of the ClickHouse read with the value of the row ClickHouse
+    holds of it, read without its ciphertext. Fails when a column the hits' code state
+    judges differs by the authority, or when the read needs the head's content key."""
+    row = projection_row(
+        org="o", namespace="n", agent="a", memory_key="k", memory_id=ID["a"], value="text",
+        tags=["repo:x"], files=["src/a.py"], pinned=1, lock_mode="hard",
+        lock_until=datetime(2031, 1, 1), verified_by="human:x", verified_at=datetime(2030, 1, 1),
+    )  # fmt: skip
+    del row["value_text"]
+    stored = sealed(pg_memory.slim_row(pg_memory.encode_row(row)))
+    del stored[SEALED]
+    sent: list[str] = []
+
+    async def fetch(sql: str, *args: object) -> list[dict[str, object]]:
+        sent.append(sql)
+        return [{**{c: row[c] for c in TYPED_HEAD_FIELDS}, "row": stored}]
+
+    async def withhold(org: str, label: object) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(request_work, "withhold_store_parts_under", withhold)
+    ident = ("n", "a", "-", "-", "k")
+    (got,) = await code_links.served_heads("o", [ident], scope=WHOLE_NAMESPACE, ch=_Unread())  # type: ignore[arg-type]
+    held = {c: row[c] for c in code_links._SERVED_FIELDS if c not in ("mid", "sha")}
+    assert got == held | {"mid": ID["a"], "sha": str(row["content_sha256"])}
+    (sql,) = sent
+    assert f"c.row - '{SEALED}' AS row" in sql and "content_key" not in sql
 
 
 def test_the_postgres_served_fields_are_the_columns_the_clickhouse_read_selects() -> None:

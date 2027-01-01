@@ -3,7 +3,7 @@ holds, against a git repository indexed in a live ClickHouse and a Postgres data
 the test's own. A `repo:`-tagged head committed and published is linked on a pass, a
 rewrite relinks it and a delete drops its links; a link made from a committed head whose
 row is not yet published stays through the sweep's check, which reads Postgres; the writes
-of three orgs are linked in one pass; and `memory.for_file` in the code namespace itself
+of three orgs are linked in one pass; `memory.for_file` in the code namespace itself
 serves the state of a link; and the links and the head read at an identity are those of
 the head Postgres holds there. Skips without LOOM_CH_HOST or LOOM_PG_DSN."""
 

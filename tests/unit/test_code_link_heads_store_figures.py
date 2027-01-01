@@ -722,8 +722,8 @@ async def test_under_postgres_a_link_the_hit_annotation_leaves_out_leaves_the_fi
     ClickHouse for the links alone and the authority for the rest (the ids, the heads and
     for the annotation the namespaces' policies), the second the authority for the ids
     alone. The request decides its figures by the scope of the hits' targets and the org
-    before either store is read: both worlds answer the same body, `Server-Timing` and
-    ledger row, with no figures of ClickHouse or Postgres."""
+    before a memory or a link is read from either store: both worlds answer the same body,
+    `Server-Timing` and ledger row, with no figures of ClickHouse or Postgres."""
     make, statements, targets = HIT_READERS[name]
     scope_of(scope, targets)
     org_labels(possible)

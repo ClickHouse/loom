@@ -35055,8 +35055,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`), no longer hold those
       two reads, nor a link statement for a slice of identities the authority serves no
       head at; its Postgres figures (`out_pg_statements`) hold one statement for each
-      slice of the identities and one for the heads. Under ClickHouse alone both builds
-      send the same statements. A rollback needs no step.
+      slice of the identities and, when a hit holds a link, one for the heads. Under
+      ClickHouse alone both builds send the same statements. A rollback needs no step.
       `tests/unit/test_code_link_reads_by_key.py`, `tests/unit/test_pg_memory_reads.py`
       and `tests/unit/test_code_link_heads_store_figures.py` check N's side; the
       mixed-version gate does not check this rule.
