@@ -730,7 +730,12 @@ _TURN_ANSWERS: Final = {
         }
     ],
     "FROM loom.memory_projection_failures": [
-        {"eid": _TURN, "projection": "memory_belief_sources_apart", "ids": [_HELD_MEMORY]}
+        {
+            "eid": _TURN,
+            "projection": "memory_belief_sources_apart",
+            "ids": [_HELD_MEMORY],
+            "links": "",
+        }
     ],
     "toString(memory_id) AS id FROM": [],
     "toString(c.evidence_id) AS eid": [

@@ -10,6 +10,7 @@ the fact is stored under; an unattributed call's turns stay in the target."""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -36,6 +37,7 @@ from tests.unit.clickhouse_local import (
     ddl_less_vector_codec,
     view,
 )
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_set_from_messages_fail_closed import _stub_projections
 
 TEXT = "Spent 4.50 on snacks."
@@ -271,21 +273,32 @@ async def test_a_failed_link_of_a_fact_stored_apart_is_recorded_for_repair_by_it
     ]
 
 
+# ClickHouse's head version of a key, or None where it holds no row of the key.
+type _Published = Callable[[Any], int | None]
+# The key of the labelled fact in the shadow, as the capture stores it.
+_LABELLED = ("o", shadow_of("n"), "a", "u1", "s1", "labelled")
+
+
 def _clickhouse_at(
     monkeypatch: pytest.MonkeyPatch,
-    published: int,
+    published: int | _Published,
     asked: list[Any],
-    stored: tuple[str, int, int] = ("labelled", 3, 7),
-) -> list[tuple[str, list[Any]]]:
+    stored: Mapping[str, tuple[str, int, int]] | None = None,
+) -> tuple[list[tuple[str, list[Any], bool]], ManualClock]:
     """Under the Postgres authority, ClickHouse's head of each key the capture asks about
-    (recorded in `asked`, with whether it asked as private work) at version `published`;
-    the row stored apart, read again once linked, still at the version stored, `stored`
-    (its key, version and label set). Returns each link written, as (namespace, [support
-    type, key, id, refs], whether it was written as private work)."""
+    (recorded in `asked`, with whether it asked as private work) at version `published`,
+    or as `published` answers for the key; each row stored apart, read again once linked,
+    still at the version stored, `stored` (its id to its key, version and label set). The
+    capture's wait runs on a manual clock. Returns each link written, as (namespace,
+    [support type, key, id, refs], whether it was written as private work), and the
+    clock."""
     import server.memory.store as memory_repo
     from server.core import diagnostics
     from server.memory.app import evidence
+    from server.memory.app.extract import evidence as ev
 
+    rows = stored or {"m3": ("labelled", 3, 7)}
+    answer = published if callable(published) else lambda _key: published
     linked: list[tuple[str, list[Any], bool]] = []
 
     async def link(**kw: Any) -> None:
@@ -297,39 +310,46 @@ def _clickhouse_at(
 
     async def heads(keys: list[Any], **kw: Any) -> dict[Any, int]:
         asked.extend((key, diagnostics.codes_only()) for key in keys)
-        return {k: published for k in keys}
+        return {k: v for k in keys if (v := answer(k)) is not None}
 
     async def standing(org: str, ns: str, ids: list[str], **kw: Any) -> dict[str, Any]:
-        key, version, label = stored
-        head = vars(_head(key, "", version)) | {"label_set_id": label, "reach_removed": ()}
-        return {i: [SimpleNamespace(**head | {"memory_id": i})] for i in ids}
+        out: dict[str, Any] = {}
+        for i in ids:
+            key, version, label = rows[i]
+            head = vars(_head(key, i, version)) | {"label_set_id": label, "reach_removed": ()}
+            out[i] = [SimpleNamespace(**head)]
+        return out
 
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(ev, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(ev, "asyncio", SimpleNamespace(sleep=clock.async_sleep))
     monkeypatch.setattr("server.core.pg.enabled", lambda: True)
     monkeypatch.setattr(memory_repo, "clickhouse_head_versions", heads)
     monkeypatch.setattr(evidence, "link_belief_sources", link)
     monkeypatch.setattr(evidence, "heads_of_ids_for_write", standing)
     monkeypatch.setattr(evidence, "memory_rows_by_identity_keys", _none_in_the_target)
-    return linked
+    return linked, clock
 
 
-@pytest.mark.parametrize("published", [2, 3], ids=["clickhouse_behind", "clickhouse_holds_it"])
-async def test_a_capture_links_a_fact_stored_apart_once_clickhouse_holds_its_version(
-    monkeypatch: pytest.MonkeyPatch, published: int
-) -> None:
-    """Under the Postgres authority a capture that read `legal` revises a fact stored apart
-    at version 3, its write alone answering at its commit, with no `PublicationPending`.
-    Fails when the capture links the fact while ClickHouse still holds version 2, whose
-    label may admit readers the revision leaves out, and by which the readers judge the
-    link; when it records the repair without the turn and span it cites, which the repair
-    would widen to every turn of the window; or when it reads ClickHouse or links outside
-    private work, so the request's statements tell which version ClickHouse holds. Once
-    ClickHouse holds version 3 the capture links the fact to that turn and span itself."""
+def _waited_for_publication(clock: ManualClock) -> None:
+    """The capture's wait at the default lane pass of 100 ms: reads 25 ms apart for two
+    passes, then at most a pass apart, until DUE_AFTER_S and the two passes have passed."""
+    from server.memory.store import pg_memory
+
+    assert clock.sleeps[:8] == [0.025] * 8 and max(clock.sleeps) <= 0.1
+    assert sum(clock.sleeps) == pytest.approx(pg_memory.DUE_AFTER_S + 0.2)
+
+
+async def _capture(
+    monkeypatch: pytest.MonkeyPatch, facts: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    """A capture under `u1` in session `s1` that stores apart, at version 3 under label set
+    7, a fact of each key of `facts` (the key to its memory id), each citing the second
+    message, its turn `e2`; the repairs it records."""
     from server.memory.app.extract import evidence as ev
     from server.memory.app.extract import handler
 
     _stub_projections(monkeypatch)
-    asked: list[Any] = []
-    linked = _clickhouse_at(monkeypatch, published, asked)
     failures: list[dict[str, Any]] = []
 
     async def record(_input: Any, **kw: Any) -> None:
@@ -344,21 +364,119 @@ async def test_a_capture_links_a_fact_stored_apart_once_clickhouse_holds_its_ver
         org="o", namespace="n", agent="a", user_id="u1", session_id="s1", messages=msgs
     )
     state = WorkflowState(
-        written=[{"memory_key": "labelled", "memory_id": "m3", "version": 3, "withheld": None}],
-        apart=frozenset({"labelled"}),
-        stored_labels={"m3": (7, ())},
+        written=[
+            {"memory_key": key, "memory_id": mid, "version": 3, "withheld": None}
+            for key, mid in facts.items()
+        ],
+        apart=frozenset(facts),
+        stored_labels={mid: (7, ()) for mid in facts.values()},
     )
-    state.extracted_facts = [{"key": "labelled", "value": TEXT, "source_message_indices": [1]}]
+    state.extracted_facts = [
+        {"key": key, "value": TEXT, "source_message_indices": [1]} for key in facts
+    ]
     await project(request, msgs, state, ["e1", "e2"], handler._Turns(request))
+    return failures
+
+
+@pytest.mark.parametrize("published", [2, 3], ids=["clickhouse_behind", "clickhouse_holds_it"])
+async def test_a_capture_links_a_fact_stored_apart_once_clickhouse_holds_its_version(
+    monkeypatch: pytest.MonkeyPatch, published: int
+) -> None:
+    """Under the Postgres authority a capture that read `legal` revises a fact stored apart
+    at version 3, its write alone answering at its commit, with no `PublicationPending`.
+    Fails when the capture links the fact while ClickHouse still holds version 2, whose
+    label may admit readers the revision leaves out, and by which the readers judge the
+    link; when it records the repair before `DUE_AFTER_S` and two lane passes have passed,
+    or waits longer; when it records the repair without the turn and span it cites, which
+    the repair would widen to every turn of the window; or when it reads ClickHouse or
+    links outside private work, so the request's statements tell which version ClickHouse
+    holds. Once ClickHouse holds version 3 the capture links the fact to that turn and span
+    itself, at the first read."""
+    from server.memory.app.extract import evidence as ev
+
+    asked: list[Any] = []
+    linked, clock = _clickhouse_at(monkeypatch, published, asked)
+    failures = await _capture(monkeypatch, {"labelled": "m3"})
     if published == 3:
-        assert failures == []
+        assert failures == [] and clock.sleeps == []
         [(ns, (support, key, mid, refs), private)] = linked
         assert (ns, support, key, mid) == (shadow_of("n"), ev.SUPPORT_CITED, "labelled", "m3")
         assert [r[0] for r in refs] == ["e2"] and private
     else:
         assert linked == []
+        _waited_for_publication(clock)
         _recorded_with_its_turn(failures)
-    assert asked == [(("o", shadow_of("n"), "a", "u1", "s1", "labelled"), True)]
+    assert asked == [(_LABELLED, True)] * (len(clock.sleeps) + 1)
+
+
+async def test_a_capture_links_a_fact_clickhouse_publishes_while_it_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse holds version 2 of the fact stored apart at version 3 for the capture's
+    first three reads, then version 3. Fails when the capture records the repair at the
+    first read, leaving the turns unserved until a repair pass, or reads on once the fact
+    is published."""
+    reads: list[Any] = []
+    asked: list[Any] = []
+
+    def published(key: Any) -> int:
+        reads.append(key)
+        return 3 if len(reads) > 3 else 2
+
+    linked, clock = _clickhouse_at(monkeypatch, published, asked)
+    assert await _capture(monkeypatch, {"labelled": "m3"}) == []
+    assert [(ns, row[2], private) for ns, row, private in linked] == [(shadow_of("n"), "m3", True)]
+    assert clock.sleeps == [0.025] * 3
+    assert asked == [(_LABELLED, True)] * 4
+
+
+async def test_with_delivery_off_a_capture_records_the_fact_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With LOOM_PG_DELIVERY_ENABLED off no lane publishes the fact stored apart. Fails
+    when the capture waits for it anyway, or links it while ClickHouse holds version 2."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_delivery_enabled", False)
+    asked: list[Any] = []
+    linked, clock = _clickhouse_at(monkeypatch, 2, asked)
+    failures = await _capture(monkeypatch, {"labelled": "m3"})
+    assert (linked, clock.sleeps, asked) == ([], [], [(_LABELLED, True)])
+    _recorded_with_its_turn(failures)
+
+
+@pytest.mark.parametrize("late", [2, None], ids=["behind", "no_row"])
+async def test_a_capture_links_the_fact_clickhouse_holds_and_records_the_one_it_does_not(
+    monkeypatch: pytest.MonkeyPatch, late: int | None
+) -> None:
+    """Two facts stored apart at version 3 in one capture: ClickHouse holds `labelled` at
+    version 3, and `late` at version 2 or not at all, since a kept version can share its
+    id with a version at another identity. Fails when the capture links both, records
+    both, links neither, asks again about the fact it linked, or treats a key ClickHouse
+    holds no row for as published."""
+    from server.memory.app import projection_failures as pf
+
+    late_key = ("o", shadow_of("n"), "a", "u1", "s1", "late")
+    asked: list[Any] = []
+    rows = {"m3": ("labelled", 3, 7), "m4": ("late", 3, 7)}
+
+    def published(key: Any) -> int | None:
+        return late if key == late_key else 3
+
+    linked, clock = _clickhouse_at(monkeypatch, published, asked, rows)
+    failures = await _capture(monkeypatch, {"labelled": "m3", "late": "m4"})
+    assert [(ns, row[1], row[2]) for ns, row, _ in linked] == [(shadow_of("n"), "labelled", "m3")]
+    [failure] = failures
+    assert (failure["projection"], failure["memory_keys"], failure["payload"]["memory_ids"]) == (
+        pf.BELIEF_SOURCES_APART,
+        ["late"],
+        ["m4"],
+    )
+    assert list(failure["payload"]["links"]) == ["m4"]
+    _waited_for_publication(clock)
+    assert sorted(key for key, _ in asked[:2]) == sorted([_LABELLED, late_key])
+    assert asked[2:] == [(late_key, True)] * len(clock.sleeps)
+    assert all(private for _, private in asked)
 
 
 def _recorded_with_its_turn(failures: list[dict[str, Any]]) -> None:
@@ -558,7 +676,7 @@ async def test_a_record_stored_apart_is_linked_once_clickhouse_holds_its_version
     degradations.begin()
     _stub_projections(monkeypatch)
     asked: list[Any] = []
-    linked = _clickhouse_at(monkeypatch, published, asked, ("rec1", 2, 5))
+    linked, clock = _clickhouse_at(monkeypatch, published, asked, {"m1": ("rec1", 2, 5)})
     failures: list[dict[str, Any]] = []
 
     async def record(_input: Any, **kw: Any) -> None:
@@ -584,7 +702,12 @@ async def test_a_record_stored_apart_is_linked_once_clickhouse_holds_its_version
         assert failure["payload"]["links"] == {
             "m1": {"support_type": "extracted_from", "refs": [["e1", 0, 0]]}
         }
-    assert asked == [(("o", shadow_of("n"), "a", "p1", call.session_id, "rec1"), True)]
+    key = ("o", shadow_of("n"), "a", "p1", call.session_id, "rec1")
+    assert asked == [(key, True)] * (len(clock.sleeps) + 1)
+    if published == 1:
+        _waited_for_publication(clock)
+    else:
+        assert clock.sleeps == []
 
 
 async def test_an_attributed_call_that_extracts_nothing_says_it_stored_no_turn(

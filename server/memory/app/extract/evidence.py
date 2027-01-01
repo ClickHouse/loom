@@ -6,7 +6,9 @@ acyclic.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
@@ -21,7 +23,9 @@ from server.memory.app.projection_errors import (
 from server.memory.app.projection_failures import BELIEF_SOURCES_APART, behind_clickhouse
 from server.memory.domain.labels import LabelIds
 from server.memory.domain.provenance import repo_from_tags, source_class_for
-from server.memory.store import apart_turns
+from server.memory.store import apart_turns, pg_memory, pg_publish
+from server.memory.store.rows import IdentityKey
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -225,12 +229,13 @@ async def _link_apart(
     only while each stands for that version, to the turns and spans the call would have
     linked it to; that user's erasure finds the record. Under the Postgres authority a row
     is linked only once ClickHouse's head of its key is at the version stored
-    (`projection_failures.behind_clickhouse`), and a row it is behind is recorded for that
-    repair instead: ClickHouse may still hold an older version, under the same id and
-    another label, and the readers judge the row's links by ClickHouse's copy. That read,
-    the links, the recheck, the retirement, the log line and the records run as private
-    work (`labels.privately`): which rows ClickHouse holds can turn on versions the call is
-    not served."""
+    (`projection_failures.behind_clickhouse`): ClickHouse may still hold an older version,
+    under the same id and another label, and the readers judge the row's links by
+    ClickHouse's copy. The call waits a bounded time for the publication of the rows it is
+    behind on (`_behind_once_due`), links those published by then and records the rest for
+    that repair. Those reads, the links, the recheck, the retirement, the log line and the
+    records run as private work (`labels.privately`): which rows ClickHouse holds can turn
+    on versions the call is not served."""
     from server.memory.app.evidence import unlink_moved
     from server.memory.app.labels import privately
 
@@ -252,7 +257,7 @@ async def _link_apart(
     }
     with privately(True):
         try:
-            waiting = await behind_clickhouse(versions, ch=ch)
+            waiting = await _behind_once_due(versions, ch=ch)
             ready = {mid: row for mid, row in stored.items() if mid not in waiting}
             linked = 0
             if ready:
@@ -276,6 +281,32 @@ async def _link_apart(
 
 # The error a row recorded for the repair since ClickHouse does not hold its version yet.
 _BEHIND = "a row stored apart is not in ClickHouse at the version stored yet"
+
+
+async def _behind_once_due(versions: Mapping[str, tuple[IdentityKey, int]], *, ch: Any) -> set[str]:
+    """The ids among `versions` whose key ClickHouse still holds behind the version stored,
+    or holds no row for (`behind_clickhouse`), once the publication lanes have had the time
+    to publish the call's writes. A write alone answers at its commit
+    (`pg_publish.publish(wait=False)`), and its delivery comes due `pg_memory.DUE_AFTER_S`
+    after its transaction began, for the next lane pass (`LOOM_PG_PUBLISH_INTERVAL_MS`) to
+    send. So the read is sent again for the rows still behind, `pg_publish.POLL_S` apart for
+    two lane passes, then twice as long after each read up to a pass, as a writer waits for
+    its commit (`pg_publish._published`), until `DUE_AFTER_S` and two lane passes have
+    passed since the first read. With LOOM_PG_DELIVERY_ENABLED off no lane publishes them,
+    and the first read answers."""
+    waiting = await behind_clickhouse(versions, ch=ch)
+    if not waiting or not settings.pg_delivery_enabled:
+        return waiting
+    interval = max(pg_publish.POLL_S, settings.pg_publish_interval_ms / 1000)
+    first = time.monotonic()
+    deadline, slow_from = first + pg_memory.DUE_AFTER_S + 2 * interval, first + 2 * interval
+    pause = pg_publish.POLL_S
+    while waiting and (now := time.monotonic()) < deadline:
+        if now >= slow_from:
+            pause = min(2 * pause, interval)
+        await asyncio.sleep(min(pause, deadline - now))
+        waiting = await behind_clickhouse({mid: versions[mid] for mid in waiting}, ch=ch)
+    return waiting
 
 
 def _user_of(apart_links: Sequence[ApartLink], memory_id: str) -> str:

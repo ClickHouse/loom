@@ -6988,10 +6988,24 @@ the stored version does not. A row whose delivery is parked keeps the failure op
 operator retries the delivery, a later write of its key is published or the row is deleted.
 The call itself holds back the same way. Under the Postgres authority its write can answer at
 its commit, before ClickHouse holds the rows it stored apart, so before it links them it
-reads ClickHouse's head of each row's key (`projection_failures.behind_clickhouse`), links
-only the rows whose version ClickHouse holds, and records the rest for the retry as a failed
-link is. That read and those links run as private work, since which rows ClickHouse holds
-can turn on versions the capture may not be served.
+reads ClickHouse's head of each row's key (`projection_failures.behind_clickhouse`). A key
+ClickHouse holds no row for counts as behind, since a kept version can share its id with a
+version at another identity. The call reads again for the rows still behind, as a writer
+waits for its commit's publication (`pg_publish._published`), until `pg_memory.DUE_AFTER_S`
+(50 ms) and two lane passes (`LOOM_PG_PUBLISH_INTERVAL_MS`, 100 ms by default) have passed
+since the first read, 250 ms by default (`extract.evidence._behind_once_due`); with
+`LOOM_PG_DELIVERY_ENABLED` off no lane publishes them, and it does not wait. It links the
+rows ClickHouse holds by then and records the rest for the retry as a failed link is. Those
+reads and links run as private work, since which rows ClickHouse holds can turn on versions
+the capture may not be served.
+
+A row recorded that way serves none of its turns through `memory.evidence`, the deep pass
+or source passages until the retry links it. The `projection_repair` worker runs a pass
+every `LOOM_PROJECTION_REPAIR_INTERVAL_SECONDS` (300 by default), and each process retries
+at most `LOOM_PROJECTION_REPAIR_MAX_FAILURES_PER_PASS` (25) failures a pass, one at a time,
+shared with every other projection, so the row waits for the next pass, or longer when more
+failures are due. With `LOOM_PROJECTION_REPAIR_ENABLED` off, only an operator's retry
+(`ops.projection_failures.retry`) links it.
 
 Once its links are in, the call and the retry each read the row again the same way and
 retire their own links of a row whose head no longer stands for the version the call
@@ -9987,8 +10001,9 @@ that also holds a version the plan does not take, such as a chunk of a set the p
 leaves. And it is a link held for retry (`projection_failures.held_link_turns`), every
 active failure of the evidence links of the shadow and of its target read before the links
 are: one of the target's own rows, whose retry links whatever row each of its keys then
-holds, and one of rows stored apart that names a memory that stays, whose retry links that
-memory. A memory stays while the authority holds it, a tombstoned one too, and the step
+holds, and one of rows stored apart whose retry links a memory that stays to that turn:
+the failure's recorded links name the turn for the memory, or record none for it, and the
+retry then links it to every turn the failure names. A memory stays while the authority holds it, a tombstoned one too, and the step
 does not take it: under the ClickHouse authority a row of `loom.memory` in its namespace
 under a key the step does not take (`steps_labels.staying_ids`), under the Postgres
 authority a head. One the authority no longer holds is gone, and the retry gives it up.
