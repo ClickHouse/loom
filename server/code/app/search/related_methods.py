@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.called_helpers import _SCRIPT
+from server.code.app.search.factory_member import VerifyFactory, select_decorator
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.priors import query_names_file
@@ -58,6 +59,9 @@ def _eligible(st: _SearchState, ranked: list[CodeUnit], query: str) -> bool:
 
 
 def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int) -> list[int]:
+    # A cycle between a decorator and its callback cannot occupy two slots.
+    if len(set(selected)) != len(selected):
+        return []
     # A directly ranked function can have namesakes in its tests. Leave
     # every mentioned hit in place and fill the free slots around them.
     # A type alone cannot settle which competing method the caller means.
@@ -119,6 +123,7 @@ async def place_related(
     duplicates: list[CodeUnit],
     *,
     allow_callback: bool = True,
+    verify_factory: VerifyFactory | None = None,
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
     if (
@@ -134,6 +139,14 @@ async def place_related(
     if _OTHER_SUBJECT.search(query):
         return ranked
     selected = _select(ranked, query, duplicates)
+    if not selected and "@" in query and ranked[0].path.endswith(".py"):
+        selected = await select_decorator(ranked, query, duplicates, verify_factory)
+        # Split helpers or pinned results can leave room for only the decorator.
+        if len(selected) > 1:
+            order = _place(st, ranked, query, duplicates, selected)
+            if order is not ranked:
+                return order
+            selected = selected[:1]
     if not selected:
         return ranked
     if allow_callback and ranked[0].path.endswith(".go"):

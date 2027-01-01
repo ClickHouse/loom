@@ -1596,20 +1596,28 @@ one with nothing stale. A marks read that fails serves the rows with empty `mark
 **Counts elsewhere.** `knowledge.inspect`'s `anchors` counts the namespace's live anchors
 by state and channel in every trunk its records are scoped to and in `''` (one statement
 with `GROUPING SETS`), whether or not the caller reads those repositories: the totals
-name none. Its `repositories` lists only the scope repositories the caller reads (the
-two sections share one read of the scope), each with its open code marks in the
-namespaces the caller reads that hold one, found as `repo`'s are but with no judgement
-by the caller's label scope, and a 30-day trend: the open count now, worked back day by
-day through that repository's own `opened` and `closed` event rows. The trend reads
-those namespaces and the ones in which a mark opened or closed during the 30 days
-(`document_marks.event_namespaces_page`, one key range of the events), each kept only
-when the caller reads it, before the same cap of 200, so marks that all closed in the 30
-days still show the days they closed. Both reads hold the request's store figures back
-([labels](labels.md#reading-labelled-rows)). `namespace.worklist`'s `stale_section`
-kind counts the alarming open marks (`returned_only = 0`) up to 1,000 and lists the
-oldest, with the section's address and no code detail, so every viewer is listed the
-same sections. Both statements leave the withheld copies out
-(`copy_freshness.Withheld.sql`), so their marks take no place of the count or the page.
+name none; its open marks by cause and state are those the caller is served. Its
+`repositories` lists only the scope repositories the caller reads (the two sections
+share one read of the scope), each with its open code marks in the namespaces the
+caller reads that hold one it is served, found as `repo`'s are, and a 30-day trend: the
+open count now, worked back day by day through that repository's own `opened` and
+`closed` event rows. The trend reads those namespaces and the ones in which a mark
+opened or closed during the 30 days (`document_marks.event_namespaces_page`, one key
+range of the events), each kept only when the caller reads it and is served such an
+event there (`served_event_namespaces`), before the same cap of 200, so marks that all
+closed in the 30 days still show the days they closed. Both lists take a derived
+shadow's name on a page for its target, judge each name by the rows stored under it, and
+place a namespace at the first of its names that holds a row the caller is served. Every
+count takes only the marks and events the caller's label scope serves, a labelled
+document's under the derived shadow included, and a mark or event of a document hidden
+from the caller counts nowhere and places no namespace
+([labels](labels.md#reading-labelled-rows)). The candidate reads hold the request's
+store figures back, and each count decides them by its scope.
+`namespace.worklist`'s `stale_section` kind counts the alarming open marks
+(`returned_only = 0`) up to 1,000 and lists the oldest, with the section's address and
+no code detail, so every viewer is listed the same sections. Both statements leave the
+withheld copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the
+count or the page.
 `stewardship.list` counts each document item's open marks in one statement, and
 `stewardship.get`, `stewardship.assign` and `stewardship.review` count their document's
 with the same read, so every stewardship answer's document item carries `open_marks`.
@@ -1701,7 +1709,7 @@ model, so a re-run after the fixes finds nothing.
 | `anchor_invalid`          | `document_parses.warned`: the current record's `anchor_warnings` of the four codes a write could not use                                                                          | `(source_uri, index)`, the warning's sentence and section                   |
 | `document_link_broken`    | `document_parses.unresolved_links` (own namespace, the anti-join in ClickHouse) and `cross_links` (other namespaces, checked through `link_targets`)                              | `(source_uri, ordinal)`, the link as written and its line                   |
 | `derived_from_gone`       | `document_links.gone_sources`: `derived_from` edges whose source was deleted, is gone or was scrubbed                                                                             | `(source_uri, edge_id)`, the source's state, never its address              |
-| `anchor_precision_low`    | `document_marks.precision_counts`: one repository's closed code parts over 30 days, in the namespaces the caller reads                                                            | none; `repositories` lists each low channel or change kind                  |
+| `anchor_precision_low`    | `document_marks.precision_counts`: one repository's closed code parts over 30 days the caller is served, in the namespaces it reads                                               | none; `repositories` lists each low channel or change kind                  |
 | `near_duplicate_sections` | `near_duplicates.section_counts`, `section_spans`, `section_vectors_page` and `section_vectors` over the live chunks under the server's model; `document_parses.identical_bodies` | `(group, source_uri, section key)`, the section it repeats and their cosine |
 | `document_over_budget`    | `document_parses.over_budget`: current records at `BYTES_SINCE_PARSE_VERSION` over a budget, of documents neither ingested nor converted                                          | `(source_uri, 0)`, the size and the budget                                  |
 | `section_over_budget`     | the same read                                                                                                                                                                     | `(source_uri, index + 1)`, the section's size and the budget                |
@@ -1778,8 +1786,9 @@ false one, a text change of no visible word `format_only`, a part whose code ret
 its state alone. A channel or change kind with at least 10 judged closes and fewer than
 half true is low, and names the switch that turns it down. `repositories[].precision`
 serves every bucket, the confirms by person and agent (a person through the CLI without
-a terminal is stored as an agent), and the open marks older than the window. A report of
-one document does not judge a repository.
+a terminal is stored as an agent), and the open marks older than the window. It counts
+only the closed parts and open marks the caller's label scope serves, in the namespaces
+the repository totals read. A report of one document does not judge a repository.
 
 **Sizes.** A parse stores the UTF-8 bytes of the text (`content_bytes`) and of each
 section's body, from after its heading line to the next heading (`section_bytes`,

@@ -392,7 +392,7 @@ def test_the_statistics_read_sums_each_term_and_returns_its_crossings_alone() ->
     assert (2, 0) not in stats
     assert stats[2, a] == TermStats(6, ((2, 0, 6),))
     terms = {t: {ns: s for (ns, u), s in stats.items() if u == t} for t in (a, b)}
-    summed = postings.summed(ScopeStats(9, 1850, terms, (1, 2)), [a, b])
+    summed = postings.summed(ScopeStats(9, 1850, terms, (1, 2), {}), [a, b])
     assert (summed.n, summed.avgdl) == (9, 1850 / 9)
     assert summed.idfs == {a: bm25.idf(held.chunks + 6, 9), b: bm25.idf(2, 9)}
 

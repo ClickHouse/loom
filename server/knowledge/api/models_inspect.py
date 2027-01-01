@@ -720,8 +720,9 @@ class AnchorStateCount(BaseModel):
 
 
 class AnchorTotals(BaseModel):
-    # Live documents with a live anchor; anchors by state and channel; open marks, and by
-    # cause and state ("code.changed": 3). Null when the read failed (`skipped` says why).
+    # Live documents with a live anchor; anchors by state and channel; the open marks you
+    # are served, and by cause and state ("code.changed": 3). Null when the read failed
+    # (`skipped` says why).
     anchored_documents: int | None = None
     anchors: list[AnchorStateCount] = Field(default_factory=list)
     open_marks: int | None = None
@@ -788,7 +789,7 @@ class RepoAnchorTotals(BaseModel):
     repo: str
     checked: CheckStateOut
     # Open code marks and the last 30 days (UTC, oldest first), in the namespaces you can
-    # read.
+    # read, of the marks and mark events you are served.
     open_marks: int = 0
     trend: list[MarkTrendDay] = Field(default_factory=list)
     # Flag precision over the last 30 days; null when the document check did not read it.
@@ -867,7 +868,8 @@ class KnowledgeInspectOutput(AudienceEcho):
     # heads excepted).
     chunks: ChunkTotals
     # The state of the namespace's postings and the counts behind it; null when the read
-    # failed or was not made (`skipped` says which).
+    # failed or was not made, as for a caller whose labels may hide a row of the namespace
+    # or of its derived shadow (`skipped` says which).
     postings: PostingsState | None = None
     # Decision rows citing a document of the namespace, by stage.
     decisions: DecisionTotals

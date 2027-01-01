@@ -111,7 +111,7 @@ namespace](#moving-a-namespace)).
 | `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
 | `access_principal_groups`                            | AggregatingMergeTree, `(…, principal, source)`                                                                                       | withholding: `groupBitmap` states and row counts                                                                                                         |
 | `postings`, `term_df`                                | MergeTree `(…, term, level, doc_key8, content_version, chunk)`; SummingMergeTree `(…, term, level)`                                  | the lexical leg, filtered on the posting's access-group index as it scans                                                                                |
-| `pair_postings`                                      | MergeTree, `postings`' key                                                                                                           | none yet: a chunk's kept-term pairs ([postings and term counts](#postings-and-term-counts))                                                              |
+| `pair_postings`                                      | MergeTree, `postings`' key                                                                                                           | the lexical leg's pair reads, to a limit ([the lexical leg](#the-lexical-leg))                                                                           |
 | `chunk_terms`                                        | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | completion, by key                                                                                                                                       |
 | `term_changes`                                       | ReplacingMergeTree, `(…, term)`, written by a view on `term_df`                                                                      | the term statistics refresh, an hour at a time                                                                                                           |
 | `access_groups`, `access_members`                    | ReplacingMergeTree, `(…, access_group, bucket)` and `(…, access_group, principal)`                                                   | the head check, joined on the candidates' groups and the caller's principals                                                                             |
@@ -521,9 +521,10 @@ of one chunk version, with the pair's count in the chunk, its level from that co
 chunk's length as a term's, the version's access-group index and the chunk's `hidden` flag
 and passage. A chunk with fewer than two terms has no pair, and neither does a chunk with no
 postings; no corpus row is written. Pairs add nothing to `chunk_terms` or `term_df`: they
-have no statistics, and no search reads them yet. Every path that carries `postings` carries
-`pair_postings` in the same role and by the same document keys: the batch and its log, the
-cutover copy, a move, a restore and the erasure passes.
+have no statistics, and the lexical leg reads them to a limit ([the lexical
+leg](#the-lexical-leg)). Every path that carries `postings` carries `pair_postings` in the
+same role and by the same document keys: the batch and its log, the cutover copy, a move, a
+restore and the erasure passes.
 
 `chunk_terms` holds one row a chunk version: the low 32 bits of each of its term ids
 (`terms`), each term's count in the chunk at the same position (`tfs`) and the chunk's
@@ -607,6 +608,54 @@ the namespace to the target, its best postings in (level, key) order, in one bra
 such reads of the shard, each read to the largest of their targets, whose bitmap check names
 their namespaces alone; a term no namespace holds takes the IDF of a term no chunk holds. So
 a word that only new documents hold is found from their first search.
+
+The query's kept-term pairs are a second source of candidates: its words split and paired as
+a writer pairs a chunk's, each pair once (`content_bm25.query_pairs`). Pairs have no
+statistics, so no read of one can stop at a boundary: each (namespace, pair) is a scan of
+its own of `pair_postings`, its best rows in (level, key) order to a limit, which the server
+reads in order a granule at a time and stops. It reads its limit and a few granules past it
+in each part, the blocks in flight when the limit is reached, however long the pair's list.
+On a shard that owns part of a spread namespace's keys, the scan reads that key range alone,
+which the key's index finds within each level, so its limit counts the rows the shard
+serves. The limit counts the rows read, as a word's boundary does, and the scan keeps those
+the caller reads.
+
+Pairs recover the chunks a cut read of a term misses, so the plan gives them to the
+namespaces where the words' reads at their whole target are cut (a term the statistics hold
+no postings of counts as read whole): the namespace with the most cut reads first, then the
+one with the most counted chunks, each all the query's pairs before the next takes any, and
+a namespace whose terms are all read whole reads none. A shard's statement holds at most
+`knowledge_content_lexical_pair_reads` such scans, so a namespace takes as many pairs as the
+fullest of its shards has room for, those whose rarer term is rarest first, then those whose
+commoner term is; at 0 the plan reads none. A pair read adds as much syntax to the statement
+as four terms read whole, each a condition of its own. A statement of both legs over 240
+namespaces at 128 cut ranges, each pair read bounded to the keys its shard owns of a
+namespace spread over shards, holds the server's default parse limits while its terms read
+whole and four times its pair reads come to at most 66, measured on ClickHouse 26.9. So the
+plan counts each term it reads, the query's and a glossary definition's names', as one read
+whole, and reads at most a quarter of what the terms leave of 64 in pairs
+(`content_postings.STATEMENT_WORDS`): a definition of many names takes pair reads away,
+and pair reads never cost the statement its answer. The setting allows 12, which five query
+terms beside a definition's eight name words keep, and reads 6 by default.
+
+The pairs read within the words' budget. With u terms under the cap and p pairs read in a
+namespace, every target there, a term's or a pair's, is u / (u + p) of the words' target,
+and a pair's limit on each of the namespace's shards is its target over their number, so the
+plan's targets with the pairs sum to its targets without them. A query with no term under
+the cap reads no pair. N, the lengths and the IDFs stay the words'. A pair row's weight in
+the shard's score takes an IDF from the pair's rows the shard read, counted as N counts
+chunks: the visible rows of namespace-wide groups. A labelled document's rows count too, and
+a chunk's under an old group index until the masking pass deletes them, since the statement
+reads no head. A pair whose scans on the shard all stopped short of their limits was read
+whole: its document frequency is that count, against the shard's counted chunks of the
+namespaces that read the pair, which the plan takes from the corpus rows the statistics
+read. A pair whose scan reached its limit in a namespace takes its rarer term's document
+frequency in the scope, an upper bound on the pair's, against the scope's N, and never less
+than the rows counted, as the statistics count nothing written since their refresh; so does
+a pair whose count is not below those chunks, which then trail the rows (none yet, or fewer
+than written since). Completion and the final order are the words' alone: no pair id reaches
+completion's IDFs, so a pair changes which chunks are candidates, not how a candidate
+scores.
 
 A caller who can read a share of a namespace below
 `knowledge_content_lexical_widen_below_share` reads that setting over its share times as
@@ -1469,7 +1518,8 @@ cannot be told apart. Of two names where one holds every word of the other, such
 that says the longer says the shorter too. Each of the term's words takes its document
 frequency plus each name's, and the names' words are read in the term statistics and the
 postings as the query's are (`content_glossary.summed`). Completion counts the names the
-same way from `chunk_terms`.
+same way from `chunk_terms`. A pair the statement reads counts as the query's words, whose
+pair it is, and adds its own weight and no name's occurrence.
 
 A passage that holds none of the query's own words was found by the names alone; with no
 vector rank in fusion it is glossary-only. It must hold every word of a name the query does
