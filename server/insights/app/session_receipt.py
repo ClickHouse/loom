@@ -33,6 +33,7 @@ from server.core.background import gather_or_cancel
 from server.core.ch import statement_timeout, stops_when_cut
 from server.core.datetimes import utc_now
 from server.core.errors import ValidationError
+from server.core.event_source import SERVED_PARAM
 from server.core.naming import ANONYMOUS_IDS
 from server.core.session_sql import SessionRows
 from server.core.ttl_cache import TtlCache
@@ -159,6 +160,18 @@ async def _whole(
         if reach.unverified:
             note_answered_unverified()  # an outage of the grants is no missing session
         return _nothing(input)
+    rows = SessionRows(
+        org=org,
+        session_id=sid,
+        runs=run_ids,
+        namespaces=reach.readable,
+        admin=reach.admin,
+        own_subjects=tuple(own.subjects),
+        since=since,
+        until=until,
+    )
+    # The labels of the session's ledger rows the caller is served, which the answer turns on.
+    labels = await store.served_labels(rows)
     key = (
         org,
         label_actor(),
@@ -171,19 +184,10 @@ async def _whole(
         since,
         until,
         *sorted(set(input.include)),
+        *labels[SERVED_PARAM],
     )
     if (hit := _RECEIPTS.get(key)) is not None:
         return SessionReceiptOutput.model_validate_json(hit)
-    rows = SessionRows(
-        org=org,
-        session_id=sid,
-        runs=run_ids,
-        namespaces=reach.readable,
-        admin=reach.admin,
-        own_subjects=tuple(own.subjects),
-        since=since,
-        until=until,
-    )
     # A connection's run of the caller's own, or of a namespace it administers: the
     # background work it caused names that run and no session.
     connections = {
@@ -196,6 +200,7 @@ async def _whole(
     whole = await _receipt(
         input,
         rows,
+        labels,
         [run for run in runs if run.namespace in reach.readable],
         sorted(connections),
         own_actors=own.actors,
@@ -232,6 +237,7 @@ async def _session_of(org: str, run_id: str) -> str:
 async def _receipt(
     input: SessionReceiptInput,
     rows: SessionRows,
+    labels: Mapping[str, list[str]],
     runs: Sequence[SessionRun],
     connections: Sequence[str],
     *,
@@ -240,7 +246,7 @@ async def _receipt(
     cut: bool,
     unverified: bool,
 ) -> SessionReceiptOutput:
-    halves = await _halves(rows, runs, connections, steps="reads" in input.include)
+    halves = await _halves(rows, labels, runs, connections, steps="reads" in input.include)
     cost, reads = halves.cost, halves.reads
     ledger, turns = (cost.ledger, cost.turns) if cost else ([], [])
     served = reads.served if reads else []
@@ -304,7 +310,12 @@ async def _receipt(
 
 
 async def _halves(
-    rows: SessionRows, runs: Sequence[SessionRun], connections: Sequence[str], *, steps: bool
+    rows: SessionRows,
+    labels: Mapping[str, list[str]],
+    runs: Sequence[SessionRun],
+    connections: Sequence[str],
+    *,
+    steps: bool,
 ) -> _Halves:
     """The cost and the reads, and the live state of `runs`. One that fails or runs out of
     time is noted and left out; the first half's error is raised when neither half came. Both
@@ -314,8 +325,8 @@ async def _halves(
     bound = nullcontext() if math.isinf(left_s) else statement_timeout(max(_MIN_HALF_S, left_s))
     with bound, stops_when_cut():
         cost, reads, states = await gather_or_cancel(
-            _tried(_cost(rows, connections), "cost_unread"),
-            _tried(_reads(rows, steps=steps), "reads_unread"),
+            _tried(_cost(rows, labels, connections), "cost_unread"),
+            _tried(_reads(rows, labels, steps=steps), "reads_unread"),
             _tried(states_of_runs(rows.org, runs), "runs_unread"),
         )
     failed = [half for half in (cost, reads) if isinstance(half, Exception)]
@@ -337,23 +348,25 @@ async def _tried[T](read: Awaitable[T], effect: str) -> T | Exception:
         return e
 
 
-async def _cost(rows: SessionRows, connections: Sequence[str]) -> _Cost:
+async def _cost(
+    rows: SessionRows, labels: Mapping[str, list[str]], connections: Sequence[str]
+) -> _Cost:
     async def ledger() -> list[receipt.LedgerSum]:
-        shared = await store.shared_connections(rows, connections) if connections else []
-        return await store.ledger_cost(rows, connections, shared)
+        shared = await store.shared_connections(rows, connections, labels) if connections else []
+        return await store.ledger_cost(rows, connections, shared, labels)
 
     parts: tuple[Awaitable[Any], ...] = (ledger(), store.turn_cost(rows))
     return _Cost(*await gather_or_cancel(*parts))
 
 
-async def _reads(rows: SessionRows, *, steps: bool) -> _Reads:
+async def _reads(rows: SessionRows, labels: Mapping[str, list[str]], *, steps: bool) -> _Reads:
     served, cut = await session_memory.servings(rows)
     if not steps:
         return _Reads(served, cut, None)
     asked = [s.request_id for s in served if s.request_id]
     parts: tuple[Awaitable[Any], ...] = (
         session_memory.memory_steps(rows, served),
-        store.call_facts(rows, asked),
+        store.call_facts(rows, asked, labels),
     )
     now, facts = await gather_or_cancel(*parts)
     return _Reads(served, cut, receipt.reads_of(now, facts))

@@ -14,9 +14,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.ch_writes import batched_insert_settings, encodable_row
+from server.core.event_source import ROW_LABELS, SERVED_PARAM
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.policy_rules import PolicyRule, parse_rule
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.observability.store.event_reads import LABELS_MAX, judged
 
 _RULE_COLUMNS = (
     "org",
@@ -173,6 +175,13 @@ _DECISION_COLUMNS = (
 )
 
 
+# The labels a decision row carries in its detail (`policy_gate._record`), and whether it
+# carries any: one that names the entry and does not parse yields '', which no caller is
+# served.
+_LABELLED = f"position(detail, '\"{ROW_LABELS}\"') > 0"
+_DECISION_LABELS = f"JSONExtractString(detail, '{ROW_LABELS}')"
+
+
 def decision_row(
     *,
     org: str,
@@ -229,11 +238,22 @@ async def list_decisions(
     params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit), "dec": decision or ""}
     clause = " AND decision = {dec:String}" if decision else ""
     clause += scope_and(scope, params)
+    # A decision filed with labels (`policy_gate._record`) is listed, before the LIMIT, only
+    # to a caller the row it was reached through is served to (`event_reads.judged`).
+    params[SERVED_PARAM] = await judged(
+        org,
+        f"SELECT DISTINCT {_DECISION_LABELS} AS row_labels FROM loom.policy_decisions "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{clause} "
+        f"AND {_LABELLED} ORDER BY row_labels LIMIT {LABELS_MAX + 1}",
+        params,
+        ch=ch,
+    )
     return await ch.query_all(
         f"""
         SELECT {", ".join(_DECISION_COLUMNS)}
         FROM loom.policy_decisions
         WHERE org = {{org:String}} AND namespace = {{ns:String}}{clause}
+          AND (NOT {_LABELLED} OR {_DECISION_LABELS} IN {{{SERVED_PARAM}:Array(String)}})
         ORDER BY ts DESC
         LIMIT {{lim:UInt32}}
         """,

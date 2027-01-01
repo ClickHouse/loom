@@ -64,7 +64,7 @@ from server.memory.domain.namespace_shapes import (
     STRUCTURED_TYPES,
 )
 from server.observability.consumer import INSPECTOR_CONSUMERS
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -1190,7 +1190,19 @@ async def new_audit(inp: NamespaceAuditInput, ch: Any = None) -> _Audit:
     # request's scope and the org decide the store figures before the first read.
     scope = await request_work.scope_and_withhold(inp.org, [inp.namespace])
     label = label_scope.without_requested(scope)
-    return _Audit(ch if ch is not None else get_client(), inp, ceiling, label)
+    audit = _Audit(ch if ch is not None else get_client(), inp, ceiling, label)
+    # A call filed here through a row the caller may not read counts only for a caller
+    # that row is served to (`event_reads.served_labels`).
+    audit.params.update(
+        await served_labels(
+            inp.org,
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND ts >= now() - INTERVAL {win:UInt32} SECOND",
+            audit.params,
+            ch=audit.ch,
+        )
+    )
+    return audit
 
 
 async def run_checks(

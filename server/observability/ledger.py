@@ -10,6 +10,7 @@ way.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections import Counter
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
-from server.core.event_source import ARGS_WITHHELD
+from server.core.event_source import ARGS_WITHHELD, ROW_LABELS
 from server.core.naming import SENTINEL
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.core.request_ids import call_tag_for
@@ -586,6 +587,8 @@ def emit_agent_event(
         subject = _current_subject()
     if attribution["consumer_source"]:
         args["consumer_source"] = attribution["consumer_source"]
+    if kind == "request":
+        _add_row_labels(args, identity)
 
     from server.core.request_work import mirror_marked
 
@@ -694,6 +697,21 @@ def _add_request_facts(
     if cause and not namespace_is_restricted(org, namespace):
         args["recall_cause"] = cause
     _add_source(args)
+
+
+def _add_row_labels(args: dict[str, str], identity: dict[str, Any]) -> None:
+    """The labels a request's row carries when it is filed under the namespace of the row
+    its call acts on, which the call reached through that row (`audit_label.held_fields`):
+    a per-item decision read through its collection, or a row held in the namespace's
+    derived shadow. Every reader of that namespace reads the ledger, so each reader that
+    serves a row's participation (who called, which op, when) serves it only to a caller
+    the row's subject is served to (`ROW_LABELS`, `event_reads.served_labels`). A marked row
+    keeps the entry, and a failed call's or a repeat's too."""
+    from server.core import audit_label
+
+    fields = audit_label.held_fields(str(identity["org"]), str(identity["namespace"]))
+    if fields is not None:
+        args[ROW_LABELS] = json.dumps(fields, sort_keys=True, default=str)
 
 
 def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:

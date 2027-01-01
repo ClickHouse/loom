@@ -73,6 +73,31 @@ ALL_EVENTS = event_source()
 # window as calls it may ask about (`policy_rules.compile_leaf`).
 ARGS_WITHHELD = "args_withheld"
 
+# The `args` entry of a request's row filed under the namespace of the row its call acts on,
+# which the call reached through that row (`audit_label.held_fields`): a per-item decision
+# read through its collection, or a row held in the namespace's derived shadow. It holds the
+# JSON of the fields an audit subject carries to be judged by (`memory_key` and
+# `audit_label.FIELD`), written with sorted keys, so a reader of the ledger serves the row's
+# participation only to a caller `audit_label.served` serves that subject
+# (`server.observability.store.event_reads`). A marked row keeps it (`marked_request_args`).
+ROW_LABELS = "row_labels"
+
+# The parameter a statement binds to the labels of the rows its request is served
+# (`event_reads.served_labels`): an array of `ROW_LABELS` values.
+SERVED_PARAM = "ledger_labels"
+
+
+def served_sql(alias: str = "raw", param: str = SERVED_PARAM) -> str:
+    """The condition a ledger row of the table aliased `alias` ('' for none) meets to be
+    served: it carries no labels, or labels the request is served (`param`, an array of
+    them). The test of whether it carries any reads the map's keys alone, so a statement
+    bound to no label reads no value of the map."""
+    prefix = f"{alias}." if alias else ""
+    held = f"has({prefix}args.keys, '{ROW_LABELS}')"
+    labels = f"{prefix}args['{ROW_LABELS}']"
+    return f"(NOT {held} OR {labels} IN {{{param}:Array(String)}})"
+
+
 # The `args` entry, valued "true", of a request's row whose request held its store parts
 # back (`request_work.withhold_store_parts`): its statements' cost depends on rows its
 # caller may not be admitted to, so the row keeps none of their figures

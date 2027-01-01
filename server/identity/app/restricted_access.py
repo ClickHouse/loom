@@ -103,9 +103,9 @@ async def note_restricted_access(
     """One audit row for a request admitted to a restricted namespace (by the
     op gate, or by a raw route's own check). Returns True when the row was
     written (or, with `restricted_audit_inline` off, scheduled). Never raises.
-    `row_item`: the fields of the row of a call by the id of a per-item decision the
-    namespace was reached through (`request_work.row_item`), the decision's key and the
-    label entry of its item, so the row is listed only to a reader the decision is
+    `row_item`: the fields of the row the call acts on, through which it reached the
+    namespace (`audit_label.held_fields`): a per-item decision's key and the label entry of
+    its item, or a labelled row's label, so the row is listed only to a reader the row is
     served to (`audit_label.served`).
 
     By default the row is written and waited for before the answer, so a
@@ -174,8 +174,9 @@ async def note_platform_access(auth: AuthorizationClaims | None, *, op: str, tra
     actor is the operator's spelling there (`platform:<subject>`). Written as
     `note_restricted_access` writes its row: waited for unless `restricted_audit_inline`
     is off. Returns how many rows it wrote or scheduled. Never raises. The row of the
-    namespace of the row the call acts on carries what `request_work.row_item` keeps for
-    it, as the call's `namespace.restricted_access` row there does."""
+    namespace of the row the call acts on carries the fields the rows the call leaves there
+    carry (`audit_label.held_fields`), as the call's `namespace.restricted_access` row
+    there does."""
     from server.core import request_work
 
     pairs = request_work.take_platform_access()
@@ -186,7 +187,8 @@ async def note_platform_access(auth: AuthorizationClaims | None, *, op: str, tra
         from server.observability import audit
         from server.settings import settings
 
-        held, row_item = request_work.row_namespace(), request_work.row_item() or {}
+        from server.core import audit_label
+
         writes = [
             audit.emit(
                 PLATFORM_EVENT_TYPE,
@@ -197,7 +199,7 @@ async def note_platform_access(auth: AuthorizationClaims | None, *, op: str, tra
                     "op": op,
                     "transport": transport,
                     "token_id": auth.token_id,
-                    **(row_item if (org, namespace) == held else {}),
+                    **(audit_label.held_fields(org, namespace) or {}),
                 },
             )
             for org, namespace in pairs

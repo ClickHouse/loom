@@ -325,6 +325,30 @@ def with_labels(
     return {**subject, FIELD: field}
 
 
+def held_fields(org: str, namespace: str) -> dict[str, Any] | None:
+    """The fields the rows a call leaves under (`org`, `namespace`) carry when that is the
+    namespace of the row the call acts on (`request_work.row_namespace`), which the call
+    reached through that row: what `request_work.note_row_item` kept for it (a per-item
+    decision's key and the entry of its item, or an entry no label scope admits until the
+    item's list admits the caller), else, under `FIELD`, the labels the request noted of
+    labelled rows of that namespace's target (`note`). So the call's access rows
+    (`namespace.restricted_access`, `namespace.platform_access`) and its ledger row there
+    are served only to a reader the row is served to (`served`). None for a call that acts
+    on no row there, and for one whose row is read by every reader of the namespace."""
+    if request_work.row_namespace() != (org, namespace):
+        return None
+    if (kept := request_work.row_item()) is not None:
+        return kept
+    noted = request_work.row_labels() or {}
+    target = naming.target_of(namespace)
+    labels: list[dict[str, Any]] = []
+    for (o, t, _), entries in sorted(noted.items(), key=lambda kv: kv[0]):
+        for label in entries if (o, t) == (org, target) else ():
+            if label not in labels:
+                labels.append(label)
+    return {FIELD: labels} if labels else None
+
+
 def noted_labels(org: str, namespace: str, subject: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The labels the current request noted (`note`) of the rows of `namespace`'s target in
     `org` that `subject` names by a value, once each: what `stored_subject` gives a subject

@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 
 Status = Literal["ok", "warn", "fail"]
 
@@ -101,6 +101,17 @@ async def procedure_plane(
 ) -> ProcedurePlane:
     """One read over agent_events, procedure_runs and the procedural rows."""
     params: dict[str, Any] = {"org": org, "days": int(window_days), "ns": namespace or "*"}
+    # A pack filed through a row the caller may not read counts only for a caller that row
+    # is served to (`event_reads.served_labels`).
+    params.update(
+        await served_labels(
+            org,
+            "org = {org:String} AND ({ns:String} = '*' OR namespace = {ns:String})"
+            " AND ts > now() - INTERVAL {days:UInt16} DAY AND operation = 'context.pack'",
+            params,
+            ch=ch,
+        )
+    )
     row = await ch.query_one(
         (
             """

@@ -39,7 +39,8 @@ from server.erasure.store.rows import (
 from server.knowledge.domain import turn_liveness, turn_saves
 from server.memory.domain.sealed_memory import key_sql, open_row
 from server.observability.store.erasure_audit import erasure_rows_shown
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.core.event_source import ROW_LABELS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 
 # Export-side reads (data subject access request).
 
@@ -662,23 +663,29 @@ async def export_agent_events(
     ch: _CHClient | None = None,
 ) -> list[AgentEventExportRow]:
     """Read masked event rows in one scope in `LEDGER_KEY` order past `after`, none
-    stamped after `as_of`."""
+    stamped after `as_of`. A row filed through a row the caller may not read is left out
+    unless the caller is served that row (`event_reads.served_labels`), before the LIMIT, so
+    it never takes a served row's place; a row kept shows no labels (`ROW_LABELS`)."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
     bound_sql, bound_params = _event_bounds(LEDGER_KEY, after, as_of)
+    scoped = {"org": org, **scope_params, **shown_params}
+    labels = await served_labels(
+        org, f"org = {{org:String}} AND {scope_clause}{shown_sql}", scoped, ch=ch
+    )
     rows = await ch.query_all(
         f"""
         SELECT ts, org, namespace, agent, user_id, session_id, operation, request_id,
                trace_id, latency_ms, input_tokens,
                output_tokens, embedding_tokens, upstream_cost_usd, bytes_written,
-               success, error_code, kind, args
+               success, error_code, kind, mapFilter((k, v) -> k != '{ROW_LABELS}', args) AS args
         FROM {MASKED_EVENTS}
         WHERE org = {{org:String}} AND {scope_clause}{shown_sql}{bound_sql}
         ORDER BY {LEDGER_KEY.order()}
         LIMIT {{lim:UInt64}} WITH TIES
         """,
-        params={"org": org, "lim": int(limit), **scope_params, **shown_params, **bound_params},
+        params={"lim": int(limit), **scoped, **bound_params, **labels},
     )
     return cast("list[AgentEventExportRow]", rows)
 

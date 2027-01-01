@@ -1012,9 +1012,10 @@ async def _row_admitted(
     (`request_work.row_namespace`), when it is restricted and `admitted` wrote no row for
     it. A call answered as for an id no namespace holds kept no namespace and leaves
     none. The row of a call whose row is a per-item decision read through that namespace
-    carries the decision's key and the entry of its item (`request_work.row_item`), so it
-    is listed only to a reader the decision is served to. Nothing with auth off. A wait
-    the op's budget does not price."""
+    carries the decision's key and the entry of its item, and that of a call whose row is
+    held in the namespace's derived shadow carries the row's label
+    (`audit_label.held_fields`), so it is listed only to a reader the row is served to.
+    Nothing with auth off. A wait the op's budget does not price."""
     held = request_work.row_namespace()
     if auth is None or held is None:
         return
@@ -1029,7 +1030,7 @@ async def _row_admitted(
             org=held[0],
             namespace=held[1],
             transport=transport,
-            row_item=request_work.row_item(),
+            row_item=audit_label.held_fields(*held),
         )
 
 

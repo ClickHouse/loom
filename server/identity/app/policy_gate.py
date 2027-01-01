@@ -44,12 +44,14 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import functools
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import request_work
+from server.core import audit_label, request_work
 from server.core.background import TaskSet
+from server.core.event_source import ROW_LABELS
 from server.core.errors import LoomServerError, caller_text, unverified_class
 from server.core.listed_names import quoted_scope
 from server.core.logging_config import request_id_var
@@ -195,6 +197,12 @@ def _record(
         from server.identity.store import policy as policy_repo
 
         org, namespace = request_work.filed_in() or (ctx.org, ctx.namespace)
+        # A call judged by the rules of the namespace of the row it acts on, which it
+        # reached through that row, files its decision with the labels its other rows there
+        # carry (`audit_label.held_fields`), first so no cut of the detail drops them:
+        # `policy.decisions` lists it only to a caller that row is served to.
+        held = audit_label.held_fields(org, namespace)
+        labels = {ROW_LABELS: json.dumps(held, sort_keys=True, default=str)} if held else {}
         row = policy_repo.decision_row(
             org=org,
             namespace=namespace,
@@ -208,7 +216,7 @@ def _record(
             enforced=enforced,
             determining_rules=decision.determining_rules,
             errors=decision.errors,
-            detail=decision.to_detail(),
+            detail={**labels, **decision.to_detail()},
             latency_ms=decision.latency_ms,
         )
 

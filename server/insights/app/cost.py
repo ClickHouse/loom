@@ -531,6 +531,16 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
             "instance_label": input.instance_label,
         },
     )
+    # A ledger row filed through a row the caller may not read counts only for a caller
+    # that row is served to. The roll-up keeps no labels, so a window that holds such a row
+    # is read from the events, and whether it holds one shows in no store figure of the
+    # answer's `Server-Timing` (`request_work.withhold_store_parts`).
+    labelled, labels = await cost_store.window_labels(input.org, where, params, ch=ch)
+    params.update(labels)
+    where += cost_store.EVENTS_SERVED
+    if not needs_events_scan:
+        request_work.withhold_store_parts()
+        needs_events_scan = labelled
     turn_dim = next((d for d in dim_cols if d in TURN_DIMS), None)
     if turn_dim is not None:
         return await _turn_summary(input, turn_dim, where, params, ch)

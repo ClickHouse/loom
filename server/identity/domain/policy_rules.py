@@ -53,7 +53,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
-from server.core.event_source import ALL_EVENTS, ARGS_WITHHELD
+from server.core.event_source import ALL_EVENTS, ARGS_WITHHELD, served_sql
 
 log = logging.getLogger(__name__)
 
@@ -337,6 +337,11 @@ class CallContext:
     # three as `-` (`compile_breadth`), and reads the marked calls recorded under the
     # label it counts and under the three above.
     exposed_as: tuple[str, str, str] | None = None
+    # The labels of the ledger rows a dry run lists to its caller (`policy.check`), which
+    # its reads take alone of the rows that carry labels (`event_source.served_sql`): a row
+    # filed through a row the caller may not read changes no count, time or protected-
+    # history mark the check answers. None for the gate, whose verdict counts every row.
+    served_labels: tuple[str, ...] | None = None
 
     def key_clause(self, key: KeyKind) -> tuple[str, dict[str, Any]]:
         """The pin: which slice of the trace this leaf may see."""
@@ -353,6 +358,14 @@ class CallContext:
             clause += " AND user_id = {p_user:String}"
             params["p_user"] = self.user_id
         return clause, params
+
+    def served_clause(self, params: dict[str, Any]) -> list[str]:
+        """The term that leaves out the rows whose labels the caller is not served, for a
+        dry run (`served_labels`); none for the gate."""
+        if self.served_labels is None:
+            return []
+        params["p_ledger_labels"] = list(self.served_labels)
+        return [served_sql("", "p_ledger_labels")]
 
     def now_clause(self, params: dict[str, Any]) -> str:
         """The decision instant in SQL: the pinned `now` as a parameter, else the
@@ -408,6 +421,7 @@ def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> C
         _NOT_WORKER,
         f"ts <= {now}",
         f"ts >= {now} - INTERVAL {{p_secs:UInt32}} SECOND",
+        *ctx.served_clause(params),
     ]
     predicates = ["mirror_marked = 0"]
     unresolved = False
@@ -522,7 +536,7 @@ def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | Non
     if leaf.operation:
         common.append("operation IN {p_ops:Array(String)}")
         params["p_ops"] = list(leaf.operation)
-    history = " AND ".join([*common, history_pin, _NOT_WORKER])
+    history = " AND ".join([*common, history_pin, _NOT_WORKER, *ctx.served_clause(params)])
     where = " AND ".join([*common, pin])
     sql = (
         "SELECT uniqExact(k) AS n, "

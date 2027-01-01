@@ -15,7 +15,7 @@ from server.core.ch_params import none_of, one_of
 from server.core.event_source import ALL_EVENTS, not_egress_sql
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, none_served
 
 # The pairs a read leaves out: `admin_routes.hidden_namespaces`.
 Hidden = Sequence[tuple[str, str]]
@@ -179,7 +179,7 @@ async def events_tail(
         ORDER BY ts DESC
         LIMIT {{lim:UInt32}}
         """,
-        params=params,
+        params={**params, **none_served()},
     )
 
 
@@ -285,7 +285,7 @@ async def consumers(
         ORDER BY calls DESC
         LIMIT {{lim:UInt32}}
         """,
-        params=params,
+        params={**params, **none_served()},
     )
 
 
@@ -336,7 +336,7 @@ async def consumer_tagging(
         ORDER BY calls DESC
         LIMIT {{lim:UInt32}}
         """,
-        params={**params, "untagged": list(_UNTAGGED_CONSUMERS)},
+        params={**params, "untagged": list(_UNTAGGED_CONSUMERS), **none_served()},
     )
 
 
@@ -491,5 +491,5 @@ async def fleet_cost(
         ORDER BY total_cost_usd DESC
         LIMIT {{top_n:UInt32}}
         """,
-        params=params,
+        params={**params, **none_served()},
     )

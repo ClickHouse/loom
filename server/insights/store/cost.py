@@ -14,7 +14,7 @@ from clickhouse_connect.driver.external import ExternalData
 
 from server.core import pg, pg_groups, write_deadline
 from server.core.errors import BackendUnavailableError, ScopeTooLargeError
-from server.core.event_source import ALL_EVENTS
+from server.core.event_source import ALL_EVENTS, served_sql
 from server.core.naming import ANONYMOUS_IDS, FINAL_SKIPS_RESERVED
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.budget import SPEND_SINCE_SQL
@@ -244,6 +244,28 @@ TURN_USAGE_COLUMNS = (
     "recall_mode",
     "recall_arm",
 )
+
+
+# The term a summary's `where` ends with once its labels are read (`window_labels`): a
+# ledger row filed through a row the caller may not read is counted only for a caller that
+# row is served to. The roll-up branch of `_rollup_summary_sql` reads it off, since the
+# roll-up keeps no labels: a summary reads it only where its window holds no labelled row.
+EVENTS_SERVED: Final = f" AND {served_sql('')}"
+
+
+async def window_labels(
+    org: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
+) -> tuple[bool, dict[str, list[str]]]:
+    """Whether a ledger row of the summary's window and scope carries labels, and the
+    labels of those the request is served (`event_reads.labelled_and_served`)."""
+    from server.observability.store.event_reads import labelled_and_served
+
+    return await labelled_and_served(
+        org,
+        "org = {org:String} AND toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date}" + where,
+        params,
+        ch=ch or _default_client(),
+    )
 
 
 def namespace_scope(namespace: str) -> tuple[str, dict[str, Any]]:
@@ -548,6 +570,7 @@ def _rollup_summary_sql(
     where: str, *, dims: Sequence[str], include_marked: bool, unpriced_marked: bool
 ) -> str:
     dims_sql = ", ".join(dims)
+    folded = where.replace(EVENTS_SERVED, "")
     marked_cost = " + sumMerge(marked_cost_usd_state)" if include_marked else ""
     marked_tokens = " + sumMerge(marked_tokens_state)" if include_marked else ""
     marked_embed = " + sumMerge(marked_embed_tokens_state)" if include_marked else ""
@@ -576,7 +599,7 @@ def _rollup_summary_sql(
         FROM (
             SELECT {ROLLUP_DIMS}, {ROLLUP_STATES}, ingested_hwm, ts_hwm, toUInt64(0) AS unpriced
             FROM loom.agent_cost_rollup_daily
-            WHERE (org = {{org:String}} AND day BETWEEN {{from_d:Date}} AND {{to_d:Date}} {where})
+            WHERE (org = {{org:String}} AND day BETWEEN {{from_d:Date}} AND {{to_d:Date}} {folded})
                OR ({_SENTINEL} AND day BETWEEN {{last_month:Date}} AND {{this_month:Date}})
             UNION ALL
             SELECT org, namespace, agent, toDate(ts) AS day, operation, {TAIL_STATES},
