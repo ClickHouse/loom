@@ -1379,6 +1379,20 @@ def _groups(scope: LabelScope) -> dict[tuple[str, ...], list[str]]:
     return groups or {(): []}
 
 
+def sets_unvouched(scope: LabelScope) -> Literal["unread", "past_bound"] | None:
+    """Why `scope` may lack a label set of a shadow its request reads, None when it cannot:
+    "unread" when the sets, or the grant of a namespace one names, went unread
+    (`shadows_unread`) or a set that carries items was refused with an item check unread
+    or unverified (`items_unchecked`); "past_bound" when a bound on what the request
+    checks left such a set out (`items_past_bound`). A read under such a scope serves fewer
+    rows; a caller whose answer must hold whole refuses (`namespace_labels._cited_scope`),
+    and one that keeps what it judges past the request holds more
+    (`legal_holds._Counted.narrowed`)."""
+    if scope.shadows_unread or scope.items_unchecked:
+        return "unread"
+    return "past_bound" if scope.items_past_bound else None
+
+
 def keeps_every_row(scope: LabelScope, target: str, sets: Collection[int] | None = None) -> bool:
     """Whether `scope` keeps every row of `target` and of its derived shadow, decided by
     the label state the scope was built from, never by a row: the removals were read and

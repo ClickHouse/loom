@@ -38,8 +38,8 @@ _OUTER_FRAMES = 8
 # own. uvloop runs callbacks in no Python frame.
 _HANDLE_RUN = asyncio.events.Handle._run.__code__
 
-# The stop event of this process's watch; None before one starts.
-_watching: threading.Event | None = None
+# Whether a watch has started in this process: until one has, nothing rules a hold out.
+_watch_started = False
 # When (monotonic) the latest hold ended or was last seen; None before the first.
 _held_at: float | None = None
 
@@ -51,9 +51,9 @@ class LoopHeld(Exception):
 def watch(loop: asyncio.AbstractEventLoop, bound_s: float) -> threading.Event:
     """Watch `loop`, from whose thread this is called, for holds that can cut a call bounded
     at `bound_s`, on a daemon thread until the returned event is set."""
-    global _watching
+    global _watch_started
     stop = threading.Event()
-    _watching = stop
+    _watch_started = True
     threading.Thread(
         target=_watch,
         args=(loop, threading.get_ident(), bound_s, stop),
@@ -65,9 +65,11 @@ def watch(loop: asyncio.AbstractEventLoop, bound_s: float) -> threading.Event:
 
 def may_have_held(seconds: float) -> bool:
     """Whether a step may have held the loop long enough to cut a renewal within the last
-    `seconds`: the watch saw such a hold, or no watch runs to tell, as under ClickHouse-only,
-    where a step that keeps the GIL starves the Keeper renewal thread."""
-    if _watching is None or _watching.is_set():
+    `seconds`: the watch saw such a hold, or no watch ran to tell, as under ClickHouse-only,
+    where a step that keeps the GIL starves the Keeper renewal thread. A watch that ended
+    answers from the holds it saw before its end, which is where a shutdown judges its lapse
+    (`leader.keep_lease`)."""
+    if not _watch_started:
         return True
     at = _held_at
     return at is not None and time.monotonic() - at <= seconds

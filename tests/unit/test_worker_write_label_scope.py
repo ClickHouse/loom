@@ -168,6 +168,67 @@ async def test_a_contrast_reflection_beside_a_row_some_reader_is_not_served_leav
     assert missing["answer"][0] == "clear"
 
 
+async def test_a_contrast_reflection_that_restates_an_accepted_row_of_another_key_lands_at_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The contrast reflection meets, at another key, an accepted row every reader reads
+    that holds its very text, such as the session's earlier reflection moved there. The
+    pass writes under its own run, so the canonical match stores the reflection at the
+    session's own key as that row's duplicate (`merge_or_run_duplicate`), with the one
+    receipt of its write, and the pass's pick then leaves the session out. Fails while the
+    write names no run: the match merges it into the row, nothing lands at
+    `reflection:contrast:s-bad`, the row takes one more evidence event, and the pass picks
+    the session and calls the model again on each pass."""
+    from server.core.datetimes import naive_utc_now
+    from server.core.hashing import sha256_value
+    from server.core.naming import SENTINEL
+    from server.memory.store.rows import build_first_version_row
+
+    lesson = _CASES["merge"][0]
+    left = await _reflected(monkeypatch, "merge", "")
+    verdict, status, noop, _, _, duplicate_of, merged_into, _ = left["answer"]
+    assert (verdict, status, noop, merged_into) == ("duplicate", "duplicate", False, "")
+    assert duplicate_of == peers._PEER_ID
+    value, key = _reflection(lesson), "reflection:contrast:s-bad"
+    sha = sha256_value(value)
+    stored = build_first_version_row(
+        {
+            "org": ORG,
+            "namespace": NS,
+            "agent": "cursor",
+            "user_id": SENTINEL,
+            "session_id": "s-bad",
+            "run_id": "process:session_contrast",
+            "memory_key": key,
+            "memory_type": "reflection",
+            "value": json.dumps(value),
+            "value_json": json.dumps(value),
+            "confidence": 0.8,
+            "source_trace": "contrast:s-bad<s-good",
+            "actor": "process:session_contrast",
+            "source_class": "derived",
+            "tags": ["reflection", "contrast", "session:s-bad", "session:s-good", "status:failed"],
+            "content_sha256": sha,
+            "status": "duplicate",
+            "duplicate_of": peers._PEER_ID,
+        },
+        now=naive_utc_now(),
+    )
+    memory_rows = [rows for table, rows in left["stored"] if table == "loom.memory"]
+    assert memory_rows == [[peers._kept(stored)]]
+    assert [table for table, _ in left["stored"]] == ["loom.memory", "loom.memory_embeddings"]
+    receipt = {
+        "memory_key": key,
+        "content_sha256": sha,
+        "source_class": "derived",
+        "verdict": "duplicate",
+        "pinned": False,
+        "row_labels": [],
+    }
+    assert left["receipts"] == [("memory.set", receipt, NS)]
+    assert left["evidence"] == [] and left["flagged"] == []
+
+
 # --- an instance transfer's import ----------------------------------------------------------
 
 # The counts of a memory the import declines, and another text than the memory's.
