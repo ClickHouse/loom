@@ -39112,7 +39112,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1447. **A read of memory at a past time counts only the versions its caller may read
+1451. **A read of memory at a past time counts only the versions its caller may read
       toward the 256 versions of a key it walks under each name** (no migration, no
       setting, no wire field; `past_time.versions_at`, `past_time.versions_naming`,
       `past_time.judge`, `past_time.read_versions`). Under each name a key is held under,
