@@ -437,16 +437,16 @@ def _shared_proposal(key: str, memory_id: str) -> Any:
 
 
 @pytest.mark.parametrize("held", [0, MAX_PENDING], ids=["room", "full"])
-async def test_a_place_handed_on_goes_to_no_write_that_replaces_a_shared_proposal(
+async def test_a_refused_labelled_write_hands_no_place_to_a_write_that_replaces_a_shared_one(
     proposing: Any, monkeypatch: pytest.MonkeyPatch, held: int
 ) -> None:
     """The rule has room for one proposal. `d`'s copy carries the removal r1. With room
     under r1's label its write is refused at the copy's identity, where another memory
-    is, and would hand its place on; with r1's label full it waits and keeps its place.
-    `r`, deferred, would replace the undecided proposal every reader reads at its copy's
-    identity: it takes no place handed on, so it is deferred either way and the record's
-    `pending` counts that proposal in both. Fails when whether the record counts a
-    replaced proposal turns on a label's bound."""
+    is; with r1's label full it waits. Either way it keeps its place. `r`, deferred,
+    would replace the undecided proposal every reader reads at its copy's identity: it is
+    deferred in both, and the record's `pending` counts that proposal in both. Fails when
+    a write refused after its label had room hands its place on, so that whether the
+    record counts a replaced proposal turns on that label's bound."""
     import server.memory.store as memory_repo
 
     shared = str(uuid.uuid5(uuid.NAMESPACE_URL, "shared-copy-of-r"))
@@ -629,6 +629,144 @@ async def test_the_audit_row_carries_a_label_whatever_its_bound_holds(
     room, full = await world(MAX_PENDING - 1), await world(MAX_PENDING)
     assert (room[0], full[0]) == ("blacklisted", "deferred")
     assert room[1] == full[1] == [_entry(_key(OF_R1))]
+
+
+async def test_a_match_that_waits_with_no_write_keeps_the_copy_it_was_judged_beside(
+    proposing: Any,
+) -> None:
+    """The copies of the plain matches carry the label `ENTRY`, at its bound. `p0`'s write
+    finds it full. `p1`, whose rejected copy of an earlier text the evaluation judged it
+    beside, then waits with no write, and its row still names that copy, as a match the
+    write itself deferred does. Fails when a match's answer names its copy or not by
+    whether its label's bound was found full on it or on an earlier match."""
+    rejected = str(uuid.uuid5(uuid.NAMESPACE_URL, "rejected-copy-of-p1"))
+    proposing.source(_memory("p0"), _memory("p1", content_sha256=H2))
+    proposing.held = [_held_copy("p1", memory_id=rejected, status="rejected", tombstoned_at=None)]
+    proposing.label_of = {(): ENTRY}
+    proposing.copies.update(labelled={_key(ENTRY): MAX_PENDING})
+    out = await run(ALICE, dry_run=False, revision=3)
+    assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == [
+        ("p0", "noop", "deferred", ""),
+        ("p1", "noop", "deferred", rejected),
+    ]
+    assert proposing.sent == Counter(source=1, label=1)
+
+
+async def test_a_kind_row_refused_apart_hands_its_place_on_after_its_label_is_known(
+    proposing: Any,
+) -> None:
+    """The rule has room for two proposals, and the copies of the plain matches carry the
+    label `ENTRY`, which has room. `a0` is written and labels the copy. `k0`, a decision
+    row of the same name and label columns, is refused as a row its label stores apart,
+    before any bound is judged, so it hands its place to `p1`, which is written. Fails when
+    a kind's row refused apart keeps its place as a refused labelled write does."""
+    proposing.source(_memory("a0"), _memory("k0", memory_type="decision"), _memory("p1"))
+    proposing.label_of = {(): ENTRY}
+    proposing.copies.update(pending=MAX_PENDING - 2, shared=MAX_PENDING - 2)
+    out = await run(ALICE, dry_run=False, revision=3)
+    assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+        "a0": ("applied", ""),
+        "k0": ("refused", "kind_row_apart"),
+        "p1": ("applied", ""),
+    }
+    assert proposing.inserted == ["a0", "p1"]
+
+
+async def test_a_failed_write_is_not_recorded_once_a_later_write_labels_a_copy_of_its_columns(
+    proposing: Any,
+) -> None:
+    """`p0`'s source read fails before any copy is labelled; `p1`, of the same name and
+    label columns, is then written under the label `ENTRY`, which some reader of the
+    destination does not read. The run's answer counts `p0`'s failure, and the record
+    does not, as for a failure after the label is known: whether the run labels that copy
+    turns on no label's bound, and the record's `failed` is judged once the run is done.
+    Fails when the record counts a failed write of a memory whose copy the run labelled
+    for some readers only."""
+    proposing.source(_memory("p0"), _memory("p1"))
+    proposing.source_fails["p0"] = BackendUnavailableError("the source read did not answer")
+    proposing.label_of = {(): ENTRY}
+    out = await run(ALICE, dry_run=False, revision=3)
+    assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+        "p0": ("failed", "backend_unavailable"),
+        "p1": ("applied", ""),
+    }
+    assert out.failed == 1
+    (row,) = proposing.run_rows
+    assert _recorded(row) == ("ran", "", 0, 0, 0)
+
+
+async def test_a_write_the_fences_refuse_before_sending_holds_no_place_of_its_label(
+    proposing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`l0` and `l1` carry the removal r1, whose label has one place left. A lock refuses
+    `l0`'s insert before anything is sent, so no row of it can land: its label keeps that
+    place, and `l1` is written in it. Fails when a write counts its proposal under its
+    label before the insert's refusals passed."""
+    from fastapi import HTTPException
+
+    import server.memory.store as memory_repo
+
+    proposing.source(*(_memory(k, reach_removed=["r1#0:everyone"]) for k in ("l0", "l1")))
+    proposing.label_of = {("r1#0:everyone",): OF_R1}
+    proposing.copies.update(labelled={_key(OF_R1): MAX_PENDING - 1})
+
+    async def refused_then_sent(rows: list[Any], read: list[Any], **named: Any) -> int:
+        proposing.sent["insert"] += 1
+        if rows[0]["memory_key"] == "l0":
+            raise HTTPException(423, detail={"code": "LOCKED", "message": "the key is held"})
+        proposing.inserted.append(rows[0]["memory_key"])
+        named["on_send"]()
+        named["on_commit"]()
+        return 0
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", refused_then_sent)
+    out = await run(ALICE, dry_run=False, revision=3)
+    assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+        "l0": ("refused", "held"),
+        "l1": ("applied", ""),
+    }
+    assert proposing.inserted == ["l1"]
+
+
+async def test_a_refused_write_of_a_labelled_copy_hands_no_place_to_a_copy_of_another_label(
+    proposing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule has room for one proposal. `l0`'s copy carries the removal r1 and `l1`'s
+    carries r3, and a reader of the destination can be admitted by one removal and not
+    the other. The destination's blacklist refuses `l0`'s text. With one place left under
+    r1's label `l0`'s write is refused after its label is judged; at its bound `l0` waits.
+    Either way `l0` keeps its place, so `l1`, deferred by the evaluation, is written in
+    neither, and a reader of r3's label who does not read r1's sees the same proposals,
+    audit rows and `pending`. Fails when a write refused after its label had room hands
+    its place to a copy of another label, so that r1's bound decides whether r3's proposal
+    is written."""
+    from fastapi import HTTPException
+
+    async def blacklisted(**named: Any) -> None:
+        if "blocked" in named["value"]:
+            raise HTTPException(422, detail={"code": "BLACKLISTED", "message": "matched"})
+
+    monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", blacklisted)
+    proposing.source(
+        _memory("l0", reach_removed=["r1#0:everyone"], value="blocked"),
+        _memory("l1", reach_removed=["r3#0:everyone"]),
+    )
+    proposing.label_of = {("r1#0:everyone",): OF_R1, ("r3#0:everyone",): OF_R3}
+
+    async def world(held: int) -> tuple[Any, ...]:
+        proposing.run_rows.clear()
+        proposing.inserted.clear()
+        proposing.copies.update(
+            pending=MAX_PENDING - 1, shared=MAX_PENDING - 1, labelled={_key(OF_R1): held}
+        )
+        out = await run(ALICE, dry_run=False, revision=3)
+        (row,) = proposing.run_rows
+        rows = {r.memory_key: (r.status, r.reason) for r in out.rows}
+        return rows.pop("l0"), rows, list(proposing.inserted), _recorded(row)
+
+    room, full = await world(MAX_PENDING - 1), await world(MAX_PENDING)
+    assert (room[0], full[0]) == (("refused", "blacklisted"), ("noop", "deferred"))
+    assert room[1:] == full[1:] == ({"l1": ("noop", "deferred")}, [], ("ran", "", 0, 0, 24))
 
 
 async def test_a_source_of_other_label_columns_is_refused_as_changed(one: Any) -> None:

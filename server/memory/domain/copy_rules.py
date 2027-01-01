@@ -424,7 +424,9 @@ class LabelBound:
     replace an undecided proposal every reader reads (`shared`). Whether a proposal of one
     label is written turns on the proposals of that label alone, which every reader of the
     proposal reads too, and on the proposals every reader reads. A run holds the rule's
-    claim, so the counts its evaluation read stay exact while it writes.
+    claim, so no other run writes while it does, and the counts its evaluation read, with
+    the proposals it writes, bound the rule's undecided proposals from above: a reviewer
+    who decides one meanwhile lowers the real count, never raises it.
 
     The run's writes keep the label each copy they labelled carries (`keep_label`), by its
     source's name and label columns (`source_key`), so the run knows the label of a later

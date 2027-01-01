@@ -1003,9 +1003,9 @@ holds keys, ids and content hashes of source memories, and no memory text. `pend
 the number of the rule's undecided proposals you read. The bound of 25 counts the ones
 every reader of the namespace reads, so a proposal you do not read changes no preview and
 no run's outcome or recorded counts. A run also holds the proposals of each label to 25,
-which it judges once it computes a copy's label: your own run, or a run you asked for,
-answers a memory whose copy's label holds 25 as `deferred` whether or not you read the
-proposals of that label.
+which it judges once it computes a copy's label: your own run, or a run you asked for
+while you read the source, answers a memory whose copy's label holds 25 as `deferred`
+whether or not you read the proposals of that label.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
 `-`), a memory outside the caller's read scope, or a labelled memory the caller is not

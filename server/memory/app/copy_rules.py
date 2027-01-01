@@ -223,8 +223,9 @@ async def store_run(
             # The proposals every reader of the destination reads, whoever ran it or
             # reads the row: a labelled one is counted for none.
             applied=made.applied_shared,
-            # The failed writes of the candidates every reader of the source reads, but
-            # for those whose copies the run labelled for some readers of the destination.
+            # The failed writes of the candidates every reader of the source reads, unless
+            # a write of the run labelled a copy of a memory of the same name and label
+            # columns for some readers of the destination.
             failed=made.failed_plain,
             # After the run: the undecided proposals it found that every reader reads
             # (`output` is the whole answer), and the ones it wrote that every reader
@@ -809,8 +810,9 @@ async def evaluated(
         m.outcome.target_memory_id for m in made if m.outcome.status == "applied" and m.everyone
     )
     # The failed writes of the candidates that carry no removal entry, which every reader
-    # of the source reads, but for those whose copy a write of the run labelled as one
-    # some reader of the destination does not read: the run record counts only those.
+    # of the source reads, unless a write of the run, before or after the failure,
+    # labelled a copy of a memory of the same name and label columns as one some reader
+    # of the destination does not read: the run record counts only those.
     failed_plain = sum(
         1
         for row, m in zip(judged.rows, made, strict=True)
@@ -890,9 +892,9 @@ class Evaluated(NamedTuple):
     write of a copy some reader does not read is counted in neither, and which plain
     matches a run attempts turns on no label's bound until a write labels their copy so.
     `replaced` does not either: a write that replaces an undecided proposal every reader
-    reads waits for no label's bound (`LabelBound.waits`) and takes no place a refusal
-    handed on (`_proposals`). `bound_full` holds when the rule held that bound as the run
-    started (`run_outcome`)."""
+    reads waits for no label's bound (`LabelBound.waits`), and no place a refusal hands on
+    turns on one (`_hands_on`). `bound_full` holds when the rule held that bound as the
+    run started (`run_outcome`)."""
 
     whole: MemoryCopyRuleRunOutput
     served: MemoryCopyRuleRunOutput
@@ -1225,15 +1227,17 @@ async def _proposals(
     A row whose copy's label holds its bound (`LabelBound`) is `noop` with `deferred` and
     keeps its place too: the write that computes the label finds it full, and a later row
     whose copy the run knows carries that label waits with no write
-    (`copy_ops.waits_for_label`). The copies of the plain rows carry one label, so a rule
-    whose plain rows' label is full makes one write attempt a run, not one a row. A row
-    whose label has room can still hand its place on when its write is refused, so a later
-    row's outcome can turn on a label's bound; the record's counts do not, and the audit
-    row carries that label either way (`LabelBound.entries`), so only a reader of it, who
-    can count its proposals, is served the row. Whether a proposal every reader of the
-    destination reads is written turns on no label's bound: either each plain row's copy
-    is such a proposal, or none is. Nor does whether a write replaces one: it waits for no
-    label's bound (`LabelBound.waits`), and no handed place goes to it."""
+    (`copy_ops.waits_for_label`), keeping the copy the evaluation judged it beside. The
+    copies of the plain rows carry one label, so a rule whose plain rows' label is full
+    makes one write attempt a run, not one a row. A write of a copy some reader of the
+    destination does not read is attempted only while its label has room, so one refused
+    keeps its place as well, a kind's row apart aside (`_hands_on`): every place handed on
+    is the same whatever a label's bound holds, and which rows a run writes turns on no
+    label's bound but their own. The cost is that such a refused write holds its place
+    for the rest of the run. Whether a proposal every reader of the destination reads is
+    written turns on no label's bound: either each plain row's copy is such a proposal, or
+    none is. Nor does whether a write replaces one: it waits for no label's bound
+    (`LabelBound.waits`)."""
     bound: LabelBound = write["label_bound"]
     out = list(made)
     free = handed = 0
@@ -1242,20 +1246,29 @@ async def _proposals(
         if outcome.status != "would_apply":
             if outcome.reason != "deferred" or not free:
                 continue
-            # A write that would replace an undecided proposal every reader reads is made
-            # only in the place the evaluation gave it: a place a refusal hands on can turn
-            # on a label's bound, which then decides no count of the record.
-            if bound.replaces_shared(outcome.target_memory_id):
-                continue
             free -= 1
             outcome = outcome._replace(status="would_apply", reason="")
-        if waits_for_label(row, bound, outcome.target_memory_id) is not None:
-            out[i] = Proposed(Outcome("noop", "deferred", ""))
+        if waits_for_label(row, bound, outcome.target_memory_id):
+            out[i] = Proposed(Outcome("noop", "deferred", outcome.target_memory_id))
             continue
         out[i] = await _propose(row, outcome, **write)
-        if out[i].outcome.status == "refused" and handed < HANDED_ON_MAX:
+        if _hands_on(row, out[i].outcome, bound) and handed < HANDED_ON_MAX:
             free, handed = free + 1, handed + 1
     return out
+
+
+def _hands_on(row: Any, outcome: Outcome, bound: LabelBound) -> bool:
+    """Whether the write of `row`, which ended as `outcome`, hands its place to the next
+    row the bound deferred: it was refused, and either the run knows no label some reader
+    of the destination does not read for a copy of a memory of `row`'s name and label
+    columns (`_labelled_apart`), or the copy's label stores `row` apart as a kind's or a
+    decision's row, which every run refuses before any bound is judged. A write of a copy
+    so labelled was attempted only because its label had room, so one refused keeps its
+    place: otherwise that label's bound would decide which later row is written, a copy
+    of another label among them."""
+    if outcome.status != "refused":
+        return False
+    return outcome.reason == KIND_ROW_APART or not _labelled_apart(row, bound)
 
 
 async def _propose(row: Any, judged: Outcome, **write: Any) -> Proposed:

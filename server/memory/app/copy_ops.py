@@ -307,21 +307,19 @@ def bound_of(namespace: str, label: LabelSet) -> LabelKey | None:
     return label_key(store, label.label_set_id, label.entries, label.reach_removed)
 
 
-def waits_for_label(read: MemoryRow, label_bound: LabelBound, replaces: str) -> LabelKey | None:
-    """The label whose bound a run's copy of the candidate `read`, judged beside the copy
-    `replaces`, waits for with no write: the label a write of the run computed for a source
-    of `read`'s name and label columns (`LabelBound.copy_of`), which holds its bound
-    (`LabelBound.waits`), unless it stores `read` apart as a kind's or a decision's row,
-    which the write refuses (`labels.kind_row_apart`). None when the write decides."""
+def waits_for_label(read: MemoryRow, label_bound: LabelBound, replaces: str) -> bool:
+    """Whether a run's copy of the candidate `read`, judged beside the copy `replaces`,
+    waits with no write: the label a write of the run computed for a source of `read`'s
+    name and label columns (`LabelBound.copy_of`) holds its bound (`LabelBound.waits`),
+    and does not store `read` apart as a kind's or a decision's row, which the write
+    refuses (`labels.kind_row_apart`). False when the write decides."""
     copy = label_bound.copy_of(read)
     if copy is None:
-        return None
+        return False
     key, label = copy
     if key is None or not label_bound.waits(key, replaces):
-        return None
-    if labels.kind_row_apart(label, read.memory_type, read.tags):
-        return None
-    return key
+        return False
+    return not labels.kind_row_apart(label, read.memory_type, read.tags)
 
 
 async def copy_one(
@@ -362,7 +360,7 @@ async def copy_one(
     not read waits, `noop` with `deferred`, when the rule holds its bound of undecided
     proposals of that label (`label_bound`) and `replaces`, the copy the evaluation judged
     it beside, is no undecided proposal every reader reads, before the destination is
-    read; one it writes counts there before its insert. The heads at the copy's identity
+    read; one it writes counts there once its insert is sent. The heads at the copy's identity
     under both names are read with sequential consistency and judged again
     (`copy_outcome.outcome_with`), the owner's run less the rows its caller is not
     served (`judged_as_served`), and the insert holds the key to the head under the name
@@ -494,15 +492,20 @@ async def copy_one(
         with labels.privately(True):
             (shadowed,) = await labels.landings_wider([(head, row)], ch=ch)
     wider = [row] if shadowed else []
-    # Counted before the insert: one that raises after its row landed still holds a place
-    # of the label, as a failed write keeps its place under the evaluation's bound.
-    if bounded is not None:
-        label_bound.took(bounded)
     async with labels.links_retired(wider, op="memory.copy_rule.run", ch=ch) as landing:
+
+        def sending() -> None:
+            # Counted once the row passed every refusal before its insert and may land: a
+            # write that raises after this still holds a place of its label, and one the
+            # retirement or the fences refused holds none.
+            if bounded is not None:
+                label_bound.took(bounded)
+            landing.send()
+
         # `exact`: the key is held to the head read, under the fences every memory insert
         # takes (a deleted value's refusal, an unfinished erasure, the review fence).
         await memory_repo.insert_versions_over_heads(
-            [row], [head], ch=ch, exact=True, on_send=landing.send, on_commit=landing.confirm
+            [row], [head], ch=ch, exact=True, on_send=sending, on_commit=landing.confirm
         )
     superseded = [] if beside else _superseded(label, other)
     if superseded and served(other):
