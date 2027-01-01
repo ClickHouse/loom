@@ -36188,13 +36188,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1366. **`memory.backlinks` sends the reads of a key no row holds for a key its caller is
-      not served** (no migration, no setting, no stored form,
+      not served, with `dependents_only` too** (no migration, no setting, no stored form,
       no wire field; `curation.handle_memory_backlinks`, `curation._FindsNothing`,
       `upstream_worklist.dependents_total`, `resting_documents.resting_documents`). Both
       builds answer such a key as one nothing names: `found` false, nothing listed or
-      counted. After the key check N sends every read of the answer, each finding no row,
-      so it sends the statements of a key no row holds: up to seven more, eight for a
-      decision key. N-1 stops after the key check.
+      counted, and a `dependents_total` of 0. After the key check N sends every read of the
+      answer through a client that finds no row, so the statements it sends after the key
+      check are those of a key no row holds: up to seven reads, eight for a decision key,
+      and with `dependents_only` the edges into the key alone, never the versions at their
+      source keys. N-1 stops the whole answer after the key check and ignores
+      `dependents_only`, as rule 12 says. The key check itself is the same on both builds.
       While both serve, the statements a request sends, its time and its compute follow the
       build that served it, so a replica of N-1 still tells a key held only by rows the
       caller cannot read from one no row holds by those channels. A rollback needs no step.

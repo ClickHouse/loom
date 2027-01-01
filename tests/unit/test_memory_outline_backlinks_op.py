@@ -16,6 +16,7 @@ from server.memory.api.models_temporal import (
 )
 from server.memory.app import curation as cur
 from server.memory.domain.decision_scope import decision_key
+from server.memory.domain.summary_provenance import render_summary
 from server.operations.registry import ALL_OPERATIONS
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -550,10 +551,13 @@ def _link(key: str) -> dict[str, Any]:
     return {"memory_key": key, "relation": "supports", "created_at": "2026-09-13 08:00:00"}
 
 
+# A fact the digest of a session repeats from the key.
+_FACT = "Roll back first, then hotfix."
 # Every read of the answer finds something at the key: its row, labelled in the shadow
 # under a set the caller does not read (the key check's read of its label columns), its
-# links both ways, its versions, a digest naming it, its evidence, a memory sharing an
-# entity with it, a dependent and a document resting on it.
+# links both ways, its versions, a complete digest of it, whose sources a digest read goes
+# on to, its evidence, a memory sharing an entity with it, a counted dependent, whose
+# source's versions the count goes on to, and a document resting on it.
 _HIDDEN_ONLY = {
     "max(tombstoned_at) AS deleted_at": [
         {
@@ -572,7 +576,23 @@ _HIDDEN_ONLY = {
     "ORDER BY version DESC": [
         {"version": 1, "status": "active", "created_at": "2026-09-13 08:00:00"}
     ],
-    "has(derived_from, {k:String})": [{"session_id": "s3", "d": "2026-09-13 00:00:00"}],
+    "has(derived_from, {k:String})": [
+        {
+            "agent": "a",
+            "user_id": "u",
+            "session_id": "s3",
+            "embedding_model": "e",
+            "summary_text": render_summary([_FACT]),
+            "key_facts": [_FACT],
+            "derived_from": [_DECISION],
+            "valid_at": None,
+            "created_at": "2026-09-13 08:00:00",
+            "version": 1,
+            "kf": 1,
+            "df": 1,
+            "d": "2026-09-13 08:00:00",
+        }
+    ],
     "loom.memory_belief_sources": [{"n": 2}],
     "loom.entity_edge_memories": [{"memory_key": "plan", "shared": ["parish"]}],
     "to_key IN {keys:Array(String)}": [
@@ -591,18 +611,28 @@ _HIDDEN_ONLY = {
 }
 
 
+# The reads each form of the answer sends past the key check.
+_READS = {
+    False: list(_HIDDEN_ONLY),
+    True: ["max(tombstoned_at) AS deleted_at", "to_key IN {keys:Array(String)}"],
+}
+
+
 @pytest.mark.upstream_edges
+@pytest.mark.parametrize("dependents_only", [False, True], ids=["whole", "dependents_only"])
 async def test_a_key_held_only_by_rows_the_caller_cannot_read_reads_as_a_key_no_row_holds(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, dependents_only: bool
 ) -> None:
     """A key whose only row sits in the derived shadow under a set the caller does not
-    read, with links, versions, a digest, evidence, a memory sharing an entity, a
-    dependent and a resting document, and a key no row holds: the same answer, nothing
-    found or counted, the same statements with the same parameters, the same
-    `Server-Timing` and the same ledger row. Fails when the answer stops after the key
-    check for the first key, one statement where the second sends nine, so the count and
-    the time of its statements tell the caller that rows it cannot read hold the key; and
-    when any read goes on from what it found at the first."""
+    read, with links, versions, a complete digest, evidence, a memory sharing an entity, a
+    counted dependent and a resting document, and a key no row holds: the same answer,
+    nothing found or counted, the same statements with the same parameters, the same
+    `Server-Timing` and the same ledger row, for the whole answer and for
+    `dependents_only`. Fails when the whole answer stops after the key check for the first
+    key, one statement where the second sends nine, so the count and the time of its
+    statements tell the caller that rows it cannot read hold the key; and when any read goes
+    on from what it found at the first, such as a digest's sources or, for the count, the
+    versions at its dependent's key."""
     from server.core import label_scope, request_work
     from server.core.event_source import STORE_PARTS_WITHHELD
     from server.observability.event_args import request_work_columns
@@ -616,7 +646,9 @@ async def test_a_key_held_only_by_rows_the_caller_cannot_read_reads_as_a_key_no_
 
     monkeypatch.setattr(label_scope, "_loader", scope)
     monkeypatch.setattr(label_scope, "_labels_possible", labelled)
-    inp = MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key=_DECISION)
+    inp = MemoryBacklinksInput(
+        org="o", namespace="n", agent="a", memory_key=_DECISION, dependents_only=dependents_only
+    )
 
     async def read(world: _World) -> tuple[MemoryBacklinksOutput, str, dict[str, str]]:
         monkeypatch.setattr("server.core.ch.get_client", lambda: world)
@@ -632,13 +664,18 @@ async def test_a_key_held_only_by_rows_the_caller_cannot_read_reads_as_a_key_no_
     assert sorted(hidden.sent) == sorted(absent.sent)
     # Every read of the answer went out for the key, past the key check.
     read_for = [marker for marker in _HIDDEN_ONLY if any(marker in sql for sql, _ in hidden.sent)]
-    assert read_for == list(_HIDDEN_ONLY)
+    assert read_for == _READS[dependents_only]
+
+
+# The statement the stubbed count reads its three edges with.
+_COUNTED = "SELECT from_key FROM counted_edges"
 
 
 @pytest.fixture
 def dependents_reads(monkeypatch: pytest.MonkeyPatch) -> tuple[_RoutedCH, list[str], set[str]]:
     """A store that answers every part of the whole answer, the key check and the count
-    stubbed: the statements sent, the reads of the two stubs, and the keys not served."""
+    stubbed, the count reading three edges through the client the answer hands it: the
+    statements sent, the reads of the two stubs, and the keys not served."""
     reads: list[str] = []
     unserved: set[str] = set()
 
@@ -646,12 +683,15 @@ def dependents_reads(monkeypatch: pytest.MonkeyPatch) -> tuple[_RoutedCH, list[s
         reads.append(f"key check {sorted(keys)}")
         return unserved & set(keys)
 
-    async def dependents_total(org: str, namespace: str, key: str, *, scope: Any) -> int:
+    async def dependents_total(
+        org: str, namespace: str, key: str, *, scope: Any, ch: Any, **_: Any
+    ) -> int:
         reads.append(f"count {key}")
-        return 3
+        return len(await ch.query_all(_COUNTED, {}))
 
     ch = _RoutedCH(
         {
+            _COUNTED: [{"from_key": k} for k in ("a", "b", "c")],
             "memory_key IN {keys:Array(String)}": [{"memory_key": "plan", "classes": ["asserted"]}],
             "AND to_key = {key:String}": [{"memory_key": "plan", "relation": "supports"}],
             "loom.memory_versions": [{"version": 1, "status": "active"}],
@@ -678,8 +718,8 @@ async def test_the_dependents_alone_are_read_with_no_other_part_of_the_answer(
     )
     out = await cur.handle_memory_backlinks(inp)
     assert out == MemoryBacklinksOutput(memory_key="user_pref", dependents_total=3)
-    assert ch.calls == []
-    assert sorted(reads) == ["count user_pref", "key check ['user_pref']"]
+    assert [sql for sql, _ in ch.calls] == [_COUNTED]
+    assert reads == ["key check ['user_pref']", "count user_pref"]
 
 
 async def test_the_dependents_alone_of_a_key_not_served_are_0_after_the_same_reads(
@@ -688,18 +728,20 @@ async def test_the_dependents_alone_of_a_key_not_served_are_0_after_the_same_rea
     """Fails when `dependents_only` stops at the key check for a key whose rows the caller
     does not read, or counts its dependents: the reads it sends would tell a key held only
     by hidden rows from a key nothing holds, and the count would tell of it. It answers 0
-    after the same reads as for a key the caller is served."""
+    after the same reads as for a key the caller is served, its count's edges read and
+    found as none."""
     ch, reads, unserved = dependents_reads
     inp = MemoryBacklinksInput(
         org="o", namespace="n", agent="-", memory_key="user_pref", dependents_only=True
     )
     await cur.handle_memory_backlinks(inp)
-    served = sorted(reads)
+    served, sent = list(reads), list(ch.calls)
     reads.clear()
+    ch.calls.clear()
     unserved.add("user_pref")
     out = await cur.handle_memory_backlinks(inp)
     assert out == MemoryBacklinksOutput(memory_key="user_pref")
-    assert sorted(reads) == served and ch.calls == []
+    assert reads == served and ch.calls == sent
 
 
 async def test_backlinks_read_on_past_the_links_they_leave_out(

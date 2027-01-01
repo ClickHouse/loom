@@ -2271,14 +2271,16 @@ and nothing listed or counted. It still sends every read of the answer for that 
 through a client that finds no row (`curation._FindsNothing`), so no read goes on from
 what it found there: the other ends of its links, a digest's sources, the sharing
 memories' classes, a dependent's versions and a resting document's heads are never read.
-The statements it sends, with their parameters, are those of a key no row holds, and the
-key check has held the store figures back in an org that may hold a labelled row. The
-request's time and the compute of those statements still grow a little with the rows
-they read at the key and drop. Asked for `dependents_only`, the count the dashboard
-prints before a change, it reads the key check and `dependents_total` side by side and
-nothing else, and answers 0 for a key the caller is not served. The count's reads (the
-edges into the key, then the versions at their source keys) run either way, so a key
-that only rows the caller cannot read hold sends the statements of a key no row holds.
+Asked for `dependents_only`, the count the dashboard prints before a change, it reads the
+key check and then `dependents_total` and nothing else, through the same client, so such a
+key counts 0 after reading the edges into it alone. After the key check the statements it
+sends, with their parameters, are those of a key no row holds. The key check reads the
+key's rows whatever it finds; for a session digest key (`summary:<session>`) it also reads
+the session's latest digest and, when it finds one, that digest's source heads
+(`link_ends.withheld_digests`), so such a key whose digest the caller is not served sends
+one read more than one whose session has no digest. The key check holds the store figures
+back in an org that may hold a labelled row. The request's time and the compute of the
+reads after it still grow a little with the rows they read at the key and drop.
 `memory.backlinks`' `evidence_count` reads a key's memories as the evidence support count
 of `memory.search` reads a hit's (`evidence_support.key_support_count`): of each identity
 of the key, under the namespace and each shadow set the caller reads, the memory of its
