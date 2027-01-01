@@ -44,6 +44,14 @@ LEVELS = 1024
 REFERENCE_LENGTH = 200
 # The values of a posting's document key, the first 8 bytes of the 16-byte key.
 _KEY_SPACE = 1 << 64
+# A shard's candidate statement at its widest, both legs over 240 namespaces at 128 cut
+# ranges, holds the server's default parse limits while its words read whole, each a
+# condition, and `PAIR_READ_WORDS` times its pair reads come to at most `STATEMENT_WORDS`,
+# two words short of the most ClickHouse 26.9 holds
+# (docs/architecture/content-shards.md#the-lexical-leg).
+# not a setting: the statement's syntax sets them, and the widest tests pin them
+STATEMENT_WORDS = 64
+PAIR_READ_WORDS = 4
 # The largest values the posting columns hold.
 _TERM_COUNT_MAX = (1 << 16) - 1  # not a setting: the column is UInt16
 
@@ -66,6 +74,18 @@ def words(text: str) -> list[str]:
 
 def is_term(word: str) -> bool:
     return bm25.MIN_TERM_LEN <= len(word.encode()) <= TERM_MAX_BYTES
+
+
+def kept_pairs(found: Iterable[str]) -> list[tuple[str, str]]:
+    """The kept-term pairs of the words `found`, in order: each two adjacent terms once the
+    words that are no term are dropped."""
+    return list(itertools.pairwise(w for w in found if is_term(w)))
+
+
+def pair_text(first: str, second: str) -> str:
+    """A pair's text, whose `term_id` is its id: its terms joined by one space, which no
+    word holds, so no pair's id is a word's."""
+    return f"{first} {second}"
 
 
 def term_id(token: str) -> int:
@@ -177,7 +197,7 @@ def posting_rows(
             continue
         length = len(every)
         hidden, passage = int(c.mark.hidden), passage_id(c.mark.passage)
-        adjacent = [f"{a} {b}" for a, b in itertools.pairwise(terms)]
+        adjacent = [pair_text(a, b) for a, b in itertools.pairwise(terms)]
         for out, counted in (
             (postings, [(CORPUS_TERM, 0, 0), *_counted(terms, length)]),
             (pairs, _counted(adjacent, length)),
@@ -345,13 +365,15 @@ def merged(slices: Sequence[TermStats]) -> TermStats:
 class ScopeStats:
     """A search scope's statistics: the corpus rows' counted chunks and their summed length,
     summed over its slices; each term asked of it, by namespace, summed over the
-    namespace's slices (`merged`), in each namespace a slice of which holds it; and the
-    scope's namespaces."""
+    namespace's slices (`merged`), in each namespace a slice of which holds it; the scope's
+    namespaces; and each of its slices, (namespace, shard), with the slice's counted
+    chunks."""
 
     chunks: int
     length: int
     terms: Mapping[int, Mapping[int, TermStats]]
     namespaces: tuple[int, ...]
+    slices: Mapping[tuple[int, int], int]
 
 
 @dataclass(frozen=True)
@@ -432,13 +454,37 @@ def term_read(ns_id: int, term: int, stats: TermStats, target: float) -> TermRea
     return TermRead(ns_id, term, lo, key)
 
 
+class QueryPair(NamedTuple):
+    """A pair of adjacent terms of a query, as `pair_postings` holds it: its id and the ids
+    of its two terms."""
+
+    term: int
+    first: int
+    second: int
+
+
+class PairRead(NamedTuple):
+    """One query pair's read in one namespace: its best `limit` rows of `pair_postings` on
+    each shard that holds the namespace, in (level, key) order."""
+
+    ns_id: int
+    term: int
+    limit: int
+
+
 @dataclass(frozen=True)
 class LexicalPlan:
-    """What the planner sends the shards of a scope: the scope's BM25 statistics, and the
-    read of each query term the leg draws candidates from in each namespace."""
+    """What the planner sends the shards of a scope: the scope's BM25 statistics of the
+    query's words, the read of each word and each pair the leg draws candidates from in
+    each namespace, the IDF of each pair's rarer word, and on each shard each pair's counted
+    chunks of the namespaces there that read it, against which the pair read whole on the
+    shard is weighed (`content_search.lexical_sql`)."""
 
     summed: Summed
     reads: tuple[TermRead, ...]
+    pair_reads: tuple[PairRead, ...]
+    rarer_idfs: Mapping[int, float]
+    pair_chunks: Mapping[int, Mapping[int, int]]
 
     @property
     def cut(self) -> frozenset[int]:
@@ -457,6 +503,8 @@ def plan(
     cap: float,
     widen_below: float,
     widen_max: float,
+    query_pairs: Sequence[QueryPair] = (),
+    max_pair_reads: int = 0,
 ) -> LexicalPlan:
     """The leg's plan over `scope` for the query's `terms`, for a reader of `shares[ns]` of
     each namespace `ns` (missing: not estimated). A term in more than `cap` of the scope's
@@ -465,24 +513,86 @@ def plan(
     a narrow reader of the namespace (`widening`), at that namespace's own boundary
     (`term_read`): a namespace's read depends on its own counts and share alone. In a
     namespace whose statistics hold no postings of the term, written since its slices' last
-    refresh or in none of them, the term is read to that many postings on each shard."""
+    refresh or in none of them, the term is read to that many postings on each shard. A
+    namespace where a term's read is cut shares that budget with the `query_pairs` it reads,
+    at most `max_pair_reads` reads in a shard's statement and fewer when its words leave
+    less room (`_paired`, docs/architecture/content-shards.md#the-lexical-leg)."""
     terms = list(dict.fromkeys(terms))
+    drawn = [t for t in terms if scope.chunks <= 0 or chunks_of(scope, t) <= cap * scope.chunks]
     targets = {
         ns: margin * budget * widening(shares.get(ns), below=widen_below, most=widen_max)
         for ns in scope.namespaces
     }
-    reads: list[TermRead] = []
-    for t in terms:
-        if scope.chunks > 0 and chunks_of(scope, t) > cap * scope.chunks:
-            continue
-        held = scope.terms.get(t, {})
-        for ns, target in targets.items():
-            stats = held.get(ns)
-            if stats is None or not stats.crossings:
-                reads.append(TermRead(ns, t, limit=math.ceil(target)))
-            else:
-                reads.append(term_read(ns, t, stats, target))
-    return LexicalPlan(summed(scope, terms), tuple(reads))
+    word_reads = [_word_read(scope, ns, t, targets[ns]) for t in drawn for ns in targets]
+    words = summed(scope, terms)
+    # Each pair's words' document frequencies, the rarer first.
+    dfs = {
+        p.term: sorted((chunks_of(scope, p.first), chunks_of(scope, p.second))) for p in query_pairs
+    }
+    # The pairs whose rarer word is rarest first, then whose commoner word is, in query
+    # order between equals.
+    ranked = sorted({p.term: p for p in query_pairs}.values(), key=lambda p: dfs[p.term])
+    # Any word the plan reads can be a condition of its own in a shard's statement, so the
+    # pair reads take the room the words leave.
+    room = max(STATEMENT_WORDS - len(drawn), 0) // PAIR_READ_WORDS
+    taken = _paired(scope, word_reads, len(ranked), min(max_pair_reads, room))
+    for ns, k in taken.items():
+        targets[ns] *= len(drawn) / (len(drawn) + k)
+    reads = [
+        r if r.ns_id not in taken else _word_read(scope, r.ns_id, r.term, targets[r.ns_id])
+        for r in word_reads
+    ]
+    # A pair read's limit holds on each shard, so each takes its share of the target.
+    spread = Counter(ns for ns, _ in scope.slices)
+    pair_reads = tuple(
+        PairRead(ns, p.term, math.ceil(targets[ns] / spread[ns]))
+        for ns, k in taken.items()
+        for p in ranked[:k]
+    )
+    # Each namespace reads a prefix of the ranked pairs: the longest holds every pair read.
+    read_pairs = ranked[: max(taken.values(), default=0)]
+    rarer = {p.term: bm25.idf(dfs[p.term][0], words.n) for p in read_pairs}
+    # A pair's rows on a shard come from the namespaces there that read it, so a pair read
+    # whole weighs against their chunks alone.
+    chunks: dict[int, Counter[int]] = {}
+    for (ns, shard), counted in scope.slices.items():
+        for p in ranked[: taken.get(ns, 0)]:
+            chunks.setdefault(shard, Counter())[p.term] += counted
+    return LexicalPlan(words, tuple(reads), pair_reads, rarer, chunks)
+
+
+def _word_read(scope: ScopeStats, ns_id: int, term: int, target: float) -> TermRead:
+    """The read of `term` in namespace `ns_id` to about `target` postings: at its boundary
+    there (`term_read`), or, with no postings of it in the statistics, to a limit of that
+    many on each shard."""
+    stats = scope.terms.get(term, {}).get(ns_id)
+    if stats is None or not stats.crossings:
+        return TermRead(ns_id, term, limit=math.ceil(target))
+    return term_read(ns_id, term, stats, target)
+
+
+def _paired(scope: ScopeStats, reads: Sequence[TermRead], count: int, cap: int) -> dict[int, int]:
+    """How many of the query's `count` pairs each namespace reads, at most `cap` reads in
+    the statement of each shard that holds it. Pairs recover the chunks a cut read of a
+    word misses, so they go to the namespaces whose `reads` of the words are cut: the most
+    cut reads first, then the most counted chunks, each all its pairs or as many as the
+    fullest of its shards has room for. A namespace whose words are read whole reads none."""
+    cut = Counter(r.ns_id for r in reads if r.level is not None)
+    shards: dict[int, list[int]] = {}
+    rows: Counter[int] = Counter()
+    for (ns, shard), counted in scope.slices.items():
+        shards.setdefault(ns, []).append(shard)
+        rows[ns] += counted
+    room = dict.fromkeys((s for _, s in scope.slices), cap)
+    taken: dict[int, int] = {}
+    for ns in sorted(cut, key=lambda ns: (-cut[ns], -rows[ns], ns)):
+        held = shards.get(ns, [])
+        k = min([count, *(room[s] for s in held)]) if held else 0
+        if k > 0:
+            taken[ns] = k
+            for s in held:
+                room[s] -= k
+    return taken
 
 
 class Hit(NamedTuple):
@@ -548,13 +658,17 @@ __all__ = [
     "CORPUS_TERM",
     "LAST_TERM",
     "LEVELS",
+    "PAIR_READ_WORDS",
     "POSTING_TABLES",
     "REFERENCE_LENGTH",
+    "STATEMENT_WORDS",
     "Chunk",
     "Crossings",
     "Hit",
     "LexicalPlan",
+    "PairRead",
     "Posting",
+    "QueryPair",
     "RecountStep",
     "ScopeStats",
     "Summed",
@@ -566,9 +680,11 @@ __all__ = [
     "doc_key8",
     "full_keys",
     "is_term",
+    "kept_pairs",
     "key_slices",
     "level",
     "merged",
+    "pair_text",
     "passage_id",
     "plan",
     "posting_rows",
