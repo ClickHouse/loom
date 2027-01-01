@@ -836,18 +836,18 @@ def _address(row: HeadRow) -> Address:
 
 @dataclass(frozen=True, slots=True)
 class ServedRow:
-    """A row a links answer serves, as the run's record of its reads takes it
+    """A row a links answer serves or counts, as the run's record of its reads takes it
     (`request_work.note_served_row`): the namespace it is served from (a shadow's own
     name, a mirrored copy's registration), the label columns its head read selected, None
     where no head read selected them (a finding's record, a decision), which records what
-    any row of its namespace could carry, and, for a mirrored copy, where it is stored, or
-    for a per-item decision, the item of its mirror it governs from (`_decision_row`),
-    recorded as an item read (`request_work.note_served_item`)."""
+    any row of its namespace could carry, and `item`, the item whose read it is recorded
+    as (`request_work.note_served_item`): for a mirrored copy, where it is stored, and for
+    a per-item decision, the item of its mirror it governs from (`_decision_row`)."""
 
     namespace: str
     label_set_id: int | None = None
     reach_removed: tuple[str, ...] | None = None
-    copy: Address | None = None
+    item: Address | None = None
 
 
 def served_row(scope: LinkScope, head: HeadRow) -> ServedRow:
@@ -858,20 +858,21 @@ def served_row(scope: LinkScope, head: HeadRow) -> ServedRow:
     removals = None if removed is None else tuple(str(e) for e in removed)
     if ns in scope.mirrors:
         shown = _shown(scope, ns, uri, list(head.get("tags") or ()))
-        return ServedRow(shown, label, removals, (ns, uri))
+        return ServedRow(shown, label, removals, item=(ns, uri))
     return ServedRow(ns, label, removals)
 
 
 def note_served(rows: Iterable[ServedRow | None]) -> None:
-    """Note each of `rows` an answer serves, once, on the run's record of its reads: a
-    shadow row with its label set, every row with its removals, a mirrored copy as an
-    item read. A write drawn from the answer then carries the labels of what it served."""
+    """Note each of `rows` an answer serves or counts, once, on the run's record of its
+    reads: a shadow row with its label set, every row with its removals, a row's `item`, a
+    mirrored copy or a per-item decision's governing item, as an item read. A write drawn
+    from the answer then carries the labels of what it served."""
     for row in dict.fromkeys(r for r in rows if r is not None):
         request_work.note_served_row(
             row.namespace, label_set_id=row.label_set_id, reach_removed=row.reach_removed
         )
-        if row.copy is not None:
-            request_work.note_served_item(*row.copy)
+        if row.item is not None:
+            request_work.note_served_item(*row.item)
 
 
 async def visible(
@@ -1337,12 +1338,13 @@ def _decision_end(address: str, node: decision_ends.DecisionEnd) -> Resolved:
 
 def _decision_row(node: decision_ends.DecisionEnd) -> ServedRow:
     """The row of a decision, as an end or as the owner of its lineage, that an answer
-    serving it notes: under the namespace that shows it, and for a per-item decision the
-    item of its mirror it governs from, as a read of that item, so a write drawn from the
-    answer reaches only the people the item's list admits. The check that admitted the
-    decision notes nothing (`_unnoted`), so only a decision an answer serves is noted."""
-    copy = (node.namespace, node.item) if node.item else None
-    return ServedRow(node.shown or node.namespace, copy=copy)
+    serving or counting a link of it notes: under the namespace that shows it, and for a
+    per-item decision the item of its mirror it governs from, as a read of that item, so a
+    write drawn from the answer reaches only the people the item's list admits. The check
+    that admitted the decision notes nothing (`_unnoted`), so only a decision whose link an
+    answer serves or counts is noted."""
+    item = (node.namespace, node.item) if node.item else None
+    return ServedRow(node.shown or node.namespace, item=item)
 
 
 @contextmanager
@@ -1356,8 +1358,8 @@ def _unnoted() -> Iterator[None]:
     finding records and decisions at the owners of the rows a links read holds and the
     version of a decision owner its row names, before the owner check drops some of them,
     and at the ends of the rows it may serve (`_held_ends`), not all of which an answer
-    serves: an answer notes the row of each it serves (`note_served`), a per-item
-    decision's governing item among them (`_decision_row`).
+    serves: an answer notes the row of each whose link it serves or counts
+    (`note_served`), a per-item decision's governing item among them (`_decision_row`).
     What the checks and label scopes of a record or decision it serves would note is noted
     already: each namespace one resolves in is one of the links read's scope, whose plan
     and label scope were taken over it before any row was read (`_scope_of`), and the

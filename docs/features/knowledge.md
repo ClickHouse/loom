@@ -13141,14 +13141,16 @@ shadow, from which no decision is mined; and `deleted_reason`, the first that ho
 | `copy_expired`   | Its source's connection expired or lost access.          | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                             |
 
-A document deleted in the namespace and one deleted in its derived shadow at the same
-address each take the delete or move found from their own deletion. A delete's record
-does not say which of the two it removed, so when both are on one page and the one found
-for the older came at or after the newer one's deletion and more than a minute after its
-own, the older names no one in `deleted_by`, and its `deleted_reason` is what else the
-page reads for it, `""` for a document of no source. One delete that removed both names
-its person on both, and two removals within a minute name the newer one's person on
-both.
+The listed document takes the delete or move found from its own deletion, whichever of
+the namespace and its derived shadow it is stored in: a move counts only for the document
+that left that name, and a delete of the address for either, as one delete removes both.
+A delete whose audit row `audit.list` would withhold from the caller, for the label of a
+document it removed there or at another address, says nothing of the document: it reads
+as if that delete had not happened, so with no other delete or move it has no
+`deleted_by`, and its `deleted_reason` is what else the page reads for it, `""` for a
+document of no source. A document also reads as if no delete or move had happened when
+those that could count for it carry more than eight distinct label lists between them,
+served to the caller or not; those with no label count as one list.
 
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command
