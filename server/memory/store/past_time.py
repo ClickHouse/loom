@@ -102,7 +102,7 @@ from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES, LadderVersion, Turn
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.reads import SERVED_ROWS
@@ -529,6 +529,17 @@ class HiddenKey:
     # reads to drop a head past its own expiry. The head check reads nothing else of a
     # key, so the other fields are empty.
     bounds: ByName[KeyBounds]
+    # Under each name, the newest version at or below the bound the request may read
+    # there, 0 for none: what a read by key ranks the name's answer by where it serves no
+    # version (`app.past_time._picked`).
+    at_bound: ByName[int]
+    # The names where the version that decides at the bound, of the versions a read by key
+    # reads (another person's kept version left out), is one the request may read that
+    # the read finds, and those where it is one the request may not read, for which that
+    # read answers the name as one that never existed. A name in neither has a delete or
+    # no version deciding there, or one the read answers without finding (`_decides`).
+    readable_decides: frozenset[str]
+    hidden_decides: frozenset[str]
 
 
 # One key's bounds, or heads, under each name the request reads it under (the target and
@@ -1154,15 +1165,26 @@ def _admitted(world: datetime | None, params: dict[str, Any], among: str) -> str
         f"maxIf(version, {_COUNTED} AND tombstoned_at IS NULL AND /*label*/)"
         f" >= greatest(maxIf(version, {_COUNTED} AND tombstoned_at IS NOT NULL{among}), 1)"
     )
+    decides = _starts_by(world, params, among)
+    if decides in ("0", "1"):
+        return head if decides == "1" else live
+    return f"if({decides}, {head}, {live})"
+
+
+def _starts_by(world: datetime, params: dict[str, Any], among: str) -> str:
+    """Whether every row of the key's newest counted version under one name, of the rows
+    `among` keeps, starts by the world time `world`, to the second, so that version is
+    the one that may decide about it (`_admitted`); its parameter is set in `params`.
+    '0' before 1970, where no stored start is at or before the world time, and '1' past
+    the end of a DateTime column, where every stored start is."""
     world_s = math.floor(as_aware_utc(world).timestamp())
     if not fits_datetime_column(world):
-        return live if world_s < 0 else head
+        return "0" if world_s < 0 else "1"
     params["w_s"] = world_s
-    decides = (
+    return (
         f"maxIf(version, {_COUNTED}{among} AND coalesce(valid_at, temporal_anchor, created_at)"
         f" > toDateTime({{w_s:UInt32}}, 'UTC')) < maxIf(version, {_COUNTED}{among})"
     )
-    return f"if({decides}, {head}, {live})"
 
 
 def first_write_by(record_ns: int) -> int:
@@ -1578,9 +1600,13 @@ def _with_hidden_keys(
     by key and that namespace judge the key (`app.past_time.judge_names`), and whether
     the key is `high` in a version under a name whose head the request may read, another
     person's kept version left out, as a read by key takes it (`bounds_and_heads`,
-    `app.past_time.key_wide`): `_behind` makes them a `HiddenKey`. Only a key one of whose
-    heads the head check answers for before the label check is returned: one not deleted
-    above every history row the request may read under its name (`pending`), or one the
+    `app.past_time.key_wide`), and under each name what a read by key ranks that name's
+    answer by (`app.past_time._picked`): the newest version at or below the bound the
+    request may read there, and whether the version that decides there is one the
+    condition admits that the read finds, one the condition does not admit, or neither
+    (`_decides`). `_behind` makes them a `HiddenKey`. Only a key one of whose heads the
+    head check answers for before the label check is returned: one not deleted above
+    every history row the request may read under its name (`pending`), or one the
     retention window removes (`_WINDOW_DUE`), deleted or not. Its heads carry
     `Head.consolidated`. Under a head tag filter that names a people tag a key `high` in
     any version under a name passes under no name, as in the naming statement.
@@ -1631,6 +1657,10 @@ def _with_hidden_keys(
         params["w_days"] = int(listed.window_days)
         params["now_s"] = math.floor(as_aware_utc(listed.now).timestamp())
         answers = f"({answers}) OR {_WINDOW_DUE}"
+    # What a read by key ranks each name's answer by (`app.past_time._picked`): the newest
+    # version at or below the bound the request may read there (`at_bound`, 0 for none),
+    # and what decides there (`_decides`).
+    decides = _decides(listed, params, unkept)
     # The keys no name passes where a name's readable versions alone pass, of those
     # holding a hidden counted version, with each name's readable newest version and
     # newest delete, and `Head.consolidated`: those one of whose heads answers, judged
@@ -1641,9 +1671,10 @@ def _with_hidden_keys(
     return f"""
         SELECT {_KEY_COLS}, newest, first_write, head_tombstoned_at, head_expires_at,
                newest_state, namespace, label_set_id, actor, plain, hidden, held,
-               held_delete, consolidated, high
+               held_delete, consolidated, high, at_bound, decides
         FROM (
             SELECT *, held_by[namespace] AS held, deleted_by[namespace] AS held_delete,
+                   at_bound_by[namespace] AS at_bound, decides_by[namespace] AS decides,
                    head_tombstoned_at IS NULL
                      AND first_write <= toDateTime({{k_settle:UInt32}}, 'UTC')
                      AND {unread} AS plain
@@ -1651,7 +1682,8 @@ def _with_hidden_keys(
             LEFT ANY JOIN (
                 SELECT {_KEY_COLS}, 1 AS hidden, any(held_by) AS held_by,
                        max(high_by[namespace]) AS high,
-                       any(deleted_by) AS deleted_by, any(consolidated) AS consolidated
+                       any(deleted_by) AS deleted_by, any(consolidated) AS consolidated,
+                       any(at_bound_by) AS at_bound_by, any(decides_by) AS decides_by
                 FROM (
                     SELECT *, held_by[namespace] AS held
                     FROM ({heads})
@@ -1663,6 +1695,10 @@ def _with_hidden_keys(
                                    AS deleted_by,
                                mapFromArrays(groupArray(namespace), groupArray(high_here))
                                    AS high_by,
+                               mapFromArrays(groupArray(namespace), groupArray(at_bound_here))
+                                   AS at_bound_by,
+                               mapFromArrays(groupArray(namespace), groupArray(decides_here))
+                                   AS decides_by,
                                max(consolidated_here) AS consolidated
                         FROM (
                             SELECT namespace, {_KEY_COLS},
@@ -1675,7 +1711,10 @@ def _with_hidden_keys(
                                    maxIf(has(tags, 'consolidated'),
                                          version <= {{k:UInt64}}{unkept})
                                        AS consolidated_here,
-                                   maxIf(sensitivity = 'high', 1{unkept}) AS high_here
+                                   maxIf(sensitivity = 'high', 1{unkept}) AS high_here,
+                                   maxIf(version, version <= {{k:UInt64}} AND /*label*/)
+                                       AS at_bound_here,
+                                   {decides}
                             FROM loom.memory_versions
                             WHERE org = {{org:String}} AND /*key*/{where}
                               AND ({_KEY_COLS}) IN (
@@ -1698,6 +1737,59 @@ def _with_hidden_keys(
         """
 
 
+def _decides(listed: Listed, params: dict[str, Any], unkept: str) -> str:
+    """The select-list columns that say what decides a key at the record bound under one
+    name, of the versions a read by key reads there, another person's kept version left
+    out by `unkept` (an `AND` clause), as that read judges it (`app.past_time.judge`):
+    `decides_here` is 2 for a version the label condition admits that the read finds, 1
+    for one the condition does not admit, for which the read drops the name, and 0
+    otherwise: a delete or no version, a version whose life the retention window
+    removed, for which the read decides nothing, or one the condition admits that the
+    read answers without finding, past its expiry at the bound or, about the world time
+    of `listed`, of a status it does not serve then (`LIVE_STATUSES`) or ended by then.
+    Its parameters are set in `params`, the window's by the caller. They are aggregates
+    over the versions of a key under one name.
+
+    Each test is of the newest counted version there, whose tests `newest_here` holds one
+    bit each. The window removes a life whole and an earlier life was first written
+    earlier, so where the window removed that version's life it removed every counted
+    one. The read tests the expiry on that version whatever the world time. About the
+    record alone it judges that version, and about a world time too where that version
+    starts by then (`_starts_by`); where it starts later the version that decides is
+    below it, and the status and the end go untested, as `_admitted` then tests whether
+    the condition admits any live version there."""
+    # One bit a test of a row, lowest first, so the group keeps one number: past its expiry
+    # at the bound (`domain.past_time._passed`), first written before the window
+    # (`app.past_time.aged_out`), and of a status the read does not serve about the world
+    # time or ended by then.
+    tests = ["ifNull(toUInt64(toUnixTimestamp(expires_at)) * 1000000000 <= {k:UInt64}, 0)"]
+    if listed.window_days is not None:
+        tests.append(
+            "toUInt64(toUnixTimestamp(created_at)) + {w_days:UInt64} * 86400 <= {now_s:UInt64}"
+        )
+    starts = "0" if listed.world is None else _starts_by(listed.world, params, unkept)
+    if starts != "0":
+        ended = "valid_to IS NOT NULL"
+        if starts != "1":
+            ended = "ifNull(toUnixTimestamp(valid_to) <= {w_s:UInt32}, 0)"
+        tests.append(f"status NOT IN ({', '.join(map(repr, LIVE_STATUSES))}) OR {ended}")
+    found = "NOT bitTest(newest_here, 0)"
+    if starts != "0":
+        unserved = f"bitTest(newest_here, {len(tests) - 1})"
+        found += f" AND NOT {unserved}" if starts == "1" else f" AND NOT ({starts} AND {unserved})"
+    gone = " OR bitTest(newest_here, 1)" if listed.window_days is not None else ""
+    live = (
+        f"maxIf(version, {_COUNTED} AND tombstoned_at IS NULL{unkept})"
+        f" > maxIf(version, {_COUNTED} AND tombstoned_at IS NOT NULL{unkept})"
+    )
+    admitted = _admitted(listed.world, params, unkept)
+    bits = " + ".join(f"{1 << i} * ({test})" for i, test in enumerate(tests))
+    return (
+        f"argMaxIf(toUInt8({bits}), version, {_COUNTED}{unkept}) AS newest_here,\n"
+        f"multiIf(NOT ({live}){gone}, 0, NOT ({admitted}), 1, {found}, 2, 0) AS decides_here"
+    )
+
+
 def _whole_keys(rows: list[Any]) -> list[Any]:
     """The rows of `heads_behind`'s list form, which asks for one head past
     `HEADS_BEHIND_MAX`, less that one unless it shares the key of the head before it: a
@@ -1716,6 +1808,10 @@ def _behind(rows: Iterable[Any]) -> dict[KeyId, Head | HiddenKey]:
     plain: dict[KeyId, Head] = {}
     heads: dict[KeyId, ByName[Head]] = {}
     bounds: dict[KeyId, ByName[KeyBounds]] = {}
+    at_bound: dict[KeyId, ByName[int]] = {}
+    # By key, the names where a version the request may read decides at the bound and a
+    # read by key finds it, and those where one it may not read decides.
+    decides: dict[KeyId, tuple[set[str], set[str]]] = {}
     for r in rows:
         key, name, head = _key_id(r), str(r["namespace"]), _head(r)
         order[key] = None
@@ -1724,6 +1820,12 @@ def _behind(rows: Iterable[Any]) -> dict[KeyId, Head | HiddenKey]:
         if not r["hidden"]:
             continue
         heads.setdefault(key, {})[name] = head
+        at_bound.setdefault(key, {})[name] = int(r["at_bound"])
+        readable, hidden = decides.setdefault(key, (set(), set()))
+        if int(r["decides"]) == 2:
+            readable.add(name)
+        elif int(r["decides"]) == 1:
+            hidden.add(name)
         if int(r["held"]):
             bounds.setdefault(key, {})[name] = KeyBounds(
                 newest=int(r["held"]),
@@ -1736,7 +1838,17 @@ def _behind(rows: Iterable[Any]) -> dict[KeyId, Head | HiddenKey]:
                 newest_status="",
             )
     return {
-        key: HiddenKey(heads[key], bounds.get(key, {})) if key in heads else plain[key]
+        key: (
+            HiddenKey(
+                heads[key],
+                bounds.get(key, {}),
+                at_bound[key],
+                frozenset(decides[key][0]),
+                frozenset(decides[key][1]),
+            )
+            if key in heads
+            else plain[key]
+        )
         for key in order
     }
 

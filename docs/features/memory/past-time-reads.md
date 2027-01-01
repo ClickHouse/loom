@@ -378,19 +378,29 @@ other name names the key, when the row a read of the key serves today (of the ke
 the caller reads, under any name, a deleted one too) is above every version of the key
 under its name the caller may read, whenever that row was first written; it counts under
 `retention_window` instead when the retention window removes that row. Where a read serves
-that row, the key adds `pending` when another name's row is above every version of the key
-under that name the caller may read and was first written by the end of the settle window
-after the time asked. Each such key counts once. A read of the key by its key answers the
-same, and so does a namespace without the hidden versions, except while a user erasure is
-unfinished and a consolidation wrote a hidden version of the key at or below the time
-asked: a read by key then drops the key, and so does the list when a hidden version
-decides, where that namespace counts the key; a key whose versions are all hidden still
-adds `pending`. With `known_as_of` alone and a tag filter that names a people tag, the
-count of such a key follows the statement, which names no key with a `high` version under
-such a filter: a key with a `high` version, hidden or not, counts in no gap, though a read
-of it by its key, which takes no tag filter, can answer `pending`, and where that `high`
-version is hidden, a namespace without it names the key and counts it. The other counts
-that can still differ from that namespace's are listed under [reading labelled
+that row, the key counts by the name whose answer a read of it picks: a name where that
+read serves the version the caller may read that decides at the time asked first, then one
+it does not answer as never held, as a hidden version deciding under a row it serves makes
+it, then the one with the newer version the caller may read at that time. The key counts
+under `retention_window` when the window removes that name's row, as a read of the key
+answers `not_retained`, and under `pending` when that row is above every version of the
+key under that name the caller may read; otherwise it adds `pending` when another name's
+row is above every version of the key under that name the caller may read and was first
+written by the end of the settle window after the time asked. Each such key counts once. A
+read of the key by its key answers the same, except in the shapes listed under [reading
+labelled rows](../../architecture/labels.md#reading-labelled-rows), and so does a
+namespace without the hidden versions, except in those shapes, where a hidden version
+decides under the name whose row a read serves, which that namespace answers by the
+version the caller may read there, and while a user erasure is unfinished and a
+consolidation wrote a hidden version of the key at or below the time asked: a read by key
+then drops the key, and so does the list when a hidden version decides, where that
+namespace counts the key; a key whose versions are all hidden still adds `pending`. With
+`known_as_of` alone and a tag filter that names a people tag, the count of such a key
+follows the statement, which names no key with a `high` version under such a filter: a key
+with a `high` version, hidden or not, counts in no gap, though a read of it by its key,
+which takes no tag filter, can answer `pending`, and where that `high` version is hidden,
+a namespace without it names the key and counts it. The other counts that can still differ
+from that namespace's are listed under [reading labelled
 rows](../../architecture/labels.md#reading-labelled-rows). The statement also leaves out
 the keys of a user whose erasure is unfinished. It matches the user id as the erasure
 spells it: a key of that user under another spelling of the id, and a key with a version a
@@ -420,9 +430,13 @@ page that ends a list is refused with the same 422 when the two together pass th
 For a caller whose labels read label columns, it also finds the keys left out for a hidden
 version: it groups by name and key only the keys that hold a version the caller may not
 read counted at the time asked, which it finds in the version rows written by the settle
-window after that time. It then reads the version rows up to three times and the heads
-twice, and those rows count against the same limit: over N keys of V versions each it
-reads up to N(2 + 3V) rows, where the statement without that search reads N(1 + V). Where
+window after that time. The heads of those keys and the rows with no readable version
+share the 1,000 rows in key order, with the rest of the last key's heads: the keys past
+them count in neither `pending` nor `retention_window`, so a page with many rows the
+window removes can leave out keys it would count as `pending`. It then reads the version
+rows up to three times and the heads twice, and those rows count against the same limit:
+over N keys of V versions each it reads up to N(2 + 3V) rows, where the statement without
+that search reads N(1 + V). Where
 the range holds at most 10,000 such keys, the grouping reads only their granules, and with
 none it reads N(1 + 2V) rows. With many versions a key the limits on rows
 (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`) and on time
