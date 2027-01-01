@@ -5383,7 +5383,7 @@ to a reader who does not read the set: `knowledge.get` and `knowledge.list` with
 `include_superseded` (`source_claims.served_document`,
 `documents.list_with_chunk_counts`), `knowledge.inspect`'s document
 (`inspect.one_document`), a write's judgement of the head it lands over
-(`writes._seen`), a legal hold's document target, and a decision sample's item check
+(`writes.seen_head`), a legal hold's document target, and a decision sample's item check
 (`documents.admitted_at`).
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
