@@ -36430,7 +36430,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_audit_counts.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1372. **`stewardship.list` and `knowledge.list` with `mine: true` decide their store
+1373. **`stewardship.list` and `knowledge.list` with `mine: true` decide their store
       figures by the request's scope of the namespace, the version an open publication
       request lets in included** (no migration, no setting, no stored form, no wire field;
       `stewardship.attention`, the derivation both read, calls
