@@ -15,7 +15,7 @@ from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name
 from server.code.domain.extract import py_member_reads
 from server.code.domain.extract.chunker import continuation_prefixes
-from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.extract.lang_python import import_candidates, module_scope
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.symbol_body import python_function, retained_source_lines
@@ -363,6 +363,10 @@ def _sources(group: _Factory) -> RankedSources:
         - packages
         - paths
     )
+    # The loader and the record decorator assume the standard modules.
+    # Check both source roots in the same file lookup as the package.
+    for module in ("importlib", "dataclasses"):
+        shadows.update(p for p in import_candidates("", module) if p.endswith(".py"))
     return RankedSources(packages, paths, shadows, group.match)
 
 

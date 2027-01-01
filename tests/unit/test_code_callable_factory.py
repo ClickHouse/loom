@@ -114,6 +114,34 @@ async def test_follow_a_direct_wrapper_without_requiring_a_second_object(
     assert _HELPER not in repo.file_rows_for_paths.await_args.args[2]
 
 
+@pytest.mark.parametrize("module", ["dataclasses", "importlib"])
+@pytest.mark.parametrize("root", ["src/", ""])
+@pytest.mark.parametrize("suffix", [".py", "/__init__.py"])
+async def test_a_local_module_can_change_a_decorator_or_lazy_import(
+    monkeypatch: pytest.MonkeyPatch, module: str, root: str, suffix: str
+) -> None:
+    rows, texts = _rows(), _sources()
+    if module == "dataclasses":
+        texts[_HELPER] = "from dataclasses import dataclass\n@dataclass" + texts[_HELPER]
+        rows[-1].start_line += 1
+        rows[-1].end_line += 1
+    else:
+        texts["src/pipes/__init__.py"] = (
+            "import importlib\n"
+            "def __getattr__(key):\n"
+            "    if key in ('filters', 'other'):\n"
+            "        return importlib.import_module(f'.{key}', __name__)\n"
+            "    raise AttributeError(key)\n"
+        )
+    after = await _window(_state(), rows, _QUERY, repo=_index(monkeypatch, texts))
+    assert after[3].unit_id == "Sequence::__call__"
+    texts[root + module + suffix] = (
+        "def dataclass(cls): return tuple\ndef import_module(*a): return None\n"
+    )
+    after = await _window(_state(), rows, _QUERY, repo=_index(monkeypatch, texts))
+    assert after[2].unit_id == "start"
+
+
 async def test_an_unrelated_instance_can_store_its_own_callback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

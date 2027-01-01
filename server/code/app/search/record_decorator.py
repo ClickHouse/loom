@@ -6,6 +6,7 @@ import ast
 
 from server.code.app.search.python_bindings import binding_counts
 from server.code.domain.extract import py_member_reads
+from server.code.domain.extract.lang_python import import_candidates
 
 
 def _unique(tree: ast.Module, name: str) -> bool:
@@ -122,7 +123,11 @@ def builds_record(cls: ast.ClassDef, path: str, trees: dict[str, ast.Module]) ->
         if stmt.lineno >= cls.lineno:
             return False
         if not stmt.level:
-            return stmt.module == "dataclasses" and name == "dataclass"
+            return (
+                stmt.module == "dataclasses"
+                and name == "dataclass"
+                and not trees.keys() & set(import_candidates("", "dataclasses"))
+            )
         sibling = f"{path.rpartition('/')[0]}/{stmt.module}.py"
         if stmt.level != 1 or sibling not in trees or not _unique(trees[sibling], name):
             return False
