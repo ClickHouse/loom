@@ -9,7 +9,6 @@ from server.code.api.models_search import CodeDeliveredRange
 from server.code.app.read import PreviewReader
 from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
-from server.code.app.search.constructors import place_constructor
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
 from server.code.app.search.preview import _MAX_FILES, set_preview_intent
@@ -273,8 +272,6 @@ async def search(
             allow_source_pick=allow_source_pick and unmodified,
         )
         question = asked if questions and query == as_sent else ""
-        if question and bodies == "auto":
-            ranked = place_constructor(st, ranked, query, top_k)
         ranked = await _order_window(
             repo,
             org,
@@ -282,6 +279,7 @@ async def search(
             st,
             ranked,
             **order,
+            allow_constructor=bool(question) and bodies == "auto",
             allow_forwarded=bool(question) and bodies in ("auto", "none"),
             focus_paths=focus_paths,
             delivered_ranges=_eligible_ranges(delivered_ranges, asked, report),

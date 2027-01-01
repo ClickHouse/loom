@@ -3,6 +3,7 @@ Postgres the finished pool keeps only the rows the authority still serves."""
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from typing import Any
 
@@ -218,12 +219,12 @@ async def test_the_pool_keeps_only_what_the_authority_serves(monkeypatch) -> Non
     )
     asked: list[Any] = []
 
-    async def _live(org: str, ids: list[Any]) -> set[Any]:
+    async def _live(org: str, ids: list[Any]) -> tuple[set[Any], set[Any]]:
         asked.extend(ids)
-        return {i for i in ids if i[4] == "k1"}
+        return {i for i in ids if i[4] == "k1"}, set()
 
-    async def _chunk_heads(org: str, keys: list[Any]) -> dict[Any, Any]:
-        return {}
+    async def _chunk_heads(org: str, keys: list[Any]) -> tuple[dict[Any, Any], set[Any]]:
+        return {}, set()
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_versions", _live)
@@ -232,6 +233,31 @@ async def test_the_pool_keeps_only_what_the_authority_serves(monkeypatch) -> Non
     si = SimpleNamespace(org="o", namespace="n")
     assert await pool._served_pool([served, deleted, chunk], si) == [served, chunk]
     assert sorted(asked) == [("n", "a", "-", "-", k, "semantic", 5, "") for k in ("k1", "k2")]
+
+
+@pytest.mark.asyncio
+async def test_a_row_whose_head_the_scope_leaves_out_is_dropped_unlogged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the pool keeps a row of a key whose head the caller's label scope leaves
+    out, or logs it as a row the authority no longer serves."""
+    served, hidden = completion._completion_hits(
+        [_row("k1", 5), _row("k2", 5)], [], "bridge completion"
+    )
+
+    async def _live(org: str, ids: list[Any]) -> tuple[set[Any], set[Any]]:
+        return {i for i in ids if i[4] == "k1"}, {i for i in ids if i[4] == "k2"}
+
+    async def _chunk_heads(org: str, keys: list[Any]) -> tuple[dict[Any, Any], set[Any]]:
+        return {}, set()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _chunk_heads)
+    si = SimpleNamespace(org="o", namespace="n")
+    with caplog.at_level(logging.INFO, logger=pool.logger.name):
+        assert await pool._served_pool([served, hidden], si) == [served]
+    assert "no longer serves" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -269,11 +295,11 @@ async def test_the_pool_is_checked_after_the_last_leg_that_adds_a_row(monkeypatc
     async def _belt(ranked: list[Any], search_input: Any) -> list[Any]:
         return ranked
 
-    async def _live(org: str, ids: list[Any]) -> set[Any]:
-        return {i for i in ids if i[4] == "k1"}
+    async def _live(org: str, ids: list[Any]) -> tuple[set[Any], set[Any]]:
+        return {i for i in ids if i[4] == "k1"}, set()
 
-    async def _chunk_heads(org: str, keys: list[Any]) -> dict[Any, Any]:
-        return {}
+    async def _chunk_heads(org: str, keys: list[Any]) -> tuple[dict[Any, Any], set[Any]]:
+        return {}, set()
 
     for name, fake in {
         "_retrieve": _retrieve,

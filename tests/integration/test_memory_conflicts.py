@@ -755,6 +755,106 @@ async def test_each_conflict_page_dates_the_claim_not_the_later_flag(
             assert {r["memory_key"]: r["claim_order"] for r in full["rows"]} == orders
 
 
+# The conflicted rows of a namespace as stored, read in this process.
+_CONFLICTED_SQL = (
+    "SELECT memory_id, agent, user_id, session_id, memory_key, version, content_sha256,"
+    " entities FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+    " AND status = 'conflicted' AND tombstoned_at IS NULL"
+    " SETTINGS select_sequential_consistency = 1"
+)
+
+
+async def _stamped_conflicts(agent: Any, ns: str) -> dict[str, int]:
+    """Three conflicting memories written into `ns` through `agent`, each given its
+    entities by the entity pass run here (`apply_entities_batch`) unless the server's own
+    pass gave them first: each stored conflicted row's version by its memory id."""
+    from server.core.ch import get_client
+    from server.memory.store import entities as entity_store
+
+    ch, where = get_client(), {"org": ORG, "ns": ns}
+    # The threshold test_semantic_conflict_flags_both_rows uses: each later text is 0.24
+    # to 0.28 from the first under the CI embedder (fake-ngram-1024), inside it.
+    await agent.namespaces.register(owner_email="test-suite", conflict_threshold=0.60)
+    await agent.memory.set(
+        "style", "Always use 2-space indentation", memory_type="semantic", labels=[]
+    )
+    await _wait_for_embedding(agent, "2-space indentation", "style")
+    for key, tail in (
+        ("style_v2", "throughout the project"),
+        ("style_v3", "across the repository"),
+    ):
+        await agent.memory.set(
+            key,
+            f"Always use 2-space indentation {tail}",
+            memory_type="semantic",
+            wait_for_verdict=True,
+            labels=[],
+        )
+
+    async def flagged():
+        rows = await ch.query_all(_CONFLICTED_SQL, params=where)
+        return rows if len(rows) == 3 else None
+
+    heads = await eventually(flagged, description="the three conflicted rows")
+    columns = ("agent", "user_id", "session_id", "memory_key", "version", "content_sha256")
+    unstamped = [
+        {"org": ORG, "namespace": ns, **{c: r[c] for c in columns}, "entities": ["style"]}
+        for r in heads
+        if not r["entities"]
+    ]
+    if unstamped:
+        await entity_store.apply_entities_batch(unstamped)
+    stamped = await ch.query_all(_CONFLICTED_SQL, params=where)
+    assert len(stamped) == 3 and all(r["entities"] for r in stamped), stamped
+    return {str(r["memory_id"]): int(r["version"]) for r in stamped}
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(pg.enabled(), reason="the entity pass runs here on the ClickHouse rows")
+async def test_conflicted_rows_the_entity_pass_stamps_with_one_version_are_each_listed_once(
+    control_plane_url: str,
+    mint_test_token: Any,
+) -> None:
+    """The entity pass re-emits the rows it extracted entities from at one version. Three
+    conflicted rows take their entities from the pass run here, so they share its version,
+    which a page of one row cuts. The server's own pass can give some of them entities
+    first, and a later flag can then write them at versions of their own, so the rows are
+    written again in a fresh namespace, up to three times, until two of them share a
+    version. Read one row a page, each next page asked with the `next_version_cursor` and
+    `next_row_cursor` the page before answered over HTTP, every conflicted row is listed
+    exactly once. The pass never re-emits a row that holds entities, so no row moves while
+    the pages are read. Fails when the next page is asked with the version alone, which
+    starts below the shared version and never lists the rest of it."""
+    from loom import Agent
+
+    for _attempt in range(3):
+        ns = f"pages-{uuid.uuid4().hex[:6]}"
+        tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin", "writer"])
+        async with Agent(
+            org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+        ) as a:
+            versions = await _stamped_conflicts(a, ns)
+            if len(set(versions.values())) == len(versions):
+                continue  # no two rows share a version: no page boundary to cross
+            scope = {"org": ORG, "namespace": ns, "fresh": True}
+            listed: list[str] = []
+            cursor: dict[str, Any] = {}
+            for _page in range(len(versions) + 1):
+                page = await a.transport.post("/v1/conflicts.list", {**scope, "limit": 1, **cursor})
+                listed += [r["memory_id"] for r in page["rows"]]
+                if page["next_version_cursor"] is None:
+                    break
+                assert isinstance(page["next_row_cursor"], str), page
+                cursor = {
+                    "before_version": page["next_version_cursor"],
+                    "row_cursor": page["next_row_cursor"],
+                }
+            assert page["next_row_cursor"] is None
+        assert sorted(listed) == sorted(versions), (listed, versions)
+        return
+    pytest.fail("three namespaces each left their conflicted rows at versions of their own")
+
+
 @pytest.mark.asyncio
 async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     control_plane_url,

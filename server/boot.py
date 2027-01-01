@@ -170,8 +170,11 @@ def require_safe_bind(
 
 async def warn_collection_named_namespaces() -> list[str]:
     """Log one WARNING naming the first 20 active namespaces that use a
-    collection's reserved prefix (`col-`) without being one: a `col-` name not in
-    the collection tree admits no one. Returns the names."""
+    collection's reserved prefix (`col-`) without being one: with sign-in on a `col-`
+    name not in the collection tree admits no one, and with sign-in off the gate admits
+    it as any name, so only a process with sign-in off can copy its data out. A cell
+    runs no such process (`cell.settings_problem`); elsewhere it starts with the settings
+    that need sign-in on left unset, org hosts and SCIM among them. Returns the names."""
     from server.core import pg, pg_registry
     from server.core.ch import get_client
     from server.core.principals import COLLECTION_PREFIX
@@ -201,12 +204,23 @@ async def warn_collection_named_namespaces() -> list[str]:
         logging.getLogger(__name__).warning("could not check for col- namespaces: %s", e)
         return []
     names = [str(r["namespace"]) for r in rows]
-    if names:
-        logging.getLogger(__name__).warning(
-            "namespaces named like collections admit no one (the first 20): %s "
-            "(move their data to a new name, or recreate them with collection.create)",
-            ", ".join(names),
+    if not names:
+        return names
+    if settings.cell:
+        way = "a cell runs no process with sign-in off, so nothing on it reaches them"
+    else:
+        way = (
+            "a process with sign-in off, bound to 127.0.0.1, reads and writes them as any "
+            "name, so copy what they hold to a new name there; a setting that needs sign-in, "
+            "such as LOOM_ORG_HOST_SUFFIX or LOOM_SCIM_TOKEN, refuses to start it, so leave "
+            "such a setting unset in that process only"
         )
+    logging.getLogger(__name__).warning(
+        "namespaces named like collections admit no one while sign-in is on (the first 20): "
+        "%s (collection.create refuses a name in use and an export leaves them out; %s)",
+        ", ".join(names),
+        way,
+    )
     return names
 
 

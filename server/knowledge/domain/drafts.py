@@ -249,20 +249,46 @@ class Live:
     revision: int
 
 
+def holds_base(row: DraftRow, live: Live) -> bool:
+    """Whether the address still holds what `row` was written over, whatever state it is
+    stored in: for a draft of a numbered revision, that revision live; for a draft of a
+    document no write numbered, that document live at revision 0; for a draft at a new
+    address (`creates`), nothing live there."""
+    if row.base_revision > 0:
+        return live.exists and live.revision == row.base_revision
+    if creates(row):
+        return not live.exists
+    return live.exists and live.revision == 0
+
+
 def effective_state(row: DraftRow, live: Live) -> DraftState:
-    """`row.state`, unless it is stored `open` and its base no longer holds: a draft of a
-    numbered revision while that revision is live; a draft of a document no write numbered
-    while that document is live at revision 0; a draft at a new address (`creates`) while
-    nothing is live there. Anything else reads `outdated`."""
+    """`row.state`, unless it is stored `open` and its base no longer holds
+    (`holds_base`): then it reads `outdated`."""
     if row.state != "open":
         return row.state
-    if row.base_revision > 0:
-        holds = live.exists and live.revision == row.base_revision
-    elif creates(row):
-        holds = not live.exists
-    else:
-        holds = live.exists and live.revision == 0
-    return "open" if holds else "outdated"
+    return "open" if holds_base(row, live) else "outdated"
+
+
+def label_served(row: DraftRow, live: Live, scope: label_scope.LabelScope) -> bool:
+    """Whether a reader under `scope` (whose targets hold the draft's namespace), served
+    the address's newest row, is served the draft `row`, read with its head `live`. A
+    draft that records its author's label (`computed`) is judged by that label
+    (`label_scope.admits`), which holds the removals of the row it was written over too
+    (`labels.revised`). One that records none of its own (`carried`, whose publish keeps
+    the label of that row, and '', written by a build that records no label) is judged by
+    the address's row, which the caller judged, while the address still holds what it was
+    written over (`holds_base`); once it no longer does, the row there may lack a removal
+    of the row it was written over, so it is served only to a reader whose scope leaves out
+    no row of its namespace."""
+    if row.label_recorded == "computed":
+        return recorded_served(row, scope)
+    return holds_base(row, live) or not scope.leaves_out(row.namespace)
+
+
+def recorded_served(row: DraftRow, scope: label_scope.LabelScope) -> bool:
+    """Whether the label `row` records, when it records one (`computed`), leaves a reader
+    under `scope` served it: what `label_served` judges without the head."""
+    return row.label_recorded != "computed" or label_scope.admits(row, scope)
 
 
 def outdated_note(live: Live) -> str:
