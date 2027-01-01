@@ -96,6 +96,21 @@ def test_a_ranges_copy_inserts_the_rows_the_target_lacks_in_the_same_range() -> 
     assert vectors.endswith("ORDER BY content_version")
 
 
+async def test_a_ranges_copy_keeps_every_row_of_a_key() -> None:
+    """A replacing table's insert keeps one row a key unless told not to: each copy of a
+    range would then add one more of a key's rows, and a range holding more than the check's
+    attempts + 1 rows of one key would never pass."""
+    seen: list[Any] = []
+
+    class Client:
+        async def execute(self, sql: str, params: dict[str, Any], **kw: Any) -> int:
+            seen.append(kw.get("settings"))
+            return 0
+
+    await moves.copy(Client(), HEADS, moves.Source("src"), 7, 11, T0, T0)  # type: ignore[arg-type]
+    assert seen == [{"optimize_on_insert": 0}]
+
+
 def test_a_ranges_check_counts_the_source_rows_the_target_lacks() -> None:
     sql = moves.check_sql(HEADS, moves.Source("src"))
     assert sql.startswith("/* content:move_check */ SELECT countIf(NOT held) AS missing FROM")

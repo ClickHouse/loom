@@ -5,9 +5,10 @@ link answers the schedule, then the org_delete job's wait, whose bound leaves ou
 repository workers for an org with no repository, then the count that found nothing in any
 store. An org that held a repository counts them in its wait, a platform admin's resend
 keeps the receipt and an asked reissue replaces it, an operator's reactivation cancels a
-schedule, a suspension of an active org leaves none, and a start naming a version the org
-has left writes nothing. Under the Postgres authority with no router, org.delete answers
-503. Needs LOOM_CH_HOST."""
+schedule, a suspension of an active org leaves none, a start naming a version the org has
+left writes nothing, and the job's close of an org that is not deleting is refused for its
+state. Under the Postgres authority with no router, org.delete answers 503. Needs
+LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -286,6 +287,16 @@ async def test_a_start_naming_the_version_it_read_never_deletes_an_org_reactivat
         # A resend of the call that landed answers the deletion under way.
         again = await handlers.handle_delete(at)
     assert (again.state, again.version, again.receipt) == ("deleting", started.version, "")
+
+
+async def test_the_close_of_an_org_not_deleting_is_refused_for_its_state(ch: Any) -> None:
+    org = unique_org("close")
+    await _created(org)
+    before = await org_claims.directory_row(org)
+    with pytest.raises(PreconditionFailedError, match="is active, not deleting") as refused:
+        await local_orgs.mark_deleted(org)
+    assert refused.value.extra["reason"] == "state"  # no retry at another version helps
+    assert await org_claims.directory_row(org) == before
 
 
 async def test_on_postgres_with_no_router_org_delete_answers_503(

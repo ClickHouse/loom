@@ -30,8 +30,8 @@ import dataclasses
 import json
 import math
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -288,12 +288,14 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
+from server.memory.api.models_lifecycle import MemoryEvidenceInput
 from server.memory.api.models_records import (
     MemoryRecordConflictsInput,
     MemoryRecordQueryInput,
     MemoryRecordWriteInput,
     RecordFieldInput,
 )
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import (
     blacklist_guard,
@@ -316,8 +318,10 @@ from server.memory.app import (
     decision_sample,
     decision_versions_read,
     declassify,
+    deep_evidence,
     derived_erasure,
     entity_person_erasure,
+    evidence_reads,
     items_gone,
     labels,
     link_ends,
@@ -330,11 +334,13 @@ from server.memory.app import (
     speaker_decisions,
 )
 from server.memory.app import evidence as memory_evidence
+from server.memory.app.search import payload as search_payload
 from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
 from server.memory.domain.rollback import RollbackAction
+from server.memory.domain.search_types import RowKey
 from server.memory.store import (
     Identity,
     MemoryRow,
@@ -789,7 +795,12 @@ _TURN_ANSWERS: Final = {
         }
     ],
     "FROM loom.memory_projection_failures": [
-        {"eid": _TURN, "projection": "memory_belief_sources_apart", "ids": [_HELD_MEMORY]}
+        {
+            "eid": _TURN,
+            "projection": "memory_belief_sources_apart",
+            "ids": [_HELD_MEMORY],
+            "links": "",
+        }
     ],
     "toString(memory_id) AS id FROM": [],
     "toString(c.evidence_id) AS eid": [
@@ -1793,7 +1804,8 @@ def _sequential(
 
     async def driven(client: _SettingsRecorder) -> None:
         await drive(client)
-        assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+        plain = [sql for sql, sent in client.sent if sent.get("select_sequential_consistency") != 1]
+        assert plain == [], plain
 
     return driven
 
@@ -3742,6 +3754,47 @@ async def _stored_apart_link_repair(client: _SettingsRecorder) -> None:
     assert reason == "version_changed"
 
 
+async def _stored_apart_link_repair_under_postgres(client: _SettingsRecorder) -> None:
+    """Under the Postgres authority, the repair's read of whether ClickHouse holds each
+    standing row at its head's version before it links it: the recorder answers none, so
+    the repair raises and links nothing."""
+    mid = "00000000-0000-4000-8000-00000000000a"
+    failure = projection_failures.ProjectionFailureRow(
+        failure_id="f1",
+        org="acme",
+        namespace="team~derived",
+        agent="a",
+        projection=projection_failures.BELIEF_SOURCES_APART,
+        source_operation="memory.set_from_messages",
+        source_resource_id="r",
+        memory_keys=["k"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={
+            "evidence_ids": ["00000000-0000-4000-8000-00000000000b"],
+            "memory_ids": [mid],
+            "versions": {mid: {"version": 7, "label_set_id": 0, "reach_removed": []}},
+        },
+    )
+    head = _HEAD.model_copy(
+        update={"namespace": "team~derived", "memory_id": mid, "version": 7, "label_set_id": 0}
+    )
+
+    async def authority(*_: Any, **__: Any) -> dict[str, Any]:
+        return {mid: head}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: True)
+        patch.setattr("server.memory.store.heads_by_ids_for_write", authority)
+        with pytest.raises(ValueError, match="not in ClickHouse"):
+            await projection_failures._retry_apart_links(
+                failure, ["00000000-0000-4000-8000-00000000000b"], ch=client
+            )
+    assert [sql[:60] for sql, _ in client.sent] == [
+        "SELECT org, namespace, agent, user_id, session_id, memory_ke"
+    ]
+
+
 async def _restored_link_retirement(client: _SettingsRecorder) -> None:
     """A restore's read, before its first batch, of every head of its ids in the shadow."""
     row = {
@@ -3990,6 +4043,74 @@ async def _native_dependents_capture(client: _SettingsRecorder) -> None:
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
+# A fact stored apart in a derived shadow, and the label set a reader of it reads there.
+_APART_SHADOW, _APART_SET = "team~derived", 7
+
+
+def _apart_hit() -> _MemorySearchHit:
+    """A search hit of the fact stored in `_APART_SHADOW` under key `k`."""
+    hit = _MemorySearchHit(
+        memory_key="k",
+        memory_type="semantic",
+        content_excerpt="x",
+        distance=0.2,
+        similarity=0.8,
+        rank_score=0.8,
+    )
+    hit._row_identity = ("a", "u", "-")
+    hit._row_namespace = _APART_SHADOW
+    return hit
+
+
+@contextmanager
+def _reads_apart_shadow() -> Iterator[None]:
+    """A request whose labels read `_APART_SET` in the shadow, so a hit stored there is
+    read under it."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={_APART_SHADOW: (_APART_SET,)})
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(label_scope, "_loader", loader)
+        yield
+
+
+async def _evidence_links(client: _SettingsRecorder) -> None:
+    """memory.evidence's read of the links of the row its head read resolved, with the
+    newest version that judges them in the same statement."""
+    asked = MemoryEvidenceInput(org="acme", namespace="team", agent="a", memory_key="k")
+    row = RowKey(_APART_SHADOW, "a", "u", "-", "k")
+    with _reads_apart_shadow():
+        links = await evidence_reads._belief_links(
+            client, asked, "00000000-0000-4000-8000-00000000000a", row, WHOLE_NAMESPACE
+        )
+    assert links == []
+
+
+async def _deep_pass_links(client: _SettingsRecorder) -> None:
+    """memory.ask's deep pass's read of the links of a memory a hit names, with the head
+    that judges them in the same statement."""
+    with _reads_apart_shadow():
+        turns = await deep_evidence.fetch_raw_evidence(
+            search_input=MemorySearchInput(org="acme", namespace="team", query="q"),
+            hits=[_apart_hit()],
+            max_chars_per_memory=1000,
+            max_chars_total=5000,
+            held_out=False,
+            ch=client,
+        )
+    assert turns == []
+
+
+async def _source_passage_links(client: _SettingsRecorder) -> None:
+    """Search's read of the links of a memory a hit names, for its source passage, with
+    the head that judges them in the same statement."""
+    asked = MemorySearchInput(org="acme", namespace="team", query="q", bodies="source")
+    with _reads_apart_shadow(), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(search_payload, "get_client", lambda: client)
+        assert await search_payload._source_passages([_apart_hit()], asked) == {}
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -4011,6 +4132,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # Whether the rows a failed capture link stored apart stand at the versions it stored.
     "stored apart link repair": _stored_apart_link_repair,
+    # Under the Postgres authority, whether ClickHouse holds those rows at their heads'
+    # versions, which the links' readers judge them by.
+    "stored apart link repair under postgres": _stored_apart_link_repair_under_postgres,
     # Whether a row stored apart still stands for the version a capture or repair linked.
     "stored apart link recheck": lambda c: memory_evidence.unlink_moved(
         "acme",
@@ -4044,6 +4168,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "copy heads": lambda c: copy_ops.copy_heads(
         [("acme", n, "-", "-", "-", "k") for n in ("team", "team~derived")], ch=c
     ),
+    # Which of a memory's links its readers follow to turns, read at sequential consistency
+    # after or with the head that judges them, so a replica that trails serves no link a
+    # write retired before it stored a head admitting more readers.
+    "memory.evidence links": _sequential(_evidence_links),
+    "deep pass links": _sequential(_deep_pass_links),
+    "source passage links": _sequential(_source_passage_links),
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
     "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),

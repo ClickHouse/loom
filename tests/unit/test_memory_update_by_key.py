@@ -723,7 +723,7 @@ async def test_a_revisions_audit_row_names_the_caller_not_the_earlier_writer(
     from server.memory.domain.labels import LabelSet
     from server.operations.base import Role
 
-    async def unread(org: str, row: Any) -> LabelSet:
+    async def unread(org: str, row: Any, **_: Any) -> LabelSet:
         # The caller's runs read nothing: the label its reads give the text names nothing.
         return LabelSet((), (), "person", "person")
 
