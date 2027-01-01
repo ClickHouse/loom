@@ -1015,12 +1015,12 @@ def test_a_lists_hidden_key_ranks_its_names_as_the_list_judges_a_named_key(layou
     picked = past_time._picked(answers, instants)
     read = next(name for name, answer in answers.items() if answer is picked)
     held = HiddenKey(
-        heads,
-        bounds,
-        {name: at_bound for name, (_, _, at_bound, _, _) in names.items()},
-        frozenset(name for name, (*_, decides, _) in names.items() if decides == 2),
-        frozenset(name for name, (*_, decides, _) in names.items() if decides == 1),
-        {name: decided for name, (*_, decided) in names.items()},
+        heads=heads,
+        bounds=bounds,
+        at_bound={name: at_bound for name, (_, _, at_bound, _, _) in names.items()},
+        readable_decides=frozenset(n for n, (*_, decides, _) in names.items() if decides == 2),
+        hidden_decides=frozenset(n for n, (*_, decides, _) in names.items() if decides == 1),
+        decided={name: decided for name, (*_, decided) in names.items()},
     )
     assert (read, past_time._picked_name(held, window, NOW)) == (expected, expected)
     answer = past_time.judge_names(KEY, rows, bounds, heads, instants, **asked)

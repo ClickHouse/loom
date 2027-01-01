@@ -1698,9 +1698,10 @@ async def version_ladder(
     org: str, namespace: str, memory_keys: Sequence[str]
 ) -> tuple[dict[str, list[LadderVersion]], dict[str, int]]:
     """The versions the history holds of each key inside the caller's scope, newest
-    first, each with its identity, version stamp, content hash, name, status, whether
-    the caller may read it and whether it is a delete, with no text (`store.ladder`),
-    and the lowest version listed of each key whose list is cut. Under the Postgres
+    first, each with its identity, version stamp, content hash (empty for one the caller
+    may not read), name, status, whether the caller may read it and whether it is a
+    delete, with no text (`store.ladder`), and the lowest version listed of each key
+    whose list of the versions the caller may read is cut. Under the Postgres
     authority the read first waits at the barrier a read by key waits at, or answers 503
     PROJECTION_BEHIND; `read_versions` in the same request then passes `admitted=True`."""
     await _admit(org, namespace)
@@ -1991,24 +1992,23 @@ async def heads_behind(
     after: KeyId | None = None,
     up_to: KeyId | None = None,
     keeps: Callable[[Mapping[str, Any]], bool] | None = None,
-    listed: tuple[str, ...] | None = None,
-    stated_dates_only: bool = False,
+    list_rule: tuple[tuple[str, ...], bool] | None,
     judged: Collection[KeyId] = (),
 ) -> tuple[KeyAnswer, ...]:
     """What the keys of `query`'s scope answer whose history holds no row the request may
     read under the name of a head it may read, each without a row: `pending`, as a read of
     that key answers (`head_verdict`), or `not_retained` under a window that has passed.
     `after` and `up_to` bound the keys to those one page covers, and `keeps` the heads to
-    those whose label columns it keeps (`store.heads_behind`). With `listed`, the statuses a
-    list serves about either time, and its `stated_dates_only`, the answers also include the
-    keys the page leaves out for a hidden version that decides at the bound, where a
-    namespace without the hidden versions names the key (`store.HiddenKey`), judged as that
-    namespace's list judges them (`judge_names` under the list's rule, `read_scope`): the
-    head a read by key serves today (`served_head`), under the head check of its name
-    (`head_verdict`), which answers before the label check, and beside a head that check
-    serves, the head of the name whose answer the rule picks, or another name's head the
-    history lacks (`_hidden_answering`). One counts once, where that check answers `pending`
-    or `not_retained`.
+    those whose label columns it keeps (`store.heads_behind`). With `list_rule`, the
+    statuses a list serves about either time and its `stated_dates_only`, the answers also
+    include the keys the page leaves out for a hidden version that decides at the bound,
+    where a namespace without the hidden versions names the key (`store.HiddenKey`), judged
+    as that namespace's list judges them (`judge_names` under the list's rule,
+    `read_scope`): the head a read by key serves today (`served_head`), under the head check
+    of its name (`head_verdict`), which answers before the label check, and beside a head
+    that check serves, the head of the name whose answer the rule picks, or another name's
+    head the history lacks (`_hidden_answering`). One counts once, where that check answers
+    `pending` or `not_retained`.
 
     A list and a search name their keys from the history, so neither names a key whose
     history holds no such row under any name. Each counts these answers in its coverage,
@@ -2026,9 +2026,10 @@ async def heads_behind(
     # The statement judges the window at the instant the answers do.
     now = utc_now()
     asked = None
-    if listed is not None:
+    if list_rule is not None:
         days = None if window is None else window.days
-        asked = store.Listed(instants.world, days, now, listed, stated_dates_only)
+        served, stated_dates_only = list_rule
+        asked = store.Listed(instants.world, days, now, served, stated_dates_only)
     with sequential_reads(), caller_shaped(narrow=narrow):
         found = await store.heads_behind(
             query,
@@ -2204,8 +2205,7 @@ async def read_scope(
                 after=after,
                 up_to=answer.position,
                 keeps=keeps,
-                listed=served,
-                stated_dates_only=page.stated_dates_only,
+                list_rule=(served, page.stated_dates_only),
                 judged=answer.judged,
             )
             return replace(answer, behind=behind)

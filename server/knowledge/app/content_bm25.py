@@ -21,7 +21,7 @@ import asyncio
 import dataclasses
 import functools
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -182,10 +182,14 @@ def lexical_plan(
     terms: Sequence[int],
     shares: Mapping[int, float],
     pairs: Sequence[QueryPair] = (),
+    *,
+    withholding: Collection[int] = (),
+    only: Collection[int] | None = None,
 ) -> LexicalPlan:
     """The leg's plan for a reader of `shares[ns]` of each namespace `ns` (missing: not
     estimated), reading the query's `pairs` too as `knowledge_content_lexical_pair_reads`
-    allows."""
+    allows, within each shard's statement's syntax budget, the namespaces of `withholding`
+    subtracting a withheld source there, and reading only the terms of `only` when given."""
     return postings.plan(
         scope,
         terms,
@@ -197,6 +201,9 @@ def lexical_plan(
         widen_max=settings.knowledge_content_lexical_widen_max,
         query_pairs=pairs,
         max_pair_reads=settings.knowledge_content_lexical_pair_reads,
+        cut_ranges=settings.knowledge_content_lexical_cut_ranges,
+        withholding=withholding,
+        only=only,
     )
 
 

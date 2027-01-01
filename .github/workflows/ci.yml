@@ -246,6 +246,10 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Fetch origin/main for the migration-number check
         run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+      # The cl100k file the hosted embedders count with, into tiktoken's cache: a unit test
+      # reaches no network to fetch it.
+      - name: Fetch the cl100k encoding
+        run: python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
       # The clickhouse binary (as clickhouse-local and clickhouse-format) for the
       # unit tests that run production SQL locally, such as the pending-grant
       # checks. The run's release, so the parser and engine are the
@@ -2232,6 +2236,8 @@ jobs:
           tests/integration/test_okf_sync.py::test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run
           tests/integration/test_okf_sync.py::test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted
           tests/integration/test_okf_sync.py::test_an_export_of_a_source_that_holds_a_rejected_row_is_complete_and_drives_the_prune
+          tests/integration/test_okf_sync.py::test_without_a_token_a_server_without_sign_in_moves_the_memories_of_org_star
+          tests/integration/test_okf_sync.py::test_without_a_token_a_call_that_names_org_dash_acts_in_the_org_of_the_server
           tests/integration/test_served_status_fixture.py
       - name: pytest the Postgres mirror that sets the latch
         if: ${{ !cancelled() && matrix.profile == 'storage' && matrix.part == '1' }}

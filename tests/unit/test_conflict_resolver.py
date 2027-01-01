@@ -6931,6 +6931,58 @@ async def test_a_clear_lands_on_the_row_it_read_verified_or_redacted_since(
     assert await resolver._unlink("o", read, "m2") is cleared
 
 
+async def test_a_link_to_a_peer_that_is_gone_leaves_a_redacted_head_with_its_redaction(
+    monkeypatch,
+) -> None:
+    """The write takes nothing from the row's content, so a redacted head is not left out.
+    It names the links, the status and the version alone, and the version written carries
+    the head's redaction."""
+    import server.memory.store as memory_repo
+
+    redaction = {
+        "value": json.loads(REDACTED_VALUE),
+        "value_text": REDACTED_VALUE,
+        "value_json": "{}",
+        "redacted_at": datetime(2026, 1, 3),
+        "redaction_reason": "requested",
+    }
+    head = _mem("m1", status="conflicted", conflict_with=["m2"], version=4, **redaction)
+    sent: list[tuple[Any, ...]] = []
+    written: list[dict[str, Any]] = []
+    versions: list[dict[str, Any]] = []
+    mirrored: list[dict[str, Any]] = []
+
+    async def write(org, ids, update, *, skip, on_written, **kw):
+        sent.append((org, ids, kw))
+        named = [] if skip(head) else [update(head)]
+        rows = [{"memory_id": head.memory_id, **cols} for cols in named]
+        # The row the store writes for each: the head's columns under the update's.
+        versions.extend(memory_repo.build_memory_version_row(head, **cols) for cols in named)
+        written.extend(rows)
+        on_written(rows)
+        return len(rows)
+
+    async def mirror(rows, **kw):
+        mirrored.extend(rows)
+        assert kw == {"judged": True}
+
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
+    monkeypatch.setattr(memory_repo, "mirror_status_to_embeddings", mirror)
+    assert await resolver._unlink("o", head, "m2") is True
+    row = {"memory_id": "m1", "conflict_with": [], "version": 5, "status": "active"}
+    assert written == [row]
+    assert sent == [
+        ("o", ["m1"], {"namespace": "ns", "guard_versions": None, "strong": True, "judged": True})
+    ]
+    assert mirrored == [row], "the status mirror is asked for the head made active again"
+    cols = ("value", "value_json", "redacted_at", "redaction_reason")
+    kept = (REDACTED_VALUE, "{}", datetime(2026, 1, 3), "requested")
+    assert [tuple(v[c] for c in cols) for v in versions] == [kept]
+    assert [(v["version"], v["conflict_with"], v["status"]) for v in versions] == [
+        (5, [], "active")
+    ]
+
+
 @pytest.fixture
 def retire_env(monkeypatch: pytest.MonkeyPatch) -> NS:
     from server.memory.app import auto_resolution, conflicts, intent_marks, projection_failures

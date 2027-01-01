@@ -11,7 +11,7 @@ import base64
 import hashlib
 import hmac
 import importlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -247,35 +247,47 @@ def _purpose(module: object, arg: ast.expr) -> object:
 
 
 def _calls(node: ast.AST, function: str) -> bool:
-    """A call of `function`, bare or through its module (`secrets_at_rest.seal(...)`)."""
+    """A call of `function`, bare or through a name (`secrets_at_rest.seal(...)`)."""
     if not isinstance(node, ast.Call):
         return False
     f = node.func
     if isinstance(f, ast.Attribute):
-        return f.attr == function and getattr(f.value, "id", "") == "secrets_at_rest"
+        return f.attr == function and isinstance(f.value, ast.Name)
     return getattr(f, "id", "") == function
 
 
-def _purposes_passed(path: Path, function: str) -> dict[str, object]:
-    """The first argument of each `function(...)` call in the module at `path`, as
-    written and as the module holds it (`_purpose`). A bare call in another
-    module that defines a function of that name is of its own."""
+def _reaches(module: object, call: ast.Call, function: Callable[..., object]) -> bool:
+    """Whether `call` reaches `function` itself, as `module` binds its names at the top.
+    A name the module binds only inside a function counts when it is the one `function`
+    goes by there: its own name for a bare call, its module's for a call through one."""
+    f = call.func
+    if isinstance(f, ast.Attribute):
+        assert isinstance(f.value, ast.Name)
+        holder = getattr(module, f.value.id, None)
+        if holder is None:
+            return f.value.id == function.__module__.rpartition(".")[2]
+        return getattr(holder, f.attr, None) is function
+    return getattr(module, function.__name__, function) is function
+
+
+def _purposes_passed(path: Path, function: Callable[..., object]) -> dict[str, object]:
+    """The first argument of each call of `function` in the module at `path`, as
+    written and as the module holds it (`_purpose`). A call counts only where it
+    reaches `function` itself (`_reaches`); a module whose name holds another
+    function of that name calls its own."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    own = path.name != "secrets_at_rest.py" and any(
-        isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == function
-        for n in tree.body
-    )
-    calls = [n for n in ast.walk(tree) if _calls(n, function)]
-    args = [n.args[0] for n in calls if not (own and isinstance(n.func, ast.Name))]
-    if not args:
+    calls = [n for n in ast.walk(tree) if _calls(n, function.__name__)]
+    if not calls:
         return {}
     module = importlib.import_module(".".join(path.with_suffix("").parts))
+    args = [n.args[0] for n in calls if _reaches(module, n, function)]
     return {ast.unparse(arg): _purpose(module, arg) for arg in args}
 
 
 def _variable_purposes() -> dict[tuple[str, str], set[object]]:
     """The `seal()` calls whose purpose argument names no string its module holds, by
     file and argument, each with the purposes it can take, read from the code."""
+    from server.core.sealed_keys import SealedKey
     from server.tracker.app import github_feed
 
     return {
@@ -283,7 +295,7 @@ def _variable_purposes() -> dict[tuple[str, str], set[object]]:
         ("server/core/sealed_keys.py", "key.purpose"): {
             purpose
             for path in sorted(Path("server").rglob("*.py"))
-            for purpose in _purposes_passed(path, "SealedKey").values()
+            for purpose in _purposes_passed(path, SealedKey).values()
         },
         # A feed seals under its provider's purpose.
         ("server/tracker/app/github_feed.py", "spec.purpose"): {
@@ -303,13 +315,14 @@ def test_every_sealing_purpose_is_resealed() -> None:
     found: set[object] = set()
     variable: set[tuple[str, str]] = set()
     for path in sorted(Path("server").rglob("*.py")):
-        for arg, purpose in _purposes_passed(path, "seal").items():
+        for arg, purpose in _purposes_passed(path, seal).items():
             if isinstance(purpose, str):
                 found.add(purpose)
             else:
                 variable.add((path.as_posix(), arg))
     purposes = _variable_purposes()
     assert variable == set(purposes), "read each in _variable_purposes"
+    assert all(purposes.values()), purposes
     found |= set().union(*purposes.values())
     listed = {c.purpose for c in (*STORED, *STORED_PG)}
     unlisted = found - listed - set(SHORT_LIVED) - set(UNREACHED)
@@ -320,17 +333,23 @@ def test_every_handle_is_short_lived_and_never_a_stored_column() -> None:
     """A `seal_handle` purpose stays under the signing root, which a reseal never moves off:
     each is a value only its caller holds, refused after its short life, and no stored
     column seals under it."""
+    from server.core.cursors import seal_bound
     from server.core.sealed_columns import STORED, STORED_PG
+    from server.core.secrets_at_rest import seal_handle
 
-    handles = {
-        purpose
-        for path in sorted(Path("server").rglob("*.py"))
-        # A sealed cursor's purpose is the one its caller passes `cursors.seal_bound`.
-        for function in ("seal_handle", "seal_bound")
-        for written, purpose in _purposes_passed(path, function).items()
-        if (path.as_posix(), written) != ("server/core/cursors.py", "purpose")
+    # A sealed cursor's purpose is the one its caller passes `cursors.seal_bound`.
+    passed = {
+        function.__name__: {
+            purpose
+            for path in sorted(Path("server").rglob("*.py"))
+            for written, purpose in _purposes_passed(path, function).items()
+            if (path.as_posix(), written) != ("server/core/cursors.py", "purpose")
+        }
+        for function in (seal_handle, seal_bound)
     }
-    assert handles and handles <= set(SHORT_LIVED), handles - set(SHORT_LIVED)
+    assert all(passed.values()), passed
+    handles = set().union(*passed.values())
+    assert handles <= set(SHORT_LIVED), handles - set(SHORT_LIVED)
     assert not handles & {c.purpose for c in (*STORED, *STORED_PG)}
 
 

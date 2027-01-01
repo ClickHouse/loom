@@ -1332,11 +1332,12 @@ answer for a missing decision from `decision.review` and never sees the decision
 their role on the collection. A caller the list admits reviews it when they hold writer on the collection (an admin
 among them), or when they took part in the item the decision governs from (its record's `origin_item`), by their
 verified emails, verified aliases and person keys against that item's recorded participants. Every surface judges this
-on that one item, though a later version may quote another item of the same list. `decision.review` names which one
-let them in `review_rule` (`writer` or `participant`), and the review's audit row records it. A queue row of a
-per-item decision carries `access: per_item` and the collection as its `namespace`. As `memory.get` serves the
-decision, the row's quotes, check flags and item title, link and address come only from the item the decision governs
-from, and a pending revision stated in another item shows only its origin, its quotes' times and the fields it changes.
+on that one item, though a later version may quote another item of the same list. `decision.review` names which one let
+them in `review_rule` (`writer` or `participant`), and the review's audit row records it. That row, filed under the
+collection, is listed only to a caller the item's list admits, as the decision is. A queue row of a per-item decision
+carries `access: per_item` and the collection as its `namespace`. As `memory.get` serves the decision, the row's quotes,
+check flags and item title, link and address come only from the item the decision governs from, and a pending revision
+stated in another item shows only its origin, its quotes' times and the fields it changes.
 
 - **No reviewer.** When the list admits none of the collection's writers and no one who took part in the item and
   reads the collection, the decision has no reviewer: a person with no access to the collection can't reach the

@@ -20,6 +20,7 @@ import time
 from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -865,6 +866,32 @@ async def test_a_row_the_cascade_kept_beside_its_purge_is_judged_at_the_residue_
     else:
         assert world.purged == [["decision:k1"]]
         assert [s["reason"] for s in world.audited] == ["source_removed:retention"]
+
+
+def test_the_row_beside_a_key_reads_a_persons_restore_whichever_edge_comes_first() -> None:
+    """A person restored the decision's row in the shadow, beside its key's head, while one
+    of its documents was gone: its edge kept for the restore comes after one kept for a
+    version a person attested. Fails when the cascade reads the first `kept` edge alone:
+    the row shows no reason, so a privacy removal's delete takes the row a person
+    restored, and a purge that keeps it writes no restore to the key's `deleted` edges."""
+    key = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
+    restored = _edge_of(key, restored=True)
+    attested = replace(restored, source_uri="b.md", kept_by="attested")
+    batch = decision_cascade_acts.Batch(
+        org=ORG,
+        namespace=NS,
+        pass_id="p1",
+        heads={"decision:k1": _row("decision:k1", M1, namespace=NS)},
+        edges={"decision:k1": [attested, restored]},
+        live=lambda _ref: False,
+        causes={},
+        counts=Counter(),
+        beside={"decision:k1": _row("decision:k1", M1)},
+        beside_authors={"decision:k1": SYNC_WORKER_ACTOR},
+    )
+    kept = decision_cascade_acts._kept_beside_by(batch, "decision:k1", "retention")
+    assert kept == RESTORED
+    assert decision_cascade_acts._restored_beside(batch, "decision:k1", kept)
 
 
 async def test_an_expiry_that_keeps_a_restored_then_pinned_row_there_writes_the_restore(

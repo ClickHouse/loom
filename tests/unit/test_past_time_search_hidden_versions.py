@@ -972,6 +972,8 @@ def _under_both_names(
         "unstated": {},
         "redacted": {"redaction": "owner request"},
         "ended": {"valid_to": _BETWEEN},
+        # Ended before its first write, with no stated start: it has no start.
+        "unstarted": {"valid_to": _WRITTEN - timedelta(days=1)},
     }[shape]
     mine = _Version(SHADOW, "m", MINE, "harbor crane mike, mine", 0.2, at=shadow_at, **own)
     readable = _readable(at=namespace_at)
@@ -1021,7 +1023,7 @@ _ASKS: dict[str, dict[str, bool]] = {
     "redacted": {"stated_dates_only": True},
     "listed": {"include_superseded": True},
 }
-_SERVED_UNDER_THE_SHADOW = ("expired", "redacted", "listed")
+_SERVED_UNDER_THE_SHADOW = ("expired", "redacted", "listed", "unstarted")
 
 
 @pytest.mark.parametrize(
@@ -1105,18 +1107,26 @@ async def test_a_key_hidden_under_both_names_counts_as_the_namespace_without_the
 
 
 @pytest.mark.parametrize(
-    ("shape", "world", "deletes"),
+    ("shape", "world", "deletes", "answered", "counted"),
     [
         # No stored start is at or before a world time before 1970.
-        ("live", datetime(1960, 1, 1, tzinfo=UTC), True),
+        ("live", datetime(1960, 1, 1, tzinfo=UTC), True, "not_retained", 1),
         # Every version of the key, but the shadow's restored one, is first written later.
-        ("live", datetime(2025, 12, 1, tzinfo=UTC), True),
+        ("live", datetime(2025, 12, 1, tzinfo=UTC), True, "not_retained", 1),
+        # The reader's version has no start, so it holds then.
+        ("unstarted", datetime(2025, 12, 1, tzinfo=UTC), True, "value", None),
         # Every stored start is at or before one past the end of a DateTime column.
-        ("withdrawn", datetime(2200, 1, 1, tzinfo=UTC), False),
+        ("withdrawn", datetime(2200, 1, 1, tzinfo=UTC), False, "not_retained", 1),
     ],
 )
 async def test_a_key_hidden_under_both_names_about_a_world_time_before_or_after_its_versions_counts_as_without_them(
-    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, shape: str, world: datetime, deletes: bool
+    clickhouse: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    world: datetime,
+    deletes: bool,
+    answered: str,
+    counted: int | None,
 ) -> None:
     """The key of `_under_both_names` about a world time before 1970 and one before the
     first write of every version but the restored one, with its hidden versions deletes,
@@ -1124,10 +1134,16 @@ async def test_a_key_hidden_under_both_names_about_a_world_time_before_or_after_
     ranks the names as the namespace without the hidden versions judges them, where no
     version holds by the first two and the shadow's `superseded` version is not served by
     the last, and counts the namespace's head once as `retention_window`, as that
-    namespace and a read by key do, and as the namespace without the other person's kept
-    version alone does, with the same statements. Fails when the list takes the reader's
-    live version as the one that decides where it holds only after the world time: it
-    picks the shadow and counts no gap."""
+    namespace and a read by key do. About the second time, a version of the reader's that
+    ended before it was first written has no start, so it holds then (`unstarted`): the
+    list serves it, as a read by key does, and counts no gap; the naming statement leaves
+    the key out there, where that namespace lists it, so only the gap counts are compared
+    with that namespace. In each case the list and a read by key answer as in the
+    namespace without the other person's kept version alone, the list with the same
+    statements. Fails when the list takes the reader's live version as the one that
+    decides where it holds only after the world time, which picks the shadow and counts
+    no gap, or takes a version with no start as one that holds at no time, which picks
+    the namespace and counts `retention_window`."""
     monkeypatch.setattr(settings, "retention_memory_days", 3650)
     versions, without = _under_both_names(shape, "namespace", deletes=deletes)
     unkept = tuple(v for v in versions if v.label != THEIRS)
@@ -1137,12 +1153,14 @@ async def test_a_key_hidden_under_both_names_about_a_world_time_before_or_after_
         clickhouse, unkept, world_time=True, **asked
     )
     _, page_without = await _key_and_list(clickhouse, without, world_time=True, **asked)
-    assert key[0] == "not_retained"
+    assert key[0] == answered
     assert key == key_unkept
-    assert _gap_count(page["coverage"], "retention_window") == 1
+    assert _gap_count(page["coverage"], "retention_window") == counted
+    assert _gap_count(page_without["coverage"], "retention_window") == counted
     assert page == page_unkept
     assert sent == sent_unkept
-    assert page == page_without
+    if shape not in _SERVED_UNDER_THE_SHADOW:
+        assert page == page_without
 
 
 async def test_a_key_whose_hidden_versions_hold_after_the_world_time_counts_as_without_them(

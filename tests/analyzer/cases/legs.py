@@ -922,6 +922,7 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
                 30 if c["narrowed"] else None,
                 datetime(2023, 11, 14, tzinfo=UTC),
                 list_served_statuses(),
+                stated_dates_only=False,
             ),
             ch=ch,
         )
@@ -963,7 +964,11 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         since_s=1_700_000_000,
         margin_s=60,
         listed=past_time.Listed(
-            None, None, datetime(2023, 11, 14, tzinfo=UTC), list_served_statuses()
+            None,
+            None,
+            datetime(2023, 11, 14, tzinfo=UTC),
+            list_served_statuses(),
+            stated_dates_only=False,
         ),
         ch=ch,
     )

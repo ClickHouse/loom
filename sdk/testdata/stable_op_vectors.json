@@ -1414,7 +1414,8 @@
         "columns": [
           {
             "name": "x",
-            "type": "x"
+            "type": "x",
+            "counts": true
           }
         ],
         "rows": [
@@ -1434,6 +1435,7 @@
             "cut": {
               "reason": "cap"
             },
+            "tested": true,
             "resolve_ms": 1
           }
         ],
@@ -2189,6 +2191,7 @@
             ],
             "date_kind": "x",
             "documents": 1,
+            "counts_withheld": true,
             "facet_prefixes": [
               "x"
             ],
@@ -2592,6 +2595,7 @@
             ],
             "date_kind": "x",
             "documents": 1,
+            "counts_withheld": true,
             "facet_prefixes": [
               "x"
             ],
