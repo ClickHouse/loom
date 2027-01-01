@@ -1468,6 +1468,7 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
                 "namespace": "n",
                 "memory_key": "k1",
                 "mids": ids,
+                "copies": [("a", "-", ids[0])],
                 "pinned": 0,
                 "evidence_count": 1,
                 "reinforcement_base": 1,

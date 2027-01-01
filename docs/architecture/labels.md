@@ -2376,15 +2376,22 @@ The other labelled tables follow the same placement:
   each read of records limited by the request's schema and key filters. Under the
   Postgres authority ClickHouse's copy of the writers' rows trails their commits, so such
   a request first waits at the namespace's delivery barrier, and answers 503
-  `PROJECTION_BEHIND` past the wait. A request whose condition leaves out no row of the
-  namespace reads the conflict rows alone and keeps its figures: no conflict row carries
-  a label or is stored in a derived shadow, so every viewer of the namespace reads every
-  row that read takes. The conflict read also leaves out the records of a user an
-  unfinished erasure names, and under an unfinished erasure of a person's words whose
-  decisions reach the namespace the decision extractor's, under any condition: while the
-  erasure ledger holds such an erasure, the statement judges both records of every row
-  the same way, those records left out
-  ([typed records](../features/memory/writing.md#typed-records)). A record query at a past
+  `PROJECTION_BEHIND` past the wait. The conflict read also leaves out the records of a
+  user an unfinished erasure names, and under an unfinished erasure of a person's words
+  whose decisions reach the namespace the decision extractor's, under any condition:
+  while the erasure ledger holds such an erasure, the statement judges both records of
+  every row the same way, those records left out
+  ([typed records](../features/memory/writing.md#typed-records)). That statement reads
+  the namespace's records, so the request's store figures are held back before it is
+  sent, by the scope and the org as a read at keys holds them
+  (`record_admission.admit_fenced_conflicts`,
+  `request_work.withhold_store_parts_under`): always under a condition that reads a
+  label column, and under the plain filter in an org that may hold a labelled row, since
+  a merged granule at the edge of the namespace's records can hold records of its derived
+  shadow sorted beside them. A request whose condition leaves out no row of the
+  namespace, while the ledger holds no such erasure, reads the conflict rows alone and
+  keeps its figures: no conflict row carries a label or is stored in a derived shadow, so
+  every viewer of the namespace reads every row that read takes. A record query at a past
   time leaves the same records out in its statement, before its `LIMIT`, so its page and
   `truncated` hold none of them either
   ([typed records and definitions](../features/memory/past-time-reads.md#typed-records-and-definitions)).
@@ -4712,14 +4719,25 @@ same way (`pg_admission.absorb`), and so are a batch entry's keepers. Under Post
 a labelled write's verdict is reached at the generations of both the target and the
 shadow, and its commit judges both, so what either committed since is checked as
 commits to a written namespace are (`write._verdict_generations`,
-`pg_memory._judged_scopes`). A `knowledge.upsert` is judged by the target's review rules
-and required suites, and keeps the source tags the target's legal holds cover
-(`legal_holds.assert_tags_kept` with `holds_of`). What would derive from the row in the
-target's own tables is not written: a row in a shadow flags, retires and refines no row of
-the target, projects no entity edge, stated relation or entity type, and runs no restate
-probe; the write answers no `ontology_notes`, since it stores none of the facts they are
-about. Its `refines` verdict keeps the shadow rows of its own label set alone, which it
-retires in the shadow as any write does, one of higher standing aside, and with none of
+`pg_memory._judged_scopes`). The commit's gap checks judge its revisions under the
+scope its peers are read under too (`pg_admission.peer_scope`), by the rule the peer
+read judges a head by (`conflicts.admits_peer`), so a revision that scope leaves out,
+near the write or not, is neither measured nor added to the peers. It sends the write
+back only as a change to one of the verdict's peers, as the peer's delete does, and
+the next verdict is reached without that peer. Such a revision still moves its
+namespace's generation and counts toward the gap's length limit as every commit does:
+the commit reads that namespace's gap where it would read none, a gap past the limit
+has a `memory.set` read its peers anew and starts a `memory.bulk_set` over, and a wait
+to measure a readable revision of the same key on ClickHouse's copy waits for its
+search document too ([admission](./storage-authority.md#admission-under-concurrency)).
+A `knowledge.upsert` is judged by the target's review rules and required suites, and
+keeps the source tags the target's legal holds cover (`legal_holds.assert_tags_kept`
+with `holds_of`). What would derive from the row in the target's own tables is not
+written: a row in a shadow flags, retires and refines no row of the target, projects
+no entity edge, stated relation or entity type, and runs no restate probe; the write
+answers no `ontology_notes`, since it stores none of the facts they are about. Its
+`refines` verdict keeps the shadow rows of its own label set alone, which it retires
+in the shadow as any write does, one of higher standing aside, and with none of
 them left the write is clear. Its `conflict` verdict is clear and flags no row
 (`set_commit._within_shadow`), and so is a `refines` verdict that a row of higher standing
 turned into one as it landed: that row stays live and its refusal is recorded. No shadow

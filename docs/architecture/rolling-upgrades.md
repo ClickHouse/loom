@@ -35730,6 +35730,52 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_knowledge_sources.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1351. **A Postgres commit judges its gap under the label scope its verdict's peers are read
+      under** (no migration, setting, stored form or wire field; `pg_admission.peer_scope`,
+      `pg_admission.set_gap_check`, `pg_admission.batch_gap_check`,
+      `pg_admission.gap_is_clear`, `pg_admission.absorb`, `conflicts.admits_peer`). Under
+      the Postgres memory authority, a semantic `memory.set` or `memory.bulk_set` whose
+      namespace took, after its verdict and before its commit, a revision near it that its
+      peers are not read beside (a shadow row of another label set, or a row that carries a
+      removal entry whose rule lapsed) is committed by N as if that revision were missing,
+      within the gap's length limit, which counts every commit. N-1 sends the `memory.set`
+      back to its verdict, a labelled one to read its peers anew, and has the batch measure
+      the revision on ClickHouse's copy and start over, so it sends more statements and can
+      answer 503 `ADMISSION_CONTENDED` or `PROJECTION_BEHIND` where N commits. N-1 also
+      sends a labelled `memory.set` back for a person's kept version of one of its peers,
+      stored under the other name with the peer's `memory_id`, which N judges as no change
+      to that peer, and has a labelled `memory.set` read its peers anew whenever its derived
+      shadow took any commit beside a readable one of the target, where N reads the shadow's
+      gap and reads the peers anew only for a revision there that changes one of them or
+      could be one. N-1 reaches the next verdict of a labelled `memory.set` whose target's
+      gap changed one of its peers without the person's kept version of that peer under the
+      shadow, which is unchanged and which a fresh peer read weighs; N keeps it among the
+      peers. So for such a write N-1 can store the row `clear` where N stores it as refining
+      that kept version. Each build judges the gap of its own commits, and otherwise a
+      verdict either build reaches again is reached on the rows a fresh peer read weighs, so
+      both store the same rows. A rollback needs no step.
+      `tests/unit/test_gap_check_label_scope.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1352. **A `memory.record.conflicts` statement that the erasure fence sends over the
+      records holds the request's store figures back** (no migration, setting, stored
+      form or wire field; `record_admission.admit_fenced_conflicts`). While the erasure
+      ledger names a user or holds an erasure of a person's words whose decisions reach
+      the namespace, the conflict statement judges both records of every row by reading
+      the namespace's records. Before it sends that statement, N holds the request's
+      store figures back by its scope (`request_work.withhold_store_parts_under`): always
+      under a scope whose condition reads a label column, and under the plain filter in
+      an org that may hold a labelled row, so its `Server-Timing` carries no `ch` part
+      and its ledger row no `out_ch_*`. N-1 holds them back only under a scope that
+      leaves out rows of the namespace, so while both serve, the figures N-1 reports for
+      such a request grow with a record of the namespace's derived shadow sorted beside
+      its records. A request whose condition leaves out no row of the namespace, while
+      the ledger holds no such erasure, reads the conflict rows alone and keeps its
+      figures. Both builds answer the same body, send the same statements and write the
+      same rows, so a rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 1351. **`run.get` and `run.list` serve a curator pass row's figures only to a caller whose
       labels hide no row of the namespace** (no migration, no setting, no stored form; one
       wire field added, `counts_withheld` on a run row, absent unless true;
