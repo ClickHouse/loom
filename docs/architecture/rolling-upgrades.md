@@ -37541,15 +37541,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       is copied there first, each labelled ask's label recorded there, and a `closed`
       decision is not. Under Postgres that check follows the wait for the purged store's
       content sends, and a purge that finds one still on its way runs no ClickHouse delete
-      and leaves the key unconfirmed for its next call. A carry draws a stamp of its own
-      before its copy and, once the copy lands, raises the key's stamp to it. A request
-      written before the key's stamp stays deleted where a write in the other store deleted
-      it, a redaction included. N keeps the stamp in `loom.control_state` (key
-      `decision_move_stamp:<org>/<memory id>`, holding the source's name and the stamp) from
-      before its copy until the purge is confirmed, the copy removed or the key found gone,
-      raises and deletes only the stamp it stored, and deletes an org's stamps with the org,
-      under Postgres in the ClickHouse control state too; `loom cell move remove` deletes
-      them at the source cell, and the target cell holds none. A later call that finishes
+      and leaves the key unconfirmed for its next call. Under ClickHouse alone the move
+      copies the requests inside the source's forget fence and raises the source's stamp to
+      one drawn after the copy, and each carry copies inside the fence of the store it
+      copies out of and raises that store's stamp the same way; under Postgres a carry draws
+      its stamp before its copy. A raise bounds the checks of that store's requests alone,
+      and the removal of a copy counts the other store's from the move's own stamp. A
+      request written before the stamp a check counts from stays deleted where a write in
+      the other store deleted it, a redaction included; under Postgres, and for a removal's
+      check in both modes, one written between a stamp and its copy that the copy brought is
+      carried back. N keeps the stamp in `loom.control_state` (key
+      `decision_move_stamp:<org>/<memory id>`, holding the source's name, the stamp and each
+      store's raise) from before its copy until the purge is confirmed, the copy removed or
+      the key found gone, raises and deletes only the stamp it stored, and deletes an org's
+      stamps with the org, under Postgres in the ClickHouse control state too;
+      `loom cell move remove` deletes them at the source cell, and the target cell holds
+      none. A later call that finishes
       the purge or removes the copy carries with the stamp; with none stored it checks every
       request, copies none, and leaves a key whose request the other store lacks `purging`
       or its copy in place. On N `memory.suggest_change` and a person's decision on a change

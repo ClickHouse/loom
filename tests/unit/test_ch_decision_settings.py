@@ -2821,7 +2821,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         "acme", "team", ["note:a"], {"note:a": {"m1"}}, by_id=True, ch=c
     )
     await decision_purge_store.ids_at_other_keys("acme", "team", ["note:a"], {"m1"}, ch=c)
-    await change_request_store.not_held_in("acme", "team-items", "team", ["m1"], since=1, ch=c)
+    await change_request_store.not_held_in(
+        "acme", "team-items", "team", ["m1"], since={"m1": 1}, ch=c
+    )
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:
@@ -2853,20 +2855,24 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     assert await m._versions_to_copy("acme", head, **stores, to_key="k") == m._Versions(
         [], 0, {str(head.memory_id)}
     )
-    await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, to_key="k", scope="")
     mid = str(head.memory_id)
 
     @asynccontextmanager
-    async def busy(names: list[str], **_: Any) -> AsyncIterator[Any]:
-        raise lease_writes.FenceUnavailableError("busy", kind="busy")
-        yield
+    async def open_fence(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        yield lambda _: None
 
-    # The carry's stamp finds the fence busy: it carries and raises no stamp.
+    async def unraised(*_: Any, **__: Any) -> None:
+        return None
+
+    # The fence that holds the change requests' writes back admits the copies, and their
+    # stamps are raised in the control state, which `test_decision_moves.py` checks.
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(lease_writes, "fenced_many", busy)
-        stamps = m._Stamps("team-items", {mid: 1}, {"k": mid})
+        patch.setattr(lease_writes, "fenced_many", open_fence)
+        patch.setattr(m, "_raise_stamps", unraised)
+        await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="")
+        stamps = m._Stamps.held("team-items", {mid: m._Stamp(1)}, {"k": mid})
         carried = await m._carry_asks("acme", {"k": [mid]}, **stores, renamed={}, stamps=stamps)
-    assert (carried, stamps.since) == ({"k"}, {mid: 1})
+    assert carried == {"k"}
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
