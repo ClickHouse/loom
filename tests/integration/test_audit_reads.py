@@ -37,6 +37,7 @@ from server.auth.jwt import mint_token  # noqa: E402
 from server.core.ch import get_client  # noqa: E402
 from tests.integration import _in_process  # noqa: E402
 from tests.integration._eventually import (  # noqa: E402
+    acl_change_adopted,
     eventually,
     wait_until,
 )
@@ -529,6 +530,7 @@ def test_an_org_admin_viewing_a_collection_reads_none_of_its_receipts(
     ):
         r = _post(control_plane_url, owner, body, op)
         assert r.status_code == 200, f"{op}: {r.text}"
+        acl_change_adopted()
     # One source's receipts in the collection and in an ordinary namespace of the org.
     plain, source = _ns("beside"), f"src-{tag}"
     rows = [_receipt(ns, i, source_id=source) for ns in (col, plain) for i in range(2)]

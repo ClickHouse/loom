@@ -185,7 +185,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `misled_applied` | `int` | memories_misled keys with a live memory row that the run had not reported so before (each got `misled`). |
 | `likely_used_applied` | `int` | memories_likely_used keys with a live memory row that the run had not reported before (each got `likely_used`). |
 | `memories_written` | `list[str]` | memory_keys written under this run_id (derived from loom.memory). |
-| `recalled` | `int` | Distinct keys searches returned under the run that your labels read; -1 when the trace log is off (LOOM_SEARCH_TRACE_LOG_ENABLED), under the Postgres memory authority when ClickHouse lags past the wait, or when the server closed the run. |
+| `recalled` | `int` | Distinct keys searches returned under the run that your labels read, counted from a minute before the run's start; -1 when the trace log is off (LOOM_SEARCH_TRACE_LOG_ENABLED), the server closed the run, or any wait for Postgres failed. |
 | `observations` | `int` | episodic observations (observe.record) tagged with this run_id. |
 | `procedure_runs_recorded` | `int` | procedural memories in memories_used that got a procedure.record_run row (path empty, ok = the run's outcome) — the ledger procedure.evolve reads. 0 on a `none` outcome. |
 | `reflection_key` | `str` | memory_key of the reflection written from `reflection`; "" when none. |
@@ -225,7 +225,7 @@ Replay one run: goal, status, final response, the memories it used, the memory_k
 | `turns` | `int` | The session's turns in loom.agent_turn_usage (the plugin's Stop hook writes them) made while the run was open; 0 when the run has no session or the hook is not installed. |
 | `unpriced_turns` | `int` | Those turns whose model the price table does not know: each costs 0, so `cost_usd` and a cost budget leave them out. |
 | `cost_usd` | `float` | Summed model cost in USD of those turns; 0 as for `turns`. |
-| `elapsed_seconds` | `int` | Seconds from started_at to completed_at (to now while active), on the server's clock; not duration_ms. |
+| `elapsed_seconds` | `int` | Seconds from started_at to completed_at (to now while active), on the server's clock; not duration_ms. 0 on a curator pass whose `counts_withheld` is true. |
 | `over_budget` | `list[Literal['cost', 'time']]` | The budgets the run has gone past: `cost` (cost_usd > budget_usd) and `time` (elapsed_seconds > budget_seconds). |
 | `summary` | `RunSummary \| None` | What the run did and dropped, from run.complete or a session brief saved under the run; null when it has none. |
 | `requirements` | `list[RequirementView]` | The requirements run.begin stored, in the order given. |

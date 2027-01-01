@@ -41,6 +41,15 @@ async def test_query_all_keeps_its_statement_settings_through_the_driver(monkeyp
     assert seen[0][2]["allow_experimental_ai_functions"] == 1
 
 
+@pytest.mark.parametrize("sql", ["BACKUP DATABASE d TO S3('u') ASYNC", "RESTORE TABLE t ASYNC"])
+def test_an_untimed_backup_or_restore_keeps_no_time_limit(sql: str) -> None:
+    """Fails when the client puts its read deadline over a sender's `UNTIMED`."""
+    cls = ch_mod.statement_class(sql)
+    for client in (ch_mod.CHClient(), ch_mod.ContentShardClient("h", 8123, "d")):
+        assert client._statement_settings(sql, None, cls)["max_execution_time"] > 0
+        assert client._statement_settings(sql, ch_mod.UNTIMED, cls)["max_execution_time"] == 0
+
+
 @pytest.mark.asyncio
 async def test_session_settings_enable_filesystem_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
