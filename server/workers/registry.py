@@ -1977,7 +1977,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.identity.store.ontology.next_entity_namespace",
         "server.memory.app.entity_suggest_pass.run",
     ),
-    "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
+    "sensitivity_sweep": _picks(
+        (
+            "server.memory.workers.sensitivity_sweep.run_pass",
+            "server.memory.workers.sensitivity_sweep._retire_under_high",
+        )
+    ),
     "conversation_embed_repair": _picks(
         "server.knowledge.workers.conversation_embed_repair.run_pass",
         "server.knowledge.workers.conversation_embed_repair._takes",

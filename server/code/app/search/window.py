@@ -4,6 +4,7 @@ seen-set, per-symbol diversity and per-file saturation."""
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable
 from itertools import chain
 
@@ -21,7 +22,11 @@ from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
 from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.registration_path import place_registration
-from server.code.app.search.related_methods import place_java_context, place_related
+from server.code.app.search.related_methods import (
+    place_java_context,
+    place_python_operations,
+    place_related,
+)
 from server.code.app.search.script_options import uses_options
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
@@ -195,10 +200,11 @@ def _spread_files(
     decay = float(settings.code_search_file_saturation)
     saturation_explain = ""
     resolved: list[CodeUnit] = []
-    # Decide a Java evidence group on the distinct pool. File decay can
-    # otherwise split the group, or change when a cursor reaches an enum.
+    # Decide on the distinct pool. File decay can otherwise split the group.
     if allow_forwarded and not path_prefix and not refillable:
         grouped = place_java_context(st, ranked, query, duplicates)
+        if grouped is ranked:
+            grouped = place_python_operations(st, ranked, query, duplicates)
         if grouped is not ranked:
             return grouped, "saturation=skipped(related_methods)" if 0.0 < decay < 1.0 else "", []
     if 0.0 < decay < 1.0:
@@ -212,6 +218,8 @@ def _spread_files(
             query=query,
             head=distinct if refillable else ranked[:top_k] + resolved,
         )
+        if not skip and _calls_initialism(query, distinct):
+            skip = "named_symbol"
         # A reranked repeat fixes every distinct hit even before a later page includes it.
         fixed = _fixed_prefix(st.reranked, chain(distinct, duplicates) if refillable else ranked)
         if not skip and fixed and fixed >= len(ranked):
@@ -438,6 +446,20 @@ def _same_path_in_window(ranked: list[CodeUnit], top_k: int) -> int:
             n += 1
         seen.add(u.path)
     return n
+
+
+# A leading initialism has no lower-to-upper transition. Require a call
+# and an exact match in code so words such as "URLs" stay ordinary prose.
+_INITIAL_CALL = re.compile(r"\b([A-Z]{2,}[a-z]{2}[a-zA-Z0-9]*)\((?!e?s\))")
+
+
+def _calls_initialism(query: str, distinct: list[CodeUnit]) -> bool:
+    # A retry can ask for more hits. Check the same distinct prefix at every depth.
+    calls = set(_INITIAL_CALL.findall(query))
+    return bool(calls) and any(
+        u.kind in {"function", "class_skeleton"} and not calls.isdisjoint(u.symbol.split("::"))
+        for u in distinct[:_FIRST_PAGE]
+    )
 
 
 def _saturation_skip_reason(

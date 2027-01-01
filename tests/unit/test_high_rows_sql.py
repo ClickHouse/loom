@@ -1011,6 +1011,7 @@ async def test_the_scheduled_sweep_applies_every_high_shape(monkeypatch) -> None
     # password assignment is high and must count as a credential, not `other`.
     from server.memory.app import sensitivity_sweep as sweep
     from server.memory.workers import sensitivity_sweep as worker
+    from server.observability import integrity_census
 
     ch = _memory(
         _row(_A, "gh", "the token is ghp_" + "a" * 36),
@@ -1023,7 +1024,11 @@ async def test_the_scheduled_sweep_applies_every_high_shape(monkeypatch) -> None
         applied.extend(c.memory_key for c in candidates)
         return sweep.ApplyResult()
 
+    async def _counted(*_a, **_k):  # the census's walk is in a table this database lacks
+        return 0
+
     monkeypatch.setattr(sweep, "apply", _apply)
+    monkeypatch.setattr(integrity_census, "stored_reading", _counted)
     await worker.run_pass(ch=ch)
     assert sorted(applied) == ["gh", "pw"]
 
