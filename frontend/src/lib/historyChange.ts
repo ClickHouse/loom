@@ -8,15 +8,17 @@ export function earlierVersions(history: MemoryHistoryEntry[], idx: number): Mem
 }
 
 /** Whether the history lists `h` without its text: a redacted version, or one it
- * withholds. Such a version carries no attested hash, no lock reason and no set-aside
- * note. */
+ * withholds. Such a version carries no attested hash, no lock reason, and none of the
+ * tags `LEFT_OUT_WITHOUT_TEXT` names. */
 export function listedWithoutText(h: MemoryHistoryEntry): boolean {
   return !!h.redacted_at || !!h.withheld;
 }
 
-// The prefix of the tag that holds a set-aside's note (the server's
-// `record_kinds.SET_ASIDE_NOTE`).
-const SET_ASIDE_NOTE = "set-aside-note:";
+// The tags the history leaves out of a version it lists without its text: a set-aside's
+// note and the labels a write sets from the text (the server's
+// `curation._ABOUT_THE_TEXT`), and, of a key with a `high` version, the people tags
+// (`decision_schema.OWNER_TAG`, `MAKER_TAG`).
+const LEFT_OUT_WITHOUT_TEXT = ["set-aside-note:", "sensitivity:", "attribute:", "decision:owner:", "decision:maker:"];
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -47,11 +49,11 @@ export function historyChange(h: MemoryHistoryEntry, earlier: MemoryHistoryEntry
     out.push(`conflicts ${parts.join(" ")}`);
   }
 
-  // Beside a version listed without its text, a set-aside note or a lock reason that one
-  // side lacks is one the history does not list there: nothing says it changed.
+  // Beside a version listed without its text, a lock reason or a tag the history leaves
+  // out there that one side lacks is one it does not list: nothing says it changed.
   const unlisted = listedWithoutText(h) || listedWithoutText(prev);
   const compared = (all: readonly string[] | undefined) =>
-    unlisted ? all?.filter((t) => !t.startsWith(SET_ASIDE_NOTE)) : all;
+    unlisted ? all?.filter((t) => !LEFT_OUT_WITHOUT_TEXT.some((p) => t.startsWith(p))) : all;
   const tags = setDiff(compared(h.tags), compared(prev.tags));
   if (tags.added.length || tags.removed.length) {
     out.push(["tags", ...tags.added.map((t) => `+${t}`), ...tags.removed.map((t) => `−${t}`)].join(" "));
@@ -90,7 +92,10 @@ export function historyChange(h: MemoryHistoryEntry, earlier: MemoryHistoryEntry
   }
   if (prev.tombstoned_at && !h.tombstoned_at) out.push("restored");
 
-  // A stored change none of the above reads: say so, not nothing.
-  if (!out.length && h.content_sha256 && h.content_sha256 === prev.content_sha256) out.push("metadata updated");
+  // A stored change none of the above reads: say so, not nothing. Two redacted versions
+  // carry the marker's hash whatever their texts were, so nothing says the text stayed.
+  if (!out.length && !unlisted && h.content_sha256 && h.content_sha256 === prev.content_sha256) {
+    out.push("metadata updated");
+  }
   return out;
 }

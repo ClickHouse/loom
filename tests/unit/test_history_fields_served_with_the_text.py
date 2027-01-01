@@ -1,8 +1,9 @@
-"""`memory.history` serves a version's attested hash, lock reason and set-aside note,
-each taken from the version's text or written about it, only with that text. A version
-it lists without its text (a redacted one, one at or below a version an expiry
-anonymized, one whose text matches a deletion) carries none of them; who attested it
-and when, and the lock's mode and end, stay. `verified_sha256` is served where it names
+"""`memory.history` serves a version's attested hash, lock reason, set-aside note and
+the labels a write set from its text, each taken from the version's text or written about
+it, only with that text. A version it lists without its text (a redacted one, one at or
+below a version an expiry anonymized, one whose text matches a deletion, one whose value
+the read found no row of) carries none of them; who attested it and when, and the lock's
+mode and end, stay. `verified_sha256` is served where it names
 the text the version serves, which is where `memory.get` reads the version, as the
 head, as `human` or `process`, whoever wrote the hash: a revision carries its
 attestation forward, so it can store the hash of an earlier text."""
@@ -29,7 +30,9 @@ TEXT = "Deploys run on Tuesday."
 REVISED = "Deploys run on Thursday."
 NOTE = "set-aside-note:waiting on the vendor's answer"
 OTHERS = ["deploy", "set-aside:priority", "set-aside-on:2026-01-05"]
-TAGS = [*OTHERS, NOTE]
+# The labels a write sets from the text.
+LABELS = ["sensitivity:medium", "attribute:health"]
+TAGS = [*OTHERS, NOTE, *LABELS]
 VERIFIER = "human:reviewer"
 ATTESTED_AT = datetime(2026, 1, 3)
 LOCK_REASON = "Tuesday's deploy is under audit"
@@ -79,14 +82,15 @@ WITHOUT_TEXT: dict[str, tuple[dict[str, Any], HistoryGuard]] = {
         HistoryGuard("k", frozenset(), {KEY: (9, datetime(2026, 2, 1))}, frozenset()),
     ),
     "refused": ({}, HistoryGuard("k", frozenset(), {}, frozenset({("m", 7)}))),
+    "no value read": ({"value": "", "value_json": ""}, SERVES_ALL),
 }
 
 
 @pytest.mark.parametrize("way", WITHOUT_TEXT)
 def test_a_version_listed_without_its_text_serves_nothing_written_about_it(way: str) -> None:
     """Fails when a version the history lists without its text serves the hash its
-    attestation names, its lock reason or its set-aside note, or drops who attested it
-    and when, the lock's mode and end, or another tag."""
+    attestation names, its lock reason, its set-aside note or a label set from its text,
+    or drops who attested it and when, the lock's mode and end, or another tag."""
     over, guard = WITHOUT_TEXT[way]
     row = history_row(_version(**over), guard, set())
     assert (row.verified_sha256, row.lock_reason, row.tags) == ("", "", OTHERS)
@@ -96,7 +100,7 @@ def test_a_version_listed_without_its_text_serves_nothing_written_about_it(way: 
 
 def test_a_version_without_its_text_of_a_high_key_serves_no_people_tag_either() -> None:
     """Fails when a version listed without its text of a key with a `high` version
-    keeps its people tags once its set-aside note is dropped, or keeps the note."""
+    keeps its people tags once its note and labels are dropped, or keeps one of those."""
     guard = HistoryGuard("k", frozenset(), {}, frozenset({("m", 7)}), high=frozenset({KEY}))
     row = history_row(_version(tags=[*TAGS, "decision:owner:ka"]), guard, set())
     assert row.tags == OTHERS
@@ -104,7 +108,7 @@ def test_a_version_without_its_text_of_a_high_key_serves_no_people_tag_either() 
 
 def test_a_version_served_with_its_text_serves_what_is_written_about_it() -> None:
     """Fails when a version served with its text loses the hash its attestation names,
-    its lock reason or its set-aside note."""
+    its lock reason, its set-aside note or a label."""
     row = history_row(_version(), SERVES_ALL, set())
     assert row.value == TEXT
     assert row.verified_sha256 == sha256_value(TEXT) == row.content_sha256

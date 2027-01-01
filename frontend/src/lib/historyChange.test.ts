@@ -50,11 +50,13 @@ describe("historyChange", () => {
     expect(historyChange(base, [h])).toEqual(["tags −owner:new", "verification revoked", "unlocked", "unpinned"]);
   });
 
-  it("names no set-aside note change beside a version listed without its text", () => {
-    // Such a version lists its tags without the set-aside note.
+  it("names no change of a tag the history leaves out beside a version listed without its text", () => {
+    // Such a version lists its tags without the set-aside note, the labels set from the
+    // text and, of a key with a `high` version, the people tags.
     const listed = ["kind:observation", "set-aside:priority"];
     const note = "set-aside-note:waiting on the vendor";
-    const aside = next({ tags: [...listed, note] });
+    const leftOut = [note, "sensitivity:high", "attribute:health", "decision:owner:ka", "decision:maker:lo"];
+    const aside = next({ tags: [...listed, ...leftOut] });
     const unserved = { ...aside, version: 3, value: null, tags: listed };
     const redacted = { ...unserved, content_sha256: "s-marker", redacted_at: "2026-01-03T00:00:00Z" };
     const withheld = { ...unserved, content_sha256: "", withheld: "refused" };
@@ -62,11 +64,13 @@ describe("historyChange", () => {
       expect(historyChange(unread, [aside])).toEqual([]);
       expect(historyChange({ ...aside, version: 4 }, [unread])).toEqual([]);
       // Any other tag is compared.
-      expect(historyChange({ ...aside, version: 4, tags: [...listed, note, "owner:new"] }, [unread])).toEqual([
+      expect(historyChange({ ...aside, version: 4, tags: [...listed, ...leftOut, "owner:new"] }, [unread])).toEqual([
         "tags +owner:new",
       ]);
     }
-    expect(historyChange({ ...aside, version: 3, tags: listed }, [aside])).toEqual([`tags −${note}`]);
+    expect(historyChange({ ...aside, version: 3, tags: [...listed, ...leftOut.slice(1)] }, [aside])).toEqual([
+      `tags −${note}`,
+    ]);
   });
 
   it("names a second verifier within the same second", () => {
@@ -134,6 +138,9 @@ describe("historyChange", () => {
     expect(historyChange(next({}), [base])).toEqual(["metadata updated"]);
     expect(historyChange(next({ value: "new", content_sha256: "s2" }), [base])).toEqual([]);
     expect(historyChange(base, [])).toEqual([]);
+    // Two redacted versions carry the marker's hash, whatever their texts were.
+    const redacted = next({ value: "[REDACTED]", content_sha256: "s-marker", redacted_at: "2026-01-03T00:00:00Z" });
+    expect(historyChange({ ...redacted, version: 3 }, [redacted])).toEqual([]);
   });
 });
 
