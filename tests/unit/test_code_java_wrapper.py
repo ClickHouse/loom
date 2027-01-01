@@ -10,6 +10,8 @@ import pytest
 from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
 from server.code.app.search.related_methods import place_related
 from server.code.app.search.serve import _serve_page
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.lang_java import parse_java
 from server.code.domain.units import CodeUnit, budget_units
 from tests.unit.test_code_java_members import _state
 from tests.unit.test_code_related_methods import _order
@@ -114,7 +116,7 @@ def _base_load(rows: list[CodeUnit], text: str) -> CodeUnit:
 async def test_an_inherited_overload_keeps_its_rank(text: str, hidden: bool) -> None:
     rows = _rows()
     base = _base_load(rows, text)
-    query = _QUERY.replace("ready.load(item)", "ready.load(1)")
+    query = _QUERY.replace("ready.load(item)", "ready.load(index)")
     if not hidden:
         rows[4] = base
     st = _state(1, 2)
@@ -147,7 +149,7 @@ async def test_superclass_or_interface_can_supply_another_overload(
     rows[4].path = f"pkg/{owner}.java"
     rows[4].symbol = f"pkg.{owner}::{owner}.load"
     rows[4].body = "public T load(int code) { return null; }\n"
-    query = _QUERY.replace("ready.load(item)", "ready.load(1)")
+    query = _QUERY.replace("ready.load(item)", "ready.load(index)")
     state = _state(1, 2)
     assert (await _order(state, rows, query))[:5] == rows[:5]
     assert not state.body_group
@@ -168,10 +170,44 @@ async def test_an_outline_can_be_the_only_hit_for_a_competing_overload(
         "{", "{\n    public T load(int code) {\n    # body elided"
     )
     rows[4], rows[index] = rows[index], rows[4]
-    query = _QUERY.replace("ready.load(item)", "ready.load(1)")
+    query = _QUERY.replace("ready.load(item)", "ready.load(index)")
     state = _state(1, 2)
     assert (await _order(state, rows, query))[:5] == rows[:5]
     assert not state.body_group
+
+
+@pytest.mark.parametrize("extra", ["", "@Deprecated\n public T load(int number) { return null; }"])
+async def test_an_annotation_can_hide_the_entire_signature_in_a_java_outline(extra: str) -> None:
+    source = (
+        "public abstract class Source<T> {\n"
+        " public abstract T load(InputKey item) throws IOException;\n"
+        f" {extra}\n"
+        " /** A buffered view of the source. */\n"
+        " public final Source<T> buffered() { return new Buffered(); }\n"
+        " private final class Buffered extends Source<T> {\n"
+        "  @Override\n"
+        "  public T load(InputKey item) throws IOException { return Source.this.load(item); }\n"
+        " }\n}\n"
+    )
+    rows = _rows()
+    rows.append(_base_load(rows, ""))
+    rows[-1].unit_id = "9"
+    chunks = chunk_file(parse_java(rows[5].path, source.encode()))
+    for unit in rows[5:]:
+        chunk = next(c for c in chunks if c.scope == unit.symbol)
+        unit.start_line, unit.end_line, unit.body = chunk.start_line, chunk.end_line, chunk.content
+    assert "load(int" not in rows[6].body
+    rows[3].start_line = rows[3].end_line = rows[7].start_line - 1
+    assert ("@Deprecated" in rows[6].body) == bool(extra)
+    for argument in ("1", "item"):
+        query = _QUERY.replace("ready.load(item)", f"ready.load({argument})")
+        st = _state(1, 2)
+        order = await _order(st, rows, query)
+        if extra or argument == "1":
+            assert order[:5] == rows[:5]
+            assert not st.body_group
+        else:
+            assert st.body_group == ("7", "5")
 
 
 @pytest.mark.parametrize("query", [_QUERY, _QUERY.replace("I set", "I   set")])

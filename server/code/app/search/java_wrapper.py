@@ -65,6 +65,8 @@ def _calls(query: str) -> tuple[str, str, bool, set[str]] | None:
         return None
     calls.remove(repeated)
     value, method, argument = calls[0]
+    if argument and (not argument.isidentifier() or argument in {"true", "false", "null"}):
+        return None
     if value != wrapper or method == factory or len(_CALL.findall(request)) != 2:
         return None
     if any(not _CALL.search(part) for part in request.rstrip("?").split("?")):
@@ -125,6 +127,24 @@ def _returned(unit: CodeUnit, owner: str, factory: str) -> str:
     return ""
 
 
+def _visible_signatures(outer: CodeUnit, inner: CodeUnit) -> bool:
+    # A skeleton keeps just the first line of a method. An annotation
+    # can hide the entire declaration. The nested class can override
+    # known base methods without introducing additional overloads.
+    for body, nested in (
+        (outer.body.replace(inner.body.strip(), "", 1), False),
+        (inner.body, True),
+    ):
+        previous = ""
+        for line in _INERT.sub(" ", body).splitlines():
+            text = line.strip()
+            if text.startswith("#") and not (nested and previous == "@Override"):
+                if previous.startswith("@") or not re.search(r"\b\w+\s*\(", previous):
+                    return False
+            previous = text
+    return True
+
+
 def _override(
     unit: CodeUnit,
     method: str,
@@ -140,7 +160,7 @@ def _override(
         rf"@Override public (?:final )?[\w.<>[\]]+ {re.escape(method)} *\( *{param} *\){throws}",
         declaration,
     )
-    if not match or len(declarations) > 1:
+    if not match or len(declarations) > 1 or not _visible_signatures(outer, inner):
         return False
     # An overload can survive in an outline even if its own body missed
     # the pool. Remove only the declarations verified against source.
