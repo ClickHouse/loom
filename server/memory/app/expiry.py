@@ -178,8 +178,9 @@ def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
 def _anonymized(row: Any, now: datetime, reason: str) -> dict[str, Any]:
     """Column overrides for the shell an `anonymize` expiry leaves of `row`: the columns a
     redaction clears (`sealed_memory.SCRUBBED`, and the set-aside note among the tags)
-    cleared, with the expiry's marker for the value and the marker's hash. No other
-    column of the row changes."""
+    cleared, with the expiry's marker for the value and the marker's hash; the timer
+    cleared; and the row stamped redacted at `now` with the expiry's reason. Every other
+    column is carried."""
     return {
         **deepcopy(SCRUBBED),
         "value": json.dumps(ANONYMIZED_VALUE),
