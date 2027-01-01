@@ -37641,7 +37641,59 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_overlay.py` checks N's side; the mixed-version gate does not
       check this rule.
 
-1411. **Each stored row of a memory keeps its own code links and event refs** (migration
+1411. **`namespace.worklist` and `namespace.list_mine` count an open mark only on a document
+      their caller's labels serve** (no migration, no setting, no stored form, no wire
+      field; `document_marks.open_count`, `open_oldest` and `namespace_open_counts` read
+      under the caller's label scope, over the namespaces' own names). On N the
+      `stale_section` kind's count, its `capped` flag and its entries, and the `open_marks`
+      of a `namespace.list_mine` row asked with `include_review_counts`, leave out the open
+      marks of a document under the namespace's own name that carries a removal the caller
+      does not hold, or, while the caller's removals are unread, any entry whose holder it
+      does not hold; N-1 counts them, and lists them with the document's address, the mark's
+      id and the section's label. On N a row's `open_marks` also leaves out the marks of a
+      withheld document, as its `open_document_drafts` and the `stale_section` kind leave
+      that document out on both builds; N-1 counts them. Where the caller's label state
+      cannot be read, both builds answer a row's review counts as null and name
+      `review_counts_unread`, N-1 because its drafts count fails on that state. So while
+      both builds serve, one call can answer a larger count and more entries on N-1 than on
+      N. N also holds back the store figures of these statements wherever the caller's label
+      scope reads a label column, as under a readable shadow set, where N-1 holds them only
+      where the org check has seen a label. Neither build counts a labelled document's
+      marks, which the derived shadow stores, and stewardship's `open_marks` and the weekly
+      reminder's `stale_sections` count as on N-1. Both builds write the same rows, and a
+      rollback needs no step. `tests/unit/test_served_open_mark_counts.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
+1412. **A conflict count the count cache answers, and every part of `memory.health`, hold
+      the request's store figures back** (no migration, no setting, no stored form, no wire
+      field; `conflicts_ops._review_counts_cached`, `health.handle_memory_health`,
+      `request_work.withhold_store_parts_under`). The conflict counts are kept per scope,
+      caller and audience, and a decision anywhere in the namespace drops them, one on a row
+      the caller cannot read too. N decides the hold under the scope `count_review` reads
+      before it looks in the cache, so a `conflicts.list` `count_only` call that the cache
+      answers holds the figures back as the read that filled it did. N's `memory.health`
+      decides once, under the scope of its namespace, before any of its parts starts: its
+      live rows and its event refs take the namespace by its names, its upstream count reads
+      the namespace's edges before its walk holds, and its conflicted count may come from
+      the cache. Both hold under a scope whose condition reads a label column and, in an org
+      that may hold a labelled row, under any other scope. Such a request's `Server-Timing`
+      carries no `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
+      `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 holds nothing on a cached count, and
+      `memory.health`'s figures at most once its count read or its upstream walk holds them,
+      so while both builds serve, the figures N-1 reports for such a request can still
+      follow a decision on a row the caller is not served or grow with such a row. A label
+      state that cannot be read refuses both calls on N (503 `label_state_unavailable`)
+      before their first statement, a cache hit too; N-1 answers a `count_only` hit from the
+      cache, and `memory.health` with `events_only` with `conflicted` unread. A cache hit on
+      N takes the request's label scope and notes it as a miss does, which N-1 does not on a
+      hit: the scope's note on the reply (`namespace_labels._note_taken`), the shadows a
+      recorded run's call records when it notes no served row, and a
+      `namespace.platform_access` audit row for a caller a platform grant admits. Otherwise
+      both builds answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_memory_scan_store_figures.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1413. **Each stored row of a memory keeps its own code links and event refs** (migration
       `559_memory_code_link_identity_keys.sql`): the sort keys of
       `loom.memory_code_links` and `loom.memory_event_refs` gain the writer of the row a
       link or a ref was made from (`agent`, `user_id`, `session_id`, `memory_key`),

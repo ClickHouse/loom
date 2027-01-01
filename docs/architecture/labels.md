@@ -1746,6 +1746,24 @@ covers it. A `mine` list decides before it reads the stewardship items (`steward
 so it answers with the figures of a namespace that holds no document. A list of deleted documents
 holds its figures back on every page, since it reads on past the documents removed for privacy.
 
+The `stale_section` kind of `namespace.worklist` counts and lists the open marks that alarm under
+the namespace's own name (`document_marks.open_count`, `open_oldest`), and a `namespace.list_mine`
+row asked with `include_review_counts` counts them as `open_marks`
+(`document_marks.namespace_open_counts`). A mark holds no label column, so each statement keeps one
+only where the request's condition admits its document, as the stale page does
+(`document_marks._served_open_set`), over the targets' own rows (`label_scope.without_shadows`),
+since a worklist entry is addressed in the namespace and a row's drafts are counted under its own
+name: a document carrying a removal the caller does not hold, or, while the removals are unread,
+any entry whose holder it does not hold, takes no place of the count or the page. Each loads its
+scope through `request_work.decided_scope`, one statement per piece of the names one form field
+carries for the list's rows (`label_scope.pieces`), and label state that cannot be read fails the
+read: the worklist answers the kind as unavailable, and the list answers the row's counts as null. A
+stewardship item's `open_marks` (`document_marks.open_counts`) and the weekly reminder's
+`stale_sections` (`open_summary`) count the marks under the namespace's own name whole: the first
+counts only the addresses whose head there the caller is served, an item the scope hides being
+answered as no item before it, and the second serves no caller and counts as the reminder's items
+read the plain filter.
+
 A `repo` list, and the repository totals of `knowledge.inspect`, find their namespaces in the
 org's open marks of every namespace, with no label condition and whatever namespace the caller
 reads (`marks_read.repo_namespaces`, `document_marks.repo_namespaces_page`, and the mark events
@@ -1817,7 +1835,17 @@ the duplicates of `memory.dedup_list` and `memory.dedup_collapse`
 and credit steps under the reader's label (`usage.newest_key_ids`), which run in their
 request's context and can end before its figures are reported. A status, an id, a run id
 or a key without its writer is no prefix of the sort key past the namespace, so each of
-these reads the namespace by its names. The scratchpad's block reads of
+these reads the namespace by its names. `memory.health` decides once, under the scope of its
+namespace, before any of its parts starts (`health.handle_memory_health`): its live rows
+(`health._live_rows`) and its event refs (`event_refs.cued_in_namespace`) take the namespace
+by its names, its upstream count reads the namespace's edges before its walk holds, and its
+conflicted count may come from the cache, so a label state that cannot be read refuses the
+call before its first statement. The conflict counts that `conflicts.list` and
+`memory.health` read are kept per scope, caller and audience for
+`memory_conflicts_count_ttl_s`, and a decision anywhere in the namespace drops them, one on
+a row the caller cannot read too, so `conflicts_ops._review_counts_cached` decides under the
+scope `count_review` reads before it looks in the cache, and a count the cache answers holds
+the figures back as the read that filled it did. The scratchpad's block reads of
 `loom.working_memory` (`scratchpad.run_rows`, `_session_rows`, before the Postgres blocks
 too) and the key reads of `loom.memory_embeddings` (`entities.row_entities`,
 `procedure._load_key_embeddings`) decide the same way. The reads of a row's usage events by

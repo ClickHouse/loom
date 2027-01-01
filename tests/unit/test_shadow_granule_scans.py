@@ -211,6 +211,12 @@ SCOPED: dict[str, Read] = {
             org=ORG, namespaces=(NS,), embedding_model="m", query_vec=VECTOR, top_k=5
         )
     ),
+    # document marks: the worklist's stale sections and a namespace list's review counts
+    "document_marks.open_count": lambda ch: document_marks.open_count(ORG, NS, 5, ch=ch),
+    "document_marks.open_oldest": lambda ch: document_marks.open_oldest(ORG, NS, 5, ch=ch),
+    "document_marks.namespace_open_counts": lambda ch: document_marks.namespace_open_counts(
+        ORG, [NS], ch=ch
+    ),
     # records
     "record_query.active_record_tally": lambda ch: record_query.active_record_tally(ORG, NS, ch=ch),
     "records.assessed_fields": lambda ch: record_store.assessed_fields(
@@ -253,11 +259,6 @@ NAMED: dict[str, Read] = {
     "documents.item_addresses": lambda ch: documents.item_addresses(
         ORG, COPIES, OTHER_COPIES, after="", limit=5, ch=ch
     ),
-    "document_marks.namespace_open_counts": lambda ch: document_marks.namespace_open_counts(
-        ORG, [NS], ch=ch
-    ),
-    "document_marks.open_count": lambda ch: document_marks.open_count(ORG, NS, 5, ch=ch),
-    "document_marks.open_oldest": lambda ch: document_marks.open_oldest(ORG, NS, 5, ch=ch),
     "document_marks.namespace_states": lambda ch: document_marks.namespace_states(ORG, NS, ch=ch),
     "document_marks.repo_open_count": lambda ch: document_marks.repo_open_count(
         ORG, [NS], "r1", ch=ch
