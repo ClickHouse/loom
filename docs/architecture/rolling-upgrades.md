@@ -39229,13 +39229,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       request's ClickHouse figures differ. A count N does not send for want of a free pool
       slot, or one that fails or runs past `coverage_tally.COUNT_WAIT_S`, leaves the leg
       `partial` and names `knowledge: audience_uncounted` in `degraded`, as a failed count
-      beside the vector leg does on both builds. A fused search counts those rows beside its
-      vector leg alone on both builds. On a store of 830,000 chunks, 300,000 in the
-      namespace read and 30,000 in its shadow, the count read 31,625 rows (12.6 MB, 4.4 MB
-      compressed, 9 to 10 MB of memory) in 52 to 56 ms at `max_threads` 8, where the page
-      statement beside it read 331,653 rows (130 MB) in 113 to 135 ms. The change stores
-      nothing, so a rollback needs no step. `tests/unit/test_knowledge_audience_count.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      beside the vector leg does on both builds. Where no such shadow holds one, N sends no
+      statement and asks the pool for no slot, beside these legs and beside the vector leg,
+      whose count N-1 sends only once it has a free slot, asked before it loads the label
+      scope: with none free, N-1 reads that leg `partial` and names
+      `knowledge: audience_uncounted`, where N reads it `searched`. A fused search counts
+      those rows beside its vector leg alone on both builds. On a store of 830,000 chunks,
+      300,000 in the namespace read and 30,000 in its shadow, the count read 31,625 rows
+      (12.6 MB, 4.4 MB compressed, 9 to 10 MB of memory) in 52 to 56 ms at `max_threads` 8,
+      where the page statement beside it read 331,653 rows (130 MB) in 113 to 135 ms. The
+      change stores nothing, so a rollback needs no step.
+      `tests/unit/test_knowledge_audience_count.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

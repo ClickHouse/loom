@@ -352,17 +352,22 @@ def mirrors_unasked(namespaces: Iterable[str]) -> list[str]:
 
 
 async def count_beside[P, T](
-    page: Awaitable[P], count: Callable[[], Awaitable[T]], *, provider: str | None, slots: int
+    page: Awaitable[P],
+    count: Callable[[], Awaitable[T]],
+    *,
+    provider: str | None,
+    slots: int | None,
 ) -> tuple[P, T | None]:
     """`page`, read with `count()`, a count of what the request's audience withheld,
     beside it, and what that count returned: None when it was not sent, failed or ran past
     the wait. It is sent only when the ClickHouse pool has a free slot for each of the
-    `slots` statements it sends at once (`pool_has_room`), and the page waits for it
-    `COUNT_WAIT_S` at most once it is read, then stops it. A count not sent, failed or
-    stopped leaves the page served and is named for `provider` (`audience_count_failed`);
-    with no `provider`, a count of the answer's cut, it is named nowhere and marks nothing.
-    A page that raises stops the count."""
-    if not pool_has_room(slots):
+    `slots` statements it sends at once (`pool_has_room`); with `slots` None, `count()`
+    asks the pool itself once it knows what it sends, and notes a statement it does not
+    send. The page waits for it `COUNT_WAIT_S` at most once it is read, then stops it. A count
+    not sent, failed or stopped leaves the page served and is named for `provider`
+    (`audience_count_failed`); with no `provider`, a count of the answer's cut, it is named
+    nowhere and marks nothing. A page that raises stops the count."""
+    if slots is not None and not pool_has_room(slots):
         if provider is not None:
             audience_count_failed(provider, f"no {slots} free ClickHouse pool slots")
         return await page, None

@@ -190,10 +190,10 @@ class HybridSearchQuery:
     audience_withheld: tuple[str, ...] = ()
     # Count under `label` the chunks of the shadows of `namespaces` and of those its
     # audience cut whose label sets the caller reads and the audience does not
-    # (`LabelScope.withhold`): the vector leg ranks them in a scan of their own beside its
-    # page (`_label_nearest`), and a leg ranked by words or by date in a statement of its
-    # own beside its page (`audience_counted`), the word leg only where no vector leg runs
-    # beside it (`search_legs.collect`). Set in process, by a search whose answer counts
+    # (`LabelScope.withhold`) in a statement of their own beside a leg's page, by the
+    # leg's own order (`_count_labelled`): the vector leg's, or a leg ranked by words or by
+    # date (`audience_counted`), the word leg only where no vector leg runs beside it
+    # (`search_legs.collect`). Set in process, by a search whose answer counts
     # under an audience that narrows what it reads (`reach.narrowed`); no operation
     # carries it.
     counts_labels: bool = False
@@ -427,25 +427,25 @@ async def hybrid_search(
     (`vector_index_read.record`), unless `record` is False, and what its statements read
     (`record_leg`), which names the leg's tier.
 
-    The namespaces the request's audience cut (`q.audience_withheld`) are ranked beside,
-    in a read of their own that serves none of their rows (`_cut_nearest`), and those
-    at or nearer than the page's last hit are counted (`coverage_tally.rank_withheld`):
-    the namespaces of the page keep their index. With `q.counts_labels`, so are the
-    shadow chunks the audience withheld for their label (`_label_nearest`), under
-    `label`, which settles their shadows (`coverage_tally.labels_counted`), in a count of
-    its own. Each count starts only when the ClickHouse pool has a free slot for each
-    statement it sends at once (`_cut_slots`; one for the label scan), and the page waits
-    at most `coverage_tally.COUNT_WAIT_S` for each count once it is read. A count not
-    sent, or one that fails or runs past that wait, which stops it, leaves the page served
-    and the other counts standing, is noted `knowledge: audience_uncounted` and marks the
-    tally (`coverage_tally.count_beside`). The namespaces of an assistant answer's cut
-    (`q.answer_cut`) are ranked beside the same way, in a count of their own kept apart
-    from the request's reply, whose chunks at or nearer than the page's hit at the size of
-    the page its search serves (`_paged`) go to the answer's cut alone (`_count_cut` with
-    `carried`), and beside them, against the same hit, the shadow chunks of the page's
-    namespaces whose label sets name a namespace of that cut, which go to the answer alone
-    under `label` (`_count_asker_labels`); those counts, not sent, failed or stopped, note
-    and mark nothing.
+    The namespaces the request's audience cut (`q.audience_withheld`) are ranked beside, in
+    a read of their own that serves none of their rows (`_cut_nearest`), and those at or
+    nearer than the page's last hit are counted (`coverage_tally.rank_withheld`): the
+    namespaces of the page keep their index. With `q.counts_labels`, so are the shadow
+    chunks the audience withheld for their label, scanned nearest first, under `label`,
+    which settles their shadows (`_count_labelled`), in a count of its own. Each count
+    starts only when the ClickHouse pool has a free slot for each statement it sends at
+    once (`_cut_slots`; one for the label scan, asked once the label scope says a set is
+    withheld), and the page waits at most `coverage_tally.COUNT_WAIT_S` for each count once
+    it is read. A count not sent, or one that fails or runs past that wait, which stops it,
+    leaves the page served and the other counts standing, is noted
+    `knowledge: audience_uncounted` and marks the tally (`coverage_tally.count_beside`).
+    The namespaces of an assistant answer's cut (`q.answer_cut`) are ranked beside the same
+    way, in a count of their own kept apart from the request's reply, whose chunks at or
+    nearer than the page's hit at the size of the page its search serves (`_paged`) go to
+    the answer's cut alone (`_count_cut` with `carried`), and beside them, against the same
+    hit, the shadow chunks of the page's namespaces whose label sets name a namespace of
+    that cut, which go to the answer alone under `label` (`_count_asker_labels`); those
+    counts, not sent, failed or stopped, note and mark nothing.
     """
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
@@ -467,7 +467,7 @@ def _leg(q: HybridSearchQuery, plain: leg_work.SearchLeg) -> leg_work.SearchLeg:
 async def _ranked_by_vector(q: HybridSearchQuery, ch: _CHClient, record: bool) -> list[ChunkHit]:
     """`hybrid_search`'s reads: its page, and beside it, each a count of its own, the count
     of what the audience cut (`_cut_nearest`), that of the shadow rows it withheld for
-    their label (`_label_nearest`), that of the answer's cut (`_count_cut` with `carried`)
+    their label (`_count_labelled`), that of the answer's cut (`_count_cut` with `carried`)
     and that of the shadow rows labelled with it (`_count_asker_labels`), so a count that
     fails leaves the others standing."""
     page = _vector_page(
@@ -479,16 +479,16 @@ async def _ranked_by_vector(q: HybridSearchQuery, ch: _CHClient, record: bool) -
         return await page
     slots = await _cut_slots(q) if q.audience_withheld else 0
     served = asyncio.ensure_future(page)
+    run = _leg(q, "knowledge_vector")
+    nearest = functools.partial(_nearest_ranked, ch)
     counts: list[Awaitable[None]] = []
     if q.audience_withheld:
         counts.append(_count_cut(q, ch, served, slots))
     if q.counts_labels:
-        counts.append(_count_labels(q, ch, served))
+        counts.append(_count_labelled(q, served, "semantic", run, nearest, _distances))
     if q.answer_cut:
         answer = dataclasses.replace(_paged(q), audience_withheld=q.answer_cut, answer_cut=())
         counts.append(_count_cut(answer, ch, served, 0, carried=True))
-        run = _leg(q, "knowledge_vector")
-        nearest = functools.partial(_nearest_ranked, ch)
         counts.append(_count_asker_labels(q, served, "semantic", run, nearest, _distances))
     await gather_or_cancel(*counts)
     return await served
@@ -504,8 +504,15 @@ def _paged(q: HybridSearchQuery) -> HybridSearchQuery:
 async def _nearest_ranked(
     ch: _CHClient, q: HybridSearchQuery, where: list[str], params: dict[str, Any]
 ) -> list[Ranked]:
-    """The `q.top_k` chunks under `where` nearest the query, each its address and its
-    distance negated, the nearer ranked first (`_nearest_keys`)."""
+    """The `q.top_k` chunks under `where`, shadow rows a count ranks, nearest the query,
+    each its address and its distance negated, the nearer ranked first (`_nearest_keys`),
+    in one scan of their chunks, which keep their vectors: no index holds a shadow's
+    chunks, and its copy holds them all only once filled. The scan reads at full precision
+    when the request asks for the exact scan of every namespace (`q.brute_force`), as the
+    page's and the cut's scans then do; otherwise codes first where they apply, whatever
+    each namespace's method, since one statement reads the shadows of all of them: its
+    distances are rescored at full precision, so it can miss only a row past its
+    shortlist."""
     hits = await _nearest_keys(q, ch, where, params, exact=q.brute_force)
     return [((h.namespace, h.source_uri), -h.distance) for h in hits]
 
@@ -543,22 +550,6 @@ async def _count_cut(
     )
     if hits is not None:
         _rank_withheld(q, served, hits, "audience", carried=carried)
-
-
-async def _count_labels(
-    q: HybridSearchQuery, ch: _CHClient, page: Awaitable[list[ChunkHit]]
-) -> None:
-    """Count under `label`, beside `page`, the shadow chunks the request's audience withheld
-    for their label at or nearer than its last hit (`_label_nearest`), which settles their
-    shadows. One slot is asked for the scan whether or not a shadow is withheld, which is
-    known only once the count loads the label scope."""
-    served, found = await coverage_tally.count_beside(
-        page, functools.partial(_label_nearest, q, ch), provider="knowledge", slots=1
-    )
-    if found is not None:
-        shadows, hits = found
-        _rank_withheld(q, served, hits, "label")
-        coverage_tally.labels_counted(shadows)
 
 
 async def _cut_nearest_sent(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit] | None:
@@ -657,12 +648,15 @@ async def _count_labelled[P](
     """Count under `label`, beside `page`, the shadow rows the request's audience withheld
     for their label as `rank_in` ranks them (`_label_withheld`), at or ahead of the page's
     `q.top_k`-th key, of its `keys`, or every one when it holds fewer, which settles their
-    shadows: as the vector leg counts them (`_count_labels`), in a count of its own that
-    asks for one slot and that, not sent, failed or past the wait, leaves the page served,
-    is noted `knowledge: audience_uncounted` and marks the tally
+    shadows. The key alone decides: a row tied with the page's last key is counted,
+    whatever order breaks the tie on the page. `leg` names the leg's ranking to the tally
+    (`coverage_tally.rank_withheld`), `run` the leg whose CPU its statement spends. The
+    count asks for its one pool slot itself, once the label scope says a set is withheld,
+    so a count with nothing to read asks for none; one not sent, failed or past the wait
+    leaves the page served, is noted `knowledge: audience_uncounted` and marks the tally
     (`coverage_tally.count_beside`)."""
     served, found = await coverage_tally.count_beside(
-        page, functools.partial(_label_withheld, q, run, rank_in), provider="knowledge", slots=1
+        page, functools.partial(_label_withheld, q, run, rank_in), provider="knowledge", slots=None
     )
     if found is not None:
         shadows, held = found
@@ -767,45 +761,27 @@ async def _asker_labelled(
         return await rank_in(plain, where, params)
 
 
-async def _label_nearest(
-    q: HybridSearchQuery, ch: _CHClient
-) -> tuple[frozenset[str], list[ChunkHit]]:
-    """The shadows whose rows the request's audience withheld for their label, and the
-    `q.top_k` chunks of those rows nearest the query (`_label_withheld`), each its key and
-    distance alone (`cut_hit`), in one scan of their chunks, which keep their vectors: no
-    index holds a shadow's chunks, and its copy holds them all only once filled. The scan
-    reads at full precision when the request asks for the exact scan of every namespace
-    (`q.brute_force`), as the page's and the cut's scans then do; otherwise codes first
-    where they apply, whatever each namespace's method, since one statement reads the
-    shadows of all of them: its distances are rescored at full precision, so it can miss
-    only a row past its shortlist."""
-
-    async def nearest(
-        q: HybridSearchQuery, where: list[str], params: dict[str, Any]
-    ) -> list[ChunkHit]:
-        return await _nearest_keys(q, ch, where, params, exact=q.brute_force)
-
-    return await _label_withheld(q, _leg(q, "knowledge_vector"), nearest)
-
-
-async def _label_withheld[T](
-    q: HybridSearchQuery,
-    run: leg_work.SearchLeg,
-    rank: Callable[[HybridSearchQuery, list[str], dict[str, Any]], Awaitable[list[T]]],
-) -> tuple[frozenset[str], list[T]]:
+async def _label_withheld(
+    q: HybridSearchQuery, run: leg_work.SearchLeg, rank: RankIn
+) -> tuple[frozenset[str], list[Ranked]] | None:
     """The shadows of `q.namespaces` and of those its audience cut whose rows the audience
     withheld for their label, and those rows as `rank` ranks them under the request's
     filters over those rows alone, whatever the state of their copies
     (`label_scope.withheld_scope`). They are the rows of the label sets whose every entry
     the caller holds and the audience does not (`LabelScope.withhold`), so none the caller
-    could not read. No statement when no shadow is withheld. It runs as `_cut_nearest`
-    runs: under the request's query tag with a step of its own, in a run of the leg `run`,
-    its statements stopped when its task is cancelled and its notes kept to itself; it
-    serves none of its rows."""
+    could not read. No statement when no shadow is withheld, and none when the ClickHouse
+    pool then has no free slot for it: None, which is noted `knowledge: audience_uncounted`
+    and marks the tally (`coverage_tally.audience_count_failed`). It runs as
+    `_cut_nearest` runs: under the request's query tag with a step of its own, in a run of
+    the leg `run`, its statements stopped when its task is cancelled and its notes kept to
+    itself; it serves none of its rows."""
     q = _with_cut(q)
     shadows = frozenset((await label_scope.scope(q.org, q.namespaces)).withhold)
     if not shadows:
         return shadows, []
+    if not pool_has_room(1):
+        coverage_tally.audience_count_failed("knowledge", "no 1 free ClickHouse pool slots")
+        return None
     with (
         query_step_tag("audience_count"),
         degradations.scoped(),

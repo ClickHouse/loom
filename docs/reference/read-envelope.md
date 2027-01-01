@@ -418,7 +418,9 @@ main vector search, as it ranks the namespaces the audience cut, and the documen
 ranks them in one scan beside its vector leg's page or, in a search by words alone or by
 date, which runs no vector leg, in one statement beside its page in that page's order,
 while each of its ranked reads counts `audience`. Each counts those at or above its page's
-last row, in the shadows of the namespaces the search reads and of those the audience cut.
+last row, in the shadows of the namespaces the search reads and of those the audience cut;
+the rank key alone decides, so a row tied with the last row on its distance, score or date
+counts whatever order breaks the tie on the page, as in the counts of an answer's cut.
 `memory.record.query` counts the records of those labels updated no earlier than the last
 row of its full page, or every one its page could hold when the page is shorter, and
 `memory.record.history` the versions of the record; a record of one user, which neither

@@ -56,7 +56,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import struct
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -997,6 +999,7 @@ async def test_the_shadow_of_a_cut_namespace_is_counted_beside_its_cut_read(
     monkeypatch.setattr(search, "_cut_nearest", cut_nearest)
     monkeypatch.setattr(search, "_cut_slots", cut_slots)
     monkeypatch.setattr(coverage_tally, "pool_has_room", room)
+    monkeypatch.setattr(search, "pool_has_room", room)
     ch = _Labelled(shadow="s~derived")
     with coverage_tally.collect() as tally:
         tally.labels_taken.add("s~derived")
@@ -1182,7 +1185,10 @@ async def test_the_label_count_reads_full_precision_when_the_page_scans_exact(
     monkeypatch.setattr(codes_state, "codes_apply", lambda *_: True)
     _withheld_scope(monkeypatch)
     ch = _Labelled()
-    await search._label_nearest(_query(counts_labels=True, brute_force=brute_force), ch)
+    q = _query(counts_labels=True, brute_force=brute_force)
+    await search._label_withheld(
+        q, "knowledge_vector", functools.partial(search._nearest_ranked, ch)
+    )
     [(sql, _params, _tag)] = ch.counted
     assert ("vector_search_use_quantized_codes = 1" in sql) is not brute_force
 
@@ -1447,6 +1453,7 @@ async def _replied(
     read: list[list[str]] | None = None,
     bound: list[Any] | None = None,
     store: Any = None,
+    mirrors: bool = True,
     **sent: Any,
 ) -> tuple[Any, ...]:
     """knowledge.search's reply to the answer's token for the group, which reads `k`, sent
@@ -1456,7 +1463,8 @@ async def _replied(
     verified, the label sets its reads let in, the namespaces its audience cut, and the
     item rows its memo loaded, and whether it read a mirror. `read`: the namespaces each
     vector statement binds, appended; `bound`: the parameters of every statement; `store`:
-    the statements' answers in place of the vector leg's rows here."""
+    the statements' answers in place of the vector leg's rows here; `mirrors`: whether it
+    asks, beside the search, if its namespaces hold mirrored copies the audience cost."""
     from server.core import ch as ch_mod
 
     class Embedder:
@@ -1497,7 +1505,8 @@ async def _replied(
     monkeypatch.setattr(knowledge_search, "get_embedder", Embedder)
     monkeypatch.setattr(knowledge_search, "readable_namespaces", named)
     monkeypatch.setattr(knowledge_search, "_search_private_first", one_pass)
-    monkeypatch.setattr(knowledge_search, "audience_mirrors_unasked", list)
+    unasked = list if mirrors else lambda names: []
+    monkeypatch.setattr(knowledge_search, "audience_mirrors_unasked", unasked)
     monkeypatch.setattr(knowledge_search, "note_audience_mirrors", no_mirrors)
     monkeypatch.setattr(ch_mod, "get_client", lambda: store)
     context.set_current_auth(ANSWER_TOKEN)
@@ -1612,8 +1621,9 @@ WORDED = (
 class _Worded:
     """The statements of a search by date or by words over the chunks here, each
     answered from those of the namespaces it binds: an order statement by date
-    (`page_k`) the newest first, a ranking from the text (`window`) the best scored
-    first, and a keyed read (`keys`) those at its keys. A row that carries a
+    (`page_k`) the newest first, from its position on where it continues a page (`c_*`),
+    a ranking from the text (`window`) the best scored first, and a keyed read (`keys`)
+    those at its keys. A row that carries a
     `label_set_id` answers only a statement that binds that set (`ls_l*`), as the label
     condition reads it. Every statement's text, parameters and query tag are kept in
     `sent` and `tags`."""
@@ -1637,6 +1647,9 @@ class _Worded:
             if r["namespace"] in names and r.get("label_set_id") in {None, *sets}
         ]
         if "page_k" in params:
+            if "c_ns" in params:
+                after = tuple(params[k] for k in ("c_at", "c_ns", "c_uri", "c_version"))
+                found = [r for r in found if _position(r) < after]
             return sorted(found, key=lambda r: r["dated_at"], reverse=True)[: params["page_k"]]
         if "window" in params:
             return sorted(found, key=lambda r: -r["lexical"])[: params["window"]]
@@ -1644,6 +1657,12 @@ class _Worded:
             keys = {tuple(key)[:4] for key in params["keys"]}
             return [r for r in found if search.key_of(_as_hit(r)) in keys]
         return []
+
+
+def _position(row: dict[str, Any]) -> tuple[Any, ...]:
+    """A row's position in the order by date: its date, namespace, address and version."""
+    at = datetime.fromisoformat(row["dated_at"])
+    return (at, row["namespace"], row["source_uri"], row["doc_version"])
 
 
 def _as_hit(row: dict[str, Any]) -> search.ChunkHit:
@@ -2315,10 +2334,11 @@ class _WithheldSets:
     """The request's label scope loader (`namespace_labels.request_scope`) over stores
     faked here, which notes each scope a read takes as the loader does: `k`'s shadow holds
     set 7, whose every entry the caller holds and the group does not, so the group
-    withholds it (`LabelScope.withhold`), and set 8, which names a namespace the caller
-    does not read, so no scope of the request names it."""
+    withholds it (`LabelScope.withhold`), unless `withheld` is False, and set 8, which
+    names a namespace the caller does not read, so no scope of the request names it."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, withheld: bool = True) -> None:
+        self.withhold: dict[str, tuple[int, ...]] = {"k~derived": (7,)} if withheld else {}
         monkeypatch.setattr(namespace_labels, "_removals", self._removals)
         monkeypatch.setattr(namespace_labels, "_scope", self._scope)
         monkeypatch.setattr(namespace_labels, "_with_shadows", self._with_shadows)
@@ -2333,7 +2353,7 @@ class _WithheldSets:
     async def _with_shadows(self, org: str, found: LabelScope, **_: Any) -> LabelScope:
         if "k" not in (found.targets or ()):
             return found
-        return dataclasses.replace(found, withhold={"k~derived": (7,)})
+        return dataclasses.replace(found, withhold=self.withhold)
 
 
 # `k`'s shadow rows: doc/w1 of set 7 scores higher and is newer than the page's last row,
@@ -2412,22 +2432,120 @@ async def test_a_word_or_date_leg_counts_the_withheld_rows_ranked_onto_its_page(
     assert _cut_statements(store, "k~derived") == [] and tally.counts() == {}
 
 
+@pytest.mark.parametrize("broken", ["no_room", "fails", "slow"])
 @WORDS_OR_DATE
-async def test_a_label_count_of_a_word_or_date_search_that_fails_leaves_the_leg_partial(
-    monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any]
+async def test_a_label_count_of_a_word_or_date_search_not_sent_or_not_finished_leaves_it_partial(
+    monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any], broken: str
 ) -> None:
-    """The count beside a search by words or by date that fails leaves the page served,
-    is noted for the answer's `degraded` and leaves the leg partial for the audience, never
-    a zero count. Fails when a failed count fails the page or reads as counted."""
+    """The count beside a search by words or by date is not sent into a full pool, and
+    one that fails or is still running after the wait is stopped: the page is served, the
+    count is noted for the answer's `degraded` and the leg reads partial for the audience,
+    never a zero count. Fails when a count not sent or not finished fails the page or
+    reads as counted."""
     _by_words(monkeypatch)
     _WithheldSets(monkeypatch)
-    store = _CountsFail(_Worded(*WORDED, *SHADOW_WORDED))
+    monkeypatch.setattr(search, "pool_has_room", lambda slots: broken != "no_room")
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
+    store = _CountsFail(_Worded(*WORDED, *SHADOW_WORDED), slow=broken == "slow")
     reply = (await _replied(monkeypatch, None, store=store, **sent))[0]
     assert [hit["source_uri"] for hit in reply["results"]] == ["a", "b"]
     [leg] = reply["coverage"]["legs"]
     assert (leg["state"], leg["reason"]) == ("partial", "audience")
-    assert reply["coverage"]["withheld"] == {} and store.sent == 1
-    assert [n.split(" (")[0] for n in degradations.current()] == ["knowledge: audience_uncounted"]
+    assert reply["coverage"]["withheld"] == {}
+    assert store.sent == (0 if broken == "no_room" else 1)
+    assert store.stopped is (broken == "slow")
+    [note] = degradations.current()
+    assert note.split(" (")[0] == "knowledge: audience_uncounted"
+    assert ("no 1 free ClickHouse pool slots" in note) is (broken == "no_room")
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {"search_mode": "lexical", "top_k": 2},
+        {"order": "recent", "top_k": 2},
+        {"search_mode": "semantic", "top_k": 2},
+    ],
+    ids=["lexical", "recent", "semantic"],
+)
+async def test_a_label_count_with_no_set_withheld_asks_the_pool_for_no_slot(
+    monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any]
+) -> None:
+    """A search by words, by date or by vector whose audience withholds no label set the
+    caller holds loads the label scope beside its page and, finding no set withheld,
+    settles nothing, sends no statement and asks the pool for no slot: a full pool leaves
+    its leg searched, as a search that counts nothing reads. Fails when the count asks for
+    a slot before it knows a set is withheld, sends a statement for none, or does not run."""
+    _by_words(monkeypatch)
+    _WithheldSets(monkeypatch, withheld=False)
+    rooms: list[int] = []
+
+    def no_room(slots: int) -> bool:
+        rooms.append(slots)
+        return False
+
+    monkeypatch.setattr(coverage_tally, "pool_has_room", no_room)
+    monkeypatch.setattr(search, "pool_has_room", no_room)
+    settled: list[frozenset[str]] = []
+    labels_counted = coverage_tally.labels_counted
+
+    def noted(shadows: Any) -> None:
+        settled.append(frozenset(shadows))
+        labels_counted(shadows)
+
+    monkeypatch.setattr(coverage_tally, "labels_counted", noted)
+    bound: list[Any] = []
+    semantic = sent.get("search_mode") == "semantic"
+    store = None if semantic else _Worded(*WORDED, *SHADOW_WORDED)
+    reply = (await _replied(monkeypatch, None, bound=bound, store=store, mirrors=False, **sent))[0]
+    assert [hit["source_uri"] for hit in reply["results"]] == ["a", "b"]
+    [leg] = reply["coverage"]["legs"]
+    assert leg["state"] == "searched" and reply["coverage"]["withheld"] == {}
+    assert settled == [frozenset()], "the count ran"
+    sent_params = bound if store is None else [params for _, params in store.sent]
+    assert not any(k.startswith("ls_l") for params in sent_params for k in params or {})
+    assert rooms == [] and degradations.current() == []
+
+
+async def test_a_later_page_by_date_counts_the_withheld_rows_from_its_cursor_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later page by date counts the rows withheld for their label from its position on,
+    as its page reads: doc/w3, older than the position and newer than the page's last row,
+    is counted, and doc/w1, newer than the position, which the page before counted, is
+    not. Fails when the count of a later page reads past its cursor."""
+    _nothing_withheld(monkeypatch)
+    _withheld_scope(monkeypatch)
+    older = {**_worded("k~derived", "doc/w3", "2024-03-06 12:00:00", 0.4), "label_set_id": 7}
+    store = _Worded(*WORDED, *SHADOW_WORDED, older)
+    after = (datetime(2024, 3, 8, 9, 0), "k", "b", 1)
+    with coverage_tally.collect() as tally:
+        tally.labels_taken.add("k~derived")
+        hits = await _word_or_date_page("recent", store, counts_labels=True, after=after)
+    assert [(h.namespace, h.source_uri) for h in hits] == [("k", "c"), ("k", "d")]
+    assert tally.withheld == {"label": {("k~derived", "doc/w3")}}
+    assert not tally.audience_uncounted
+    [(_sql, params)] = _cut_statements(store, "k~derived")
+    assert (params["c_at"], params["c_ns"], params["c_uri"]) == after[:3]
+
+
+async def test_a_hybrid_search_counts_the_rows_withheld_for_their_label_in_one_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fused search ranks the rows withheld for their label in one statement, beside its
+    vector leg; its word leg sends none. Fails when a fused search ranks them twice or not
+    at all."""
+    _by_words(monkeypatch)
+    _WithheldSets(monkeypatch)
+    bound: list[Any] = []
+    reply = (await _replied(monkeypatch, None, bound=bound, search_mode="hybrid"))[0]
+    assert [hit["source_uri"] for hit in reply["results"]] == ["a", "b"]
+    labelled = [
+        params
+        for params in bound
+        if any(k.startswith("ls_l") and v == [7] for k, v in (params or {}).items())
+    ]
+    assert len(labelled) == 1
 
 
 async def test_a_fused_search_leaves_the_label_count_to_its_vector_leg(

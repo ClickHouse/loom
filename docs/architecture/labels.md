@@ -5917,9 +5917,11 @@ out, and no row of a target itself). A documents search by words alone or by dat
 vector leg, so its leg ranks them over the same rows in one statement beside its page, by
 their score or their date (`search.audience_counted`); a fused search leaves them to its
 vector leg. Those ranked at or above the page's last row are counted under
-`withheld.label`, in a count apart from that of the namespaces the audience cut, so either
-stands when the other fails. A read for an audience serves no row of one user, and no
-count covers those rows, so beside these reads the memory search asks in one statement
+`withheld.label`: the rank key alone decides, so a row tied with the last row on its
+distance, score or date counts whatever order breaks the tie on the page, as in the counts
+of an answer's cut. The count is apart from that of the namespaces the audience cut, so
+either stands when the other fails. A read for an audience serves no row of one user, and
+no count covers those rows, so beside these reads the memory search asks in one statement
 whether such a row lies in a namespace it reads or one the audience cut, and leaves the
 leg partial when one does (`embeddings.holds_user_rows`). The statement reads the rows of
 each namespace's scope and those of the sets the audience withheld there, under the
@@ -5941,9 +5943,10 @@ notes the shadow on the count open around it (`reach.note_label_withheld`), and 
 reads partial for the audience until a count of that shadow ran
 (`coverage_tally.labels_counted`). A list, a context pack section other than its knowledge
 section, a search of one memory namespace, and a count that fails, runs past its wait or
-finds no free pool slot leave the leg partial, never a zero. A withheld set that carries
-items, whose lists were checked for no one, a shadow with more withheld sets than
-`SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows no count reads
+finds no free pool slot leave the leg partial, never a zero; a count loads the label scope
+first, so where no set is withheld it sends nothing and asks the pool for no slot. A
+withheld set that carries items, whose lists were checked for no one, a shadow with more
+withheld sets than `SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows no count reads
 (`LabelScope.uncounted`), so every leg whose read takes the scope reads partial. A facet
 count counts none of the withheld rows, and the summary of a narrowed read states no
 `label` count, as it states no `audience` count.

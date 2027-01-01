@@ -484,11 +484,11 @@ async def _requested(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The counts of the rows an audience withheld for their label: a knowledge
-    namespace's scan of those shadow chunks (`search._label_nearest`), their ranking from
-    their text and their order by date beside a search by words or by date
-    (`search._label_withheld` with `lexical_leg.ranked_in` and `search._recent_ranked`),
-    and a memory namespace's fact leg, with the lexical recall beside it, over those rows
-    alone (`label_scope.withheld_scope`)."""
+    namespace's scan of those shadow chunks, their ranking from their text and their order
+    by date (`search._label_withheld` with `search._nearest_ranked`,
+    `lexical_leg.ranked_in` and `search._recent_ranked`), and a memory namespace's fact
+    leg, with the lexical recall beside it, over those rows alone
+    (`label_scope.withheld_scope`)."""
     from server.knowledge.app import lexical_leg
     from server.knowledge.app import search as knowledge_search
 
@@ -506,7 +506,9 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     words = dataclasses.replace(query, tokens=["renewal"], idfs=[1.0], avgdl=3.0)
     with _installed(load):
-        await knowledge_search._label_nearest(query, ch)
+        await knowledge_search._label_withheld(
+            query, "knowledge_vector", functools.partial(knowledge_search._nearest_ranked, ch)
+        )
         await knowledge_search._label_withheld(
             words, "knowledge_lexical", functools.partial(lexical_leg.ranked_in, ch)
         )
