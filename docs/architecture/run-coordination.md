@@ -430,7 +430,7 @@ which reads `loom.agent_events`:
 1. `namespace_states` in `server/tasks/store/run_state.py` reads `loom.run_state FINAL`
    by the sort-key prefix `(org, namespace)`, newest activity first, at most
    `FLEET_ROWS` (5,000) rows and one more that sets `truncated`. It filters no run id:
-   the server's own runs, an MCP session's and a curator's, have no row
+   the server's own runs, an MCP session's, a curator's or a pipeline's, have no row
    ([live state](#live-state)).
    Status, close time, task, client, actor, repository and branch are mutable, so their
    predicates sit in `WHERE`, after `FINAL`: a run closed over an older active row is

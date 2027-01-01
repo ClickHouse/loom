@@ -2358,12 +2358,12 @@ async def fill_summary_from_brief(
     item masked as a close's summary is) to the run's summary when the run has none or
     briefs wrote the one it has (`brief_summary`); True when it wrote one. A summary
     `run.complete` sent is kept. Another user's run is left as a missing one is, and a
-    run under an id the server reserves (an MCP session's or a curator's row) is not
-    read. The row is written one version above the one read, never at the clock, so a
-    close that landed meanwhile stands with the summary it wrote or kept. The filled
-    summary is stored with the save's line joined to the row's (`labels.line_label`), as
-    a close's is: a line that cannot be settled raises its refusal before anything is
-    written."""
+    run under an id the server reserves (an MCP session's or a curator's row, or a
+    pipeline's run) is not read. The row is written one version above the one read, never
+    at the clock, so a close that landed meanwhile stands with the summary it wrote or
+    kept. The filled summary is stored with the save's line joined to the row's
+    (`labels.line_label`), as a close's is: a line that cannot be settled raises its
+    refusal before anything is written."""
     if not (any(done) or any(dropped)) or is_reserved_run_id(run_id):
         return False
     ch = get_client()

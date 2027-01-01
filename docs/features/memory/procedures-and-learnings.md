@@ -368,9 +368,9 @@ picked session, both sent whatever the first finds, at most twice
 each pass while it stays in the lookback window, and takes one of those places each time.
 
 Any other row at the key does not stop the pass, such as a proposal of another session that
-carries a removal entry, an accepted fact whose removal entry lapsed for some reader, or a
-row in the namespace's derived shadow. What the pass writes is served alike to every reader,
-so a row some of them are not served must not decide whether it exists. The pass writes the
+carries a removal entry, an unpinned accepted fact whose removal entry lapsed for some
+reader, or a row in the namespace's derived shadow. What the pass writes is served alike to
+every reader, so a row some of them are not served must not decide whether it exists. The pass writes the
 session's own reflection beside such a row once; after that, its own reflection leaves the
 session out.
 

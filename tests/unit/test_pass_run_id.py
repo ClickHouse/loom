@@ -113,10 +113,11 @@ async def test_a_caller_opens_and_closes_no_run_under_a_pipelines_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The contrast pass's reflections carry its run id, under which it opens no row. A
-    caller's run under that id would take those reflections as its own run's rows: its
-    close with a retention mode would retire them. `run.begin` opens the caller's run under
-    an id of its own, the same on a retry, and `run.complete` answers as for a missing run,
-    with a row under the id there."""
+    caller's run under that id would take those reflections as its own run's rows, which a
+    read narrowed to the run (`memory.search` with `run_id`) serves; its close neither
+    lists them as written nor retires them, since both leave reflections out. `run.begin`
+    opens the caller's run under an id of its own, the same on a retry, and `run.complete`
+    answers as for a missing run, with a row under the id there."""
     scope = {"org": "o", "namespace": "team"}
     held = {**scope, "agent": "a", "user_id": "-", "session_id": "-", "run_id": CONTRAST}
     held |= {"status": "active", "metadata": "{}"}

@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from server.core.principals import PROCESS_PREFIX
+
 _SESSION_RUN_ID = re.compile(r"mcp-[0-9a-f]{40}")
 # The form `is_session_run_id` takes, for ClickHouse's `match`: a statement binds it.
 SESSION_RUN_ID_SQL = "^mcp-[0-9a-f]{40}$"
@@ -23,10 +25,6 @@ _PASS_RUN_ID = re.compile(r"cur-[0-9]{10}")
 # `curq-` and the second a request for opinions was filed: a range of its own, past the
 # end of the `cur-` prefix (`cur.`), so no read of passes takes a request.
 _REQUEST_RUN_ID = re.compile(r"curq-[0-9]{10}")
-# `process:` and a name: the run a pipeline of the server's own writes its memories under,
-# as it names their actor (`session_outcomes.CONTRAST_PROCESS`). It has no row, and no
-# caller opens or closes a run under it, which would take the pipeline's rows as its own.
-PROCESS_RUN_PREFIX = "process:"
 # The lowest `version` of a pass's row and of a request's: the base plus the server's
 # nanosecond clock. A request path writes that clock alone, or less for a session run's
 # first begin, and the sum stays under 2^63. A row under an id of either shape with a
@@ -95,8 +93,10 @@ def is_curator_run_id(run_id: str) -> bool:
 
 def is_process_run_id(run_id: str) -> bool:
     """Whether `run_id` is the run a pipeline of the server's own writes its memories
-    under (`PROCESS_RUN_PREFIX`)."""
-    return run_id.startswith(PROCESS_RUN_PREFIX)
+    under: `process:` and a name, the pipeline's actor (`session_outcomes.CONTRAST_PROCESS`).
+    It has no row, and no caller opens or closes a run under it, which would take the
+    pipeline's rows as its own."""
+    return run_id.startswith(PROCESS_PREFIX)
 
 
 def is_reserved_run_id(run_id: str) -> bool:

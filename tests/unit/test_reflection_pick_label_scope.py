@@ -423,14 +423,13 @@ async def test_a_session_whose_key_holds_a_pinned_row_the_write_may_not_read_is_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("pinned", [1, 0])
 async def test_under_the_postgres_authority_the_check_before_the_model_call_reads_the_pinned_heads(
-    monkeypatch: pytest.MonkeyPatch, pinned: int
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under the Postgres authority the pin guard's read takes the authority's heads
     (`pg_memory.pinned_key_heads`), as the write's does: a pinned head at the key whose
     removal lapsed, which the fact guard's read of the heads does not serve, skips the
-    session before the model call; the same head unpinned does not."""
+    session before the model call."""
     head = build_first_version_row(
         {
             "org": ORG,
@@ -446,7 +445,7 @@ async def test_under_the_postgres_authority_the_check_before_the_model_call_read
             "actor": "",
             "source_class": "asserted",
             "confidence": 1.0,
-            "pinned": pinned,
+            "pinned": 1,
             "reach_removed": [LAPSED],
             "memory_id": "00000000-0000-0000-0000-000000000001",
             "version": 3,
@@ -457,7 +456,7 @@ async def test_under_the_postgres_authority_the_check_before_the_model_call_read
 
     async def pinned_key_heads(org: str, label: Any, keys: Any) -> list[dict[str, Any]]:
         read.append(tuple(keys))
-        return [head] if head["memory_key"] in keys and head["pinned"] else []
+        return [head] if head["memory_key"] in keys else []
 
     async def holds_readable_fact(org: str, namespace: str, key: str) -> bool:
         return False  # the scope of no principal is served no head whose removal lapsed
@@ -466,5 +465,5 @@ async def test_under_the_postgres_authority_the_check_before_the_model_call_read
     monkeypatch.setattr(pg_memory, "pinned_key_heads", pinned_key_heads)
     monkeypatch.setattr(pg_memory, "holds_readable_fact", holds_readable_fact)
     neg = {"org": ORG, "namespace": NS, "agent": AGENT, "user_id": USER, "session_id": BAD}
-    assert await so._key_holds_fact(None, neg) is bool(pinned)
+    assert await so._key_holds_fact(None, neg) is True
     assert read == [(KEY,)]

@@ -37327,10 +37327,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no contrast reflection before either. N reserves every run id that starts `process:`
       as it does a curator's: a `run.begin` under one opens the caller's run under an id of
       its own, a `run.complete` or a `run.progress` on one answers as for a run that does
-      not exist, and a brief save under one fills no summary. N-1 opens and closes a
-      caller's run under such an id, and a run it opened there is closed by the idle close
-      on N. A rollback needs no step: N-1 writes under no run again and accepts those ids,
-      and a duplicate N stored stays and still leaves the session out. `tests/unit/test_reflection_pick_label_scope.py`,
+      not exist, and a brief save under one fills no summary. No client in the repository
+      makes such an id: the SDKs and plugins use the id `run.begin` answers. N-1 opens and
+      closes a caller's run under such an id. On N, such a run, opened on N-1 before or
+      during the upgrade, is closed by the idle close, and its owner's `run.progress` and
+      `run.complete` answer 404. Its live state, intents, commits, pull requests and
+      questions are no longer served (`run_progress`, `run_intent._fetch_state`), and
+      `decision.pr_block` lists its `run_id` in `ignored_args`. The live-state row N-1
+      wrote stays `active`, since the close writes no state row for a reserved id;
+      `run.active` takes the status from the run row and does not list the run as open. A
+      rollback needs no step: N-1 writes under no run again and accepts those ids, and a
+      duplicate N stored stays and still leaves the session out.
+      `tests/unit/test_reflection_pick_label_scope.py`,
       `tests/unit/test_worker_write_label_scope.py` and `tests/unit/test_pass_run_id.py`
       check N's side; the mixed-version gate does not check this rule.
 
