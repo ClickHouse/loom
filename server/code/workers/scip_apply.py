@@ -103,7 +103,8 @@ class CodeScipApplyResult:
     batches_failed: int = 0
     # a batch left pending: a native pass of its tier held its rows, or their lease could
     # not be taken or was lost (`batch_held`), a read of the mirror it needs failed
-    # (`OrderUnread`), its record moved on past its parts (`_read_batch`), it could not
+    # (`OrderUnread`), its record moved on past its parts or a part is no longer stored
+    # (`_read_batch`), an upload sent a part while its run held it (`_hold`), it could not
     # take its fence, or its work in the fence ran past the fence's deadline (`_publish`)
     batches_held: int = 0
     files: int = 0
@@ -462,9 +463,9 @@ async def _apply_job(
     (an erasure fenced it, its renewals failed), or that a store did not answer before its
     last allowed run, leaves it to its lease, as does one that failed while its tier's
     `applying_key` still names the batch (`_named`), and one whose batch waits for its
-    tier's rows or its fence (`_apply_held`), or had a part replaced since the run read it,
-    keeps it running, its namespace's later batches behind it, until a lease passes
-    (`pg_scip_jobs.hold`)."""
+    tier's rows or its fence (`_apply_held`), had a part replaced since the run read it, or
+    fails with a part sent since the run's claim keeps it running, its namespace's later
+    batches behind it, until a lease passes (`pg_scip_jobs.hold`)."""
     from server.code.store.index import pg_scip_jobs
 
     batch_id = str(job.payload["batch_id"])

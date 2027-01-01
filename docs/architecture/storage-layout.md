@@ -620,12 +620,14 @@ table. Requirements, as the module meets them:
   with the store's answer; a run that fails while its tier's `<watermark>_applying` key
   names the batch runs again the same way, as does one whose parts read as no delta of the
   batch's commit, which an upload may be replacing. A run whose batch waits for its tier's
-  rows or its fence, or that finds under the job's row lock that an upload has replaced a
-  part it applied, keeps the job running under a 2-minute lease, a run the cap does not
-  count. While a run applies the batch, a part of another commit or part count is refused
+  rows or its fence, that finds under the job's row lock that an upload has replaced a part
+  it applied, or that fails once an upload has sent any part since its claim, keeps the job
+  running under a 2-minute lease, a run the cap does not count, and a part that replaces one
+  starts the count again. While a run applies the batch, a part of another commit or part count is refused
   with a 503, before it is stored unless the run began while it landed, and once the job
   ended, a part that replaces the one recorded, or one of another commit or part count,
-  makes it ready again. A batch whose runs stopped three times before they ended fails
+  makes it ready again. So do the parts a failed run found no longer stored, once each is
+  sent again. A batch whose runs stopped three times before they ended fails
   too. The batch's bytes are capped by `code_scip_max_batch_bytes`.
   `code_pg_retention_sweep` deletes the jobs 30 days after their enqueue, as the batches'
   TTL does under the ClickHouse authority, which keeps its tables, and then deletes the

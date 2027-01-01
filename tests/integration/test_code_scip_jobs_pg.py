@@ -943,14 +943,15 @@ async def test_a_part_replaced_while_its_batch_applies_is_applied_by_the_next_ru
     assert (await _status(batch)).status == "applied"
 
 
-@pytest.mark.parametrize("when", ["read", "failing"])
+@pytest.mark.parametrize("when", ["read", "failing", "by-the-previous-build"])
 async def test_a_part_replaced_while_the_old_one_fails_its_batch_is_applied_by_the_next_run(
     ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
 ) -> None:
     """The batch's part is a delta of a version no apply takes, which fails the batch for
     good. An upload replaces it with a valid one once the run has read the old bytes, or
     as the run ends the job: the job does not fail for the part the upload replaced, and
-    its next run applies the new one. Sent once more, the part changes nothing."""
+    its next run applies the new one, also where a pod of the previous build recorded it,
+    which counts no part sent. Sent once more, the part changes nothing."""
     batch = _batch()
     await _upload(batch, 0, total=1, payload=DELTA[:-1] + ', "delta_version": 999}')
     stored_parts, fail = scip_apply._stored_parts, pg_scip_jobs.fail
@@ -962,6 +963,13 @@ async def test_a_part_replaced_while_the_old_one_fails_its_batch_is_applied_by_t
 
     async def fails(*args: Any, **kw: Any) -> bool:
         await _upload(batch, 0, total=1, payload=DELTA)
+        if when == "by-the-previous-build":
+            await pg.execute(
+                "UPDATE loom.jobs SET payload = jsonb_set(payload, '{sent}', '1') "
+                "WHERE org = $1 AND id = $2",
+                ORG,
+                job_id(KIND, batch, NS),
+            )
         return await fail(*args, **kw)
 
     with monkeypatch.context() as patch:
@@ -979,13 +987,13 @@ async def test_a_part_replaced_while_the_old_one_fails_its_batch_is_applied_by_t
     assert (await _status(batch)).status == "applied"
 
 
-@pytest.mark.parametrize("when", ["running", "failing", "before-the-read"])
+@pytest.mark.parametrize("when", ["running", "handed-back", "failing", "before-the-read"])
 async def test_a_part_replaced_in_the_last_run_starts_the_batch_s_runs_again(
     ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
 ) -> None:
     """Every run the cap allows stopped before it ended, and an upload replaced the batch's
-    part during the last one, or as the next claim fails the job for them: no run has read
-    the new part, so the job is not failed for the runs of the old one. Nor is it where the
+    part during the last one, which its pass's end may hand back, or as the next claim
+    fails the job for them: no run has read the new part, so the job is not failed for the runs of the old one. Nor is it where the
     last one claimed the job before the upload, read the new part's hash after it and then
     got no answer from ClickHouse: that run was the new part's first."""
     batch, sent = _batch(), DELTA[:-1] + " }"
@@ -1005,11 +1013,13 @@ async def test_a_part_replaced_in_the_last_run_starts_the_batch_s_runs_again(
 
     runs = scip_apply._ATTEMPTS - (when == "before-the-read")
     for run in range(1, runs + 1):
-        assert len(await _claim()) == 1
-        if when == "running" and run == scip_apply._ATTEMPTS:
+        (job,) = await _claim()
+        if when in ("running", "handed-back") and run == scip_apply._ATTEMPTS:
             await _upload(batch, 0, total=1, payload=sent)
+            if when == "handed-back":
+                await pg_scip_jobs.hand_back(job, "the pass ends", spared=True)
         await _lease_passed(batch)
-    if when != "running":
+    if when in ("failing", "before-the-read"):
         with monkeypatch.context() as patch:
             if when == "failing":
                 patch.setattr(pg_scip_jobs, "fail", fails)
