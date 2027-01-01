@@ -157,8 +157,36 @@ def _receiver_field(receiver: str, operand: str) -> str:
     return operand[len(receiver) + 1 :]
 
 
+def _dynamic_indices(node: Any) -> bool:
+    # The receiver typer erases index values. Do not equate an entry at
+    # a fixed key with a different key or one selected by the caller.
+    while node and node.type in {"selector_expression", "index_expression"}:
+        if node.type == "index_expression":
+            key = _field(node, "index")
+            while key and key.type == "selector_expression":
+                key = _field(key, "operand")
+            if not key or key.type != "identifier":
+                return False
+        node = _field(node, "operand")
+    return True
+
+
+def _changes_receiver(pf: ParsedFile, receiver: str, steps: list[Any]) -> bool:
+    for step in steps:
+        for stmt in (step, *named_descendants(step, stop_at="func_literal")):
+            if stmt.type not in {"assignment_statement", "short_var_declaration"}:
+                continue
+            for target in _parts(stmt, "left"):
+                path = go_receiver_chain(target, pf.source)
+                if path == receiver or _receiver_field(receiver, path):
+                    return True
+    return False
+
+
 def _stored_field(pf: ParsedFile, node: Any, steps: list[Any], index: int, operand: str) -> str:
     receiver = _text(_one(node, "receiver"), "name")
+    if _changes_receiver(pf, receiver, steps[:index]):
+        return ""
     if field := _receiver_field(receiver, operand):
         return field
     local = re.split(r"[.\[]", operand, maxsplit=1)[0]
@@ -168,6 +196,7 @@ def _stored_field(pf: ParsedFile, node: Any, steps: list[Any], index: int, opera
             and _text(step, "left").partition(",")[0] == local
             and (value := _one(step, "right"))
             and value.type in {"index_expression", "selector_expression"}
+            and _dynamic_indices(value)
         ):
             # A second assignment can switch the selected entry before the call.
             if any(re.search(rf"\b{re.escape(local)}\b", _text(s)) for s in steps[i + 1 : index]):
@@ -206,7 +235,12 @@ def _stores(pf: ParsedFile, node: Any, field: str, argument: str, suffix: str) -
             dest = _receiver_field(receiver, path)
             if not dest or not (field == dest or field.startswith((dest + ".", dest + "[]"))):
                 continue
-            if found or _one(step, "left") is None or step.type != "assignment_statement":
+            if (
+                found
+                or _one(step, "left") is None
+                or step.type != "assignment_statement"
+                or not _dynamic_indices(target)
+            ):
                 return False
             value = _one(step, "right")
             # Allocating the map before inserting the registered entry is
@@ -292,7 +326,10 @@ def _dispatch(
     if len(calls) != 1:
         return ""
     index, call = calls[0]
-    operand = go_receiver_chain(_field(_field(call, "function"), "operand"), pf.source)
+    source = _field(_field(call, "function"), "operand")
+    if not source or not _dynamic_indices(source):
+        return ""
+    operand = go_receiver_chain(source, pf.source)
     if not operand or not (field := _stored_field(pf, node, steps, index, operand)):
         return ""
     if not _registration_path(parsed, unique, registration, field):

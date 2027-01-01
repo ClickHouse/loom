@@ -326,6 +326,59 @@ async def test_an_unrelated_field_can_implement_the_same_interface(
     repo.definition_chunks.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "dispatch",
+    [
+        "r.active = r.standby; r.active.Send(data)",
+        "r.active = r.standby; target := r.active; target.Send(data)",
+        "target := r.active; r.active = r.standby; r.active.Send(data)",
+        'if key == "x" { r.active = r.standby }; r.active.Send(data)',
+        "r = otherRouter; r.active.Send(data)",
+    ],
+)
+async def test_the_action_cannot_replace_the_registered_receiver(
+    monkeypatch: pytest.MonkeyPatch, dispatch: str
+) -> None:
+    router = (
+        _SOURCES["router.go"]
+        .replace(b"entries map[string]slot", b"active Sink; standby Sink")
+        .replace(b"r.entries[key] = slot{s}", b"r.active = s")
+        .replace(b"target := r.entries[key]\n    target.out.Send(data)", dispatch.encode())
+    )
+    repo, st, rows = _case(monkeypatch, {**_SOURCES, "router.go": router})
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    repo.definition_chunks.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "write,read",
+    [
+        ('"standby"', '"primary"'),
+        ('"standby"', "key"),
+        ("key", '"primary"'),
+    ],
+)
+@pytest.mark.parametrize("local", [True, False])
+async def test_fixed_keys_cannot_be_equated_by_the_receiver_type(
+    monkeypatch: pytest.MonkeyPatch, write: str, read: str, local: bool
+) -> None:
+    dispatch = (
+        f"target := r.entries[{read}]; target.out.Send(data)"
+        if local
+        else f"r.entries[{read}].out.Send(data)"
+    )
+    router = (
+        _SOURCES["router.go"]
+        .replace(b"r.entries[key] = slot{s}", b"r.entries[" + write.encode() + b"] = slot{s}")
+        .replace(b"target := r.entries[key]\n    target.out.Send(data)", dispatch.encode())
+    )
+    repo, st, rows = _case(monkeypatch, {**_SOURCES, "router.go": router})
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    repo.definition_chunks.assert_not_awaited()
+
+
 @pytest.mark.parametrize("written", ["active", "standby", "act"])
 @pytest.mark.parametrize(
     "dispatch",
