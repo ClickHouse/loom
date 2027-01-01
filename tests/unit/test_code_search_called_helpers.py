@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import UUID
@@ -10,9 +11,10 @@ from uuid import UUID
 import pytest
 
 from server.code.app.search import connectivity as graph
-from server.code.app.search import search
+from server.code.app.search import script_bindings, search
 from server.code.app.search.state import CodeSearchResult
 from server.code.app.search_fanout import FANOUT_MEMBER
+from server.code.domain.git_blob import blob_sha
 from server.code.domain.search_scope import build_scope
 from server.observability import degradations
 from server.settings import settings
@@ -55,6 +57,18 @@ class _Packets(ChunkRepo):
         self.calls = [(0, 1, 2), (1, 2, 6), (2, 3, 11)]
         self.reads: list[str] = []
         self.leaders = [self.root, *self.rows]
+        self.suffix = ""
+        self.link = "import {unwrap} from './tasks.js';"
+
+    def source(self, path: str) -> bytes:
+        lines = [""] * 100
+        if path == "lib/queue.ts":
+            lines[0] = self.link
+            lines[19], lines[34] = "class Queue {", "}"
+        for row in self.defs:
+            if row["path"] == path:
+                lines[row["start_line"] - 1 : row["end_line"]] = row["content"].splitlines()
+        return ("\n".join(lines) + "\n" + self.suffix).encode()
 
     async def lexical_search_chunks(self, *a, **kw):
         return [dict(r, lex_score=10 - i) for i, r in enumerate(self.leaders)]
@@ -134,7 +148,12 @@ class _Packets(ChunkRepo):
         return {key: key[-1] for key in keys}
 
     async def file_rows_for_paths(self, org, ns, paths):
-        return {p: dict(indexed_commit=_HEAD, index_error="", loc=100) for p in paths}
+        return {
+            p: dict(
+                indexed_commit=_HEAD, index_error="", loc=100, blob_sha=blob_sha(self.source(p))
+            )
+            for p in paths
+        }
 
 
 @pytest.fixture(autouse=True)
@@ -145,7 +164,23 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
 async def _find(repo: _Packets, query: str = _QUERY, **opts: Any) -> CodeSearchResult:
     loop = asyncio.get_running_loop()
     clock = ManualClock(t=loop.time())
-    with idle_time(loop, clock), patch.object(graph, "time", clock):
+
+    async def read(commit: str, path: str, **kw: Any) -> bytes:
+        assert commit == _HEAD and 0 < kw["max_bytes"] <= 131072
+        return repo.source(path)
+
+    # The manual clock jumps to the deadline while an external thread runs.
+    async def local(fn: Any, *args: Any) -> Any:
+        return fn(*args)
+
+    with (
+        idle_time(loop, clock),
+        patch.object(graph, "time", clock),
+        patch.object(script_bindings, "asyncio", SimpleNamespace(to_thread=local)),
+        patch.object(script_bindings, "repo_for_namespace", return_value=SimpleNamespace()),
+        patch.object(script_bindings, "present_dir", AsyncMock(return_value="checkout")),
+        patch.object(script_bindings.gitrepo.LocalBlobBatch, "read", AsyncMock(side_effect=read)),
+    ):
         return await search(
             cast(Any, repo),
             "acme",
@@ -441,7 +476,13 @@ async def test_a_refusal_during_an_optional_read_reaches_the_caller() -> None:
 
 @pytest.mark.parametrize(
     "parameter",
-    ["offset: () => number", "offset = fallback", "{offset}: Config", "[offset]: Config"],
+    [
+        "offset: () => number",
+        "offset = fallback",
+        "{offset}: Config",
+        "[offset]: Config",
+        r"\u006fffset: () => number",
+    ],
 )
 async def test_a_parameter_can_hide_a_same_file_declaration(parameter: str) -> None:
     repo = _Packets()
@@ -459,6 +500,74 @@ async def test_a_helper_can_bind_its_own_parameter() -> None:
         "offset()", "offset(framed = fallback)"
     )
     result = await _find(repo)
+    assert not any(u.via == "connectivity" for u in result.pool)
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "offset = special;",
+        "function change() { offset = special; }\nchange();",
+        "({offset} = replacements);",
+        r"\u006fffset = special;",
+        "function offset() { return 5; }",
+        "function change() { framed = special; }",
+        "trimPrefix = other;",
+        "function change() { enabled = () => false; }",
+    ],
+)
+async def test_a_rebound_module_helper_is_not_an_answer(suffix: str) -> None:
+    repo = _Packets()
+    repo.suffix = suffix
+    result = await _find(repo)
+    assert not any(u.via == "connectivity" for u in result.pool)
+    assert not result.retrieval_work.get("called_helpers")
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "",
+        "import {unwrap} from './other.js';",
+        "const unwrap = other;",
+        "import type {unwrap} from './tasks.js';",
+        "import {type unwrap} from './tasks.js';",
+        "import {read as unwrap} from './tasks.js';",
+    ],
+)
+async def test_a_different_import_cannot_confirm_a_call(link: str) -> None:
+    repo = _callback()
+    repo.link = link
+    result = await _find(repo, _CALLBACK)
+    assert not any(u.via == "connectivity" for u in result.pool)
+
+
+@pytest.mark.parametrize("reason", ["stale", "oversize", "mismatch", "invalid"])
+async def test_verify_local_bytes_within_one_allowance(
+    monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    repo = _Packets()
+    source = repo.source(_PATH)
+    if reason == "stale":
+        monkeypatch.setattr(repo, "source", lambda _: source)
+        repo.defs[1]["content"] = repo.defs[1]["content"].replace("return 0;", "return 6;")
+    elif reason == "oversize":
+        repo.suffix = "/*" + "x" * script_bindings._MAX_BYTES + "*/"
+    elif reason == "invalid":
+        repo.suffix = "let = ("
+    else:
+        original = repo.file_rows_for_paths
+
+        async def change(*args: Any) -> dict[str, Any]:
+            rows = await original(*args)
+            repo.suffix = "// moved"
+            return rows
+
+        monkeypatch.setattr(repo, "file_rows_for_paths", change)
+    with degradations.scoped():
+        result = await _find(repo)
+        if reason in ("oversize", "mismatch"):
+            assert not degradations.keepable()
     assert not any(u.via == "connectivity" for u in result.pool)
 
 

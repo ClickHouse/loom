@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from server.code.app.search import connectivity as graph
+from server.code.app.search import script_bindings
 from server.code.app.search.priors import _noise_path, query_names_file
 from server.code.app.search.python_bindings import binding_counts, writes_attribute
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
@@ -51,7 +52,7 @@ def _script_definition(unit: CodeUnit, lines: list[str]) -> bool:
 
 
 def _script_sites(unit: CodeUnit, lines: list[str], *, entry: bool = False) -> _Sites:
-    if not _script_definition(unit, lines):
+    if r"\u" in unit.body or not _script_definition(unit, lines):
         return set()
     # A short wrapper has one return. In longer definitions only follow an
     # explicit generic call, whose type arguments can span several lines.
@@ -243,7 +244,14 @@ def _valid_call(edge: _Row, root: CodeUnit, caller: CodeUnit, target: CodeUnit) 
 
 
 async def _bodies(
-    repo: CodeRepo, org: str, ns: str, model: str, root: CodeUnit, path: list[_Row], known: set[str]
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    root: CodeUnit,
+    path: list[_Row],
+    known: set[str],
+    head: str,
 ) -> list[CodeUnit]:
     allow = graph._eligible(org, ns, "", "")
     ids = [path[0]["from_symbol_id"], *(e["to_symbol_id"] for e in path)]
@@ -254,7 +262,7 @@ async def _bodies(
     graph._record(path, nodes, calls, None)
     if len(calls) != len(path):
         return []
-    await graph._verify_files(repo, org, ns, nodes)
+    files = await graph._verify_files(repo, org, ns, nodes)
     compiler = sorted({n["path"] for n in nodes.values()}) if "scip" in calls.values() else []
     if compiler and await repo.scip_stale_paths(org, ns, compiler):
         raise graph._Gap("stale compiler index")
@@ -309,6 +317,10 @@ async def _bodies(
         if not _valid_call(edge, root, caller, unit):
             return []
         caller = unit
+    if not root.path.endswith(".py") and not await script_bindings.verified(
+        org, ns, head, files, [root, *helpers], [edge["line"] for edge in path]
+    ):
+        return []
     await graph.annotate_added(
         repo, org, ns, {s: units[s] for s in ids[1:] if units[s].unit_id not in known}
     )
@@ -363,7 +375,16 @@ async def place_called(
         sid = st.definition_rows[0]["symbol_ids"][0]
         steps = await _steps(repo, org, ns, sid, sites, nested)
         helpers = (
-            await _bodies(repo, org, ns, st.model, root, steps, {u.unit_id for u in ranked})
+            await _bodies(
+                repo,
+                org,
+                ns,
+                st.model,
+                root,
+                steps,
+                {u.unit_id for u in ranked},
+                pin["git_head"]["value"],
+            )
             if steps
             else []
         )

@@ -33,6 +33,7 @@ from server.code.domain.connectivity import (
     support,
     unique_interior,
 )
+from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.tokenize import _subtokens, code_tokens
 from server.code.domain.index.compiler_tiers import TIERS, owns_path
 from server.code.domain.index.graph_stamp import STAMP_KEYS
@@ -262,7 +263,9 @@ async def _definitions(
     return {r["symbol_id"]: r for r in rows if counts[r["symbol_id"]] == 1 and allowed(r["path"])}
 
 
-async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row]) -> None:
+async def _verify_files(
+    repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row]
+) -> dict[str, _Row]:
     # Both hops can land in the same file. Check every extent against one live
     # row for that path, including definitions that sampling removed from the graph.
     files = await repo.file_rows_for_paths(org, ns, sorted({r["path"] for r in nodes.values()}))
@@ -276,6 +279,7 @@ async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row
             or not 1 <= row["start_line"] <= row["end_line"] <= file["loc"]
         ):
             raise _Gap("stale definition")
+    return files
 
 
 @dataclass
@@ -753,6 +757,12 @@ async def bounded_walk(
     remaining = result.budget.left_ms() if result.budget is not None else None
     seconds = walk_budget_ms(remaining, metric=metric) / 1000
     started = time.monotonic()
+    # A source check in a worker thread must stop waiting when this walk expires.
+    parent = bounded_parse.LOCK_WAIT.get()
+    wait = bounded_parse.LockWait(seconds)
+    token = bounded_parse.LOCK_WAIT.set(
+        parent if parent and parent.deadline < wait.deadline else wait
+    )
 
     def check() -> None:
         if work.get(read_key, 0) >= _MAX_READS:
@@ -793,6 +803,7 @@ async def bounded_walk(
         degradations.partial("code_index", f"{metric}_unavailable", exc)
         raise _Gap("unavailable") from exc
     finally:
+        bounded_parse.LOCK_WAIT.reset(token)
         work[f"{metric}_ms"] = int((time.monotonic() - started) * 1000)
 
 

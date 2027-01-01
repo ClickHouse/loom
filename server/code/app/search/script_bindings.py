@@ -1,0 +1,133 @@
+"""Confirm the script bindings of a short call chain at the pinned revision."""
+
+from __future__ import annotations
+
+import asyncio
+import posixpath
+import re
+from contextlib import aclosing
+from itertools import pairwise
+from typing import Any
+
+from server.code.app.index import gitrepo
+from server.code.app.index.mirrors import present_dir
+from server.code.app.read import _verified_blob
+from server.code.app.search import connectivity as graph
+from server.code.domain.extract import bounded_parse
+from server.code.domain.extract.lang_typescript_nodes import _grammar_for, _parser
+from server.code.domain.extract.treesitter import ParsedFile
+from server.code.domain.extract.ts_call_sites import ScriptCalls
+from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit
+
+_MAX_BYTES = 128 * 1024  # one allowance across the entire call chain
+
+
+def _imported(node: Any, caller: str, target: str) -> bool:
+    """One unaliased relative import, including a typed file with an emitted suffix."""
+    spec = node.parent
+    if spec.type != "import_specifier" or spec.child_by_field_name("alias") is not None:
+        return False
+    stmt = spec.parent.parent.parent
+    if stmt.type != "import_statement" or stmt.parent.type != "program":
+        return False
+    if any(c.type == "type" for n in (spec, stmt) for c in n.children):
+        return False
+    path = stmt.child_by_field_name("source")
+    if not path:
+        return False
+    rel = path.text[1:-1].decode()
+    if not rel.startswith(("./", "../")):
+        return False
+    dest = posixpath.normpath(posixpath.join(posixpath.dirname(caller), rel))
+    return dest == target or dest == re.sub(r"\.([mc]?)ts$", r".\1js", target)
+
+
+def _bound(
+    source: ScriptCalls, caller: CodeUnit, helper: CodeUnit, line: int | None, *, body: bool
+) -> bool:
+    """Every mention must be the declaration, the named import or a direct call."""
+    name = graph._leaf(helper.symbol)
+    nodes = source._occurrences(name.encode())
+    if not nodes:
+        return False
+    declarations = calls = 0
+    for node in nodes:
+        parent = node.parent
+        if parent.type == "call_expression" and parent.child_by_field_name("function") == node:
+            calls += int(node.start_point[0] + 1 == line)
+            continue
+        if body:
+            if parent.type != "function_declaration" or parent.child_by_field_name("name") != node:
+                return False
+            item = parent.parent if parent.parent.type == "export_statement" else parent
+            if (
+                item.parent.type != "program"
+                or item.start_point[0] + 1 != helper.start_line
+                or item.end_point[0] + 1 != helper.end_line
+                or (caller.path != helper.path and item.type != "export_statement")
+            ):
+                return False
+        elif not _imported(node, caller.path, helper.path):
+            return False
+        declarations += 1
+    return declarations == 1 and (line is None or calls == 1)
+
+
+def _matches(sources: dict[str, bytes], chain: list[CodeUnit], lines: list[int]) -> bool:
+    modules = {}
+    for path, data in sources.items():
+        if b"\\u" in data or re.search(rb"\b(?:eval|with)\s*\(", data):
+            return False
+        lang = _grammar_for(path)
+        tree = bounded_parse.parse(_parser(lang), data)
+        if tree.root_node.has_error:
+            return False
+        modules[path] = ScriptCalls(ParsedFile(path=path, lang=lang, tree=tree, source=data))
+    for u in chain:
+        excerpt = retained_source_lines(
+            dict(content=u.body, start_line=u.start_line, end_line=u.end_line)
+        )
+        actual = sources[u.path].decode().split("\n")[u.start_line - 1 : u.end_line]
+        if not excerpt or "".join(excerpt).removesuffix("\n") != "\n".join(actual):
+            return False
+    root = chain[0]
+    if root.symbol.count("::") == 1 and not _bound(modules[root.path], root, root, None, body=True):
+        return False
+    for (caller, helper), line in zip(pairwise(chain), lines, strict=True):
+        local = caller.path == helper.path
+        if not _bound(modules[helper.path], caller, helper, line if local else None, body=True):
+            return False
+        if not local and not _bound(modules[caller.path], caller, helper, line, body=False):
+            return False
+    return True
+
+
+async def verified(
+    org: str,
+    ns: str,
+    head: str,
+    files: dict[str, dict[str, Any]],
+    chain: list[CodeUnit],
+    lines: list[int],
+) -> bool:
+    """Use the same paths and hashes as the graph, with no additional index query."""
+    cfg = repo_for_namespace(org, ns)
+    if not cfg or externally_indexed(cfg) or not (directory := await present_dir(cfg)):
+        raise graph._Gap("incomplete graph")
+    sources = {}
+    remaining = _MAX_BYTES
+    async with aclosing(gitrepo.LocalBlobBatch(directory)) as batch:
+        for path in dict.fromkeys(u.path for u in chain):
+            expected = files[path].get("blob_sha")
+            if not expected or remaining <= 0:
+                raise graph._Gap("stale definition")
+            data, _ = await _verified_blob(
+                directory, path, head, expected, max_bytes=remaining, batch=batch
+            )
+            if not data or len(data) > remaining:
+                raise graph._Gap("stale definition")
+            sources[path] = data
+            remaining -= len(data)
+    return await asyncio.to_thread(_matches, sources, chain, lines)
