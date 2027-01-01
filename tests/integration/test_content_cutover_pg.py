@@ -18,18 +18,20 @@ start, one refused under one served model copies under the next, and one that bu
 rows than main holds or a shard that holds other rows does not verify. The runner carries a
 row of every per-document table, the catalog as Postgres serves it, the sealed originals,
 the holds and a user erasure's wait of a populated cell, and drops and truncates only after
-every shard's backup verified: a killed run resumes, step 9 refuses before the copy ended
-for every org or with a shard with no verified backup and is not held by a namespace made
-since, the namespaces owed a copy are those main holds heads or sync members of, a run after
-the copy ended copies nothing and its step 9 refuses them while the served writes and a
-namespace made on its shard since keep their rows, a namespace erasure's wait refuses its
-namespace before it is placed, a ClickHouse-only cell keeps its rows, and a shard lost
-before its backup verified, found by a connected process or one that connects first, is
-rebuilt from main's tables with what was written since replayed, while a restore from its
-backup taken before the copy ended is refused."""
+every shard's backup verified: a killed run resumes, copies started together copy once and
+wait for the end, step 9 refuses before the copy ended for every org or with a shard with no
+verified backup and is not held by a namespace made since, the namespaces owed a copy are
+those main holds heads or sync members of, a run after the copy ended copies nothing and its
+step 9 refuses them while the served writes and a namespace made on its shard since keep
+their rows, a namespace erasure's wait refuses its namespace before it is placed, a
+ClickHouse-only cell keeps its rows, and a shard lost before its backup verified, found by a
+connected process or one that connects first, is rebuilt from main's tables with what was
+written since replayed, while a restore from its backup taken before the copy ended is
+refused."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import itertools
@@ -1767,6 +1769,22 @@ async def test_a_killed_run_resumes_past_what_it_verified(
     assert copied == [second] and report.finished
 
 
+async def test_copies_started_together_copy_once_and_wait_for_the_end(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two copies started at once, as two processes that boot together run them: one takes
+    the `content-cutover` lease and copies, the other waits until the end is recorded and
+    copies nothing, and both return that end."""
+    org = unique_org("cutover-boot")
+    await _one_document(org)
+    monkeypatch.setattr(content_cutover_run, "POLL_S", 0.05)
+    reports = await asyncio.gather(content_cutover_run.copy(), content_cutover_run.copy())
+    assert sorted(r.copied for r in reports) == [[], [quoted_scope(org, NS)]]
+    ended = datetime.fromisoformat(await store.record(store.COPIED))
+    assert [r.copied_at for r in reports] == [ended, ended]
+    assert await store.verified(org) == {NS}
+
+
 async def test_step_9_refuses_before_the_copy_ended_and_every_shard_backed_up(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1912,9 +1930,8 @@ async def test_a_run_after_the_copy_ended_leaves_step_9_to_the_namespaces_main_n
         await content_cutover_run.run()
     named = f"{quoted_scope(org, NS)}, {quoted_scope(org, 'later')}"
     assert f"after the copy ended, 2 in all: {named};" in str(refused.value)
-    assert str(refused.value).endswith(
-        "main's tables stay, since main may hold documents of them that no shard holds"
-    )
+    assert "main's tables stay, since main may hold documents of them" in str(refused.value)
+    assert "report it with these names" in str(refused.value)
     assert copies == [] and await store.verified(org) == set()
     assert await store.record(store.COPIED) == copied
     assert "later" not in (await content_directory.resolve(org, ["later"])).placed

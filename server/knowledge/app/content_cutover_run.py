@@ -1,9 +1,9 @@
 """The content tier's cutover run (docs/architecture/content-shards.md#the-cutover-run):
 every Postgres-mode org through the copy's steps 1-7 (`content_cutover`), a base backup of
 every shard that holds the copies (step 8), then the drop of what the cell kept of them
-(step 9). No path calls it yet. Only steps 1-7 must end before the deployment serves: step 8
-may wait two backup intervals for a shard's backup, and steps 8 and 9 may refuse, so they
-run while it serves.
+(step 9). No path calls it yet. Only steps 1-7 must end before the deployment serves, and
+`copy` runs them alone: step 8 may wait two backup intervals for a shard's backup, and steps
+8 and 9 may refuse, so `run` takes them while it serves.
 
 Once every org's namespaces verified, step 8 waits for a base backup of each shard that
 holds a copied namespace and verifies it: on ClickHouse Cloud the service's next scheduled
@@ -18,7 +18,7 @@ documents-class rows from every census table that keeps other classes beside the
 the guard's tables, deletes the documents' content keys and drops the Postgres tables
 content shards replace (`DROPPED_PG`). The copy's end is final: a run after it copies
 nothing, and a namespace main names with no verified copy then holds step 9 alone, whose
-refusal names it and keeps main's tables.
+refusal names it, keeps main's tables and asks the operator to report it.
 """
 
 from __future__ import annotations
@@ -63,7 +63,8 @@ log = logging.getLogger(__name__)
 LEASE_KINDS: Final = ("content-cutover", "content-backup")
 _LEASE: Final = "content-cutover"
 _LEASE_TTL_S: Final = 60.0  # not a setting: renewed every sixth of it while held
-# not a setting: the pace of step 8's reads while it waits, which changes no outcome
+# not a setting: the pace of the reads of a wait for another process's copy or for a
+# shard's backup, which changes no outcome
 POLL_S: Final = 30.0
 # not a setting: what a rebuild leaves itself to copy a shard from main's tables and replay
 # its batch logs before they may drop the oldest row it replays
@@ -75,7 +76,8 @@ _GONE: Final = frozenset({UNKNOWN_DATABASE_CODE, UNKNOWN_TABLE_CODE})
 class CutoverRefused(RuntimeError):
     """A step the cutover cannot take yet: step 8 with no backup destination or no backup in
     two backup intervals, step 9 before the copy ended for every org and every shard holds a
-    verified backup, or a rebuild of a shard whose copy cannot be made again."""
+    verified backup or while a namespace main names has no verified copy, or a rebuild of a
+    shard whose copy cannot be made again."""
 
 
 class ShardLost(RuntimeError):
@@ -85,30 +87,56 @@ class ShardLost(RuntimeError):
 
 @dataclass
 class Report:
-    """What a run did: the namespaces it copied, the shards whose backup it verified, and
-    whether step 9 ran to its end."""
+    """What a run did: the namespaces it copied, when the copy ended (None under ClickHouse
+    alone), the shards whose backup it verified, and whether step 9 ran to its end."""
 
     copied: list[str] = field(default_factory=list)
+    copied_at: datetime | None = None
     backed_up: list[int] = field(default_factory=list)
     finished: bool = False
 
 
-async def run() -> Report:
-    """Take every Postgres-mode org through steps 1-7 (`cutover_org`), then steps 8 and 9,
-    under the `content-cutover` lease; a run stopped anywhere starts again where it stopped,
-    its verified namespaces and backups recorded. Nothing under ClickHouse alone, which has
-    no content shards. CutoverMismatch, once every org is tried, when a namespace did not
-    verify before the copy ended; steps 8 and 9 wait for a run in which every one does.
-    After the end it copies nothing and refuses nothing at the copy, but returns only once
-    steps 8 and 9 end: step 8 may wait two backup intervals for each shard's backup and
-    raise ShardLost or CutoverRefused, and step 9 raises CutoverRefused while it cannot run
-    (`_check_finishable`). So the deployment serves once the copy ended, not once `run`
-    returns."""
+async def copy() -> Report:
+    """Steps 1-7 alone, the part that must end before the deployment serves: every
+    Postgres-mode org through the copy (`_copy_all`) under the `content-cutover` lease and
+    inside the guard's `migrating()`, unless its end is recorded. While another process
+    holds the lease, it waits until that one records the copy's end or lets the lease go, so
+    of processes that start together one copies and the others wait. Nothing under
+    ClickHouse alone, which has no content shards. CutoverMismatch, once every org is tried,
+    when a namespace did not verify."""
     report = Report()
     if not pg.enabled():
         return report
     ch.set_query_tag("content_cutover")
     # Its statements name the tables the guard keeps every other reader from.
+    with shard_replaced_tables.migrating():
+        while True:
+            try:
+                async with leases.cluster_lease(_LEASE, ttl_s=_LEASE_TTL_S):
+                    report.copied_at = await _copy_all(report)
+                    return report
+            except leases.LeaseBusy as e:
+                if e.name != _LEASE:  # a lease the copy takes, not another process's copy
+                    raise
+            if recorded := await store.record(store.COPIED):
+                report.copied_at = datetime.fromisoformat(recorded)
+                return report
+            await asyncio.sleep(POLL_S)
+
+
+async def run() -> Report:
+    """The copy (`copy`), then steps 8 and 9 under the `content-cutover` lease, taken again;
+    a run stopped anywhere starts again where it stopped, its verified namespaces and
+    backups recorded, and a second run that finds the lease held past the copy raises
+    LeaseBusy at once. Nothing under ClickHouse alone. After the copy's end it copies
+    nothing and refuses nothing at the copy, but returns only once steps 8 and 9 end: step 8
+    may wait two backup intervals for each shard's backup and raise ShardLost or
+    CutoverRefused, and step 9 raises CutoverRefused while it cannot run
+    (`_check_finishable`). So the deployment serves once the copy ended, not once `run`
+    returns."""
+    report = await copy()
+    if report.copied_at is None:
+        return report
     with shard_replaced_tables.migrating():
         async with leases.cluster_lease(_LEASE, ttl_s=_LEASE_TTL_S):
             if await store.record(store.FINISHED) == pg_cursors.DONE:
@@ -116,8 +144,7 @@ async def run() -> Report:
                 return report
             # A run stopped after step 9's drop has only the rest of step 9 left.
             if not await store.heads_dropped():
-                copied_at = await _copy_all(report)
-                report.backed_up = await back_up_all(copied_at)
+                report.backed_up = await back_up_all(report.copied_at)
             await finish()
             report.finished = True
     return report
@@ -125,10 +152,11 @@ async def run() -> Report:
 
 async def _copy_all(report: Report) -> datetime:
     """Run steps 1-7 for every org, the namespaces copied added to `report`, unless a run
-    ended them already; when they ended for every org. Their end is final: after it this
-    copies nothing, refuses nothing and returns the recorded end. The deployment serves from
-    then on while steps 8 and 9 run, and a namespace that a document head or a sync member
-    of main names with no verified copy holds step 9 alone (`_check_finishable`)."""
+    ended them already; when they ended for every org. Its caller holds the
+    `content-cutover` lease inside `migrating()`. Their end is final: after it this copies
+    nothing, refuses nothing and returns the recorded end. The deployment serves from then
+    on while steps 8 and 9 run, and a namespace that a document head or a sync member of
+    main names with no verified copy holds step 9 alone (`_check_finishable`)."""
     recorded = await store.record(store.COPIED)
     if recorded:
         return datetime.fromisoformat(recorded)
@@ -148,14 +176,19 @@ async def _copy_all(report: Report) -> datetime:
 
 
 def _owed_text(owed: Sequence[tuple[str, str]]) -> str:
-    """Why the namespaces `owed` names hold step 9 once the copy ended: main holds documents
-    of them with no verified copy, which only a broken rule leaves, and may hold some that
-    no shard holds, so no run copies them and main's tables stay."""
+    """Why the namespaces `owed` names hold step 9 once the copy ended, and what the
+    operator does: main holds documents of them with no verified copy, which only a broken
+    rule leaves; no run copies them, since a copy would delete what the shard served since,
+    and main's tables stay, since main may hold documents of them that no shard holds. No
+    step clears such a namespace, so the operator reports it, and erasure still reaches
+    main's tables."""
     listed, unlisted = leading_names(quoted_scope(org, ns) for org, ns in owed)
     return (
         f"namespaces with documents on main and no verified copy after the copy ended, "
         f"{len(owed)} in all: {listed}{', ...' if unlisted else ''}; no run copies them, and "
-        "main's tables stay, since main may hold documents of them that no shard holds"
+        "main's tables stay, since main may hold documents of them that no shard holds. Only "
+        "a bug leaves one and no step clears it: report it with these names. The deployment "
+        "serves meanwhile, and erasure still reaches main's tables"
     )
 
 
@@ -457,6 +490,7 @@ __all__ = [
     "Report",
     "ShardLost",
     "back_up_all",
+    "copy",
     "finish",
     "rebuild",
     "run",

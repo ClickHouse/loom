@@ -11,9 +11,11 @@ run's model alone, or the run ended when another writer changed the row. The per
 tables' rows as the copy carries them and the erasure waits it carries or refuses before
 the namespace is placed. Then the run (server/knowledge/app/content_cutover_run.py): nothing
 under ClickHouse alone, a rebuild under the run's lease, a shard lost only when it answers
-without its tables or copies, whether it connects or queries first, the copy's end recorded
-once and final, a run after it backing up and leaving step 9 refused on a namespace main
-holds documents of with no verified copy, a rebuild's replay from the copy's end, its
+without its tables or copies, whether it connects or queries first, the copy alone under the
+run's lease and the guard's `migrating()`, waiting for another process until it records the
+end or lets the lease go, the copy's end recorded once and final, a run taking steps 8 and 9
+after the copy, a run after the end backing up and leaving step 9 refused on a namespace
+main holds documents of with no verified copy, a rebuild's replay from the copy's end, its
 refusal a day before the batch logs may drop the rows it replays, and a stopped rebuild
 going on while they hold what it replays, step 8's check of the copies after each backup,
 and step 9's refusals."""
@@ -775,8 +777,8 @@ async def test_a_clickhouse_only_run_sends_no_statement_and_takes_no_lease(
     monkeypatch.setattr(leases, "cluster_lease", refuse)
     monkeypatch.setattr(cutover_store, "record", refuse)
     monkeypatch.setattr(cutover_store, "orgs", refuse)
-    report = await content_cutover_run.run()
-    assert report == content_cutover_run.Report()
+    assert await content_cutover_run.copy() == content_cutover_run.Report()
+    assert await content_cutover_run.run() == content_cutover_run.Report()
 
 
 async def test_a_rebuild_reads_nothing_while_another_holds_the_cutover_lease(
@@ -946,7 +948,8 @@ async def test_step_9_refuses_before_the_copy_ended_for_every_org(
 OWED_TEXT = (
     "namespaces with documents on main and no verified copy after the copy ended, 1 in all: "
     "'acme/later'; no run copies them, and main's tables stay, since main may hold documents "
-    "of them that no shard holds"
+    "of them that no shard holds. Only a bug leaves one and no step clears it: report it with "
+    "these names. The deployment serves meanwhile, and erasure still reaches main's tables"
 )
 
 
@@ -1066,6 +1069,7 @@ def _copies(monkeypatch: pytest.MonkeyPatch, copied: str, owed: list[tuple[str, 
 
     async def record(name: str, key: str = "") -> str:
         assert name == cutover_store.COPIED
+        did.append("read the end")
         return copied
 
     async def unverified() -> list[tuple[str, str]]:
@@ -1075,6 +1079,9 @@ def _copies(monkeypatch: pytest.MonkeyPatch, copied: str, owed: list[tuple[str, 
         return ["acme"]
 
     async def cutover_org(org: str) -> list[str]:
+        # Refuses a statement on a guarded table outside `migrating()`.
+        table = min(shard_replaced_tables.GUARDED)
+        await shard_replaced_tables.guard(f"SELECT 1 FROM {table}", None, None)
         did.append(f"copied {org}")
         return [ns for _, ns in owed]
 
@@ -1099,22 +1106,150 @@ def _copies(monkeypatch: pytest.MonkeyPatch, copied: str, owed: list[tuple[str, 
     return did
 
 
-async def test_the_copy_takes_every_org_and_records_its_end(
+def _lease(monkeypatch: pytest.MonkeyPatch, did: list[str], busy: int = 0) -> None:
+    """The `content-cutover` lease, which another process holds for the first `busy` takes;
+    each take noted in `did`."""
+    takes = 0
+
+    @asynccontextmanager
+    async def lease(name: str, **_: Any) -> AsyncIterator[None]:
+        nonlocal takes
+        takes += 1
+        if takes <= busy:
+            did.append("lease busy")
+            raise leases.LeaseBusy(name)
+        did.append(f"took {name}")
+        yield
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    monkeypatch.setattr(content_cutover_run, "POLL_S", 0.0)
+
+
+async def test_the_copy_takes_every_org_under_the_lease_and_records_its_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when the copy a boot runs before it serves copies outside the cutover's lease
+    or the guard's `migrating()`, or does not record its end."""
     did = _copies(monkeypatch, "", [("acme", "docs")])
-    report = content_cutover_run.Report()
-    copied_at = await content_cutover_run._copy_all(report)
-    assert did == ["copied acme", "recorded the end"]
+    _lease(monkeypatch, did)
+    report = await content_cutover_run.copy()
+    assert did == ["took content-cutover", "read the end", "copied acme", "recorded the end"]
     assert report.copied == [quoted_scope("acme", "docs")]
-    assert copied_at > datetime.fromisoformat(COPIED_AT)
+    assert report.copied_at is not None
+    assert report.copied_at > datetime.fromisoformat(COPIED_AT)
 
 
-async def test_a_run_after_the_copy_ended_copies_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_copy_after_its_end_copies_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     did = _copies(monkeypatch, COPIED_AT, [])
-    report = content_cutover_run.Report()
-    assert await content_cutover_run._copy_all(report) == datetime.fromisoformat(COPIED_AT)
-    assert did == [] and report.copied == []
+    _lease(monkeypatch, did)
+    report = await content_cutover_run.copy()
+    assert did == ["took content-cutover", "read the end"]
+    assert report.copied == [] and report.copied_at == datetime.fromisoformat(COPIED_AT)
+
+
+async def test_the_copy_waits_for_another_process_to_record_its_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a process that starts beside the one copying raises LeaseBusy, which
+    would stop its start, or copies once the other recorded the end."""
+    did = _copies(monkeypatch, "", [("acme", "docs")])
+    _lease(monkeypatch, did, busy=5)
+    ends = iter(["", "", COPIED_AT])
+
+    async def record(name: str, key: str = "") -> str:
+        assert name == cutover_store.COPIED
+        did.append("read the end")
+        return next(ends)
+
+    monkeypatch.setattr(cutover_store, "record", record)
+    report = await content_cutover_run.copy()
+    assert did == ["lease busy", "read the end"] * 3
+    assert report.copied == [] and report.copied_at == datetime.fromisoformat(COPIED_AT)
+
+
+async def test_the_copy_takes_over_when_the_other_process_lets_the_lease_go(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a process waits for an end that the process holding the lease never
+    records, such as one whose copy failed or that stopped."""
+    did = _copies(monkeypatch, "", [("acme", "docs")])
+    _lease(monkeypatch, did, busy=1)
+    report = await content_cutover_run.copy()
+    assert did == [
+        "lease busy",
+        "read the end",
+        "took content-cutover",
+        "read the end",
+        "copied acme",
+        "recorded the end",
+    ]
+    assert report.copied == [quoted_scope("acme", "docs")]
+
+
+async def test_the_copy_raises_a_lease_it_takes_that_another_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the copy's wait for another process takes in a LeaseBusy of another
+    lease, raised inside the copy."""
+    did = _copies(monkeypatch, "", [("acme", "docs")])
+    _lease(monkeypatch, did)
+    # A wait would find the end recorded and return, where the copy raises.
+    ends = iter(["", COPIED_AT])
+
+    async def record(name: str, key: str = "") -> str:
+        did.append("read the end")
+        return next(ends)
+
+    async def cutover_org(org: str) -> list[str]:
+        raise leases.LeaseBusy("other")
+
+    monkeypatch.setattr(cutover_store, "record", record)
+    monkeypatch.setattr(content_cutover, "cutover_org", cutover_org)
+    with pytest.raises(leases.LeaseBusy, match="other"):
+        await content_cutover_run.copy()
+    assert did == ["took content-cutover", "read the end"]
+
+
+async def test_a_run_whose_copy_another_process_ended_takes_steps_8_and_9(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run does not go through the copy's wait, or takes steps 8 and 9 without
+    the lease: it would back up from no recorded end, or verify a backup beside another
+    run."""
+    did: list[str] = []
+    _lease(monkeypatch, did, busy=1)
+
+    async def record(name: str, key: str = "") -> str:
+        did.append(f"read {name}")
+        return COPIED_AT if name == cutover_store.COPIED else ""
+
+    async def dropped() -> bool:
+        return False
+
+    async def back_up_all(copied_at: datetime) -> list[int]:
+        did.append(f"step 8 since {copied_at.isoformat()}")
+        return [1]
+
+    async def finish() -> None:
+        did.append("step 9")
+
+    monkeypatch.setattr(cutover_store, "record", record)
+    monkeypatch.setattr(cutover_store, "heads_dropped", dropped)
+    monkeypatch.setattr(content_cutover_run, "back_up_all", back_up_all)
+    monkeypatch.setattr(content_cutover_run, "finish", finish)
+    report = await content_cutover_run.run()
+    assert did == [
+        "lease busy",
+        f"read {cutover_store.COPIED}",
+        "took content-cutover",
+        f"read {cutover_store.FINISHED}",
+        f"step 8 since {COPIED_AT}",
+        "step 9",
+    ]
+    assert report == content_cutover_run.Report(
+        copied_at=datetime.fromisoformat(COPIED_AT), backed_up=[1], finished=True
+    )
 
 
 async def test_a_run_after_the_copy_ended_backs_up_and_leaves_step_9_refused(
