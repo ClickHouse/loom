@@ -1030,6 +1030,7 @@ server/memory/app/search/taken_up.py::_read::2                                  
 server/memory/app/search/telemetry.py::_build_query_node_row::1                        write
 server/memory/app/search/telemetry.py::_build_trace_row::1                             telemetry
 server/memory/app/search/telemetry.py::_ledger_run_label::1                            telemetry
+server/memory/app/search/telemetry.py::_name_current_state::1                          telemetry
 server/memory/app/search/telemetry.py::_schedule_exposure::1                           telemetry
 server/memory/app/search/telemetry.py::_schedule_recall_credit._bg_usage::1            telemetry
 server/memory/app/search/telemetry.py::_schedule_trace_log._bg::1                      telemetry
