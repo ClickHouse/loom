@@ -102,7 +102,7 @@ def pending(store: _Kept, monkeypatch: pytest.MonkeyPatch) -> _Kept:
 def short_claim(claims: FakeLeases, monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
     """`claims` whose blocks are real and end 0.4 s after their take."""
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.0)
-    monkeypatch.setattr(kh, "_CLAIM_RESERVE_S", 0.1, raising=False)
+    monkeypatch.setattr(kh, "_CLAIM_RESERVE_S", 0.1)
     claims.real_ttl_s = 1.0
     return claims
 
@@ -129,6 +129,17 @@ def test_links_that_fail_after_a_pending_add_answer_their_own_error(
     assert pending.documents[ONE].content == "new text"
 
 
+def _served_under_the_target(store: _Kept, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`store` holds a live document at ONE under the target `a`, which the request reads
+    (`label_scope.scope` with no loader: the plain filter of the target, in place of the
+    one `calls` stands in), so a write landing in the shadow finds it by its claim's read
+    and retires it."""
+    store.apart["a"] = {
+        ONE: _doc(NS, 1).model_copy(update={"org": "org-a", "namespace": "a", "source_uri": ONE})
+    }
+    monkeypatch.setattr(kh.label_scope, "scope", SCOPE)
+
+
 @pytest.mark.parametrize("down", [False, True])
 def test_a_labelled_write_not_yet_published_replaces_and_audits(
     pending: _Kept,
@@ -142,6 +153,7 @@ def test_a_labelled_write_not_yet_published_replaces_and_audits(
     other name live, or retires it once its claim is given up, or leaves no audit row,
     whether or not its links apply."""
     monkeypatch.setattr(kh, "handle_knowledge_upsert", UPSERT)
+    _served_under_the_target(pending, monkeypatch)
     removed: list[str] = []
 
     async def supersede(*named: str) -> None:
@@ -153,8 +165,7 @@ def test_a_labelled_write_not_yet_published_replaces_and_audits(
     shadow = naming.shadow_of("a")
     body = _upsert_body("new text", derived_from=[])
     body.namespace = shadow
-    elsewhere: Any = (SimpleNamespace(namespace="a"),)
-    w = kh._Labelled(body, R1, shadow, None, elsewhere, False)
+    w = kh._Labelled(body, R1, shadow, None)
     with pytest.raises(errors.BackendUnavailableError if down else PublicationPending):
         asyncio.run(kh._write_labelled("knowledge.upsert", w, duplicate_hints=False))
     assert removed == ["org-a", shadow, ONE]
@@ -258,13 +269,13 @@ def test_a_labelled_write_whose_effects_outlast_the_claim_still_replaces_and_aud
     """Fails when the claim's cut skips the audit row, or effects that use up the claim
     leave the document under the other name live."""
     monkeypatch.setattr(kh, "handle_knowledge_upsert", UPSERT)
+    _served_under_the_target(pending, monkeypatch)
     monkeypatch.setattr(kh, "_supersede_other_name", removed := AsyncMock())
     effects.stuck = True
     shadow = naming.shadow_of("a")
     body = _upsert_body("new text", **({"derived_from": []} if links else {}))
     body.namespace = shadow
-    elsewhere: Any = (SimpleNamespace(namespace="a"),)
-    w = kh._Labelled(body, R1, shadow, None, elsewhere, False)
+    w = kh._Labelled(body, R1, shadow, None)
     with pytest.raises(leases.ClaimExpired if links else PublicationPending):
         asyncio.run(kh._write_labelled("knowledge.upsert", w, duplicate_hints=False))
     removed.assert_awaited_once_with("org-a", shadow, ONE)
@@ -312,7 +323,7 @@ async def test_the_real_retirement_runs_after_a_publication_without_an_answer(
     monkeypatch.setattr(documents_repo, "insert_many", unanswered)
     monkeypatch.setattr(kh.legal_holds, "assert_not_held", AsyncMock())  # no hold
     body = KnowledgeUpsertInput(org=ORG, namespace=SHADOW, source_uri=URI, content="new text")
-    w = kh._Labelled(body, R1, SHADOW, None, (_doc(NS, 1),), False)
+    w = kh._Labelled(body, R1, SHADOW, None)
     with pytest.raises(PublicationPending):
         await kh._write_labelled("knowledge.upsert", w, duplicate_hints=False)
     assert claims.busy == {source_claims.claim_name(ORG, SHADOW, URI)}
@@ -401,6 +412,38 @@ async def test_a_pending_edit_whose_claim_is_kept_answers_when_to_send_reindex_a
     assert "reindex=true again" in str(e.value)
     assert 50 <= e.value.extra["retry_after_s"] <= 60
     assert (e.value.extra["reason"], len(claims.takes)) == ("source_busy", 1)
+    assert e.value.extra["committed"] is True
+
+
+async def test_the_repeat_of_a_pending_edit_whose_claim_was_kept_reindexes(
+    effects: Effects,
+    claims: FakeLeases,
+    world: World,
+    edits: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the call the refusal asks for finds the metadata as sent and answers
+    `unchanged` with the reindex still not run."""
+    claims.real_ttl_s = source_claims.SOURCE_CLAIM_S
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    stored: list[str] = []
+
+    async def unanswered(_live: Any, row: Any, *_: Any, **__: Any) -> None:
+        stored.append(row["title"])
+        world.put(_doc(SHADOW, 3).model_copy(update={"title": row["title"]}))
+        for claim in rmt_carry._claim_writes.get():
+            claim.pending.add("the document row")
+        raise PublicationPending
+
+    monkeypatch.setattr(kh, "_store_edit", unanswered)
+    with pytest.raises(errors.OverloadedError, match="the metadata was committed"):
+        await _edit(title="New", reindex=True)
+    assert edits.reindexed == []
+    claims.busy.clear()  # the claim expired
+    out = await _edit(title="New", reindex=True)
+    assert (stored, len(edits.reindexed)) == (["New"], 1)
+    assert (out.outcome, out.chunks_reindexed) == ("updated", 1)
 
 
 async def test_a_pending_edit_that_gave_its_claim_up_reindexes(

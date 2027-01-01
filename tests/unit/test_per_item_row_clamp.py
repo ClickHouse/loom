@@ -775,7 +775,7 @@ async def test_the_memory_list_notes_the_label_set_of_each_row_it_serves(
     async def counts(*a: Any, **kw: Any) -> tuple[int, int]:
         return len(rows), len(rows)
 
-    async def version(org: str, namespace: str) -> int:
+    async def version(org: str, namespace: str, **kw: Any) -> int:
         return 0
 
     async def no_lapses(org: str, target: str) -> dict[str, Any]:

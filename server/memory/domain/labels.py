@@ -1000,6 +1000,78 @@ def holds_kept(row: Any) -> bool:
     return label_scope.holds_kept(row_label(row)[0])
 
 
+def drops_kept(served: Any, row: Any) -> bool:
+    """Whether `row`, a version written over `served`, leaves out a kept entry `served`'s
+    label holds: a revision its person does not keep again, or one withheld for a writer
+    identity in place of the person. Its readers are then no longer only those the kept
+    label admitted."""
+    kept = {e for e in row_label(served)[0] if label_scope.is_kept_entry(e)}
+    return bool(kept - set(row_label(row)[0]))
+
+
+def reads_links_wider(
+    head: Any, row: Any, items: Mapping[int, Collection[ItemRef]] | None = None
+) -> bool:
+    """Whether `row`, a version a write stores in a derived shadow over `head`, a version
+    of its id there or its key's head there (a deleted one too, whose label columns its
+    tombstone carries; None for none), may serve its memory id's links to readers the turns
+    they name were not read for. Either `row`'s label leaves out an entry, a removal or an
+    item of `head`'s, so it admits readers `head`'s did not, or `head` holds another id, so
+    the label `row`'s id was last stored under is not read here. A label's items are those
+    of its label set (`items`, by label set id, none for 0): where its entries and
+    removals do not decide and the two label sets differ, a label set `items` does not
+    hold counts as one whose items are dropped (`items_asked`)."""
+    if head is None:
+        return False
+    if str(column(head, "memory_id")) != str(column(row, "memory_id")):
+        return True
+    (held, removed), (entries, removals) = row_label(head), row_label(row)
+    if set(held) - set(entries) or set(removed) - set(removals):
+        return True
+    was, now = _label_set(head), _label_set(row)
+    if was == now:
+        return False
+    if items is None or (was and was not in items) or (now and now not in items):
+        return True
+    return bool(set(items.get(was, ())) - set(items.get(now, ())))
+
+
+def items_asked(head: Any, row: Any) -> bool:
+    """Whether `reads_links_wider` over `head` and `row` reads their label sets' items:
+    both are of one id, `row` keeps every entry and removal of `head`'s, and their label
+    sets differ."""
+    if head is None or str(column(head, "memory_id")) != str(column(row, "memory_id")):
+        return False
+    (held, removed), (entries, removals) = row_label(head), row_label(row)
+    if set(held) - set(entries) or set(removed) - set(removals):
+        return False
+    return _label_set(head) != _label_set(row)
+
+
+def _label_set(row: Any) -> int:
+    return int(column(row, "label_set_id", 0) or 0)
+
+
+# A stored row's label as a read admits it: its label set's id and its removals, sorted.
+LabelIds = tuple[int, tuple[str, ...]]
+
+
+def label_ids(row: Any) -> LabelIds:
+    """`row`'s `label_set_id` and `reach_removed` (a mapping or an object)."""
+    removed = tuple(sorted({str(r) for r in column(row, "reach_removed") or ()}))
+    return (int(column(row, "label_set_id", 0) or 0), removed)
+
+
+def stands_for(head: Any, version: int, label: LabelIds | None) -> bool:
+    """Whether `head`, a row's head in the derived shadow, still stands for the version a
+    write stored of it there: that version, or another under the same label set and
+    removals (`label`), which admit the same readers, so the turns stored beside the one
+    are read as the other's. Without the stored version's label, that version alone."""
+    if int(column(head, "version", 0) or 0) == version:
+        return True
+    return label is not None and label_ids(head) == label
+
+
 def union(replaced: RowLabel, new: LabelSet) -> LabelSet:
     """`new` with the entries and removals of the version it replaces added: a revision
     keeps every namespace the replaced text came from, lapsed removals included. The
@@ -1028,6 +1100,12 @@ def stored_label(replaced: RowLabel, computed: LabelSet | None) -> LabelSet | No
         writer_kind=NOT_COMPUTED,
         checked=False,
     )
+
+
+def set_id_of(label: LabelSet | None) -> int:
+    """The label set a row of `label` is stored with (`LabelSet.label_set_id`), 0 for an
+    unlabelled row."""
+    return label.label_set_id if label is not None else 0
 
 
 def refuse_labelled_copy(row: object, op: str, *, into: str | None) -> None:
@@ -1130,3 +1208,31 @@ def declassified(
     }
     left = {r for r in removed if r.rpartition(":")[0] not in drop}
     return tuple(sorted(kept)), tuple(sorted(left))
+
+
+def disclosed_label(label: LabelSet) -> LabelSet:
+    """`label` as a disclosure stores it: its namespace entries and removals, with neither
+    its item set nor a kept entry (`declassified` with `drop_items`)."""
+    entries, removed = declassified(label.entries, label.reach_removed, (), drop_items=True)
+    return LabelSet(
+        entries=entries,
+        reach_removed=removed,
+        writer_rule=label.writer_rule,
+        writer_kind=label.writer_kind,
+        derived_from_run=label.derived_from_run,
+        checked=label.checked,
+    )
+
+
+def disclosed_by_person(
+    entries: Sequence[str], removed: Sequence[str] = (), *, derived_from_run: str = ""
+) -> LabelSet:
+    """The label a disclosure stores a row of the label `entries` and the removals `removed`
+    under, written by a person (`disclosed_label`): a kept row's copy's
+    (`disclosure.copy_label`), and a labelled row's rewritten in place, which keeps the
+    row's run (`declassify.drop_items_label`)."""
+    return disclosed_label(
+        LabelSet(
+            tuple(entries), tuple(removed), "person", "person", derived_from_run=derived_from_run
+        )
+    )

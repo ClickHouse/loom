@@ -945,7 +945,7 @@ async def _revisions(ch: Any, org: str, ns: str, head: dict[str, Any]) -> list[d
         )
     guard = await past_time.history_guard(org, ns, head["memory_key"], versions, started)
     kept: list[dict[str, Any]] = []
-    began = guard.life_began.get(key_in_namespace(head))
+    began = guard.life_began.get((ns, key_in_namespace(head)))
     for i, (version, row) in enumerate(zip(versions, rows, strict=True)):
         if (
             version.memory_id != versions[0].memory_id

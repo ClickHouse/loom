@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import ch_params
+from server.core.label_scope import LabelScope
 from server.memory.domain.lineage import LineageEdge, Quote
 from server.memory.store import decision_sources as store
 from tests.unit import schema_ddl
@@ -161,6 +162,9 @@ async def test_the_deleted_form_writes_the_address_less_row_then_deletes_the_rea
     outer = _outer_list(insert.sql)
     # quotes, check flags; section, address, uploader and speaker; speaker keys
     assert outer.count("'[]'") == 2 and outer.count("''") == 4 and ", [], " in outer
+    # and the label, not known on a deleted edge a purge did not write
+    assert outer.rstrip().endswith(f"stance, {store._LABEL}")
+    assert insert.params["labels"] == [("", [])]
     assert delete.sql.lstrip().startswith("DELETE FROM loom.decision_sources")
     assert "version <= arrayElement({vers:Array(UInt64)}" in delete.sql
     assert back.params["keys"] == [store.edge_key(edge)]
@@ -402,7 +406,7 @@ async def test_write_edges_lands_at_the_version_given() -> None:
 
 async def test_kept_edges_names_served_rows_by_key_and_id() -> None:
     ch = RecordingCH().on("FROM loom.decision_sources FINAL", [])
-    await store.kept_edges("o", "ns", 5, ch=ch)
+    await store.kept_edges("o", "ns", 5, scope=LabelScope(targets=("ns",)), ch=ch)
     (read,) = ch.statements()
     assert "(memory_key, memory_id) IN (" in read.sql and "loom.memory FINAL" in read.sql
 

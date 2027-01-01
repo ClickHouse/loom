@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
@@ -209,14 +209,23 @@ def mirrors_reached(scope: _NS) -> int:
 
 
 async def _step_verify_residue(
-    org: str, scope_type: str, scope_value: str | Sequence[str], holder: dict[str, Any]
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    holder: dict[str, Any],
+    row: RequestRow | None = None,
 ) -> int:
     """Verified forgetting: count what is still live in scope across every
     substrate the read paths touch. Fills `holder` for the terminal
     checkpoint; zero is the only pass. A namespace scope also counts the objects left
-    in the document bucket, current and noncurrent, and leaves what the bucket does with
-    an erased original (`holder["bucket"]`) and how many mirrors it reached
-    (`holder["mirrors"]`, the ones `erased_scope` added) for the receipt."""
+    in the document bucket, current and noncurrent, and, by the plan its request `row`
+    holds, the rows of other namespaces its label names reach that the plan admits
+    (`label_reach.residue`), and leaves what the bucket does with an erased original
+    (`holder["bucket"]`) and how many mirrors it reached (`holder["mirrors"]`, the ones
+    `erased_scope` added) for the receipt. A namespace scope without its `row` raises
+    before any count: a census that left those rows out could pass over them."""
+    if scope_type == "namespace" and row is None:
+        raise ValueError("a namespace census needs its request row")
     spellings = await census_spellings(org, scope_type, scope_value)
     per_table = await erasure_census.residue_census(
         org,
@@ -228,6 +237,7 @@ async def _step_verify_residue(
     if scope_type == "namespace":
         counts, holder["bucket"] = await erasure_census.bucket_census(org, scope_value)
         per_table.update(counts)
+        per_table.update(await label_reach.residue(org, scope_value, cast(RequestRow, row)))
         holder["mirrors"] = mirrors_reached(scope_value)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
@@ -3075,6 +3085,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("memory_usage_events.scrub", _step_scrub_usage_labels_by_user),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_user),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_user),
+    ("memory_folds.delete", memory_steps.delete_memory_folds_by_user),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_user),
     ("capture_inbox.delete", memory_steps.delete_capture_inbox_by_user),
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
@@ -3098,8 +3109,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # exact-prompt cache, the precedents and code.ask's answer cache, by the keys each
     # row was shown. After the summaries' tombstone, so no new answer can quote one. The
     # cache and the precedents match the user's memory and summary keys and the
-    # current-state observation of each; a step that deletes a row an answer lists under
-    # the row's own key (a copy, a chunk, a digest, an entity summary, a record) deletes
+    # current-state observation of each, and the cache step then deletes the org's
+    # responses that list no key; a step that deletes a row an answer lists under the
+    # row's own key (a copy, a chunk, a digest, an entity summary, a record) deletes
     # those answers itself.
     ("llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_user),
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_user),
@@ -3314,6 +3326,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("entity_pairs.delete", memory_steps.delete_entity_pairs_by_namespace),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_namespace),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),
+    ("memory_folds.delete", memory_steps.delete_memory_folds_by_namespace),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_namespace),
     ("capture_inbox.delete", memory_steps.delete_capture_inbox_by_namespace),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_namespace),

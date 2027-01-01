@@ -152,6 +152,7 @@ def _ctx(request: MemorySearchInput, **extra: Any) -> Any:
     return SimpleNamespace(
         input=request,
         embedder=SimpleNamespace(model_name="m"),
+        reads=None,  # a search of no route
         namespaces=["n"],
         query_vec=[0.1],
         entity_filter_by_ns={},

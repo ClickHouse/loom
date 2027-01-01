@@ -79,6 +79,8 @@ def _row(
     ).to_row()
     # The column's default stamps it: JSON carries no DateTime64 the table parses alike.
     del row["ts"]
+    # The row names no call tag, so it is '', which JSON cannot parse as a UUID either.
+    del row["call_tag"]
     return row
 
 

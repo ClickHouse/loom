@@ -7,7 +7,7 @@ A separate prepared Loom deployment is not required.
 
 ```bash
 python3 -m examples.software_factory plan --eval flask --json
-ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --eval flask --output ./factory-run
+ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --eval flask --max-spend-usd 200 --output ./factory-run
 ```
 
 Use a fresh output directory. Model changes define separate cohorts; compare arms within

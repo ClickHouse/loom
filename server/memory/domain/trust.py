@@ -24,6 +24,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, Literal
 
+from server.core.ch_params import spelled
 from server.core.hashing import hash_text, sha256_value_json
 from server.core.principals import HUMAN_PREFIX, PLATFORM, PROCESS_PREFIX, USER
 from server.memory.domain.provenance import is_pipeline_actor
@@ -52,11 +53,8 @@ _UNSET_HASHES = frozenset({"", "0"})
 def names_user(column: str) -> str:
     """A ClickHouse condition that principal column `column` (`kind:subject`) names the
     user under one of their spellings (`{spellings:Array(String)}`, lower-cased): its
-    subject without its kind, lower-cased, as `ACTOR_SUBJECT` reads `actor`."""
-    return (
-        "has({spellings:Array(String)},"
-        f" lowerUTF8(replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')))"
-    )
+    subject without its kind, folded as `ACTOR_SUBJECT` reads `actor` (`spelled`)."""
+    return spelled(f"replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')")
 
 
 def is_valid_actor(actor: str) -> bool:

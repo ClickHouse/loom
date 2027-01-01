@@ -12,6 +12,7 @@ handlers and store functions over the in-process store (`tests/unit/memory_store
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -35,7 +36,10 @@ from tests.unit.claims_fake import fake_key_locks
 from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_store import MemoryStore, heads_from, wire_memory_store
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("no_blacklisted_values")]
+pytestmark = [
+    pytest.mark.asyncio(loop_scope="function"),
+    pytest.mark.usefixtures("no_blacklisted_values"),
+]
 
 ORG, NS, KEY = "acme", "billing", "invoice-terms"
 CANON = str(uuid.uuid4())
@@ -45,13 +49,15 @@ _MOVED = {"version", "updated_at"}
 
 
 @pytest.fixture(autouse=True)
-def _key_locks(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A restore holds the key's write lock, a Keeper lease: here over a fake lease table.
-    clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(kl, "time", SimpleNamespace(monotonic=clock.monotonic))
-    monkeypatch.setattr(leases, "time", SimpleNamespace(monotonic=clock.monotonic))
+def _key_locks(monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock) -> None:
+    # A restore holds the key's write lock, a Keeper lease: here over a fake lease table, on
+    # the clock the case's own loop runs on (`pg_clock`). Only a wait moves it: a take of a
+    # free key spends none of its wait on a loaded host, and a wait for a key another
+    # holder keeps ends at its bound.
+    monkeypatch.setattr(kl, "time", SimpleNamespace(monotonic=pg_clock.monotonic))
+    monkeypatch.setattr(leases, "time", SimpleNamespace(monotonic=pg_clock.monotonic))
     table = fake_key_locks(monkeypatch)
-    monkeypatch.setattr(table, "now", lambda: clock.monotonic() + table.offset)
+    monkeypatch.setattr(table, "now", lambda: pg_clock.monotonic() + table.offset)
 
 
 @pytest.fixture
@@ -62,12 +68,6 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(store.get_by_id))
     # clear_duplicate_tag
     monkeypatch.setattr(dedup_store, "heads_by_ids_for_write", heads_from(store.get_by_id))
-
-    async def key_head(input: MemoryRestoreInput, _ch: Any) -> dict[str, Any] | None:
-        head = store.head(memory_key=input.memory_key, agent=input.agent)
-        return None if head is None else dict(head)
-
-    monkeypatch.setattr(restore_mod, "_key_head", key_head)
     _seed(store, CANON, "writer-1", "Invoices are due in 30 days.")
     _seed(
         store,
@@ -346,3 +346,15 @@ async def test_a_row_an_earlier_restore_left_tombstoned_is_restored_at_its_statu
     assert head["version"] == out.version > stranded["version"]
     assert (head["status"], head["duplicate_of"], head["tombstoned_at"]) == (status, "", None)
     _unchanged(head, before, "status", "duplicate_of")
+
+
+async def test_the_key_locks_wait_on_the_clock_of_the_cases_own_loop() -> None:
+    """Fails when the locks, or the lease table that judges when one of them ends, read a
+    clock that the case's loop does not move: a wait for a key another holder keeps never
+    ends on such a clock."""
+    loop = asyncio.get_running_loop()
+    table = kl.key_write_locks._ch
+    began, table_began = loop.time(), table.now()
+    await asyncio.sleep(1)
+    assert kl.time.monotonic() == leases.time.monotonic() == loop.time() == began + 1
+    assert table.now() == table_began + 1

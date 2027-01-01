@@ -31,7 +31,7 @@ import pytest
 from server.core.naming import shadow_of
 from server.erasure.domain.scopes import ERASURE_ACTOR
 from server.erasure.store import steps_memory
-from server.memory.app import chunk_projection, derived_erasure
+from server.memory.app import chunk_projection, derived_erasure, labels
 from server.memory.app import projection_failures as pf
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import apart_turns, redaction
@@ -375,6 +375,8 @@ def _chunking(monkeypatch: pytest.MonkeyPatch, ch: KeptCH) -> None:
     monkeypatch.setattr(redaction.index_state, "request_purge", AsyncMock())
     monkeypatch.setattr(apart_turns, "_default_client", lambda: ch)
     monkeypatch.setattr(redaction, "_default_client", lambda: ch)
+    # Each label the chunks carry is current (`tests/unit/test_label_erased_late.py`).
+    monkeypatch.setattr(labels, "set_erased_since", AsyncMock(return_value=False))
 
 
 def _capture(user: str) -> SimpleNamespace:

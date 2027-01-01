@@ -1031,7 +1031,7 @@ def _stored_beside_a_peer(monkeypatch, ch: Any) -> Any:
         return row
 
     async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
-        if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql:
+        if "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key" in sql:
             return [row for row in ch.heads.values() if row["memory_id"] in params["ids"]]
         if "FROM loom.memory_embeddings FINAL" in sql:
             newest = {identity_key(d): d for d in sorted(_documents(ch), key=_version)}
@@ -1209,6 +1209,53 @@ async def test_a_step_that_fails_before_its_document_queues_the_row_for_the_work
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("served", [True, False], ids=["served", "held"])
+async def test_an_org_whose_route_holds_its_text_embeds_before_it_answers(
+    monkeypatch, served: bool
+) -> None:
+    """An org whose embedding route keeps its text from the deployment's provider
+    (fallback off) embeds a new key before the answer: a held embed refuses the write with
+    nothing stored, and a served one answers its verdict as a write that waits does. An
+    org whose route falls back answers first (`test_a_new_key_answers_pending_once...`)."""
+    from server.core.errors import EmbeddingRouteHeld
+    from server.llm.embedding_route import Route
+    from tests.unit.switch_state import routes_read_now
+
+    route = Route(
+        org="test",
+        base_url="https://embed.test.example/v1",
+        key="k",
+        key_lost=False,
+        fallback=False,
+        concurrency=4,
+        spaces=frozenset(),
+        generation=1,
+        held=False,
+        admitted_host="",
+        admitted_private=False,
+        admitted_ranges=(),
+    )
+    routes_read_now({"test": route})
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    if not served:
+
+        class _Held(_Embedder):
+            async def embed(self, _text: str) -> list[float]:
+                raise EmbeddingRouteHeld("the org's embedding route is held", hold_s=30)
+
+        monkeypatch.setattr("server.memory.app.write.get_embedder", lambda: _Held())
+        with pytest.raises(EmbeddingRouteHeld):
+            await write_mod.handle_memory_set(_new())
+        await _steps_ran()
+        assert ch.inserts == [] and calls.check == []
+        return
+    out = await write_mod.handle_memory_set(_new())
+    assert (out.conflict_verdict, out.status) == ("clear", "active")
+    assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
+    assert len(calls.check) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_step_that_fails_after_its_document_leaves_the_row_unjudged(monkeypatch) -> None:
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     outcomes = _counted(monkeypatch)
@@ -1244,6 +1291,35 @@ async def test_a_step_still_embedding_at_shutdown_is_cancelled_and_queues_the_ro
     assert queued == [[out.memory_id]]
     assert drops == [("test", "personal", "set.verdict", "cancelled")]
     assert after_write.pending() == 0
+
+
+@pytest.mark.asyncio
+async def test_a_step_cancelled_while_it_queues_the_row_has_counted_its_write(
+    monkeypatch,
+) -> None:
+    """Fails when a step cancelled at shutdown while it queues its row for the embedding
+    worker has counted nothing for the write, counted it twice, or ends other than
+    cancelled. The row is stored, so the step counts it before the queue write, the one
+    await of its `finally`."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    outcomes = _counted(monkeypatch)
+    queueing = asyncio.Event()
+
+    async def raises(*_: Any, **__: Any) -> None:
+        raise ProviderUnavailableError("the embedder did not answer")
+
+    async def hangs(*_: Any, **__: Any) -> None:
+        queueing.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(set_after_answer, "_set_embed", raises)
+    monkeypatch.setattr(embed_queue, "queue_written", hangs)
+    await write_mod.handle_memory_set(_new())
+    [step] = [t for t in asyncio.all_tasks() if t.get_name() == set_after_answer.VERDICT_STEP]
+    await asyncio.wait_for(queueing.wait(), timeout=2.0)
+    assert await after_write.drain(timeout_s=0.05) == 1
+    assert step.cancelled()
+    assert outcomes == ["created"]
 
 
 @pytest.mark.asyncio
@@ -1991,6 +2067,7 @@ def _under_postgres(monkeypatch) -> _Authority:
         return decide(w)
 
     async def commit(_w: Any, rows: list[dict[str, Any]], targets: int, **kw: Any) -> Any:
+        _w.sent = True  # as `commit_set_rows` marks it: the write is sent from the commit on
         authority.commits.append((rows, targets, kw.get("documents")))
         authority.heads.update({memory_repo.identity_key(r): dict(r) for r in rows})
         return NS()

@@ -33,6 +33,7 @@ def _catalog(
     *,
     kind: str = "calls",
     function_kind: str = "function",
+    nested: bool = False,
 ) -> FileCatalog:
     files: list[dict[str, Any]] = []
     for path, text in sources.items():
@@ -53,7 +54,7 @@ def _catalog(
                         "end_line": node.end_lineno,
                     }
                 )
-                if isinstance(node, ast.ClassDef):
+                if isinstance(node, ast.ClassDef) or nested:
                     owner = decls[-1]["qualified_name"]
                     assert isinstance(owner, str)
                     for method in node.body:
