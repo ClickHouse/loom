@@ -35135,7 +35135,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_rows_private.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1331. **A `namespace.restore` tombstones a restored key's head under the other name that
+1333. **A `namespace.restore` tombstones a restored key's head under the other name that
       its caller is not served as private work** (no migration, no setting, no stored
       form, no wire field; `snapshot_rows.supersede_other_names`,
       `labels.supersede_unserved`). Once the restored rows are in, N splits the heads of
