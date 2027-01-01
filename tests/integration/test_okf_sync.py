@@ -30,11 +30,13 @@ keys in the order the source holds them, and such a bundle coming home, which st
 digest of a session its namespace wrote in; rows the target stores with other
 tags or another type
 than the bundle sends, which are written once; and the commands with no token on a server
-without sign-in, as Loom Lite runs."""
+without sign-in, as Loom Lite runs, which also move the memories of org `*` into a named
+org, and a call's `-`, which names the org the call acts in."""
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -1938,6 +1940,92 @@ def test_without_a_token_the_single_user_manages_the_namespace_a_first_write_reg
         "namespace.restore",
         {"target_namespace": ns, "payload": snapshot, "overwrite": True},
     )
+
+
+def test_without_a_token_a_server_without_sign_in_moves_the_memories_of_org_star(
+    control_plane_url: str, ch_target_required: None, tmp_path: Path
+) -> None:
+    """The upgrade guide's way out for a deployment that ran with `*` as its self-signup
+    org. Without a token, `loom export --org '*'` writes a folder for each namespace
+    registered under `*`, as an account's is. A namespace a write without a token started
+    there has no registry row: `loom namespaces-adopt` names it, and its own export writes
+    its folder, outside the others for a name outside the naming rule. The import with
+    `--org` copies each into that org, the odd name under a new one, and leaves `*` as it
+    was."""
+    url = control_plane_url
+    if httpx.post(f"{url}/v1/namespace.list_mine", json={"org": ""}).status_code == 401:
+        pytest.skip("the server requires sign-in")
+    tag = uuid.uuid4().hex[:6]
+    account, bare, renamed = (f"okf-{n}-{tag}" for n in ("star", "bare", "odd"))
+    odd = renamed.replace("-", "_")
+    new_org = unique_org("okfstar")
+    home = tmp_path / "home"
+    home.mkdir()
+    _op(url, "", "*", "namespace.register", {"namespace": account, "owner_email": "you"})
+    rows = {"one": ("claude", "Row one."), "two": ("codex", "Row two.")}
+    for ns in (account, bare, odd):
+        for key, (agent, value) in rows.items():
+            body = {"namespace": ns, "agent": agent, "memory_key": key, "value": value}
+            _op(url, "", "*", "memory.set", {**body, "memory_type": "semantic"})
+
+    def listed(org: str, namespace: str) -> dict[str, tuple[str, str]]:
+        entries = _op(url, "", org, "memory.list", {"namespace": namespace})["entries"]
+        return {e["memory_key"]: (e["agent"], e["value"]) for e in entries}
+
+    out, odd_out = tmp_path / "star", tmp_path / "odd"
+    _loom(url, "", "export", "--org", "*", "--out", str(out), home=home)
+    assert (out / account / "index.md").is_file()
+    assert not (out / bare).exists()
+    # A store command: it reads the stores this process's environment names.
+    adopt = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "server.cli",
+            "namespaces-adopt",
+            "--org",
+            "*",
+            "--owner",
+            "you",
+            "--namespace",
+            account,
+            "--namespace",
+            bare,
+            "--namespace",
+            odd,
+        ],
+        cwd=ROOT,
+        env={**os.environ, "LOOM_ENV_FILE": ""},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert adopt.returncode == 0, adopt.stdout + adopt.stderr
+    assert bare in adopt.stdout and odd in adopt.stdout and account not in adopt.stdout
+    for ns, folder in ((bare, out / bare), (odd, odd_out)):
+        _loom(url, "", "export", "--org", "*", "--namespace", ns, "--out", str(folder), home=home)
+    # The export of every namespace wrote those of other runs and cases too.
+    for folder in out.iterdir():
+        if folder.name not in (account, bare):
+            shutil.rmtree(folder)
+    _loom(url, "", "import", str(out), "--org", new_org, home=home)
+    _loom(url, "", "import", str(odd_out), "--namespace", renamed, "--org", new_org, home=home)
+    assert listed("*", account) == listed("*", bare) == listed("*", odd) == rows
+    assert listed(new_org, account) == listed(new_org, bare) == listed(new_org, renamed) == rows
+
+
+def test_without_a_token_a_call_that_names_org_dash_acts_in_the_org_of_the_server(
+    control_plane_url: str,
+) -> None:
+    """A call's `-` names the org it acts in, so no call reaches a row stored under `-`."""
+    url = control_plane_url
+    if httpx.post(f"{url}/v1/namespace.list_mine", json={"org": ""}).status_code == 401:
+        pytest.skip("the server requires sign-in")
+    ns = f"okf-dash-{uuid.uuid4().hex[:6]}"
+    body = {"namespace": ns, "agent": "claude", "memory_key": "k", "value": "Row k."}
+    _op(url, "", "-", "memory.set", body)
+    entries = _op(url, "", "", "memory.list", {"namespace": ns})["entries"]
+    assert [(e["memory_key"], e["value"]) for e in entries] == [("k", "Row k.")]
 
 
 def test_two_pinned_imports_keep_both_users_through_a_bundle(

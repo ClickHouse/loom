@@ -172,11 +172,13 @@ Match = Literal["hash", "version", "nearest_version", "none"]
 
 class Held(NamedTuple):
     """One version the history holds of a key, without its text: the identity tuple it
-    is written under, its version stamp and its stored content hash."""
+    is written under, its version stamp, its stored content hash (empty for a version
+    the caller may not read) and whether the caller may read it."""
 
     identity: tuple[str, str, str]
     version: int
     sha256: str
+    readable: bool
 
 
 class Resolved(NamedTuple):
@@ -211,7 +213,14 @@ def resolve(
     only when the history never held the version named. `floor` is the lowest version
     listed of a list of the key that holds more versions than it lists (0 when none
     does). A version named below it may be one the list left out, so below it only
-    rung 1 answers: a hash names the text whichever version holds it."""
+    rung 1 answers: a hash names the text whichever version holds it.
+
+    A version the caller may not read carries no hash, so rung 1 never names it, and a
+    readable row of its identity at its version stands for that version. It still holds
+    its version and its identity, since the run may have been served it, and no rung
+    answers with it: a revision answers `none` when it names that version exactly, when
+    that version lies at or below it under another identity, and when it is the newest
+    version at or below the revision under the one identity that holds the key."""
     if revision.sha256:
         same = [h for h in held if h.sha256 == revision.sha256]
         if same:
@@ -220,12 +229,16 @@ def resolve(
     version = max(revision.versions, default=0)
     if not version or version < floor:
         return Resolved("none")
-    exact = [h for h in held if h.version == version]
+    # The rows of one identity at one version, under the namespace's two names, are one
+    # version: the one the caller may read.
+    tied = sorted((h for h in held if h.version == version), key=lambda h: h.readable)
+    exact = list({h.identity: h for h in tied}.values())
     if len(exact) == 1:
-        return Resolved("version", exact[0])
+        return Resolved("version", exact[0]) if exact[0].readable else Resolved("none")
     if not exact and version in shared:
         return Resolved("version", shared=version)
     below = [h for h in held if h.version <= version]
     if exact or not below or len({h.identity for h in below}) != 1:
         return Resolved("none")
-    return Resolved("nearest_version", max(below, key=lambda h: h.version))
+    nearest = max(below, key=lambda h: (h.version, h.readable))
+    return Resolved("nearest_version", nearest) if nearest.readable else Resolved("none")

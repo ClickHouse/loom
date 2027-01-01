@@ -14,6 +14,7 @@ from server.code.app.search.go_context import select_go_context
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.go_observations import select_go_observations
+from server.code.app.search.java_companions import select_java_companions
 from server.code.app.search.java_context import select_java_context
 from server.code.app.search.java_documentation import select_documentation
 from server.code.app.search.java_members import select_java_members
@@ -201,8 +202,7 @@ def place_python_operations(
     query = " ".join(query.split())
     if not _eligible(st, ranked, query, fixed=_FIRST_PAGE):
         return ranked
-    if not (selected := select_operations(ranked, query, duplicates)):
-        return ranked
+    selected = select_operations(ranked, query, duplicates)
     from server.code.app.search.function_question import group_subject
 
     # "My reader r calls r.seek()" supplies an input to the question.
@@ -211,6 +211,21 @@ def place_python_operations(
         r"\1 runs ",
         query,
     )
+    if not selected:
+        budget = st.result.budget
+        if (
+            "with " not in query
+            or len(st.definition_rows) != 1
+            or (budget is not None and not budget.left_ms())
+        ):
+            return ranked
+        from server.code.app.search.python_context_manager import select_context_manager
+
+        resolved = str(st.definition_rows[0]["chunk_id"])
+        context = select_context_manager(ranked, query, duplicates, resolved)
+        if not context or (budget is not None and not budget.left_ms()):
+            return ranked
+        selected, subject = context
     if not group_subject(subject, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)):
         return ranked
     ids = {str(r["chunk_id"]) for r in st.definition_rows}
@@ -311,6 +326,12 @@ def place_java_context(
         return ranked
     ids = {str(r["chunk_id"]) for r in st.definition_rows}
     reserved = tuple(i for i, u in enumerate(ranked[:_FIRST_PAGE]) if u.unit_id in ids)
+    if companions := select_java_companions(ranked, query, duplicates, reserved):
+        trial, members = companions
+        order = _place(st, trial, query, [], members, reserved=reserved)
+        if order is not trial:
+            st.group_question = query
+            return order
     if not (selected := select_java_context(ranked, query, duplicates)):
         documented, request = select_documentation(ranked, query, duplicates, reserved)
         if not documented:
