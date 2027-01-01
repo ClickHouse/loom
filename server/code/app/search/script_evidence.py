@@ -11,6 +11,7 @@ from server.code.app.search.priors import _noise_path, query_names_file
 from server.code.domain.deadline import Budget
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.extract.lang_typescript import IMPORT_EXTS
 from server.code.domain.extract.lang_typescript_nodes import _grammar_for, _parser
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
@@ -86,12 +87,16 @@ def _target(ranked: list[CodeUnit], query: str) -> int | None:
 
 
 def _production(u: CodeUnit) -> bool:
-    return u.kind == "function" and _production_path(u.path)
+    return u.kind == "function" and u.path.endswith(_SCRIPT) and _production_path(u.path)
 
 
 def _production_path(path: str) -> bool:
+    # An imported component can compete for the binding even when its
+    # source requires a different parser.
     return (
-        path.endswith(_SCRIPT) and not _noise_path(path, prose=True) and not is_test_unit_path(path)
+        path.endswith(IMPORT_EXTS)
+        and not _noise_path(path, prose=True)
+        and not is_test_unit_path(path)
     )
 
 

@@ -336,9 +336,10 @@ async def test_an_overwritten_property_cannot_take_the_space_of_the_interface(
 
 
 @pytest.mark.parametrize("kind", ["other", "class_skeleton"])
-async def test_a_second_object_can_bind_the_requested_method(kind: str) -> None:
+@pytest.mark.parametrize("ext", ["ts", "tsx", "jsx", "mjs", "vue", "svelte", "astro"])
+async def test_a_second_object_can_bind_the_requested_method(kind: str, ext: str) -> None:
     rows, first = _canvas()
-    obj = _unit("canvas", "export const canvas: Canvas = { refreshView: paint };")
+    obj = _unit("canvas", "export const canvas = { refreshView: paint };", path=f"src/view.{ext}")
     obj.kind = kind
     if kind == "other":
         obj.symbol = ""
