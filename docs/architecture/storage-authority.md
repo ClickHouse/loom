@@ -2094,14 +2094,16 @@ ClickHouse retrieves and ranks; Postgres says what is current
   the read scope are dropped. A namespace past the cap, or holding more than
   `UNPUBLISHED_MAX` deliveries of a kind, is waited for as a namespace the label scope may
   leave out is (`admit_readable`'s `read`), and a parked live head is named only through
-  that wait. Those statements pass over every delivery of the namespace, so they run as
-  private work, and the request withholds its store figures, as every request under a
-  narrowed read scope does. So below `UNPUBLISHED_MAX` (1,000) pending deliveries of each
-  kind and markers in a namespace, another user's or session's writes neither push it past
-  the cap, nor make the search wait, nor name `writes_parked`. Past that bound the wait
-  reads the namespace again until its backlog, whoever's, drops below the bound, and answers
-  503 `PROJECTION_BEHIND` past its deadline, and more than 1,000 parked deliveries,
-  whoever's, name `writes_parked`
+  that wait. On self-managed replicas the search first confirms the markers of the
+  namespaces it does not overlay, on the same deadline, so a namespace holding more markers
+  than that wait reads does not hold it. Those statements pass over every delivery of the
+  namespace, so they run as private work, and the request withholds its store figures, as
+  every request under a narrowed read scope does. So below `UNPUBLISHED_MAX` (1,000) pending
+  deliveries of each kind and markers in a namespace, another user's or session's writes
+  neither push it past the cap, nor make the search wait, nor name `writes_parked`. Past
+  that bound the wait reads the namespace again until its backlog, whoever's, drops below
+  the bound, and answers 503 `PROJECTION_BEHIND` past its deadline, and more than 1,000
+  parked deliveries, whoever's, name `writes_parked`
   ([waiting for publication](labels.md#waiting-for-publication)). Another user's revision
   whose journal row is not found, such as one whose marker outlived the journal's horizon,
   counts as the caller's, and so does a direct write's marker, which names no revision:

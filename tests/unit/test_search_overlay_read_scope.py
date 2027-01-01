@@ -23,6 +23,7 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.app.search import pg_validation
 from server.memory.store import pg_memory
+from server.settings import settings
 from tests.unit.test_search_overlay import (
     _HIDES,
     _MEMORY,
@@ -287,6 +288,49 @@ async def test_a_parked_head_of_the_caller_past_the_cap_is_named(
     assert await search.outcome() == ({}, False, [], [], ["parked"], 0)
 
 
+class _Backlog(_Scoped):
+    """`_Scoped` over "n" holding more unconfirmed markers than a read takes, whoever's:
+    the read scope's statement returns the marker past the bound, and the wait over the
+    caller's revisions reads none of them (`unpublished` returns None) until a confirm of
+    "n" deletes them."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, read: ReadFilters) -> None:
+        super().__init__(monkeypatch, read)
+        self.backlog = True
+
+    async def _fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        rows = await super()._fetch(sql, *args)
+        if "AS past" in sql and self.backlog:
+            rows.append({**_marker("n", 5000, 1, pg_memory.SEARCH_DOC), "past": True})
+        return rows
+
+    async def _confirm(self, org: str, namespaces: Any, marked: int, *_: Any, **__: Any) -> None:
+        await super()._confirm(org, namespaces, marked)
+        self.backlog = False
+
+    async def _unpublished(self, *args: Any, **kwargs: Any) -> pg_memory.Pending | None:
+        return None if self.backlog else await super()._unpublished(*args, **kwargs)
+
+
+@pytest.mark.parametrize("read", _READS)
+async def test_a_namespace_past_the_cap_holding_more_markers_than_a_read_takes_answers(
+    monkeypatch: pytest.MonkeyPatch, read: ReadFilters
+) -> None:
+    """On self-managed replicas, three of the caller's owed writes pass the cap in "n",
+    which holds more unconfirmed markers than a read takes. The search confirms the
+    markers first, then waits for the caller's writes alone, on one deadline. Fails when
+    the wait over the caller's writes runs before the confirm, where it reads the markers
+    again and again until its deadline and answers 503 PROJECTION_BEHIND."""
+    monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 200)
+    search = _Backlog(monkeypatch, read)
+    for seq in (9, 10, 11):
+        search.owe(seq, search.mine(f"mine{seq}", seq))
+    overlays, sequential, waited, confirmed, *_ = await search.outcome()
+    assert (overlays, sequential, waited) == ({}, True, [("n", 11, [9, 10, 11])])
+    assert confirmed[0] == ("confirm", ["n"], 5000)
+
+
 @pytest.mark.parametrize("read", _READS)
 async def test_the_readable_wait_refuses_a_row_outside_the_read_scope(
     monkeypatch: pytest.MonkeyPatch, read: ReadFilters
@@ -334,9 +378,9 @@ async def test_the_read_scopes_gap_is_read_after_a_probe_each_row_one_journal_pr
     a marker are read again, each delivery and marker judged by the journal row it points
     at, one probe each through a lateral `LIMIT 1` subquery, no further than
     `UNPUBLISHED_MAX` + 1 rows of a kind; the journal statement follows. A row the journal
-    statement returns outside the read scope, as for a delivery the partition drop carried
-    forward between the statements, is no gap row. Fails when a namespace the probe found
-    empty is read again, or the read scope's binds or bounds are missing."""
+    statement returns outside the read scope, as for a revision the read scope's statement
+    kept because it found no journal row, is no gap row. Fails when a namespace the probe
+    found empty is read again, or the read scope's binds or bounds are missing."""
     monkeypatch.setattr(pg, "unstorable", lambda *_: False)
     found = _record("n", 3, _row("k", 10, user_id="v"), generation=7)
     read_again = {**found, "past": False}
@@ -407,6 +451,21 @@ async def test_a_namespace_holding_more_markers_than_the_read_takes_is_confirmed
     gap = await pg_memory.gap("o", ["n"], 64, _SELF_MANAGED, read=_OWN_USER)
     assert (gap.unread, gap.rows, gap.markers) == ({"n"}, {}, {"n": 1500})
     assert len(statements.calls) == 2
+
+
+@pytest.mark.parametrize("read", _READS)
+async def test_a_gap_the_probe_finds_empty_is_one_statement(
+    monkeypatch: pytest.MonkeyPatch, read: ReadFilters
+) -> None:
+    """Under a read scope, a probe that finds no delivery and no marker in any namespace
+    is the gap's only statement, private work included. Fails when the read scope's
+    statement is sent anyway."""
+    monkeypatch.setattr(pg, "unstorable", lambda *_: False)
+    statements = _Statements([_record("n", None, None), _record("m", None, None)])
+    monkeypatch.setattr(pg, "fetch", statements.fetch)
+    gap = await pg_memory.gap("o", ["n", "m"], 64, _SELF_MANAGED, read=read)
+    assert (gap.rows, gap.over, gap.parked, gap.unread) == ({}, {}, [], frozenset())
+    assert len(statements.calls) == 1
 
 
 @pytest.mark.parametrize(

@@ -2898,7 +2898,10 @@ def _read_gap_leg(which: str, in_read: str, *, ordered: bool) -> str:
     in the index's own order, as `unpublished` reads the parked ones, each one probe of the
     journal row it points at. Those `in_read` (SQL on `j`) holds of, or whose journal row is
     not found, are kept, by seq, at most $4, beside the row past `UNPUBLISHED_MAX`
-    (`past`), which says the namespace holds more of the kind than the read takes."""
+    (`past`), which says the namespace holds more of the kind than the read takes. A cap
+    ($4) above `UNPUBLISHED_MAX` reads no further, so past that many deliveries of a kind,
+    the caller's own included, the namespace is waited for (`pg_validation.admit_readable`)
+    and never overlaid."""
     order = "ORDER BY d.seq" if ordered else ""
     return (
         "SELECT d.seq, d.committed_at, d.targets, d.parked, d.past FROM ("
@@ -3084,7 +3087,8 @@ async def gap(
     for namespace, marker in doc_markers.items():
         newest[namespace] = max(newest.get(namespace, 0), marker)
     if read.narrowed:
-        # A delivery the drop carried forward between the statements is read at its copy.
+        # A revision `_read_gap` kept because it found no journal row, which the journal
+        # statement then found, is judged by that row.
         rows = {
             namespace: kept
             for namespace, found in rows.items()

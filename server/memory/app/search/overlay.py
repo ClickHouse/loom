@@ -100,7 +100,8 @@ async def _overlaid(
     namespaces to find the caller's, so they run as private work, as a wait over the
     revisions a caller reads does; a namespace past the cap, or whose deliveries past it are
     all parked, is waited for by the caller's revisions alone, under `scope` and `read`
-    (`pg_validation.admit_readable`), not at its barrier."""
+    (`pg_validation.admit_readable`), not at its barrier, once the markers of the
+    namespaces it does not overlay are confirmed, on the same deadline."""
     await request_work.withhold_store_parts_in(org)
     listing = await unconfirmed.listing()
     with private_work(logs_after=True) if read.narrowed else nullcontext():
@@ -118,18 +119,11 @@ async def _overlaid(
         if overlay.replaced:
             overlays[namespace] = overlay
     behind = {} if read.narrowed else gap.over
-    readable = False
-    if read.narrowed and (gap.over or gap.parked):
+    apart = sorted(gap.over.keys() | set(gap.parked)) if read.narrowed else []
+    if apart:
         deadline = pg_validation.wait_deadline(deadline, cap_s)
-        readable = await pg_validation.admit_readable(
-            org,
-            sorted(gap.over.keys() | set(gap.parked)),
-            owed=pg_memory.SEARCHED,
-            scope=scope,
-            deadline=deadline,
-            parked="heads",
-            read=read,
-        )
+    # The confirm goes first: the wait over the caller's revisions reads the markers again,
+    # and a namespace holding more than it reads, which this confirm deletes, holds it.
     seen = pg_memory.Barrier(behind, marked=max((gap.markers[n] for n in confirm), default=0))
     waited = await pg_validation.admit_seen(
         org,
@@ -139,6 +133,15 @@ async def _overlaid(
         cap_s,
         parked="heads",
         deadline=deadline,
+    )
+    readable = bool(apart) and await pg_validation.admit_readable(
+        org,
+        apart,
+        owed=pg_memory.SEARCHED,
+        scope=scope,
+        deadline=pg_validation.wait_deadline(deadline, cap_s),  # the one taken above
+        parked="heads",
+        read=read,
     )
     if gap.parked and not read.narrowed:
         if await pg_memory.parked_in(org, gap.parked, pg_memory.SEARCHED, "heads"):
