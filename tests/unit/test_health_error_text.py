@@ -93,13 +93,13 @@ def _store(monkeypatch: pytest.MonkeyPatch, driver: Any, bound: float) -> Any:
     return ch
 
 
-def _get_health() -> Any:
+def _get_health(path: str = "/v1/health") -> Any:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     app = FastAPI()
     health.attach(app)
-    return TestClient(app).get("/v1/health")
+    return TestClient(app).get(path)
 
 
 def test_a_ping_slower_than_the_bound_answers_503(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -273,9 +273,9 @@ def test_the_postgres_block_counts_every_orgs_backlog_only_for_a_platform_admin(
 ) -> None:
     """`/v1/health?include=postgres` counts the deliveries every org owes. Fails when any
     caller but a platform admin reads a parked count or a backlog's pending or parked rows
-    while auth is on, or reads a parked count at all, or when either of those two does not
-    read them; the acknowledgement and each source's ages go to every caller."""
-    from server.core import pg_mirrors, pg_profile
+    while auth is on, or the route reads a parked count for one, or when either of those
+    two does not read them; the acknowledgement and each source's ages go to every caller."""
+    from server.core import pg, pg_mirrors, pg_profile
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory
 
@@ -295,6 +295,16 @@ def test_the_postgres_block_counts_every_orgs_backlog_only_for_a_platform_admin(
         reading = {"pending": 417, "parked": 3, "oldest_age_s": 1.5, "capped": False}
         return {"memory": {**reading, "reading_age_s": 0.2}}
 
+    async def answers() -> bool:
+        return True
+
+    async def caller_auth(request: Any) -> Any:
+        return SimpleNamespace() if caller == "a platform admin" else None
+
+    _store(monkeypatch, _SlowDriver(seconds=0), bound=5.0)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(health, "_pg_ok", answers)
+    monkeypatch.setattr(health, "_platform_admin", caller_auth)
     monkeypatch.setattr(pg_profile, "standby_now", standby)
     monkeypatch.setattr(pg_memory, "parked_count", count("deliveries", 11))
     monkeypatch.setattr(pg_memory, "parked_audits_count", count("audits", 12))
@@ -303,8 +313,11 @@ def test_the_postgres_block_counts_every_orgs_backlog_only_for_a_platform_admin(
     monkeypatch.setattr(health, "_backlog", backlog)
     auth_on = caller != "auth off"
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth_on)
-    figures = health._figures_shown(caller == "a platform admin")
-    block = asyncio.run(health._postgres_block(figures=figures))
+
+    answer = _get_health("/v1/health?include=postgres")
+
+    assert answer.status_code == 200
+    block = answer.json()["postgres"]
     if caller == "anyone":
         assert block == {
             "standby": "sync",
@@ -313,7 +326,7 @@ def test_the_postgres_block_counts_every_orgs_backlog_only_for_a_platform_admin(
         }
         assert counted == []
     else:
-        assert block["backlog"]["memory"]["pending"] == 417  # type: ignore[index]
+        assert block["backlog"]["memory"]["pending"] == 417
         assert [block[f"parked_{k}"] for k in ("deliveries", "audits")] == [11, 12]
         assert "figures" not in block
 

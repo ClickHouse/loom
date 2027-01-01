@@ -10160,7 +10160,7 @@ async def test_a_redaction_leaves_the_restored_copy_of_its_version_alone(
 
 
 async def test_an_outbox_row_clickhouse_keeps_refusing_is_parked_and_retried_by_hand(
-    call: Any, pg_conn: Any, org: str, control_plane_url: str
+    call: Any, pg_conn: Any, org: str, control_plane_url: str, mint_test_token: Any
 ) -> None:
     """An audit row ClickHouse refuses LOOM_PG_DELIVERY_MAX_ATTEMPTS times is parked
     by the claim after its last one's bound, counted in /v1/health, and published once
@@ -10206,8 +10206,15 @@ async def test_an_outbox_row_clickhouse_keeps_refusing_is_parked_and_retried_by_
             "SELECT due_at = 'infinity' AND last_error <> '' FROM loom.audit_outbox WHERE org = $1",
             org,
         )
+        # The parked counts cover every org's rows: a platform admin reads them.
+        operator = mint_test_token(org="*", roles=["platform_admin"], subject="pg-operator")
         async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as c:
-            health = (await c.get("/v1/health?include=postgres")).json()
+            health = (
+                await c.get(
+                    "/v1/health?include=postgres",
+                    headers={"Authorization": f"Bearer {operator}"},
+                )
+            ).json()
             assert health["postgres"]["parked_audits"] >= 1
         # The fix the operator makes, then the reset docs/operations/postgres.md gives.
         await pg_conn.execute(
