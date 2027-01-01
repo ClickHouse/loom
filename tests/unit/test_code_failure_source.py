@@ -404,18 +404,18 @@ def _state() -> _SearchState:
     )
 
 
-def test_a_complete_raise_split_across_two_results_keeps_its_helpers_on_page_one() -> None:
+async def test_a_complete_raise_split_across_two_results_keeps_its_helpers_on_page_one() -> None:
     rows = _pool()
     rows.insert(2, _unit("other", 25, "def other():\n    pass\n"))
     tail = _unit("validate", 35, "    return address.zone\n")
     tail.body = continuation_prefix("#") + "def validate(address):\n" + tail.body
     state = _state()
-    result = place_related(state, rows, _QUESTION, [tail])
+    result = await place_related(state, rows, _QUESTION, [tail])
     assert result == [rows[i] for i in (0, 5, 4, 3, 1, 2)]
     assert state.body_group == tuple(rows[i].unit_id for i in (5, 4, 3))
 
 
-def test_a_package_name_can_also_be_a_function_in_the_results() -> None:
+async def test_a_package_name_can_also_be_a_function_in_the_results() -> None:
     rows = _pool()
     rows[0] = _unit("define", 1, "def define(address):\n    return validate(address)\n")
     rows[:2] = [
@@ -430,12 +430,13 @@ def test_a_package_name_can_also_be_a_function_in_the_results() -> None:
         "What zone does parcel use and which exception will I get?"
     )
     state = _state()
-    result = place_related(state, rows, query, [])
+    result = await place_related(state, rows, query, [])
     assert result[:5] == [rows[i] for i in (0, 7, 6, 5, 4)]
     assert state.body_group == tuple(rows[i].unit_id for i in (7, 6, 5))
     assert group_subject(query, result[:5], state.body_group)
     assert not group_subject(query + " Which file defines it?", result[:5], state.body_group)
     for other in ("parcel()", "the `parcel` function"):
         assert (
-            place_related(_state(), rows, query.replace("parcel use", f"{other} use"), []) is rows
+            await place_related(_state(), rows, query.replace("parcel use", f"{other} use"), [])
+            is rows
         )

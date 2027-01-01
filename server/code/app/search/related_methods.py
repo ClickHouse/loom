@@ -93,7 +93,7 @@ def _one_definition(unit: CodeUnit, duplicates: list[CodeUnit], *, python_parts:
     parts = [unit, *(u for u in duplicates if u.path == unit.path and u.symbol == unit.symbol)]
     if len(parts) == 1:
         return True
-    suffixes = (*_SCRIPT, '.py') if python_parts else _SCRIPT
+    suffixes = (*_SCRIPT, ".py") if python_parts else _SCRIPT
     if len(parts) > 4 or not unit.path.endswith(suffixes):
         return False
     parts.sort(key=lambda u: u.start_line)
@@ -188,7 +188,9 @@ def _place(
         if asks_for_named_callers(query, name) or asks_for_wrapper(query, name):
             return ranked
     if (
-        not all(_one_definition(ranked[i], duplicates, python_parts=entry is not None) for i in selected)
+        not all(
+            _one_definition(ranked[i], duplicates, python_parts=entry is not None) for i in selected
+        )
         or len({u.unit_id for u in ranked}) != len(ranked)
         or any(not ranked[i].unit_id for i in selected)
     ):
