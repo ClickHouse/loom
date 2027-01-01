@@ -591,7 +591,10 @@ MECHANISMS: tuple[Mechanism, ...] = (
             "every Postgres-mode org's documents copied onto content shards and verified, and"
             " main's tables dropped only once each shard holding copies has a verified backup"
         ),
-        code=("server/knowledge/app/content_cutover.py",),
+        code=(
+            "server/knowledge/app/content_cutover.py",
+            "server/knowledge/app/content_cutover_run.py",
+        ),
         tests=(),
         cases={},
         leases=("content-cutover",),

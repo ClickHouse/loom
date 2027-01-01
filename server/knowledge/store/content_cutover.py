@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import base64
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 from uuid import UUID
@@ -27,6 +27,7 @@ from server.knowledge.domain.hidden_text import ChunkMark
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES, name_key_id_sql
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER
 from server.knowledge.domain.vector_copy import complete, keyed_copy_sql, own_vectors_sql
+from server.knowledge.store import pg_datasets
 from server.knowledge.store.pg_documents import decode_row
 
 # The cutover's progress: a namespace's position under this consumer reads `DONE` once its
@@ -173,7 +174,9 @@ async def set_done(org: str, namespace: str) -> None:
 
 
 async def record(name: str, key: str = "") -> str:
-    """The position of the run's record `name`, under `key` where it keeps one a key."""
+    """The position of the run's record `name`, under `key` where it keeps one a key: a
+    shard's number for `BACKED_UP`, kept in the `namespace` column of its `loom.cursors`
+    row, which keys a consumer's positions."""
     async with pg.connection() as conn:
         return await pg_cursors.copy_position(conn, name, namespace=key)
 
@@ -420,15 +423,41 @@ _HEAD_ORIGINALS = """
 SELECT DISTINCT unnest(ARRAY[row ->> 'blob_path', row ->> 'artifact_sha256']) AS sha
 FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2
 """
-# Each original's first uploader, whom its shard row names.
+# Each original's uploader of the oldest upload record, whom its shard row names (another
+# upload of the same bytes by that user restamps `created_at`).
 _UPLOADERS = """
-SELECT sha256, min(user_id) AS user_id FROM loom.document_uploaders
-WHERE org = $1 AND namespace = $2 AND sha256 = ANY($3) GROUP BY sha256
+SELECT DISTINCT ON (sha256) sha256, user_id FROM loom.document_uploaders
+WHERE org = $1 AND namespace = $2 AND sha256 = ANY($3) ORDER BY sha256, created_at, user_id
 """
+# The originals of the namespace with their bytes, and of them those no stored version or
+# head names ($3).
 _CATALOG_SUMS = """
-SELECT count(*) AS n, coalesce(sum(size), 0) AS bytes FROM loom.document_catalog
-WHERE org = $1 AND namespace = $2
+SELECT count(*) AS n, coalesce(sum(size), 0) AS bytes,
+    count(*) FILTER (WHERE NOT sha256 = ANY($3)) AS unnamed,
+    coalesce(sum(size) FILTER (WHERE NOT sha256 = ANY($3)), 0) AS unnamed_bytes
+FROM loom.document_catalog WHERE org = $1 AND namespace = $2
 """
+# The dataset catalog's authority under Postgres, in its key order past a key: `row` holds
+# every column of `loom.datasets`.
+_PG_DATASETS = """
+SELECT row FROM loom.knowledge_datasets
+WHERE org = $1 AND namespace = $2 AND (source_uri, doc_version, dataset_id) > ($3, $4, $5)
+ORDER BY source_uri, doc_version, dataset_id LIMIT $6
+"""
+# Of the catalog keys asked for, each (source_uri, doc_version, dataset_id), those
+# Postgres holds.
+_PG_DATASET_KEYS = """
+SELECT source_uri, doc_version, dataset_id FROM loom.knowledge_datasets
+WHERE org = $1 AND namespace = $2 AND (source_uri, doc_version, dataset_id) IN (
+    SELECT * FROM unnest($3::text[], $4::bigint[], $5::text[]))
+"""
+_PG_DATASET_COUNT = "SELECT count(*) FROM loom.knowledge_datasets WHERE org = $1 AND namespace = $2"
+# ClickHouse's catalog rows of the keys asked for, each key's newest.
+_CH_DATASETS = (
+    "/* cutover:main_rows */ SELECT * FROM loom.datasets FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND (source_uri, doc_version, dataset_id) IN {keys:Array(Tuple(String, UInt64, String))}"
+)
 # The erasures waiting on a hold for a document of the namespace, whole rows.
 _WAITING = (
     "/* cutover:main_waits */ SELECT * FROM loom.erasure_hold_waits FINAL "
@@ -524,22 +553,30 @@ def _after(table: CellTable, after: Mapping[str, Any]) -> tuple[str, dict[str, A
     """The predicate of the rows past `after` in `table`'s key order, as ORs of the key's
     prefixes, which ClickHouse prunes by the key, and its parameters."""
     terms = []
+    same: list[str] = []
     params: dict[str, Any] = {}
-    for i, (column, _) in enumerate(table.key):
-        same = [f"{c} = {{k{j}:{t}}}" for j, (c, t) in enumerate(table.key[:i])]
-        terms.append("(" + " AND ".join([*same, f"{column} > {{k{i}:{table.key[i][1]}}}"]) + ")")
-    for i, (column, _) in enumerate(table.key):
+    for i, (column, param_type) in enumerate(table.key):
+        bound = f"{{k{i}:{param_type}}}"
+        terms.append("(" + " AND ".join([*same, f"{column} > {bound}"]) + ")")
+        same.append(f"{column} = {bound}")
         value = after[column]
         params[f"k{i}"] = str(value) if isinstance(value, UUID) else value
     return "(" + " OR ".join(terms) + ")", params
 
 
 async def rows_page(
-    org: str, namespace: str, table: CellTable, after: Mapping[str, Any] | None, limit: int
+    org: str,
+    namespace: str,
+    table: CellTable,
+    after: Mapping[str, Any] | None,
+    limit: int,
+    *,
+    columns: str = "*",
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's rows of `table` past the row `after` in its key
     order, each a key's newest where its engine keeps one, and every row that ties the last
-    one's key, which the next page would skip; from the first with no `after`."""
+    one's key, which the next page would skip; from the first with no `after`. Each row
+    holds `columns`, which name the key's."""
     where = "org = {org:String} AND namespace = {ns:String}"
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     if after is not None:
@@ -549,7 +586,7 @@ async def rows_page(
     final = " FINAL" if table.final else ""
     order = ", ".join(c for c, _ in table.key)
     sql = (
-        f"/* cutover:main_rows */ SELECT * FROM loom.{table.name}{final} WHERE {where} "
+        f"/* cutover:main_rows */ SELECT {columns} FROM loom.{table.name}{final} WHERE {where} "
         f"ORDER BY {order} LIMIT {{limit:UInt32}} WITH TIES"
     )
     return list(await ch.get_client().query_all(sql, params))
@@ -608,15 +645,83 @@ async def named_originals(org: str, namespace: str) -> set[str]:
 
 
 async def uploaders(org: str, namespace: str, shas: Sequence[str]) -> dict[str, str]:
-    """The first uploader of each original of `shas` that main records one of, by sha."""
+    """The uploader of the oldest upload record of each original of `shas` that main records
+    one of, by sha."""
     rows = await pg.fetch(_UPLOADERS, org, namespace, list(shas))
     return {str(r["sha256"]): str(r["user_id"]) for r in rows}
 
 
-async def catalog_sums(org: str, namespace: str) -> tuple[int, int]:
-    """The originals main's catalog holds of the namespace, and their bytes."""
-    row = await pg.fetchrow(_CATALOG_SUMS, org, namespace)
-    return (int(row["n"]), int(row["bytes"])) if row else (0, 0)
+async def catalog_sums(
+    org: str, namespace: str, named: Collection[str]
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """The originals main's catalog holds of the namespace with their bytes, and those of
+    them that no stored version or head names (not in `named`) with theirs."""
+    row = await pg.fetchrow(_CATALOG_SUMS, org, namespace, sorted(named))
+    if row is None:
+        return (0, 0), (0, 0)
+    return (int(row["n"]), int(row["bytes"])), (int(row["unnamed"]), int(row["unnamed_bytes"]))
+
+
+def _dataset_key(row: Mapping[str, Any]) -> tuple[str, int, str]:
+    return str(row["source_uri"]), int(row["doc_version"]), str(row["dataset_id"])
+
+
+async def _pg_dataset_keys(
+    org: str, namespace: str, keys: Sequence[tuple[str, int, str]]
+) -> set[tuple[str, int, str]]:
+    """Of `keys`, the catalog keys Postgres holds; none it cannot store."""
+    asked = [k for k in keys if not pg.unstorable([k[0], k[2]])]
+    if not asked:
+        return set()
+    uris, versions, ids = (list(c) for c in zip(*asked, strict=True))
+    rows = await pg.fetch(_PG_DATASET_KEYS, org, namespace, uris, versions, ids)
+    return {_dataset_key(r) for r in rows}
+
+
+async def pg_datasets_page(
+    org: str, namespace: str, after: tuple[str, int, str], limit: int
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace's catalog rows Postgres holds past the key `after`,
+    (source_uri, doc_version, dataset_id), in key order; each replaced by ClickHouse's row
+    of its key where that one's version is newer, as `datasets.at_version` reads them."""
+    found = await pg.fetch(_PG_DATASETS, org, namespace, *after, limit)
+    rows = [pg_datasets.decode_row(r["row"]) for r in found]
+    if not rows:
+        return []
+    params = {"org": org, "ns": namespace, "keys": [_dataset_key(r) for r in rows]}
+    newer = {_dataset_key(r): r for r in await ch.get_client().query_all(_CH_DATASETS, params)}
+    out = []
+    for r in rows:
+        projected = newer.get(_dataset_key(r))
+        if projected is not None and int(projected["version"]) > int(r["version"]):
+            out.append(dict(projected))
+        else:
+            out.append(r)
+    return out
+
+
+async def clickhouse_only_datasets(
+    org: str, namespace: str, rows: Sequence[Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """Of `rows`, catalog rows of `loom.datasets`, those whose key Postgres does not hold:
+    rows a build wrote before Postgres held the catalog, or that Postgres cannot store."""
+    held = await _pg_dataset_keys(org, namespace, [_dataset_key(r) for r in rows])
+    return [r for r in rows if _dataset_key(r) not in held]
+
+
+async def dataset_count(org: str, namespace: str, table: CellTable, limit: int) -> int:
+    """The namespace's catalog rows as `datasets.at_version` reads them: Postgres's, and
+    those only ClickHouse holds (`table`, `loom.datasets`), its keys read a page of `limit`
+    at a time: what the verify expects, counted apart from the copy's reads."""
+    n = int(await pg.fetchval(_PG_DATASET_COUNT, org, namespace) or 0)
+    key = ", ".join(c for c, _ in table.key)
+    after = None
+    while True:
+        page = await rows_page(org, namespace, table, after, limit, columns=key)
+        n += len(await clickhouse_only_datasets(org, namespace, page))
+        if len(page) < limit:
+            return n
+        after = page[-1]
 
 
 async def waiting(org: str, namespace: str) -> list[dict[str, Any]]:
@@ -692,14 +797,13 @@ async def heads_dropped() -> bool:
     return await pg.fetchval("SELECT to_regclass('loom.knowledge_heads') IS NULL") is True
 
 
-async def drop_document_keys(org: str) -> int:
+async def drop_document_keys(org: str) -> None:
     """Delete `org`'s document content keys, under its content key lock, and mark it owed a
-    retirement of its wrap, so no copy of them opens once it runs. How many."""
+    retirement of its wrap, so no copy of them opens once it runs."""
     async with pg.transaction() as conn:
         await content_keys.lock_for_keys(conn, [org])
-        status = await conn.execute(_DOCUMENT_KEYS, org)
+        await conn.execute(_DOCUMENT_KEYS, org)
         await content_keys.mark_deleted(conn, org)
-    return int(str(status).rsplit(" ", 1)[-1] or 0)
 
 
 async def drop_pg_tables() -> None:
@@ -746,7 +850,9 @@ __all__ = [
     "cell_tables",
     "chunks",
     "class_tables",
+    "clickhouse_only_datasets",
     "counts",
+    "dataset_count",
     "delete_documents_class",
     "done",
     "drop_document_keys",
@@ -758,6 +864,7 @@ __all__ = [
     "named_originals",
     "namespaces",
     "orgs",
+    "pg_datasets_page",
     "record",
     "row_count",
     "rows_page",

@@ -6,7 +6,7 @@ backup check reads back (`server.knowledge.app.content_backups`), one of its bac
 whose start a content shard's restore replays its batch logs from
 (`server.knowledge.app.content_restore`), and the list of its backups, in which the content
 cutover waits for the first complete one since its copy
-(`server.knowledge.app.content_cutover`)."""
+(`server.knowledge.app.content_cutover_run`)."""
 
 from __future__ import annotations
 

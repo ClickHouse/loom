@@ -192,9 +192,9 @@ class Report:
 @dataclass(frozen=True)
 class Base:
     """A whole shard's base that is no backup: the content tier's cutover copy from main's
-    tables, which take no write after it (`content_cutover.rebuild`). `name` names it on the
-    run's row, the replay reads the batch logs from an hour before `started_at`, and `copy`
-    copies the namespaces restored onto the new shard, whose id it is given."""
+    tables, which take no write after it (`content_cutover_run.rebuild`). `name` names it on
+    the run's row, the replay reads the batch logs from an hour before `started_at`, and
+    `copy` copies the namespaces restored onto the new shard, whose id it is given."""
 
     name: str
     started_at: datetime

@@ -8,8 +8,10 @@ tried, each refusal logged as it is found and the refused namespaces counted and
 within a bound in one error, a copy started again logged by the quoted namespace, and a
 directory row a stopped copy made that names anything but the run's model alone set to the
 run's model alone, or the run ended when another writer changed the row. The per-document
-tables' rows as the copy carries them, the runner's nothing under ClickHouse alone, and step
-9's refusals."""
+tables' rows as the copy carries them and the erasure waits it carries or refuses. Then the
+run (server/knowledge/app/content_cutover_run.py): nothing under ClickHouse alone, a rebuild
+under the run's lease, a shard lost only when it answers without its tables or copies, and
+step 9's refusals."""
 
 from __future__ import annotations
 
@@ -32,7 +34,7 @@ from server.core import content_directory, content_placement, pg, pg_cursors, sh
 from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
 from server.core.listed_names import LISTED_BYTES, quoted_scope
-from server.knowledge.app import content_cutover
+from server.knowledge.app import content_cutover, content_cutover_run
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_postings, segments
@@ -661,7 +663,76 @@ def test_a_row_of_a_document_with_no_copied_head_is_left_out() -> None:
     assert cc.carried_version({"revision": 1}, []) is None
 
 
-# -- the run and step 9 ---------------------------------------------------------------------
+# -- the waits, the run, step 8 and step 9 -------------------------------------------------
+
+
+def _wait(scope_type: str) -> dict[str, Any]:
+    return {
+        "source_uri": "doc://a",
+        "erasure_id": str(uuid.uuid4()),
+        "user_id": "ann" if scope_type == "user_id" else "-",
+        "agent": "-",
+        "session_id": "-",
+        "scope_type": scope_type,
+        "hold_ids": [1, 2],
+    }
+
+
+async def test_a_user_erasures_wait_is_carried_per_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    inserted: list[dict[str, Any]] = []
+    wait = _wait("user_id")
+
+    async def waiting(_org: str, _namespace: str) -> list[dict[str, Any]]:
+        return [wait]
+
+    async def waiting_count(_org: str, _namespace: str) -> int:
+        return 2
+
+    async def insert(_c: Any, table: str, rows: Sequence[dict[str, Any]]) -> None:
+        assert table == "hold_waits"
+        inserted.extend(rows)
+
+    monkeypatch.setattr(content_cutover.store, "waiting", waiting)
+    monkeypatch.setattr(content_cutover.store, "waiting_count", waiting_count)
+    monkeypatch.setattr(content_cutover.shard_writes, "insert", insert)
+    expected = content_cutover.Expected()
+    await content_cutover._waits(None, _row((RUN_MODEL,)), expected)  # type: ignore[arg-type]
+    assert [(r["hold"], str(r["erasure"]), r["user_id"]) for r in inserted] == [
+        (1, wait["erasure_id"], "ann"),
+        (2, wait["erasure_id"], "ann"),
+    ]
+    assert expected.hold_waits == 2
+
+
+@pytest.mark.parametrize(
+    "scope_type",
+    [
+        "namespace",
+        "namespace_list",
+        "speaker",
+        "label_reached",
+        "speaker_derived",
+        "speaker_derived_scrub",
+    ],
+)
+async def test_a_wait_of_another_scope_refuses_the_namespace_before_any_is_carried(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """Fails when the copy carries a wait whose step is no user erasure: a shard's release
+    leg would run a user erasure of the row's '-' on the held document, and step 9 would
+    write main's row done."""
+
+    async def waiting(_org: str, _namespace: str) -> list[dict[str, Any]]:
+        return [_wait("user_id"), _wait(scope_type)]
+
+    async def insert(*_: Any) -> None:
+        raise AssertionError("a wait was carried")
+
+    monkeypatch.setattr(content_cutover.store, "waiting", waiting)
+    monkeypatch.setattr(content_cutover.shard_writes, "insert", insert)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover._waits(None, _row((RUN_MODEL,)), content_cutover.Expected())  # type: ignore[arg-type]
+    assert f"by scope: {{'{scope_type}': 1}}" in str(refused.value)
 
 
 async def test_a_clickhouse_only_run_sends_no_statement_and_takes_no_lease(
@@ -674,41 +745,97 @@ async def test_a_clickhouse_only_run_sends_no_statement_and_takes_no_lease(
         raise AssertionError("a ClickHouse-only run touched a store")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(content_cutover.leases, "cluster_lease", refuse)
-    monkeypatch.setattr(content_cutover.store, "record", refuse)
-    monkeypatch.setattr(content_cutover.store, "orgs", refuse)
-    report = await content_cutover.run()
-    assert report == content_cutover.Report()
+    monkeypatch.setattr(content_cutover_run.leases, "cluster_lease", refuse)
+    monkeypatch.setattr(cutover_store, "record", refuse)
+    monkeypatch.setattr(cutover_store, "orgs", refuse)
+    report = await content_cutover_run.run()
+    assert report == content_cutover_run.Report()
 
 
-def _cell(
+async def test_a_rebuild_reads_nothing_while_another_holds_the_cutover_lease(
     monkeypatch: pytest.MonkeyPatch,
-    *,
-    namespaces: Mapping[str, Sequence[str]],
-    verified: Mapping[str, Sequence[str]],
-    backed_up: Sequence[int],
-) -> list[str]:
-    """A cell of orgs with `namespaces`, those `verified` copied, on shards 1 and 2, whose
-    backups `backed_up` verified; what step 9 went on to do."""
+) -> None:
+    """Fails when a rebuild checks or restores without the run's lease: a run in another
+    process could verify the same shard's backup and drop main's tables under the copy."""
+
+    @asynccontextmanager
+    async def busy(name: str, **_: Any) -> AsyncIterator[None]:
+        raise content_cutover_run.leases.LeaseBusy(name)
+        yield
+
+    async def refuse(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a rebuild read without the lease")
+
+    monkeypatch.setattr(content_cutover_run.leases, "cluster_lease", busy)
+    monkeypatch.setattr(cutover_store, "record", refuse)
+    with pytest.raises(content_cutover_run.leases.LeaseBusy):
+        await content_cutover_run.rebuild(1)
+
+
+def _placements(monkeypatch: pytest.MonkeyPatch, answer: Exception | list[Any]) -> None:
+    async def writer_client(_shard: int) -> object:
+        return object()
+
+    async def every(_c: Any) -> list[Any]:
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(content_cutover_run.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_cutover_run.content_placement, "every", every)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Code: 81. DB::Exception: Database cd_x_a does not exist. (UNKNOWN_DATABASE)",
+        "Code: 60. DB::Exception: Unknown table expression identifier 'placement'. (UNKNOWN_TABLE)",
+    ],
+    ids=("database", "table"),
+)
+async def test_a_shard_whose_tables_are_gone_is_lost(
+    monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    _placements(monkeypatch, RuntimeError(error))
+    with pytest.raises(content_cutover_run.ShardLost, match="content_cutover_run.rebuild"):
+        await content_cutover_run._check_held(1, [_row((RUN_MODEL,))])
+
+
+async def test_a_shard_that_holds_no_copy_of_a_namespace_is_lost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _placements(monkeypatch, [])
+    with pytest.raises(content_cutover_run.ShardLost, match="it holds no copy of"):
+        await content_cutover_run._check_held(1, [_row((RUN_MODEL,))])
+
+
+@pytest.mark.parametrize(
+    "error",
+    [TimeoutError("timed out"), RuntimeError("Code: 159. DB::Exception: (TIMEOUT_EXCEEDED)")],
+    ids=("timeout", "server error"),
+)
+async def test_a_shard_that_fails_otherwise_is_not_lost(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Fails when a transient failure tells the operator to rebuild the shard, which fences
+    it and copies everything again: the run is retried instead."""
+    _placements(monkeypatch, error)
+    with pytest.raises(type(error)):
+        await content_cutover_run._check_held(1, [_row((RUN_MODEL,))])
+
+
+def _cell(monkeypatch: pytest.MonkeyPatch, *, copied: bool, backed_up: Sequence[int]) -> list[str]:
+    """A cell whose copy ended for every org when `copied`, with copies on shards 1 and 2,
+    whose backups `backed_up` verified; what step 9 went on to do."""
     did: list[str] = []
-
-    async def orgs() -> list[str]:
-        return sorted(namespaces)
-
-    async def org_namespaces(org: str) -> list[str]:
-        return list(namespaces[org])
-
-    async def synced(_consumer: str, _org: str) -> list[str]:
-        return []
-
-    async def org_verified(org: str) -> set[str]:
-        return set(verified.get(org, ()))
 
     async def migrated() -> dict[int, list[Entry]]:
         return {1: [], 2: []}
 
     async def record(name: str, key: str = "") -> str:
-        assert name == content_cutover.store.BACKED_UP
+        if name == cutover_store.COPIED:
+            return "2027-01-01T00:00:00+00:00" if copied else ""
+        assert name == cutover_store.BACKED_UP
         return "done" if int(key) in backed_up else ""
 
     async def dropped() -> bool:
@@ -718,31 +845,22 @@ def _cell(
         did.append("class_tables")
         return []
 
-    monkeypatch.setattr(content_cutover.store, "orgs", orgs)
-    monkeypatch.setattr(content_cutover.store, "namespaces", org_namespaces)
-    monkeypatch.setattr(content_cutover.pg_cursors, "namespaces", synced)
-    monkeypatch.setattr(content_cutover.store, "verified", org_verified)
-    monkeypatch.setattr(content_cutover, "_migrated", migrated)
-    monkeypatch.setattr(content_cutover.store, "record", record)
-    monkeypatch.setattr(content_cutover.store, "heads_dropped", dropped)
-    monkeypatch.setattr(content_cutover.store, "class_tables", class_tables)
+    monkeypatch.setattr(content_cutover_run, "_migrated", migrated)
+    monkeypatch.setattr(cutover_store, "record", record)
+    monkeypatch.setattr(cutover_store, "heads_dropped", dropped)
+    monkeypatch.setattr(cutover_store, "class_tables", class_tables)
     return did
 
 
-async def test_step_9_refuses_while_an_org_has_a_namespace_that_did_not_verify(
+async def test_step_9_refuses_before_the_copy_ended_for_every_org(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when step 9 drops main's tables while an org still has a namespace whose only
-    copy is on main."""
-    did = _cell(
-        monkeypatch,
-        namespaces={"acme": ["a", "b"], "zeta": ["z"]},
-        verified={"acme": ["a"], "zeta": ["z"]},
-        backed_up=[1, 2],
-    )
-    with pytest.raises(content_cutover.CutoverRefused) as refused:
-        await content_cutover.finish()
-    assert str(refused.value) == "orgs whose copy did not verify, 1 in all: 'acme'"
+    """Fails when step 9 drops main's tables before a run recorded that every org's
+    namespaces verified: an org's only copy may still be on main."""
+    did = _cell(monkeypatch, copied=False, backed_up=[1, 2])
+    with pytest.raises(content_cutover_run.CutoverRefused) as refused:
+        await content_cutover_run.finish()
+    assert str(refused.value) == "the cutover's copy has not ended for every org: run it again"
     assert did == []
 
 
@@ -751,8 +869,25 @@ async def test_step_9_refuses_while_a_shard_lacks_a_verified_backup(
 ) -> None:
     """Fails when step 9 drops main's tables while a shard holds the only copy of what it
     copied: the copied rows went through no batch, so no batch log holds them."""
-    did = _cell(monkeypatch, namespaces={"acme": ["a"]}, verified={"acme": ["a"]}, backed_up=[1])
-    with pytest.raises(content_cutover.CutoverRefused) as refused:
-        await content_cutover.finish()
+    did = _cell(monkeypatch, copied=True, backed_up=[1])
+    with pytest.raises(content_cutover_run.CutoverRefused) as refused:
+        await content_cutover_run.finish()
     assert str(refused.value) == "content shards with no verified backup: 2"
     assert did == []
+
+
+async def test_step_9_passes_its_checks_once_the_copy_ended_and_every_shard_backed_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when step 9 counts namespaces made since the copy, which no run copies: it
+    would refuse forever."""
+    did = _cell(monkeypatch, copied=True, backed_up=[1, 2])
+
+    async def stop(_names: Sequence[str]) -> list[str]:
+        did.append("class_tables")
+        raise RuntimeError("past the checks")
+
+    monkeypatch.setattr(cutover_store, "class_tables", stop)
+    with pytest.raises(RuntimeError, match="past the checks"):
+        await content_cutover_run.finish()
+    assert did == ["class_tables"]

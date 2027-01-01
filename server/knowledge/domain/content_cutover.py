@@ -419,7 +419,7 @@ def carried_row(
     for c in SEALED_COLUMNS.get(table, ()):
         out[f"{c}_enc"] = _json_safe(out.pop(c))
     if table in _FACETS:
-        value = str(out["value_enc"])
+        value = str(row["value"])
         text = str(row.get("value_type") or "") not in TYPED_FACETS
         out["value"] = hmacs([value])[0] if text else value
     if table == "discussion_turns":

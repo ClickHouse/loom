@@ -1749,9 +1749,10 @@ namespaces' shards and the copy's record in one Postgres transaction.
 ## The cutover copy
 
 `server/knowledge/app/content_cutover.py` copies a Postgres-mode org's documents from main's
-tables onto content shards, one namespace at a time, and verifies each; then it waits for a
-base backup of every shard that holds the copies and drops what the cell kept of them ([the
-run](#the-cutover-run)). No path calls it yet. For a namespace it:
+tables onto content shards, one namespace at a time, and verifies each;
+`server/knowledge/app/content_cutover_run.py` then waits for a base backup of every shard
+that holds the copies and drops what the cell kept of them ([the run](#the-cutover-run)). No
+path calls either yet. For a namespace it:
 
 1. makes its directory row, which names the served embedder's vectors cut to the content
    width (`settings.content_provider_model()`), whatever `content_embedding_model` names, or
@@ -1794,7 +1795,11 @@ run](#the-cutover-run)). No path calls it yet. For a namespace it:
    revision, else the newest; each text column sealed under that version's document key at
    the row's place, a turn's speaker keys and a text facet's value as keyed HMACs under the
    org's speaker key, and the label columns its shard table leaves out dropped. A row of a
-   document with no copied head is left out;
+   document with no copied head is left out. The dataset catalog is copied as
+   `datasets.at_version` reads it: the rows of `loom.knowledge_datasets`, its authority,
+   each replaced by the `loom.datasets` row of its key where that one's version is newer,
+   then the `loom.datasets` rows whose key Postgres does not hold, so an approval whose
+   best-effort projection failed is carried;
 3. copies the source sync consumer's members into `sync_entries`,
    `content_cutover_page_members` at a time; the heads stay in `loom.cursors`, and a head
    whose source id is no UUID keys no entry;
@@ -1810,13 +1815,18 @@ run](#the-cutover-run)). No path calls it yet. For a namespace it:
    shards](legal-holds.md#holds-on-content-shards)). Every original main's catalog holds of
    the namespace is read whole from main's store (`loom.document_blobs` or the bucket object
    its `location` names) into `document_blobs`, sealed under the namespace's source-0
-   sealing subkey, naming its first uploader; an original no stored version or head names
-   while a hold of the namespace is active, which main keeps for the hold, goes under the
-   lowest active hold's key (`content_seal.hold_sealing_key`) with that hold's number
-   instead. An original whose bytes main's store does not hold whole raises
-   `CutoverMismatch`. Each `waiting` row of `loom.erasure_hold_waits` becomes a `hold_waits`
-   row per (hold, erasure, document); main's row stays `waiting` until step 9, so a shard
-   rebuilt before its backup verified reads it again;
+   sealing subkey, naming the uploader of its oldest upload record; an original no stored
+   version or head names while a hold of the namespace is active, which main keeps while any
+   hold is, goes instead once under each active hold's key (`content_seal.hold_sealing_key`)
+   with that hold's number, so the release of one hold leaves the others' copies. An
+   original whose bytes main's store does not hold whole, or that no longer hash to its sha,
+   raises `CutoverMismatch`. Each `waiting` row of a user erasure (`scope_type` `user_id`)
+   in `loom.erasure_hold_waits` becomes a `hold_waits` row per (hold, erasure, document);
+   main's row stays `waiting` until step 9, so a shard rebuilt before its backup verified
+   reads it again. A shard's wait is a user erasure's, which the release leg runs as one; no
+   shard step runs what a namespace, speaker or label reach erasure's wait keeps for the
+   release, so a waiting row of any other scope raises `CutoverMismatch` before any wait is
+   carried, and the namespace is copied once the hold's release has run it on main;
 7. verifies the shard against main, whose rows the copy counts by reads of their own: the
    heads by state, a checksum of each live and deleted head's key, version, state and main's
    hash of its title and text, the documents, the segments (each copied version's chunks),
@@ -1848,11 +1858,13 @@ previous release again.
 
 ### The cutover run
 
-`content_cutover.run` takes every Postgres-mode org through the copy, then steps 8 and 9,
-under the `content-cutover` lease and inside the guard's `migrating()`. Each step records
-its end in `loom.cursors`: the namespaces verified, when the copy ended for every org, each
-shard's verified backup and step 9's end, so a run stopped anywhere starts again where it
-stopped. Under ClickHouse alone it sends no statement.
+`content_cutover_run.run` takes every Postgres-mode org through the copy, then steps 8 and
+9, under the `content-cutover` lease and inside the guard's `migrating()`; a second run
+while one holds the lease raises `LeaseBusy` at once. Each step records its end in
+`loom.cursors`: the namespaces verified, when the copy ended for every org (recorded only
+once every org's namespaces verified), each shard's verified backup and step 9's end, so a
+run stopped anywhere starts again where it stopped. Under ClickHouse alone it sends no
+statement.
 
 8. For each shard that holds a copied namespace, it checks that the shard still holds the
    namespace's `placement` row, then waits for a backup that started after the copy ended,
@@ -1862,22 +1874,26 @@ stopped. Under ClickHouse alone it sends no statement.
    worker does ([backups](#backups)), verified by its listing at the destination
    (`content_backups.backed_up_since`). A wait gives up after two backup intervals. The
    copied rows went through no batch, so until this backup the shard holds their only copy.
-9. It refuses while an org has a namespace whose copy did not verify or a shard that holds
-   copies has no verified backup. Otherwise it writes done each of main's waiting erasure
-   rows whose waits the shards hold, deletes each migrated namespace's originals from main's
-   store (`blobs.delete`), deletes their documents-class rows from every census table that
-   keeps other classes beside them (the cell tables with a `vector_class` column, such as
+9. It refuses before the copy ended for every org, or while a shard that holds copies has no
+   verified backup. A namespace made after the copy ended holds nothing of main's and is not
+   waited for. Otherwise it writes done each of main's waiting erasure rows whose waits the
+   shards hold, deletes each migrated namespace's originals from main's store
+   (`blobs.delete`), deletes their documents-class rows from every census table that keeps
+   other classes beside them (the cell tables with a `vector_class` column, such as
    `loom.vector_centroids`), empties every table of the guard, deletes each org's document
    content keys from `loom.content_keys` and drops the Postgres tables content shards
    replace (`store.DROPPED_PG`). A run stopped after the drop does the rest again.
 
-A shard lost after the copy and before its backup verified stops step 8 with `ShardLost`.
-`content_cutover.rebuild` brings it back as a whole shard's restore whose base is main's
-tables, which no statement writes after the copy (`content_restore.Base`): its namespaces go
-`restoring`, the copy runs again onto a new database, then the batch logs and the erasure
-ledger since the copy replay by the restore's rule ([restore](#restore)), and the namespaces
-serve again. A rebuild is refused once the shard's backup verified or step 9 dropped main's
-tables.
+A shard lost after the copy and before its backup verified stops step 8 with `ShardLost`:
+one that answers without its database, its `placement` table or a copied namespace's
+`placement` row. Any other failure of that read, such as a timeout, ends the run, which is
+run again. `content_cutover_run.rebuild` brings the shard back as a whole shard's restore
+whose base is main's tables, which no statement writes after the copy
+(`content_restore.Base`): its namespaces go `restoring`, the copy runs again onto a new
+database, then the batch logs and the erasure ledger since the copy replay by the restore's
+rule ([restore](#restore)), and the namespaces serve again. It holds the `content-cutover`
+lease, so no run verifies a backup or drops main's tables meanwhile, and is refused once the
+shard's backup verified or step 9 dropped main's tables.
 
 ## Stale readers
 

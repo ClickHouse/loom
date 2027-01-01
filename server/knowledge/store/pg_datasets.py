@@ -71,7 +71,8 @@ def encode_row(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _decode(raw: dict[str, Any]) -> dict[str, Any]:
+def decode_row(raw: dict[str, Any]) -> dict[str, Any]:
+    """A catalog row as `upsert` stored it in `knowledge_datasets.row`, read back."""
     return {
         k: (datetime.fromisoformat(v) if v is not None else None)
         if k in TIME_COLUMNS
@@ -158,7 +159,7 @@ async def at_version(
         " ORDER BY (row->>'position')::int, dataset_id LIMIT 10000",
         *args,
     )
-    return [_decode(r["row"]) for r in rows]
+    return [decode_row(r["row"]) for r in rows]
 
 
 async def approve(new: dict[str, Any], *, read: int, doc_id: str) -> Literal["switched", "moved"]:
