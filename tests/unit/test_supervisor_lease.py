@@ -1890,7 +1890,7 @@ async def test_a_holder_no_lapse_cuts_lapses_the_lease_at_most_twice_for_the_oth
 
 
 @pytest.mark.parametrize(
-    ("mode", "hold", "wait"),
+    ("mode", "hold", "next_wait"),
     [
         ("clickhouse-only", None, 0.0),
         ("clickhouse-only", "unseen", 3600.0),
@@ -1915,20 +1915,13 @@ async def test_a_slow_shutdown_judges_the_pass_it_cuts_when_the_lease_loop_ended
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
     hold: str | None,
-    wait: float,
+    next_wait: float,
 ) -> None:
-    """In-process workers: a shutdown ends the lease loop and stops the workers
-    `lose_after` later. Fails when a rerun it cuts with the renewals current records its
-    interval: the time the shutdown took read as a lapse, and a daily worker would then
-    wait a day. With a `hold`, the lease lapsed just before the shutdown. A `late` hold of
-    the rerun ended as the lease loop ended: fails when the cut does not name it `LoopHeld`
-    because the hold ended `lose_after` before the cut. An `early` one ended more than
-    `lose_after` before the lease loop did: fails when the cut names it, since the window
-    reaches back `lose_after` from the end of the lease loop and no further, or when the
-    rerun waits its interval for it. An `unnamed` hold, on no pass, just before the lapse
-    still costs the rerun its interval. After a lapse the watch saw no hold behind
-    (`unseen`, as after a Postgres outage), fails when the rerun waits its interval, or
-    under ClickHouse-only, where nothing watches the loop, when it does not."""
+    """In-process workers: a shutdown ends the lease loop first and stops the workers
+    `lose_after` later, so a lapse is judged where the lease loop ended. A rerun the stop
+    cuts after a lapse waits its interval only when a hold came within `lose_after` of that
+    point or nothing watches the loop (ClickHouse-only), and a hold of the rerun within that
+    window names the cut `LoopHeld`."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -1938,7 +1931,7 @@ async def test_a_slow_shutdown_judges_the_pass_it_cuts_when_the_lease_loop_ended
     from server.workers.registry import WorkerSpec
 
     monkeypatch.setattr(settings, "workers_process", "inline")
-    monkeypatch.setattr(loop_hold, "_watching", None)  # no watch has run, as at boot
+    monkeypatch.setattr(loop_hold, "_watch_started", False)  # as at boot
     monkeypatch.setattr(loop_hold, "_held_at", None)
     lease, advance = await _held_lease(request, monkeypatch, mode)
     lock = lease._lock
@@ -1985,6 +1978,6 @@ async def test_a_slow_shutdown_judges_the_pass_it_cuts_when_the_lease_loop_ended
         status_store.reset_for_tests()
     (cut,) = store.of("w")
     if hold == "late":
-        assert tuple(cut[f] for f in _FIELDS) == ("failed", "LoopHeld", 1, "rerun", wait)
+        assert tuple(cut[f] for f in _FIELDS) == ("failed", "LoopHeld", 1, "rerun", next_wait)
     else:
-        assert tuple(cut[f] for f in _FIELDS) == ("cancelled", "", 0, "rerun", wait)
+        assert tuple(cut[f] for f in _FIELDS) == ("cancelled", "", 0, "rerun", next_wait)

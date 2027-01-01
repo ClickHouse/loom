@@ -22,7 +22,7 @@ BOUND = 0.05
 
 @pytest.fixture(autouse=True)
 def _no_watch(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(loop_hold, "_watching", None)
+    monkeypatch.setattr(loop_hold, "_watch_started", False)
     monkeypatch.setattr(loop_hold, "_held_at", None)
 
 
@@ -222,7 +222,7 @@ async def test_a_hold_the_watch_saw_answers_after_it_ends(
     before = _watch_threads()
     stop = loop_hold.watch(asyncio.get_running_loop(), BOUND)
     await asyncio.sleep(2 * BOUND)
-    await asyncio.create_task(_holder())  # holds the loop 6 * BOUND
+    await _holder()
     await _until(lambda: loop_hold._held_at is not None)
     stop.set()
     await _until(lambda: _watch_threads() == before)
