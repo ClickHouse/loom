@@ -466,6 +466,9 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_ledger.list_failed_requests(ch=ch)
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), org=ORG, ch=ch)
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), ch=ch)
+    # The org's speaker erasures, whose completed sagas' decision items the lineage
+    # worker's residue pass reads.
+    await erasure_ledger.speaker_erasures(ORG, ch=ch)
     await erasure_ledger.list_stuck_in_progress(
         stale_threshold_seconds=300, max_attempts=5, batch_size=10, ch=ch
     )
@@ -918,7 +921,8 @@ async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     person export reads of it (the markers of its namespaces, a page of its rows in the
     namespaces exported, the namespaces that hold a derived row, the keys it holds as a row
     that covers, in a covering state and with no basis that rests on copies, or with the
-    per-item mark)."""
+    per-item mark), and which of a page's decision keys completed sagas recorded for their
+    purge, which the lineage worker's residue pass reads."""
     from server.erasure.store import speaker_items as store
 
     at = datetime(2026, 12, 3, 10, 12)
@@ -942,6 +946,7 @@ async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, _ID, derived, ["k"], except_states=("per_item",), except_flag="from_copies", ch=ch
     )
     await store.preview_keys(ORG, _ID, derived, ["k"], flag="per_item", ch=ch)
+    await store.recorded_decisions(ORG, [_ID], "n", ['["n", "a", "-", "-", "k"]'], ch=ch)
 
 
 def _code_rows() -> Callable[[str, dict[str, Any]], list[dict[str, Any]]]:

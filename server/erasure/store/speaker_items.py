@@ -400,6 +400,46 @@ async def values(
     return {key: value for (_k, _n, key), value in _latest(rows).items()}
 
 
+async def recorded_decisions(
+    org: str,
+    erasure_ids: Collection[str],
+    namespace: str,
+    keys: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """(erasure id, key) of each of `keys` (`key_text`) under `namespace` that a saga of
+    `erasure_ids` recorded for its decision purge (`decision_item`), read in both stores
+    (ClickHouse a form field's worth of keys at a time). What it answers decides what the
+    lineage worker purges, so it is a decision read. The id's alias is not `erasure_id`,
+    the UUID column the filter binds."""
+    if not erasure_ids or not keys:
+        return set()
+    ids, wanted = sorted(set(erasure_ids)), sorted(set(keys))
+    with decision_reads():
+        found = await query_all_sliced(
+            ch or _default_client(),
+            f"SELECT DISTINCT toString(erasure_id) AS eid, key FROM {TABLE}"
+            " WHERE org = {org:String} AND erasure_id IN {ids:Array(UUID)}"
+            " AND kind = 'decision' AND namespace = {ns:String} AND key IN {keys:Array(String)}",
+            {"org": org, "ids": ids, "ns": namespace, "keys": wanted},
+            "keys",
+        )
+    out = {(str(r["eid"]), str(r["key"])) for r in found}
+    if pg.enabled():
+        stored = await pg.fetch(
+            "SELECT erasure_id::text AS eid, key FROM loom.speaker_erasure_items"
+            " WHERE org = $1 AND erasure_id = ANY($2::uuid[]) AND kind = 'decision'"
+            " AND namespace = $3 AND key = ANY($4)",
+            org,
+            ids,
+            namespace,
+            wanted,
+        )
+        out |= {(str(r["eid"]), str(r["key"])) for r in stored}
+    return out
+
+
 # ---- The preview record ----
 
 
@@ -855,6 +895,7 @@ __all__ = [
     "quote_key",
     "read_identified",
     "read_preview",
+    "recorded_decisions",
     "values",
     "write_preview",
 ]

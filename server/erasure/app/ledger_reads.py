@@ -8,8 +8,10 @@ erasures that source worker setup writes (an approval, an account enrollment) ar
 by; the session sagas that will still run, which a session delete reuses and caps by;
 the erasures not completed, which the boot copy of the conversation messages' saved
 state leaves out; the namespaces an org holds rows in, as an org deletion finds them,
-which the evidence pack narrows to the caller's org-wide scope; and whether the user
-erasures a fence read name one of a set of people (`names_a_person`).
+which the evidence pack narrows to the caller's org-wide scope; whether the user
+erasures a fence read name one of a set of people (`names_a_person`); and the decisions a
+completed speaker erasure recorded for its purge, whose rows in a namespace's derived
+shadow the lineage worker's residue pass takes (`decisions_erased`).
 
 Under the Postgres authority the fences (`unfinished_since`, `unfinished_reaching`,
 `open_namespace_erasures`) read Postgres's ledger, which records every saga before its
@@ -18,13 +20,15 @@ first step and its end after the last; under the ClickHouse authority they read
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Collection, Iterable
 from typing import Any
 
 from server.auth import aliases
 from server.core import pg
 from server.erasure.domain.scopes import Unfinished, may_cover, unfinished
-from server.erasure.store import census, ledger, org_deletions, pg_ledger, steps_pg
+from server.erasure.store import census, ledger, org_deletions, pg_ledger, speaker_items, steps_pg
+from server.memory.domain.lineage import MemoryKey
 
 LEDGER_CLOCK_MARGIN_S = 60  # not a setting: a bound on clock skew, answered conservatively
 _OPEN_SCOPE_ROWS = 100  # not a setting: bounds one read; a full page counts as erasing
@@ -120,6 +124,56 @@ async def names_a_person(
         if any(s.lower() in erased for s in found):
             return True
     return False
+
+
+async def _completed_speaker_erasures(org: str) -> dict[str, int]:
+    """erasure id -> when it completed (Unix seconds), for each of the org's speaker
+    erasures that completed in every ledger that holds it and that no restore reversed
+    (`loom.erasure_reversals`); of the completions of both ledgers, the earlier. An
+    erasure either ledger holds unfinished, running again or abandoned, is none."""
+    completions: dict[str, list[int | None]] = defaultdict(list)
+    reversed_ids: set[str] = set()
+    for r in await ledger.speaker_erasures(org):
+        eid = str(r["eid"])
+        completions[eid].append(int(r["completed_s"]) if r["done"] else None)
+        if r["reversed"]:
+            reversed_ids.add(eid)
+    if pg.enabled():
+        for r in await pg_ledger.speaker_erasures(org):
+            at = r["completed_s"]
+            completions[str(r["eid"])].append(None if at is None else int(at))
+    return {
+        eid: min(done)
+        for eid, ats in completions.items()
+        if eid not in reversed_ids and len(done := [at for at in ats if at is not None]) == len(ats)
+    }
+
+
+async def decisions_erased(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, int]:
+    """Each of `keys` that a completed speaker erasure recorded for its decision purge
+    (`speaker_items.decision_item`), with when that erasure completed (Unix seconds; of
+    several, the latest): the record of a saga that purged every version and copy of the
+    decision, frozen ones included, which an earlier build ran under the namespace's name
+    alone. An erasure still running, one either ledger holds unfinished and one a restore
+    reversed record nothing here (`_completed_speaker_erasures`). Under the Postgres
+    authority both ledgers and both copies of the items are read. A record lives as long
+    as its ledger row: about 90 days after the request."""
+    if not keys:
+        return {}
+    completed = await _completed_speaker_erasures(org)
+    if not completed:
+        return {}
+    by_namespace: dict[str, dict[str, MemoryKey]] = defaultdict(dict)
+    for k in keys:
+        by_namespace[k[0]][speaker_items.key_text(k)] = k
+    found: dict[MemoryKey, int] = {}
+    for namespace, texts in sorted(by_namespace.items()):
+        for eid, text in await speaker_items.recorded_decisions(
+            org, list(completed), namespace, list(texts)
+        ):
+            k = texts[text]
+            found[k] = max(found.get(k, 0), completed[eid])
+    return found
 
 
 async def open_namespace_erasures(org: str, *, ch: Any = None) -> list[dict[str, Any]]:

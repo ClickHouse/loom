@@ -506,6 +506,25 @@ async def open_user_erasures(org: str, *, ch: _CHClient | None = None) -> list[s
     return [str(r["user_id"]) for r in rows]
 
 
+async def speaker_erasures(org: str, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
+    """The org's speaker erasures in the live ledger (`LIVE_LEDGER`), each with its id
+    (`eid`), whether it completed (`done`) and when (`completed_s`, Unix seconds, None
+    before), and whether `loom.erasure_reversals` lists a restore of its deletes
+    (`reversed`). What it answers decides what the lineage worker purges, so it is a
+    decision read. The id's alias is not `erasure_id`, the reversals' column its subquery
+    reads."""
+    ch = ch or _default_client()
+    with decision_reads():
+        return await ch.query_all(
+            "SELECT toString(id) AS eid, status = 'completed' AS done, "
+            "toUnixTimestamp(completed_at) AS completed_s, "
+            "id IN (SELECT erasure_id FROM loom.erasure_reversals WHERE org = {org:String}) "
+            "AS reversed FROM loom.erasure_requests FINAL "
+            "WHERE org = {org:String} AND scope_type = 'speaker' AND " + LIVE_LEDGER,
+            params={"org": org},
+        )
+
+
 async def open_session_sagas(
     org: str, namespace: str, session_id: str, *, requester: str, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

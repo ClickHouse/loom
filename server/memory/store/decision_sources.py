@@ -40,6 +40,7 @@ from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import (
     DECIDABLE_STATUSES,
     ERASURE_CAUSE,
+    EXTRACTOR_ACTORS,
     EXTRACTOR_AGENT,
     EXTRACTOR_ROWS_SQL,
     MOVED_CAUSE,
@@ -1856,6 +1857,80 @@ async def shadow_edges(
         )
         for r in rows
     }
+
+
+# The cascade's audit of its confirmed purge of a decision under the erasure cause
+# (`decision_cascade_acts.Batch.audit`): action `deleted`, the decision's memory id. The
+# audit's sort key binds (org, namespace, event_type, ts).
+_ERASURE_PURGES_AUDITED: Final = """SELECT JSONExtractString(subject, 'memory_id') AS mid,
+        toUnixTimestamp64Milli(max(ts)) AS at_ms
+    FROM loom.audit_log
+    WHERE org = {org:String} AND namespace = {ns:String} AND event_type = 'decision.cascade'
+      AND ts >= fromUnixTimestamp64Milli({since_ms:Int64})
+      AND JSONExtractString(subject, 'action') = 'deleted'
+      AND JSONExtractString(subject, 'cause') = {cause:String}
+      AND JSONExtractString(subject, 'memory_id') IN {ids:Array(String)}
+    GROUP BY mid"""
+
+
+async def erasure_purges_audited(
+    org: str,
+    namespace: str,
+    memory_ids: Collection[str],
+    since_ns: int,
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """memory id → when the cascade last audited its purge of the decision under
+    `namespace` for an erasure (nanoseconds), for each of `memory_ids` it audited so at or
+    after `since_ns`: the record of a purge an earlier build ran under the namespace's
+    name alone, which deleted every edge of the key. An audit write fails open, and the
+    audit's retention drops its rows, so a purge can have none. What it answers decides
+    what the lineage worker purges, so it is a decision read."""
+    if not memory_ids:
+        return {}
+    with decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            _ERASURE_PURGES_AUDITED,
+            {
+                "org": org,
+                "ns": namespace,
+                "since_ms": since_ns // 10**6,
+                "cause": ERASURE_CAUSE,
+                "ids": sorted(set(memory_ids)),
+            },
+            "ids",
+        )
+    return {str(r["mid"]): int(r["at_ms"]) * 10**6 for r in rows}
+
+
+async def written_by_people(
+    org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The keys of `keys` whose history under `namespace`'s derived shadow holds a version
+    of the extractor's row that neither the extractor (`EXTRACTOR_ACTORS`) nor a worker
+    wrote: a person's, or a program's on a person's token, such as a restore, whose record
+    on the key's edges an erasure's purge deleted. What it answers decides what the lineage
+    worker purges, so it is a decision read."""
+    if not keys:
+        return set()
+    with decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            f"""SELECT DISTINCT memory_key FROM loom.memory_versions
+            WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND {EXTRACTOR_ROWS_SQL}
+              AND memory_key IN {{keys:Array(String)}}
+              AND actor NOT IN {{extractor:Array(String)}} AND NOT startsWith(actor, 'worker:')""",
+            {
+                "org": org,
+                "shadow": shadow_of(namespace),
+                "extractor": sorted(EXTRACTOR_ACTORS),
+                "keys": sorted(set(keys)),
+            },
+            "keys",
+        )
+    return {str(r["memory_key"]) for r in rows}
 
 
 async def content_authors(

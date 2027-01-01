@@ -2788,8 +2788,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
     stops it there), what its mutations take, the ids it skips that a row at another key
     holds, its residue check, by id too, the keys' rows under their other name, the
-    versions there that state a text a version plan purges or scrubs, and the page of the
-    shadow's keys whose rows a purge of the namespace's name alone left there."""
+    versions there that state a text a version plan purges or scrubs, the page of the
+    shadow's keys whose rows a purge of the namespace's name alone left there, and the
+    records of such a purge under the erasure cause."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2853,6 +2854,15 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # residue a purge of the namespace's name alone left there.
     await decision_sources.shadow_keys("acme", "team", 10, after="k", ch=c)
     await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
+    # The records of a purge under the erasure cause of a page's keys with no edge: the
+    # cascade's audit of it, and the versions there a person wrote, and a completed speaker
+    # erasure's ledger row and decision items.
+    await decision_sources.erasure_purges_audited("acme", "team", ["m1"], 0, ch=c)
+    await decision_sources.written_by_people("acme", "team", ["k1"], ch=c)
+    await ledger.speaker_erasures("acme", ch=c)
+    await speaker_items.recorded_decisions(
+        "acme", ["00000000-0000-0000-0000-0000000000e1"], "team", ["[]"], ch=c
+    )
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:

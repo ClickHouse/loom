@@ -1641,12 +1641,40 @@ names no document, since a `deleted` edge keeps no address. A head the purge lef
 neither audited nor counted, and a key whose history alone is left takes no subject: its
 head was audited when it went.
 
-A purge under an erasure cause deletes every edge of its keys rather than writing them
-`deleted`, so nothing under the namespace names such a key afterwards, and the worker
-cannot tell its rows in the shadow from those of a decision whose edges the cascade dropped
-when its documents left with no privacy cause, which stays served. A speaker erasure
-counts the rows of the keys it purged under both names in its census, and its purge takes
-both.
+A purge under the erasure cause, the speaker saga's or the cascade's after an erasure
+removed a document, deletes every edge of its keys rather than writing them `deleted`. One
+that took the namespace's name alone left a key with no edge at all in the shadow, which
+its edges cannot tell from a decision whose edges the cascade dropped when its documents
+left with no privacy cause, which stays served. Of a page's keys with no edge whose newest
+version there is over an hour old, the worker reads two records of such a purge
+(`decision_residue.erased`), each counting only while that version is at or before it:
+
+- A completed speaker erasure's `decision` item (`ledger_reads.decisions_erased`): the key
+  in the saga's list of the decisions it purges (`loom.speaker_erasure_items`), under an
+  erasure that ClickHouse's ledger (`loom.erasure_requests`, within its live 89 days) holds
+  as a completed speaker erasure, at its completion, and that no restore reversed
+  (`loom.erasure_reversals`). Under the Postgres authority Postgres's ledger
+  (`loom.erasure_ledger`) and its copy of the items are read too: an erasure either ledger
+  holds unfinished counts for none, and of two completions the earlier counts. The key is
+  taken whole, a frozen row too, as the saga's purge takes every version and copy
+  (`speaker_decisions.purge`).
+- The cascade's audit of its purge: a `decision.cascade` row under the namespace, action
+  `deleted`, cause `erasure`, naming the memory id of the key's newest version in the
+  shadow (`decision_sources.erasure_purges_audited`, which binds the audit's sort key from
+  the oldest such version on). The key is judged as a residue key of a privacy cause. The
+  record of a restore went with the edges, so a served row with a version there that
+  neither the extractor nor a worker wrote (`decision_sources.written_by_people`) reads as
+  restored and stays, its history redacted.
+
+A key written since its record, one with no record, and any residue key whose head in the
+shadow is a label move's tombstone are left: such a key's line lives under the namespace's
+name, which the pass does not read, so it cannot tell a write there since. The records
+have limits. A saga's lives as long as the erasure's ledger row, about 90 days after the
+request, and an audit write fails open and the audit's retention drops rows, so the pass
+finds no record of a purge past those. Each key taken is audited as any residue key,
+`reason: source_removed:erasure`. A speaker erasure of this build counts the rows of the
+keys it purged under both names in its census, and its purge takes both
+([rolling upgrades](rolling-upgrades.md), rule 1434).
 
 ### Restore
 
@@ -4106,4 +4134,5 @@ statement as `external` (rule 1017). Per-item decisions, their keys and their re
 N's (rule 1059). A purged decision's recorded label is N's: an edge N-1 writes or rewrites
 records none, and N counts it only for a caller whose scope leaves no row of the
 namespace out (rule 1358). The purge of what a purge of the namespace's name alone left in
-the derived shadow is N's (rule 1433).
+the derived shadow is N's (rule 1433), and so is the purge of what such a purge under the
+erasure cause left there, found by the erasure's records (rule 1434).
