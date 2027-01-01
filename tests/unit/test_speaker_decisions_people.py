@@ -7,8 +7,9 @@ for their number of decisions, an org-wide confirmation that reads only the name
 its requester could, or not the mirror its request includes, a writer's decision read,
 judged, scrubbed or redacted by another writer's versions at its key, a census that
 passes while a conflict row still holds the person's keys, a read that passes over a
-record whose text ClickHouse's JSON functions do not read, and a rewrite that leaves a
-ref the census counts by the first of two `keys` members.
+record whose text ClickHouse's JSON functions do not read, a rewrite that leaves a ref
+the census counts by the first of two `keys` members, and a people read that serves a
+key of a ref whose first `keys` member holds none.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from server.memory.app import decision_versions_read as dvr
 from server.memory.app import records as record_app
 from server.memory.app import speaker_decisions as sd
 from server.memory.app.decisions import parse_record_json
+from server.memory.domain.decision_people import PersonRef, read_people
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
 from server.memory.domain.redaction_lineage import Version
@@ -300,25 +302,16 @@ async def test_a_rewrite_leaves_no_key_in_a_record_whose_text_the_json_functions
     assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {}
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_rewrite_leaves_no_key_in_a_ref_that_names_keys_twice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A kept decision's record whose owner ref names `keys` twice: the first member holds
-    the person's key, which the stored match and the census read, and the last holds none,
-    which the rewrite reads. The census counts the record, its version and its ref's field
-    row before the rewrite. The rewrite writes the ref with one `keys` member, in the
-    record and in the field row, and deletes the lower rows: no stored text of the key
-    holds the key and the census counts nothing. Fails when the rewrite leaves the ref as
-    stored, which the census counts at every run, and when one of the three stored
-    matches reads another member than the first."""
+async def _kept_with_owner_ref(path: Path, ref: str, **more: Any) -> KeptCH:
+    """A database kept under `path` holding the kept decision at key k1: one active record
+    whose `owner_ref` is the text `ref`, beside the values `more`, with its version row
+    and the field rows of its outcome and its owner ref."""
     rid = "00000000-0000-0000-0000-0000000000a1"
     tables = (*_RECORD_TABLES, *_DEPENDENT_TABLES)
-    ch = KeptCH(tmp_path, *(ddl(t) for t in tables), view("memory_record_versions_mv"))
-    ref = '{"keys":["pk-ana"],"name":"Ana Ruiz","keys":[]}'
+    ch = KeptCH(path, *(ddl(t) for t in tables), view("memory_record_versions_mv"))
     held = {"schema_id": "00000000-0000-0000-0000-0000000000c1", "schema_name": SCHEMA_NAME}
     held |= {"org": "acme", "namespace": NS, "memory_key": "k1", "identity_agent": "planner"}
-    text = json.dumps({"outcome": "ship", "owner_ref": ref})
+    text = json.dumps({"outcome": "ship", "owner_ref": ref, **more})
     await ch.insert(
         "loom.memory_records",
         [held | {"record_id": rid, "record_json": text, "status": "active"}],
@@ -331,6 +324,22 @@ async def test_a_rewrite_leaves_no_key_in_a_ref_that_names_keys_twice(
             stored | {"field_name": "owner_ref", "field_type": "string", "value_string": ref},
         ],
     )
+    return ch
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_rewrite_leaves_no_key_in_a_ref_that_names_keys_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept decision's record whose owner ref names `keys` twice: the first member holds
+    the person's key, which the stored match and the census read, and the last holds none,
+    which the rewrite reads. The census counts the record, its version and its ref's field
+    row before the rewrite. The rewrite writes the ref with one `keys` member, in the
+    record and in the field row, and deletes the lower rows: no stored text of the key
+    holds the key and the census counts nothing. Fails when the rewrite leaves the ref as
+    stored, which the census counts at every run, and when one of the three stored
+    matches reads another member than the first."""
+    ch = await _kept_with_owner_ref(tmp_path, '{"keys":["pk-ana"],"name":"Ana Ruiz","keys":[]}')
     assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {
         "loom.memory_records": 1,
         "loom.memory_record_versions": 1,
@@ -347,6 +356,26 @@ async def test_a_rewrite_leaves_no_key_in_a_ref_that_names_keys_twice(
     )
     assert [r["value_string"] for r in refs] == [cleared]
     assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_people_read_serves_no_key_of_a_ref_whose_first_keys_member_holds_none(
+    tmp_path: Path,
+) -> None:
+    """A kept decision's record, its version and its owner ref's field row, the ref naming
+    `keys` twice: the first member holds no key, which the stored match reads, and the
+    last holds the person's key. The key read answers no decision, the census counts
+    nothing, and the people read serves the owner by the stored name with no key. Fails
+    when a stored match reads another `keys` member than the first, and when the people
+    read serves a key of a ref the stored match reads none of."""
+    ref = '{"keys":[],"name":"Ana Ruiz","keys":["pk-ana"]}'
+    ch = await _kept_with_owner_ref(tmp_path, ref, owner="Ana Ruiz")
+    assert await purge_store.keys_holding("acme", NS, PKEYS, after=None, limit=10, ch=ch) == []
+    assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {}
+    (row,) = await ch.query_all("SELECT record_json FROM loom.memory_records FINAL")
+    stored = parse_record_json(row["record_json"])
+    assert stored["owner_ref"] == ref
+    assert read_people(stored, writer_agent="planner").owner == PersonRef("Ana Ruiz")
 
 
 def _side(keys: list[str]) -> str:

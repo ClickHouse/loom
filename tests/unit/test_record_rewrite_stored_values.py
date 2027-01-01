@@ -12,8 +12,9 @@ drops a value a field row holds or keeps one no field row holds; one that stores
 holding a number JSON has no token for; one that takes a refused value its change
 brings; one that writes a field its record stores `unknown` or `rejected` as a
 `value`, or without the evidence its row holds; one that drops the evidence an `absent`
-row holds while its field is empty; and one that keeps an `absent` row beside a value in
-the record's text, which a rewrite whose field rows are not written leaves.
+row holds while its field is empty; one that keeps an `absent` row beside a value in
+the record's text, which a rewrite whose field rows are not written leaves; and one that
+keeps a `value` row's evidence id over a ref it writes in another text.
 """
 
 from __future__ import annotations
@@ -874,6 +875,22 @@ FROM loom.memory_record_fields FINAL
 WHERE record_id = {rid:UUID}"""
 
 
+def _on_tables(path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
+    """The record tables as the schema declares them, kept under `path`, which a rewrite
+    of the decision schema's fields reads and writes."""
+    ch = KeptCH(path, *(ddl(t) for t in _TABLES), view("memory_record_versions_mv"))
+
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
+        return "sid", FIELDS, {str(f["field_name"]): f for f in FIELDS}, ""
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(record_app, "_active_schema", schema)
+    monkeypatch.setattr(record_app, "get_client", lambda: ch)
+    monkeypatch.setattr(record_rewrites, "_default_client", lambda: ch)
+    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
+    return ch
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite_writes_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -896,7 +913,7 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
     field is read back in no row, in two, or in a row of another org, namespace, schema
     or version, or when a row is read back with another type, value, evidence id, label
     set or removal entry."""
-    ch = KeptCH(tmp_path, *(ddl(t) for t in _TABLES), view("memory_record_versions_mv"))
+    ch = _on_tables(tmp_path, monkeypatch)
     whole = {**SAID, "addressed_to": "human:bo", _EMPTY: None}
     whole |= {name: value for name, (_state, value) in _IN_STATE.items()}
     record = {k: v for k, v in _row(OTHER, _text(whole), "active").items() if v is not None}
@@ -913,15 +930,6 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
             for name, (state, _value) in _IN_STATE.items()
         ],
     )
-
-    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
-        return "sid", FIELDS, {str(f["field_name"]): f for f in FIELDS}, ""
-
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(record_app, "_active_schema", schema)
-    monkeypatch.setattr(record_app, "get_client", lambda: ch)
-    monkeypatch.setattr(record_rewrites, "_default_client", lambda: ch)
-    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
     assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
     read = await ch.query_all(_READ_BACK, {"rid": OTHER})
     # The read filters by record id alone: a second row of a field, under another org,
@@ -961,6 +969,55 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
     assert {int(r["version"]) for r in read} == {int(stored["version"])}
     assert int(stored["version"]) > 2
     assert _strict(stored["record_json"]) == {**whole, "owner_ref": _ref([])}
+
+
+# An owner ref that names `keys` twice with the person's key in the first member, which
+# the stored match reads, and the keys the rewrite leaves of the last member, which it
+# reads.
+_TWICE = [
+    pytest.param('{"keys":["pk-ana"],"name":"Ana Ruiz","keys":[]}', [], id="no-key-left"),
+    pytest.param(
+        '{"keys":["pk-ana"],"name":"Ana Ruiz","keys":["pk-ana","pk-bo"]}', [BO], id="a-key-left"
+    ),
+]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(("ref", "left"), _TWICE)
+async def test_a_ref_row_that_names_keys_twice_is_read_back_as_a_value_the_rewrite_brings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str, left: list[str]
+) -> None:
+    """On the tables as the schema declares them: a record whose owner ref names `keys`
+    twice, and the ref's field row, a `value` that holds that text with an evidence id.
+    The erasure form rewrites the record, which the stored match selects by the first
+    `keys` member. The ref is written as `decision_people.to_record` writes one, with the
+    keys of its last member but the person's, in the record's text and in its field row:
+    the row read back is a `value` that holds that text with no evidence id, as a value
+    the change brings, and every other row is read back as stored. Fails when the row
+    read back holds the stored text or the person's key, is in another state, or keeps
+    the evidence id stated for the stored text."""
+    ch = _on_tables(tmp_path, monkeypatch)
+    whole = {**SAID, "owner_ref": ref}
+    record = {k: v for k, v in _row(OTHER, _text(whole), "active").items() if v is not None}
+    await ch.insert("loom.memory_records", [record])
+    of = {"org": ORG, "namespace": NS, "schema_name": "decision", "record_id": OTHER}
+    of |= {"field_type": "string", "version": 2, "evidence_id": EVIDENCE}
+    await ch.insert(
+        "loom.memory_record_fields",
+        [of | {"field_name": name, "value_string": str(value)} for name, value in whole.items()],
+    )
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    read = await ch.query_all(_READ_BACK, {"rid": OTHER})
+    assert len(read) == len(whole)
+    rows = {r["field_name"]: (r["state"], r["value_string"], r["evidence"]) for r in read}
+    assert rows == {name: ("value", str(value), EVIDENCE) for name, value in SAID.items()} | {
+        "owner_ref": ("value", _ref(left), None)
+    }
+    (stored,) = await ch.query_all(
+        "SELECT record_json FROM loom.memory_records FINAL WHERE record_id = {rid:UUID}",
+        {"rid": OTHER},
+    )
+    assert _strict(stored["record_json"]) == {**whole, "owner_ref": _ref(left)}
 
 
 def test_a_record_text_holds_a_number_json_has_no_token_for_as_its_text() -> None:
