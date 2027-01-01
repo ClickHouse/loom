@@ -153,7 +153,15 @@ async def _counts(db: KeptCH, monkeypatch: pytest.MonkeyPatch, scope: LabelScope
         source="fact", memory_key="k", governed=None, namespace=NS, row_namespace=stored
     )
     asked = SimpleNamespace(
-        include_usage=True, org=ORG, namespace=NS, user_id=None, session_id=None
+        include_usage=True,
+        org=ORG,
+        namespace=NS,
+        scope="namespace",
+        agent="",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        run_id=None,
     )
     await payload._fill_hit_usage([hit], asked)
     return {name: getattr(hit, name) for name in ("used_count", "harm_count", "evidence_count")}

@@ -198,27 +198,31 @@ bug leaves.
    of the batch writes the same document first; and `conflict` when its
    `expected_revision` is not the live revision. An erasure step, and a carry, which moves
    no head (step 4), are refused only for a version with no head row, whatever its newest
-   head's state. Every other entry that acts on a stored version is refused for one whose
-   newest head is `withdrawn` or `taken_back`, as for a version with no head, and refused
-   `HeadMoved` unless the head it read is of that version: a row of another version would
-   sort above the head and replace it. A document's head is the newest row of its newest
-   version, as readers take it, so an erasure step's row of an older version leaves it in
-   place, and a document whose head would be `erased` or `taken_back` has none, as no read
-   serves either.
+   head's state, but for a carry of per-document rows: it is refused `DocumentErased` for an
+   `erased` version and as for a version with no head for a `withdrawn` or `taken_back`
+   one, as the masking pass takes an ended version's rows by the head rows that end it and
+   a carry writes none. A turn's sync entries alone are never refused. Every other entry
+   that acts on a stored version is refused for one whose newest head is `withdrawn` or
+   `taken_back`, as for a version with no head, and refused `HeadMoved` unless the head it
+   read is of that version: a row of another version would sort above the head and replace
+   it. A document's head is the newest row of its newest version, as readers take it, so an
+   erasure step's row of an older version leaves it in place, and a document whose head
+   would be `erased` or `taken_back` has none, as no read serves either.
 2. **Keys and holds.** One Postgres statement reads the key that seals each write's new
-   version, the keys of the stored versions the batch opens and the namespace's active
-   holds (`source_keys.batch_keys`; a mirror's are its namespace's, projected to their
-   source targets). A new source address's first key is made by one more statement. An
-   entry that deletes a held document, or drops a `source:<name>` tag a hold keeps it by,
-   is refused 423 `LEGAL_HOLD`: a write's head drops every tag it does not name, and a
-   head change keeps the stored tags unless it names others. With the holds unreadable, or
-   more active than a build takes, every such entry is refused 503 `HOLDS_UNREADABLE`. An
-   entry whose key was not read, its source's keys deleted, is refused `DocumentErased`
-   alone: a write's sealing key, or the stored version's key a sealed head change seals
-   again. Then an entry that would take its org past its documents limit or its byte
-   limits is refused `QUOTA_EXCEEDED` with the unit it passes, checked against the org's
-   usage as this process last read it plus what its batches committed since, so the check
-   sends no statement ([quotas](content-shards.md#quotas)).
+   version, the keys of the stored versions the batch opens and the namespace's active holds
+   (`source_keys.batch_keys`; a mirror's are its namespace's, projected to their source
+   targets). A new source address's first key is made by one more statement. An entry that
+   deletes a held document, or drops a `source:<name>` tag a hold keeps it by, is refused
+   423 `LEGAL_HOLD`: a write's head drops every tag it does not name, and a head change
+   keeps the stored tags unless it names others. With the holds unreadable, or more active
+   than a build takes, every such entry is refused 503 `HOLDS_UNREADABLE`. An entry whose
+   key was not read, its source's keys deleted, is refused `DocumentErased` alone: a write's
+   sealing key, or the stored version's key a sealed head change or a carry of per-document
+   rows seals under. Then an entry that would take its org past its documents limit or its
+   byte limits is refused with the unit it passes (`QUOTA_EXCEEDED`, or `RATE_LIMITED` for
+   the bytes written in an hour), checked against the org's usage as this process last read
+   it plus what its batches committed since, so the check sends no statement
+   ([quotas](content-shards.md#quotas)).
 3. **Batch log.** The batch's row of `loom.content_batch_logs`, written and acknowledged
    before any shard insert ([the batch log](#the-batch-log)), each attempt only while the
    lease is held. A log that fails stops the batch with an error: while the cell's
@@ -237,10 +241,12 @@ bug leaves.
    once; the `access_groups`, `access_members` and `access_principal_groups` rows of every
    group the batch names ([bitmaps](content-shards.md#bitmaps)); a `vector_codes` row for
    each `vectors` row and for each stored vector of a version the batch narrows, widens or
-   restores ([code rows](content-shards.md#code-rows)); and the per-document rows an entry
-   carries (`dataset_rows`, `held_keys`, `hold_waits`, `document_blobs`). A carry
-   (`Op.CARRY`) writes those rows alone, and no head, for a version of its document with any
-   head row, so a legal hold's kept keys and waits reach the batch log too. A new version's
+   restores ([code rows](content-shards.md#code-rows)); and the rows an entry carries
+   (`content_batch.CARRIED`): the per-document tables a version keeps, each sealed column
+   sealed under the version's document key ([sealing](content-shards.md#sealing)), a legal
+   hold's `held_keys` and `hold_waits`, and `document_blobs`. A carry (`Op.CARRY`) writes
+   those rows alone, and no head, for a version of its document with a head row (step 1), so
+   a legal hold's kept keys and waits reach the batch log too. A new version's
    `content_version` is the writer's clock in nanoseconds, past every version of its
    document that step 1 read a head row of, `withdrawn`, `taken_back` and `erased` ones too.
    Every earlier batch of the bucket is closed before step 1, so a write retried after its
@@ -285,6 +291,57 @@ An erasure step sends two kinds of entry (`content_batch.ERASURE_OPS`): an `eras
 which keeps the version's keys, address, revision and content hashes and nothing else of
 its row, and a scrub, a head row of the version in its state that sets only the person
 columns it names to `<erased>` ([erasure](content-shards.md#erasure)).
+
+## Knowledge writes
+
+`server/knowledge/app/content_documents.py` submits each knowledge write as a batch of its
+namespace's writers, built from what the Postgres commit (`pg_documents.commit`) takes: the
+loom.documents rows of one namespace, each over the content version its writer read, with
+the chunker's cut of each row that stores new text. No op calls it yet; the switch to
+content shards routes each knowledge write here. Each row is one entry:
+
+- a row with a cut writes a new version (`Op.WRITE`): its segments from the chunker's
+  windows, with their contexts and the row's hidden spans, the group its access list names
+  (`content_cutover.document_group`), the head's plain columns and sealed metadata as the
+  [cutover copy](content-shards.md#the-cutover-copy) builds them, the per-document rows it
+  carries and an upload's original, `document_blobs` rows of at most 64 MiB sealed under the
+  namespace's source-0 sealing subkey (`content_seal.seal_original`);
+- a row that keeps its text changes the head (`Op.METADATA`);
+- a tombstone deletes the version its writer read (`Op.DELETE`).
+
+An entry is refused as the Postgres commit refuses its row: `HeadMoved` for a head past the
+one read, before anything is sent; `DocumentErased`; 423 `LEGAL_HOLD` and 503
+`HOLDS_UNREADABLE` from step 2, which is the hold check, worded by what the row would do
+(delete or move the document, or drop its source tags); `QUOTA_EXCEEDED`, or 429
+`RATE_LIMITED` for the bytes an org may write in an hour
+([quotas](content-shards.md#quotas)). A refusal of one row leaves the call's other rows
+written, where the Postgres transaction writes all or none, so `commit` answers the error of
+each refused row by its address, and the op answers each beside the rows written.
+
+`restore` makes a deleted head's version live again with its stored segments and group, so
+step 4 indexes them and codes its kept vectors. `move` writes the copy in the target
+namespace, then the tombstone in the source, two batches: a crash between them leaves two
+copies and never none, and a rerun reads the copy's head and moves again. A tombstone
+refused with nothing of it sent (`HeadMoved`, `DocumentErased`, `LEGAL_HOLD`,
+`HOLDS_UNREADABLE`, or `ERASURE_RUNNING` for the source's namespace) takes the copy back,
+as main's move does, and the delete and its take-back run to their end however the caller
+ends meanwhile. A source erased meanwhile, or whose namespace an erasure is dropping
+(`ERASURE_RUNNING`), gets each version the move wrote erased (`Op.ERASE`), so the
+[masking pass](content-shards.md#the-masking-pass) deletes its rows, which hold the erased
+text; any other refusal takes the copy back (`Op.TAKE_BACK`) while it is still the
+document's head, its rows left on the shard unserved. The address then has no head, as on
+main, whose take-back deletes the Postgres head. `carry` writes a stored version's
+per-document rows alone.
+
+A source's sync turn passes its `sync_entries` rows (`shard_sync.entry_rows`) with its
+document rows, as an entry of their own (`Op.SYNC`) beside the first row, which its batch
+inserts after its heads (step 7) whatever the rows' refusals; a turn that changed only its
+maps sends them alone (`sync_turn`). The turn writes its cursor head with `shard_sync.put`
+once the batch answered ([sync state](content-shards.md#sync-state)).
+`shard_heads.head_lists` and `head_lists_with_metadata` answer `documents.committed_lists`
+and `committed_lists_with_parts` with the same signatures. `loom authority migrate` writes
+a ClickHouse-authority deployment's documents onto shards through these batches once the
+switch routes the ops here.
 
 ## Embedding
 

@@ -785,6 +785,7 @@ async def test_the_shard_heads_answer_as_their_postgres_twins(shards: Shards) ->
         ("heads by version", lambda m: m.heads(org, NS, uris, columns=("version",)), None),
         ("head_lists", lambda m: m.head_lists(org, NS, uris), None),
         ("a mirrored copy's head_lists", lambda m: m.head_lists(org, f.mirror, [f.copy]), None),
+        ("head_lists_with_metadata", lambda m: m.head_lists_with_metadata(org, NS, uris), None),
         # A shard keeps no plain measure of a version's text.
         (
             "head_revisions",
