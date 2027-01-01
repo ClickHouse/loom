@@ -2280,10 +2280,12 @@ def _content_capacity_checks() -> list[tuple[str, str, str]]:
 
 
 def _content_compaction_checks() -> list[tuple[str, str, str]]:
-    """Under the Postgres authority, the `content_compaction` line: a WARN for each serving
-    content shard whose rewrite waits for a writer replica past its compaction bound, naming
-    its warehouse, and one for the shards the cursor had no room to name, read from the
-    compaction worker's cursor; nothing under ClickHouse-only."""
+    """Under the Postgres authority, the `content_compaction` line: a WARN that the pass is
+    off while `erasure_reclaim_enabled` is false, reading nothing; otherwise a WARN for each
+    serving content shard whose rewrite waits for a writer replica past its compaction
+    bound, naming its warehouse, and one for the shards the cursor had no room to name,
+    read from the compaction worker's cursor, and from the registry only when a shard is
+    past its bound. Nothing under ClickHouse-only."""
     import asyncio
 
     from server.core import pg
@@ -2291,11 +2293,22 @@ def _content_compaction_checks() -> list[tuple[str, str, str]]:
 
     if not pg.enabled():
         return []
+    if not settings.erasure_reclaim_enabled:
+        # No look runs, so the cursor the last pass left says nothing now.
+        off = (
+            "the content compaction is off (LOOM_ERASURE_RECLAIM_ENABLED is false): no "
+            "content shard's masked rows are rewritten out of its parts, and they wait for "
+            "merges; set it true to run the pass"
+        )
+        return [("content_compaction", WARN, off)]
     from server.core import content_directory
     from server.erasure.workers import content_compaction
 
     async def waiting(client: Any) -> tuple[dict[int, tuple[float, str]], int]:
         late, left = await content_compaction.waiting_past_bound(client)
+        if not late:
+            # No shard to name: a registry read could only fail the line.
+            return {}, left
         # A shard the registry no longer serves has nothing left to rewrite; the worker's
         # next look drops it from the cursor.
         shards = (await content_directory.registry()).shards
