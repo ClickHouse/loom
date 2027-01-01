@@ -278,9 +278,14 @@ _SOURCE_SUBJECT = (
     r"(?:\b(?:which|what)|(?:^|,\s*|\b(?:and|or|also|please)\s+)(?:list|identify|name|show))"
     r"\s+(?:(?:other|class|public|private|the)\s+){0,2}"
 )
+# "With references, ..." asks for evidence. In "if I call it with
+# references enabled, ..." the references are part of the input.
 _REQUESTED_LOCATIONS = re.compile(
-    r"\b(?:with|including|listing|showing|giving|citing)\s+(?:[\w-]+\s+){0,3}"
-    r"(?:references?|links?|citations?|locations?|line numbers?|call sites?|file ?paths?)\b",
+    r"(?:^(?:with|including|listing|showing|giving|citing)|"
+    r"(?:^|,\s*|\b(?:and|also|please|then)\s+)(?:include|list|show|give|cite|provide))\s+"
+    r"(?:(?:the|its|their|exact|relevant|source|code|full|file|direct|supporting)\s+){0,4}"
+    r"(?:references?|links?|citations?|locations?|line numbers?|call sites?|"
+    r"file ?(?:paths?|names?)|paths?)\b(?=\s*(?:[,;.!?]|$|(?:to|of|for|and|or|from|in)\b))",
     re.I,
 )
 
@@ -356,7 +361,7 @@ def asks_for_behavior_source(query: str) -> bool:
         if not ask and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
             continue
         prefix = part[: ask.start()] if ask else ""
-        if _REQUESTED_LOCATIONS.search(prefix):
+        if _REQUESTED_LOCATIONS.search(part):
             return False
         text = part[ask.start() :].lstrip(", ") if ask else part
         # A scenario can ask which handler wins at runtime. A standalone
