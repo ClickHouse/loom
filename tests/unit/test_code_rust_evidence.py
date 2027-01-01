@@ -1,0 +1,326 @@
+"""A Rust behavior question can need the trait method behind a public call."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import _POOL_KEEP
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+from tests.unit.test_code_related_methods import _order, _state
+
+
+def _unit(name: str, line: int, text: str, *, kind: str = "function", mod: str = "") -> CodeUnit:
+    return CodeUnit(
+        unit_id=f"{mod or 'lib'}.{line}",
+        path=f"src/{mod or 'lib'}.rs",
+        symbol="::".join(filter(None, ["crate", mod, name])),
+        start_line=line,
+        end_line=line + text.count("\n"),
+        kind=kind,
+        body=text + "\n",
+        via="both",
+        score=1 / line,
+        vector_rank=line,
+        lexical_rank=line,
+    )
+
+
+def _other(n: int) -> CodeUnit:
+    return _unit(f"other{n}", n, f"fn other{n}() {{}}", mod="other")
+
+
+def _forwarded() -> list[CodeUnit]:
+    return [
+        _unit("Label::read", 1, "pub fn read(s: &str) -> Result<Self, Fault> { Label::decode(s) }"),
+        _other(2),
+        _other(3),
+        _unit(
+            "Label",
+            4,
+            "/// A two-part label.\n" * 60 + "pub struct Label { a: String, b: String }",
+            kind="class_skeleton",
+        ),
+        _other(5),
+        _unit(
+            "Label::decode",
+            6,
+            """fn decode(s: &str) -> Result<Self, Fault> {
+    let (a, rest) = prefix(s)?;
+    let b = suffix(rest)?;
+    Ok(Label { a, b })
+}""",
+            mod="reader",
+        ),
+        _unit("prefix", 12, "fn prefix(s: &str) -> Pieces { validate(s, true) }", mod="reader"),
+        _unit("suffix", 13, "fn suffix(s: &str) -> Pieces { validate(s, false) }", mod="reader"),
+        _unit(
+            "validate",
+            14,
+            """fn validate(s: &str, first: bool) -> Pieces {
+    if first && s.len() < 2 { return Err(Fault::Short); }
+    Ok(s.split_at(2))
+}""",
+            mod="reader",
+        ),
+    ]
+
+
+_READ = "Our CI job uses these labels. Does Label::read accept 'x'?"
+
+
+async def test_an_associated_call_keeps_the_shared_validator_under_the_cap() -> None:
+    rows, st = _forwarded(), _state()
+    st.definition_rows = [
+        {
+            "chunk_id": rows[0].unit_id,
+            "symbol_ids": ["r"],
+            "kind": "function",
+            "scope": rows[0].symbol,
+            "path": rows[0].path,
+            "content": rows[0].body,
+            "start_line": 1,
+            "end_line": 1,
+        }
+    ]
+    st.work["named_definitions"] = 1
+    order = await _order(st, rows, _READ)
+    assert [u.unit_id for u in order[:5]] == [
+        "lib.1",
+        "reader.6",
+        "reader.12",
+        "lib.4",
+        "reader.14",
+    ]
+    assert st.body_group == ("lib.1", "reader.6", "reader.12", "reader.14")
+    assert st.result.pool == order
+    assert [u.score for u in order] == [u.score for u in rows]
+    for k in (1, 3, 8):
+        assert await _order(_state(), rows, _READ, k=k) == order
+    cards, _ = budget_units(order[:5], 0, bodies="none")
+    cap = sum(estimate_unit_tokens(cards[i] if i == 3 else u) for i, u in enumerate(order[:5]))
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=_READ,
+    )
+    assert [u.elided for u in st.result.units] == [False, False, False, True, False]
+    assert st.result.tokens_returned <= cap
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where is Label::read defined?",
+        "What tests cover Label::read?",
+        "Who calls Label::read?",
+        "Does Other::read accept 'x'?",
+        "Does 'Label::read' appear in the output?",
+    ],
+)
+async def test_another_subject_keeps_the_ranking(query: str) -> None:
+    rows = _forwarded()
+    assert await _order(_state(), rows, query) == rows
+
+
+async def test_an_ambiguous_callee_cannot_move() -> None:
+    rows = _forwarded()
+    rows.append(_unit("Label::decode", 16, "fn decode() {}", mod="legacy"))
+    assert await _order(_state(), rows, _READ) == rows
+
+
+async def test_a_second_call_can_compare_the_fields_of_the_named_type() -> None:
+    query = "Given a shop::Invoice, what does bill.same_id(&next) return? What does bill.eq(&next) return?"
+    rows = [
+        _unit(
+            "Invoice::same_id",
+            1,
+            "pub fn same_id(&self, other: &Self) -> bool { PartialEq::eq(&self.id, &other.id) }",
+        ),
+        _other(2),
+        _unit(
+            "Invoice",
+            3,
+            "pub struct Invoice {\n    id: u32,\n    cost: Price,\n}",
+            kind="class_skeleton",
+        ),
+        _other(4),
+        _other(5),
+        _unit(
+            "Price::eq",
+            10,
+            "fn eq(&self, other: &Self) -> bool { self.cents == other.cents }",
+            mod="price",
+        ),
+        _unit(
+            "Price::impl PartialEq",
+            9,
+            "impl PartialEq for Price {\n    fn eq(&self, other: &Self) -> bool {\n}",
+            kind="class_skeleton",
+            mod="price",
+        ),
+    ]
+    st = _state()
+    ordered = await _order(st, rows, query)
+    assert [u.unit_id for u in ordered[:3]] == ["lib.1", "price.10", "lib.3"]
+    assert st.body_group == ("lib.1", "price.10")
+    assert await _order(_state(), rows, query.replace("bill.eq", "other.eq")) == rows
+    assert await _order(_state(), rows[:-1], query) == rows[:-1]
+    another = _unit("Price::eq", 15, "fn eq(&self, rhs: &Self) -> bool { true }", mod="price")
+    repeated = [*rows[:5], another, *rows[5:], *(_other(i) for i in range(20, 20 + _POOL_KEEP))]
+    assert await _order(_state(), repeated, query) == [u for u in repeated if u is not rows[5]]
+
+
+def _displays() -> list[CodeUnit]:
+    return [
+        _unit("Ticket", 1, "pub struct Ticket(u32);", kind="class_skeleton"),
+        _other(2),
+        _unit("Ticket::issue", 3, "pub fn issue() -> Self { Self(7) }"),
+        _other(4),
+        _unit("Badge::issue", 5, "pub fn issue() -> Self { Self(8) }"),
+        _unit(
+            "Ticket::fmt",
+            6,
+            'fn fmt(&self, f: &mut Formatter) -> Result { f.write_str("debug") }',
+            mod="text",
+        ),
+        _unit("Pass::issue", 7, "pub fn issue() -> Self { Self(9) }"),
+        _unit(
+            "Pass::fmt",
+            9,
+            'fn fmt(&self, f: &mut Formatter) -> Result { f.write_str("pass") }',
+            mod="text",
+        ),
+        _unit(
+            "Pass::impl Display",
+            8,
+            "impl Display for Pass {\n    fn fmt(&self, f: &mut Formatter) -> Result {\n}",
+            mod="text",
+            kind="class_skeleton",
+        ),
+        _unit(
+            "Ticket::impl Display",
+            12,
+            "impl Display for Ticket {\n    fn fmt(&self, f: &mut Formatter) -> Result {\n}",
+            mod="text",
+            kind="class_skeleton",
+        ),
+        _unit(
+            "Ticket::fmt",
+            13,
+            'fn fmt(&self, f: &mut Formatter) -> Result { f.write_str("ticket") }',
+            mod="text",
+        ),
+        *(_other(n) for n in range(20, _POOL_KEEP + 20)),
+    ]
+
+
+_PRINT = "Our release tool calls shop::Ticket::issue and to_string(). What text comes back? What does shop::Pass::issue followed by to_string() print?"
+
+
+async def test_display_can_win_a_shared_slot_without_moving_named_hits() -> None:
+    rows, st = _displays(), _state()
+    original = [u.model_copy() for u in rows]
+    order = await _order(st, rows, _PRINT)
+    assert [u.unit_id for u in order[:5]] == ["lib.1", "text.13", "lib.3", "text.9", "lib.5"]
+    assert st.body_group == ("text.13", "text.9")
+    assert [u.score for u in order] == [u.score for u in rows if u.unit_id != "text.13"]
+    assert order[1].vector_rank == 13
+    assert len({u.unit_id for u in order}) == len(order)
+    assert len({(u.path, u.symbol) for u in order}) == len(order)
+    assert st.result.pool == order[:_POOL_KEEP]
+    assert rows == original
+    for k in (1, 4, _POOL_KEEP):
+        assert await _order(_state(), rows, _PRINT, k=k) == order
+
+
+@pytest.mark.parametrize("case", ["outside", "scoped", "alias", "explicit", "refill", "custom"])
+async def test_display_needs_an_unambiguous_impl_and_a_stable_slot(case: str) -> None:
+    rows = _displays()
+    if case == "outside":
+        rows[9].end_line = 12
+    elif case == "scoped":
+        rows[10].namespace = "other"
+    elif case == "alias":
+        rows[10].unit_id = rows[4].unit_id
+    elif case == "explicit":
+        rows.append(
+            _unit(
+                "Ticket::impl Display",
+                45,
+                "impl Display for Ticket {\nfn fmt() {\n}",
+                mod="second",
+                kind="class_skeleton",
+            )
+        )
+    elif case == "refill":
+        rows = rows[:11]
+    else:
+        rows.append(
+            _unit("Ticket::to_string", 17, "pub fn to_string(&self) -> String { String::new() }")
+        )
+    st = _state()
+    assert await _order(st, rows, _PRINT) == [u for u in rows if u is not rows[10]]
+    assert not st.body_group
+
+
+async def test_a_pinned_definition_cannot_change_its_trait_on_the_second_hit() -> None:
+    rows, st = _displays(), _state()
+    rows[1], rows[5] = rows[5], rows[1]
+    hit = rows[1]
+    st.definition_rows = [
+        {"chunk_id": hit.unit_id, "symbol_ids": ["p"], "kind": hit.kind, "scope": hit.symbol}
+    ]
+    st.work["named_definitions"] = 1
+    assert await _order(st, rows, _PRINT) == [u for u in rows if u is not rows[10]]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What does shop::Ticket::issue do before separate.to_string()?",
+        "What does shop::Ticket::issue do when Debug::fmt and to_string() differ?",
+    ],
+)
+async def test_another_receiver_or_trait_keeps_its_formatter(query: str) -> None:
+    rows = _displays()
+    assert await _order(_state(), rows, query) == [u for u in rows if u is not rows[10]]
+
+
+async def test_two_types_in_one_crate_can_have_the_same_name() -> None:
+    rows = _forwarded()
+    rows.append(_unit("Label", 80, "struct Label(u32);", mod="reader", kind="class_skeleton"))
+    assert await _order(_state(), rows, _READ) == rows
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "pub fn read(s: &str) -> Self { Self::empty() /* Label::decode(s) */ }",
+        'pub fn read(s: &str) -> Self { println!("Label::decode(s)"); Self::empty() }',
+        'pub fn read(s: &str) -> Self { let _x = r#"Label::decode(s)"#; Self::empty() }',
+    ],
+)
+async def test_a_call_in_a_comment_or_string_is_inert(body: str) -> None:
+    rows = _forwarded()
+    rows[0].body = body
+    assert await _order(_state(), rows, _READ) == rows
+
+
+async def test_a_local_binding_cannot_supply_the_shared_validator() -> None:
+    rows = _forwarded()
+    rows[6].body = "fn prefix(s: &str) -> Pieces { let validate = local; validate(s, true) }"
+    st = _state()
+    await _order(st, rows, _READ)
+    assert st.body_group == ("lib.1", "reader.6")

@@ -1,0 +1,306 @@
+"""Keep a Rust call with the implementations already in the retrieval pool."""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from itertools import islice
+
+from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
+from server.code.app.search.state import _POOL, _POOL_KEEP
+from server.code.domain.anchor import unnumbered
+from server.code.domain.extract.lang_rust import module_scope_rust
+from server.code.domain.extract.py_layouts import is_vendored
+from server.code.domain.index.package_entries import is_ci_or_docs_path
+from server.code.domain.index.question_kind import asks_about_behavior
+from server.code.domain.index.test_conventions import is_test_unit_path
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit
+
+_ASSOCIATED = re.compile(r"\b([A-Z]\w*)::([a-z_]\w*)\b")
+_METHOD = re.compile(r"\b([a-z_]\w*)\.([a-z_]\w*)\(")
+_CALL = re.compile(r"(?<![.:\w])([a-z_]\w*)\(")
+_INERT = re.compile(r"""//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'""")
+
+
+@dataclass(frozen=True, slots=True)
+class RustSelection:
+    ranked: list[CodeUnit]
+    selected: tuple[int, ...]
+    duplicates: list[CodeUnit]
+
+
+def _question(query: str) -> str:
+    from server.code.app.search.function_question import (
+        _LOCATION,
+        _LOOKUP,
+        _RESULT_QUESTION,
+        _asks_for_its_callers,
+    )
+
+    if not query.endswith("?") or len(query) > MAX_BODY_CHARS or "~~~" in query or "```" in query:
+        return ""
+    prose = re.sub(r""""(?:\\.|[^"\\])*"|(?<!\w)'[^']*'(?!\w)""", " ", query)
+    # The setup can name a build job or a release. Check what the user asks for.
+    request = " ".join(s for s in re.split(r"(?<=[.?!])\s+", prose) if s.endswith("?"))
+    if (
+        _LOOKUP.search(prose)
+        or _LOCATION.search(prose)
+        or _asks_for_its_callers(prose)
+        or not asks_for_implementation(request)
+        or not (_RESULT_QUESTION.search(request) or asks_about_behavior(request))
+    ):
+        return ""
+    return prose
+
+
+def _source(unit: CodeUnit) -> str:
+    if (
+        unit.elided
+        or unit.granularity != "unit"
+        or unit.start_line < 1
+        or len(unit.body) > MAX_BODY_CHARS
+    ):
+        return ""
+    lines = retained_source_lines(
+        dict(start_line=unit.start_line, end_line=unit.end_line, content=unit.body)
+    )
+    return "".join(lines or ()).strip()
+
+
+def _function(unit: CodeUnit) -> str:
+    if unit.kind != "function" or not (source := _source(unit)):
+        return ""
+    # Raw strings, block comments and nested declarations need a full parse.
+    if re.search(r'\br#*"|/\*', source):
+        return ""
+    code = _INERT.sub(" ", source)
+    match = re.match(r"(?:pub(?:\(crate\))?\s+)?fn\s+(\w+)\(", code)
+    if (
+        not match
+        or not unit.symbol.endswith("::" + match[1])
+        or not code.endswith("}")
+        or code.count("{") != code.count("}")
+        or re.search(r"""["']|\b(?:fn|use|mod)\b""", code[match.end() :])
+    ):
+        return ""
+    return code
+
+
+class _Pool:
+    """An impl may live in a different module from its type, within one crate."""
+
+    def __init__(self, first: CodeUnit, hits: list[CodeUnit]) -> None:
+        self.by_name: dict[str, list[CodeUnit]] = defaultdict(list)
+        crate = first.path.split("/")
+        if "src" not in crate:
+            return
+        prefix = "/".join(crate[: crate.index("src") + 1]) + "/"
+        paths: dict[str, str] = {}
+        for u in hits:
+            path = u.path
+            if (
+                not path.startswith(prefix)
+                or path.startswith(prefix + "bin/")
+                or not path.endswith(".rs")
+                or not u.symbol
+            ):
+                continue
+            if path not in paths:
+                paths[path] = (
+                    ""
+                    if (
+                        _noise_path(path, prose=True)
+                        or is_test_unit_path(path)
+                        or is_generated_file(path)
+                        or is_ci_or_docs_path(path)
+                        or is_vendored(path)
+                    )
+                    else module_scope_rust(path) + "::"
+                )
+            module = paths[path]
+            if module and u.symbol.startswith(module):
+                self.by_name[unnumbered(u.symbol[len(module) :])].append(u)
+
+    def one(self, name: str, path: str = "") -> CodeUnit | None:
+        # Different modules can define different types under one short name.
+        owner, sep, _ = name.partition("::")
+        if sep and len(self.by_name.get(owner, ())) > 1:
+            return None
+        hits = [u for u in self.by_name.get(name, ()) if not path or path == u.path]
+        return hits[0] if len(hits) == 1 else None
+
+    def trait(self, owner: str, trait: str, name: str) -> CodeUnit | None:
+        # The method symbol alone cannot distinguish two traits defining fmt.
+        block = self.one(f"{owner}::impl {trait}")
+        if (
+            not block
+            or block.kind != "class_skeleton"
+            or block.elided
+            or block.granularity != "unit"
+            or block.start_line < 1
+            or len(block.body) > MAX_BODY_CHARS
+            or not re.match(rf"\s*impl (?:\w+::)*{trait} for {owner}\s*\{{", block.body)
+        ):
+            return None
+        methods = [
+            u
+            for u in self.by_name.get(f"{owner}::{name}", ())
+            if u.path == block.path
+            and block.start_line < u.start_line <= u.end_line < block.end_line
+        ]
+        return methods[0] if len(methods) == 1 and _function(methods[0]) else None
+
+    def calls(self, caller: CodeUnit) -> list[CodeUnit]:
+        code = _function(caller)
+        head, _, body = code.partition("{")
+        if re.search(r"\w!\s*[(\[{]", body):
+            return []
+        callees: list[CodeUnit] = []
+        seen = set()
+        for match in islice(_CALL.finditer(body), 12):
+            name = match[1]
+            if name in seen:
+                continue
+            seen.add(name)
+            u = self.one(name, caller.path)
+            if (
+                u
+                and u is not caller
+                and _function(u)
+                and not re.search(rf"\b{name}\b(?!\()", head + " " + body[: match.start()])
+                and (u.end_line < caller.start_line or u.start_line > caller.end_line)
+            ):
+                callees.append(u)
+        return callees
+
+
+def _forwarded(pool: _Pool, entry: CodeUnit, owner: str) -> list[CodeUnit]:
+    # A single qualified call can delegate to a trait implementation in another file.
+    body = _function(entry).partition("{")[2]
+    call = re.fullmatch(rf"\s*(?:Self|{owner})::(\w+)\([^(){{}}]*\)\s*\}}", body)
+    if (
+        not call
+        or not (target := pool.one(f"{owner}::{call[1]}"))
+        or target is entry
+        or not _function(target)
+    ):
+        return []
+    # Two branches can wrap the same validator with different arguments.
+    direct = pool.calls(target)
+    paths: dict[str, list[tuple[CodeUnit, CodeUnit]]] = defaultdict(list)
+    for step in direct:
+        for child in pool.calls(step):
+            paths[child.unit_id].append((step, child))
+    common = [pairs[0] for pairs in paths.values() if len(pairs) > 1]
+    if len(common) == 1:
+        return [entry, target, *common[0]]
+    return [entry, target, *(direct if len(direct) == 1 else [])]
+
+
+def _fields(pool: _Pool, entry: CodeUnit, owner: str, name: str, prose: str) -> list[CodeUnit]:
+    calls = list(dict.fromkeys(_METHOD.findall(prose)))
+    if (
+        len(calls) != 2
+        or calls[0][0] != calls[1][0]
+        or calls[0][1] != name
+        or not re.search(rf"\b{owner}\b", prose)
+        or not (shape := pool.one(owner, entry.path))
+        or shape.kind != "class_skeleton"
+    ):
+        return []
+    other = calls[1][1]
+    traits = set(re.findall(rf"\b([A-Z]\w*)::{other}\(", _function(entry)))
+    source = _source(shape)
+    if (
+        len(traits) != 1
+        or f"{owner}::{other}" in pool.by_name
+        or not re.fullmatch(rf"(?:pub )?struct {owner}\s*\{{[^{{}}/]*\}}", source)
+    ):
+        return []
+    # A derived method can apply the same trait to each field. Preserve
+    # the ranking between implementations if the group exceeds the budget.
+    fields = re.findall(r"(?m)^\s*(?:pub )?\w+:\s*([A-Z]\w*)\s*,", source)
+    trait = traits.pop()
+    found = [m for field in dict.fromkeys(fields) if (m := pool.trait(field, trait, other))]
+    return [entry, *sorted(found, key=lambda u: -u.score)] if 1 <= len(found) <= 2 else []
+
+
+def _displays(pool: _Pool, first: CodeUnit, calls: list[tuple[str, str]]) -> list[CodeUnit]:
+    if not 1 <= len(calls) <= 2:
+        return []
+    selected: list[CodeUnit] = []
+    for owner, name in calls:
+        entry = pool.one(f"{owner}::{name}")
+        if (
+            not entry
+            or (not selected and first is not entry and first is not pool.one(owner))
+            or f"{owner}::to_string" in pool.by_name
+            or not re.search(
+                rf"->\s*(?:(?:Result|Option)<\s*)?(?:Self|{owner})\b",
+                _function(entry).partition("{")[0],
+            )
+            or not (method := pool.trait(owner, "Display", "fmt"))
+        ):
+            return []
+        selected.append(method)
+    return selected
+
+
+def select_rust(
+    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> RustSelection | None:
+    if (
+        not ranked
+        or len(ranked) + len(duplicates) > 3 * _POOL
+        or not (prose := _question(query))
+        or any(u.namespace or not u.unit_id for u in duplicates)
+    ):
+        return None
+    first = ranked[0]
+    calls = list(dict.fromkeys(_ASSOCIATED.findall(prose)))
+    if not calls and not _METHOD.search(prose):
+        return None
+    hits = ranked + duplicates
+    pool = _Pool(first, hits)
+    formatting = bool(re.search(r"\bto_string\(\)", prose))
+    if formatting:
+        if re.search(r"\b\w+\.to_string\(|\b(?:fmt|Debug)\b", prose):
+            return None
+        selected = _displays(pool, first, calls)
+    else:
+        owner, _, name = first.symbol.rpartition("::")
+        owner = owner.rpartition("::")[2]
+        if (
+            not re.fullmatch(r"[A-Z]\w*", owner)
+            or first is not pool.one(f"{owner}::{name}")
+            or not _function(first)
+        ):
+            return None
+        if calls == [(owner, name)]:
+            selected = _forwarded(pool, first, owner)
+        else:
+            selected = _fields(pool, first, owner, name, prose)
+    if not selected or len({u.unit_id for u in hits}) != len(hits):
+        return None
+    # Only an implicit formatter can replace the hit in a shared (path,
+    # symbol) slot. A refill could expose both, so keep its order intact.
+    slots = {(u.path, u.symbol): i for i, u in enumerate(ranked)}
+    indices = []
+    trial = ranked.copy()
+    for u in selected:
+        i = slots.get((u.path, u.symbol))
+        if i is None or i >= _POOL_KEEP:
+            return None
+        if trial[i] is not u:
+            # A definition resolved by the query can occupy either leading slot.
+            if not formatting or i < 2 or len(ranked) < _POOL_KEEP:
+                return None
+            trial[i] = u.model_copy(update={"score": ranked[i].score})
+        indices.append(i)
+    kept = duplicates
+    if formatting:
+        kept = [u for u in duplicates if slots.get((u.path, u.symbol)) not in indices]
+    return RustSelection(trial, tuple(indices), kept)
