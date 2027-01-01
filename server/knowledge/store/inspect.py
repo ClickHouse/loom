@@ -389,9 +389,11 @@ async def one_document(
     with `superseded_at`; empty when the namespace has none there.
     The label condition may admit a row under the target and one under its derived shadow
     (a labelled write over an unlabelled document leaves the target's tombstone beside
-    the shadow's live row): the newest live one answers, else the newest deleted one, as
-    `source_claims.served_document` chooses. Such a tombstone answers for no request that
-    does not read the shadow's row (`documents.moved_and`): the address holds nothing."""
+    the shadow's live row): of the rows it admits, the newest live one answers, else the
+    newest deleted one. A tombstone of the target answers no request whose condition hides
+    the address's newest row under the shadow, live or deleted at its version or past it
+    (`documents.moved_and`): the address holds nothing, as `source_claims.served_document`
+    judges it by both names' rows before the condition."""
     params: dict[str, Any] = {"org": org, "uri": source_uri}
     docs = await _docs(params, org, namespace)
     docs += await documents_store.moved_and(

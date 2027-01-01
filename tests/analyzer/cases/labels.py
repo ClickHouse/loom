@@ -31,7 +31,9 @@ that hold a write's key are read in the target and, for a labelled write, among 
 rows of its own set (`label.pinned_key_holders`). In an org that may hold a labelled row,
 the decision cascade's counts of a reader every row of the namespace is served to leave
 out a decision the reader is served only a move's tombstone of, and a purge's label that
-names another namespace (`label.cascade_counts`).
+names another namespace (`label.cascade_counts`). There too, a list by time and a folder
+that keep deleted documents judge a deleted row across each target and its derived
+shadow, one namespace's or two's (`label.superseded_lists`).
 """
 
 from __future__ import annotations
@@ -505,6 +507,21 @@ async def _cascade_counts(ch: RecordingCH, c: dict[str, Any]) -> None:
     await decision_sources.cascade_by_sources(ORG, NS, ["drive", "notes"], scope=scope, ch=ch)
 
 
+async def _superseded_lists(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A list by time and a folder with `include_superseded`, of one namespace and of two:
+    the loader's install says every org may hold a labelled row, so each statement judges a
+    deleted row across each target and its derived shadow (`documents._judged_sql`)."""
+    from server.knowledge.store import documents
+
+    for names in ([NS], [NS, "n2"]):
+        await documents.list_with_chunk_counts(
+            ORG, names, include_superseded=True, uri_prefixes=["doc://"], ch=ch
+        )
+        await documents.directory_entries(
+            ORG, names, prefix="doc://", limit=50, include_superseded=True, ch=ch
+        )
+
+
 async def _count_carriers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import label_removals
 
@@ -709,6 +726,14 @@ def cases() -> list[Case]:
             "server.memory.store.decision_sources",
             _under_forms(_cascade_counts),
             {"label": ("", *FORMS)},
+        )
+    )
+    out.append(
+        Case(
+            "label.superseded_lists",
+            "server.knowledge.store.documents",
+            _under_forms(_superseded_lists),
+            {"label": ("", *FORMS, "kept")},
         )
     )
     out.append(

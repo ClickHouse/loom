@@ -641,8 +641,8 @@ def test_a_batch_whose_scope_leaves_out_no_document_reads_holds_where_labels_may
     reads the target's holds or refuses, since a write that keeps its source tags reads
     no hold. In an org that may hold one, where the caller reads a set of the shadow, an
     address may hold a tombstone a labelled write left, which the caller is not served
-    (`documents.may_hold_moved`): fails when the batch reads the holds other than once
-    before its claims and once under them, whatever its addresses hold, or when it
+    (`documents.judges_deleted_heads`): fails when the batch reads the holds other than
+    once before its claims and once under them, whatever its addresses hold, or when it
     stores anything while they cannot be read instead of answering 503
     `HOLDS_UNREADABLE`."""
     store = DocumentWrites(monkeypatch)

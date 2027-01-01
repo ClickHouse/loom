@@ -5559,8 +5559,8 @@ class _Bulk:
     scope: LabelScope | None = None
     # Whether the call may decide over a document of the target it is not served, whatever
     # its addresses hold: its scope leaves one out (`LabelScope.leaves_out`), or the target
-    # may hold a tombstone a labelled write left (`documents.may_hold_moved`). Only then
-    # does the call read the target's holds to decide over a head it is not served.
+    # may hold a tombstone a labelled write left (`documents.judges_deleted_heads`). Only
+    # then does the call read the target's holds to decide over a head it is not served.
     hides_heads: bool = False
     # When the call's entries were embedded; None before.
     embedded_at: datetime | None = None
@@ -6866,7 +6866,7 @@ async def _bulk_write(
     moved = frozenset(await documents_repo.moved_away(org, ns, none, scope))
     seen = {uri: head for uri, head in seen.items() if uri not in moved}
     hides = scope is not None and (
-        scope.leaves_out(ns) or await documents_repo.may_hold_moved(org, ns)
+        scope.leaves_out(ns) or await documents_repo.judges_deleted_heads(org, ns)
     )
     # A worker's item states no author kind, as its put's write (`handle_knowledge_upsert`).
     kind = await writer_author_kind(stamp, "" if source is not None else None)

@@ -316,6 +316,32 @@ before the saga's `label_reached.erase` step, stored after the saga's census, an
 build whose census did not count them, those stored after that step read what the name
 reaches. With `--resume` the saga's `label_reached.erase` step runs again under the
 request's plan ([labels](../architecture/labels.md#erasure)).
+For a saga whose `steps_completed` names no `document_label_heads.delete`, as one a build
+without that step completed, it also counts the scope's rows of
+`loom.document_label_heads` stamped (`ingested_at`) at or before the census whose
+document holds no row at that version in `loom.documents`: the label heads the documents
+step left. For a namespace saga whose `steps_completed` names `label_reached.erase`, it
+counts the same rows among those the step reached in other namespaces (of a label set or
+removal entry naming an erased name, and of a label set the erasure's plan admits there),
+as a rerun of the step finds them from the label state: a build without the heads' step
+took those documents whole and left their heads. At the address of each document whose
+release from a legal hold finished since the `--completed-since` time, a label reach's
+release among them, a user's alone for a user's erasure, it counts the heads whose
+document holds no row at that version, whenever they were stamped: a build without the
+step may have run the release. It reads those releases from `loom.erasure_hold_waits`,
+which keeps a wait 90 days after its release finished whatever became of the erasure's
+ledger row. A document written since the erasure, or one a legal hold keeps, holds its
+row, so its head is not counted, and of a saga's scope or reach a head stamped after its
+census is not counted either. With `--resume` they are deleted beside the documents a
+legal hold covers, under the step's name. One case leaves heads this check neither counts
+nor deletes. Run while the table exists (during a rolling upgrade or after a rollback),
+an older build's `loom erasure-re-verify --completed-since --resume` reruns
+`label_reached.erase` for any namespace saga it selects and takes whole, with no heads
+step, a document of another namespace written after that saga's census whose newest row
+carries the erased name's label. Its head, stamped after the census, stays until the
+address's next write. To avoid it, run `loom erasure-re-verify --resume` with this
+build's CLI alone once the table exists
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A user saga's receipt and credit counts each read every row of the org under the DDL
 deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when one finds rows,
 its step's delete and a recount read them again: `--org` and `--id` narrow a run. A user
