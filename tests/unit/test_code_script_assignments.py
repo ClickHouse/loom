@@ -132,6 +132,39 @@ async def test_expired_or_unavailable_parser_cannot_move_the_page(
     parser.assert_called_once()
 
 
+async def test_a_compact_class_method_does_not_supply_a_module_getter() -> None:
+    rows, state = _rows(), _state()
+    rows[1].symbol = "lib.data::Widget::make"
+    rows[
+        1
+    ].body = "make() { const current = () => 1; const api = { initial, current }; return api; }"
+    rows[1].end_line = rows[1].start_line
+    state.script_parts = []
+    _, cap = budget_units(rows[:5], 0, bodies="none")
+    original, _ = budget_units(rows[:5], cap)
+    assert original[4].elided
+    assert await _serve(state, rows, cap) == original
+
+
+async def test_a_timeout_cannot_make_one_factory_look_unique(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _rows()
+    rows[2] = _unit("extra", _FACTORY.replace("make", "extra"), path="lib/other.ts")
+    parse = bounded_parse.parse
+
+    def busy(parser: Any, source: bytes) -> Any:
+        if b"const extra" in source:
+            raise bounded_parse.ParseTimeout("busy")
+        return parse(parser, source)
+
+    parser = Mock(side_effect=busy)
+    monkeypatch.setattr(bounded_parse, "parse", parser)
+    assert not await select_methods(_state(), rows, _QUERY, [])
+    # Decide ambiguity before parsing either getter.
+    parser.assert_called_once()
+
+
 @pytest.mark.parametrize("path", ["src/menu.ts", "src/menu.js"])
 async def test_direct_assignments_can_also_supply_both_calls(path: str) -> None:
     rows, st = _rows(), _state()

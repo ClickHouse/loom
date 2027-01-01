@@ -156,7 +156,8 @@ def _getter(
     unit: CodeUnit, name: str, related: set[str], deadline: Budget | None
 ) -> CodeUnit | None:
     """A factory can return the other accessor as a shorthand property."""
-    if not (factory := _parse(unit, deadline, entry=True)):
+    # A class method needs a synthetic wrapper, so its parse rows are not source rows.
+    if unit.symbol.count("::") != 1 or not (factory := _parse(unit, deadline, entry=True)):
         return None
     steps = _children(factory.body)
     if not steps or steps[-1].type != "return_statement":
@@ -208,7 +209,7 @@ def _getter(
         ):
             continue
         line = step.start_point[0]
-        if lines[line].strip().encode() != step.text:
+        if line >= len(lines) or lines[line].strip().encode() != step.text:
             return None
         at = unit.start_line + line
         return unit.model_copy(
@@ -289,20 +290,24 @@ async def select_methods(
         if missing := names - found:
             if len(missing) != 1 or not (name := missing.pop()).isidentifier():
                 return ()
-            for other in ranked[:_FIRST_PAGE]:
-                if (
-                    other is not unit
-                    and other.unit_id
-                    and other.via == "both"
-                    and _production(other)
-                    and name in other.body
-                    and not is_generated_file(other.path)
-                    and _one_definition(other, duplicates, python_parts=False)
-                ):
-                    if getter := _getter(other, name, found, st.result.budget):
-                        getters.append(getter)
-            if len(getters) != 1:
+            # A parser timeout on a competing factory cannot establish uniqueness.
+            candidates = [
+                other
+                for other in ranked[:_FIRST_PAGE]
+                if other is not unit
+                and other.unit_id
+                and other.via == "both"
+                and _production(other)
+                and name in other.body
+                and any(key in other.body for key in found if "." not in key)
+                and not is_generated_file(other.path)
+                and _one_definition(other, duplicates, python_parts=False)
+            ]
+            if len(candidates) != 1:
                 return ()
+            if not (getter := _getter(candidates[0], name, found, st.result.budget)):
+                return ()
+            getters.append(getter)
         return (index,)
 
     if await _checked(st, select, "script methods"):
