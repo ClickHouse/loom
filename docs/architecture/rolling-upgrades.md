@@ -38018,7 +38018,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pg_memory_reads.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1182. **An audit row of one document's removal, deferral, purge, rewrite or held erasure
+1423. **An audit row of one document's removal, deferral, purge, rewrite or held erasure
       goes only to a reader whose label scope leaves no row of its namespace out, and a
       listing of one namespace says when it left them out** (no migration, no setting, no
       stored form; one optional output field, `documents_withheld`, on `AuditListOutput`
@@ -38043,6 +38043,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       missing `documents_withheld` as rows not withheld, which holds for N-1's answers; an
       N-1 dashboard or CLI ignores the field and, served by N, says no deletion was recorded
       where N withheld the rows. Both builds write the same rows, so a rollback needs no
+      step, and no operator step is needed. `tests/unit/test_document_rows_labels.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1424. **A source's exclusion row goes only to a reader whose label scope leaves no row of
+      its namespace out** (no migration, no setting, no stored form, no wire field;
+      `PER_DOCUMENT_EVENTS` in `server/insights/store/audit.py`). A
+      `knowledge.source.exclude` row names each address excluded by its keyed hash and
+      counts the copies the call retired as its caller's scope keeps them, and carries no
+      label. On N, `audit.list` with or without `namespace`, the audit tail of
+      `namespace.snapshot` and the audit section of `erasure.export` serve such a row only
+      to a caller whose label scope of the namespace the row is filed under leaves no row
+      out, as they serve a row of one document's removal. A read of one namespace leaves
+      those rows out in its statement and, when its filters admit one, answers
+      `documents_withheld: true`, a document check by address matches none of them for
+      such a caller, and the compliance pack estimate counts none of them for any caller.
+      N-1 serves them to every reader of the namespace, counts them in the estimate, and
+      never answers `documents_withheld` for a listing of `knowledge.source.exclude`
+      alone. While both serve, one listing can answer an exclusion row or not by the
+      replica that serves it. Both builds write the same rows, so a rollback needs no
       step, and no operator step is needed. `tests/unit/test_document_rows_labels.py`
       checks N's side; the mixed-version gate does not check this rule.
 

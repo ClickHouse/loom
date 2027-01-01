@@ -5950,7 +5950,10 @@ namespace, so a copy that carries a label column, which a reader that does not h
 entry is not served, is listed by its address alone, with no title and no upstream id, as
 a mirrored copy is. A claim names no upstream id for such an entry, so an assigned
 source's worker fetches and uploads that document each turn and is answered `unchanged`
-([document sources](document-sources.md#a-sources-exclusion-list)).
+([document sources](document-sources.md#a-sources-exclusion-list)). The call's audit row
+names and counts the copies its caller's scope keeps, so it goes only to a reader whose
+scope leaves no row of the namespace out
+([audit rows of labelled rows](#audit-rows-of-labelled-rows)).
 
 A `document` rule of a source whose copies live in its namespace
 (`knowledge.source.set_rules`) resolves its address under the caller's label scope, its
@@ -6733,7 +6736,11 @@ The rows Loom writes one per document it removes, defers, purges or rewrites
 (`knowledge.document.removed`, `.deferred`, `.purged`, `.rewritten`), or whose waiting
 erasure it finishes once a legal hold is released (`erasure.hold_wait.finished`), name the
 document by `address_hmac` alone and store no `row_labels`: their writers read no label of
-the copy, which can be a source's copy stored under its upload's label with a removal. The
+the copy, which can be a source's copy stored under its upload's label with a removal. A
+source's exclusion row (`knowledge.source.exclude`) is judged as one of them: it stores no
+`row_labels`, names each address excluded in `address_hmacs`, and counts in `retired` the
+copies the call retired, an email thread's other parts among them, as its caller's scope
+keeps them, so it can name and count a copy another reader's labels leave out. The
 audit readers serve such a row only to a caller whose label scope leaves no row of the
 namespace it is filed under out (`LabelScope.leaves_out`, `audit_label.whole_namespaces`),
 one scope a namespace, of the namespace it derives from. So no row of one document filed

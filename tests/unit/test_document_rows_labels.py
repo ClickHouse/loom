@@ -1,7 +1,10 @@
 """The audit rows Loom writes one per document it removes, defers, purges or rewrites
 (`knowledge.document.*`), or whose waiting erasure it finishes once a legal hold is
 released (`erasure.hold_wait.finished`), name the document by a keyed hash of its address
-and carry no label: their writers read none of the copy's. A copy of a source assigned to
+and carry no label: their writers read none of the copy's. So does the row of a source's
+exclusion (`knowledge.source.exclude`), which names each address excluded and counts the
+copies retired, an email thread's other parts among them: those its caller reads, which
+can include a copy another reader's labels leave out. A copy of a source assigned to
 a worker subject with namespace access is stored in the namespace under its upload's
 label, which can carry a removal entry, so a reader of the namespace whose label scope
 leaves the copy out would count its rows, read its item time and type, and, as a
@@ -36,7 +39,8 @@ from server.insights.app import audit_pages
 from server.insights.domain.compliance import Window
 from server.insights.store import audit as audit_store
 from server.insights.store import compliance as compliance_store
-from server.knowledge.app import removal_audit, speaker_documents
+from server.knowledge.api.models_sources import KnowledgeSourceExcludeInput
+from server.knowledge.app import removal_audit, source_exclusions, speaker_documents
 from server.knowledge.app.removal_audit import RemovedRow
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.observability import audit
@@ -61,7 +65,9 @@ DOCUMENT_ROWS = (
     removal_audit.PURGED,
     speaker_documents.REWRITTEN_EVENT,
     "erasure.hold_wait.finished",
+    "knowledge.source.exclude",
 )
+EXCLUDED = DOCUMENT_ROWS[-1]
 # A row of the namespace that names no document: served in either world.
 EDIT = "knowledge.source.update"
 
@@ -73,7 +79,8 @@ async def _written(
     (page-1, and page-2 in the world with it): a `.removed`, `.deferred` and `.purged` row
     each, as a removal for good, its legal hold and its purge write them, a `.rewritten`
     row each, as a person's erasure writes it, and an `erasure.hold_wait.finished` row
-    each, as the erasure that waited for the hold's release writes it; then a source
+    each, as the erasure that waited for the hold's release writes it; the row of an
+    exclusion of every copy by a caller who reads each, which retired them; then a source
     edit's row. Newest first, the store's order."""
     emitted: list[tuple[str, dict[str, Any]]] = []
 
@@ -102,6 +109,9 @@ async def _written(
         )
     held = [{"erasure_id": "e_1", "source_uri": u, "scope_type": "namespace"} for u in uris]
     await hold_waits._audit_finished(ORG, namespace, held)
+    excluded = KnowledgeSourceExcludeInput(org=ORG, namespace=namespace, name="notes", add=uris)
+    answer = {"name": "notes", "excluded": len(uris), "retired": uris}
+    emitted.append((EXCLUDED, source_exclusions.exclude_audit_subject(excluded, answer)))
     emitted.append((EDIT, {"source_name": "notes"}))
     rows = [
         audit.audit_row(
@@ -218,15 +228,14 @@ async def test_a_cut_listing_whose_filters_admit_no_document_row_is_not_marked(
     assert all(_LEFT_OUT in sql for sql in log.statements)
 
 
+@pytest.mark.parametrize("event", [removal_audit.REMOVED, EXCLUDED])
 async def test_a_cut_listing_of_one_document_event_is_marked(
-    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch, event: str
 ) -> None:
     _installed(monkeypatch, await _written(monkeypatch, "hidden"))
     _scoped(monkeypatch, hides={HOME})
-    removed = await handler.handle_audit_list(
-        AuditListInput(org=ORG, namespace=HOME, event_type=removal_audit.REMOVED)
-    )
-    assert (removed.rows, removed.documents_withheld) == ([], True)
+    out = await handler.handle_audit_list(AuditListInput(org=ORG, namespace=HOME, event_type=event))
+    assert (out.rows, out.documents_withheld) == ([], True)
 
 
 async def test_audit_list_serves_document_rows_to_a_reader_served_every_row(
@@ -384,6 +393,11 @@ async def _address_check(monkeypatch: pytest.MonkeyPatch, copy: str) -> tuple[An
     return out, log
 
 
+def _named(subject: dict[str, Any]) -> list[str]:
+    """The keyed hashes a row names its documents by: one, or an exclusion's list."""
+    return subject.get("address_hmacs") or [subject["address_hmac"]]
+
+
 # A term of the statement that matches the rows about one document.
 _MATCHED = "JSONExtractString(subject, 'address_hmac') IN {doc_k:Array(String)}"
 
@@ -410,9 +424,8 @@ async def test_an_address_check_answers_the_copy_to_an_admin_served_every_row(
     _scoped(monkeypatch, hides=set())
     out, log = await _address_check(monkeypatch, "hidden")
     assert sorted(_events(out.rows)) == sorted(DOCUMENT_ROWS)
-    assert {json.loads(r.subject)["address_hmac"] for r in out.rows} == {
-        removal_audit.address_hmac(ORG, HOME, HIDDEN)
-    }
+    named = removal_audit.address_hmac(ORG, HOME, HIDDEN)
+    assert all(named in _named(json.loads(r.subject)) for r in out.rows)
     assert out.documents_withheld is None
     assert not any(_LEFT_OUT in sql for sql in log.statements)
 
