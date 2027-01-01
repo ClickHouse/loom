@@ -1693,6 +1693,11 @@ async def version_ids(
     }
 
 
+# A version's stored content hash as text. A filter names this expression, never its
+# select alias (`tests/unit/test_sql_alias_shadow.py`).
+_SHA: Final = "toStringCutToZero(content_sha256)"
+
+
 async def versions_stating(
     org: str,
     key: MemoryKey,
@@ -1715,10 +1720,10 @@ async def versions_stating(
     namespace, agent, user_id, session_id, memory_key = key
     with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
-            "SELECT DISTINCT version, toStringCutToZero(content_sha256) AS sha"
+            f"SELECT DISTINCT version, {_SHA} AS sha"
             f" FROM loom.memory_versions WHERE {_MINE} AND redacted_at IS NULL"
-            " AND sha NOT IN {keeping:Array(String)}"
-            " AND (sha IN {texts:Array(String)}"
+            f" AND {_SHA} NOT IN {{keeping:Array(String)}}"
+            f" AND ({_SHA} IN {{texts:Array(String)}}"
             " OR content_sha256 IN (SELECT content_sha256 FROM loom.memory_versions"
             " WHERE org = {org:String} AND namespace = {scrubbed_in:String}"
             " AND agent = {agent:String} AND user_id = {user:String}"
