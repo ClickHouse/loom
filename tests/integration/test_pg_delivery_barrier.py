@@ -1317,6 +1317,112 @@ async def test_the_oldest_owed_row_is_of_a_delivery_that_can_still_send_it(
             await conn.close()
 
 
+async def test_a_redacted_revision_counts_while_its_delivery_can_still_send_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The redacted operand sweep starts its walk once this answers false. Fails when a
+    # settled delivery, one owing no memory row, one parked with its payload cleared, one
+    # whose row carries no stamp or the stamp of an `anonymize` expiry, or one stamped
+    # later than the seconds asked with holds the walk back, or when a stamped one that is
+    # leased, parked out of attempts (an operator's retry sends it), of another org, stored
+    # with no reason or of an org no claim takes does not.
+    import asyncpg
+
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+
+    async with own_database() as dsn:
+        conn = await asyncpg.connect(dsn)
+        try:
+            monkeypatch.setattr(pg, "fetchval", conn.fetchval)
+            # A redaction's time as a row stores it, an hour before the database's now:
+            # at least half an hour ago, and less than two.
+            at: str = await conn.fetchval(
+                "SELECT to_char(now() AT TIME ZONE 'UTC' - interval '1 hour', "
+                "'YYYY-MM-DD\"T\"HH24:MI:SS')"
+            )
+            stamp = {"redacted_at": at}
+            half_hour, two_hours = 1800.0, 7200.0
+
+            async def owe(
+                seq: int,
+                targets: int,
+                lease: str,
+                error: str = "",
+                *,
+                row: dict[str, Any] | None = None,
+                org: str = ORG,
+            ) -> None:
+                """Revision `seq` of `org`, its journal row holding `row` (a redaction's
+                stamp when None), and its delivery owing `targets`."""
+                stored = {**stamp, "redaction_reason": "pii|admin"} if row is None else row
+                await conn.execute(
+                    f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                    "VALUES ($1, 'a', $2, now(), '-', 'a', '-', 'k', gen_random_uuid(), $2, "
+                    "'x', 'a', 'derived', '', $3::jsonb)",
+                    org,
+                    seq,
+                    json.dumps({"row": stored, "audit": {}}),
+                )
+                await conn.execute(
+                    "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                    f"lease_until, fenced_until, last_error) VALUES ($1, 'a', $2, $3, {lease}, "
+                    "now(), $4)",
+                    org,
+                    seq,
+                    targets,
+                    error,
+                )
+                await _point_at_journal(conn)
+
+            async def settle(seq: int, org: str = ORG) -> None:
+                await conn.execute(
+                    "UPDATE loom.memory_deliveries SET targets = 0, lease_until = now() "
+                    "WHERE (org, namespace, seq) = ($1, 'a', $2)",
+                    org,
+                    seq,
+                )
+
+            leased, parked = "now() + interval '30 seconds'", "'infinity'"
+            row, doc = pg_memory.MEMORY_ROW, pg_memory.SEARCH_DOC
+            refused = "ClickHouseError code 241"
+            expired = {**stamp, "redaction_reason": f"{ANONYMIZED_REASON}:30d"}
+            assert not await pg_memory.redacted_owed(half_hour)
+            await owe(1, 0, "now()")
+            await owe(2, doc, leased)
+            await owe(3, row, parked, pg_memory.PAYLOAD_CLEARED)
+            await owe(4, row, leased, row={})
+            await owe(5, row, leased, row=expired)
+            await owe(6, row, parked, refused, row=expired)
+            assert not await pg_memory.redacted_owed(half_hour)
+
+            # Leased: stamped at least half an hour ago, and less than two hours ago.
+            await owe(7, row | doc, leased)
+            assert await pg_memory.redacted_owed(half_hour)
+            assert not await pg_memory.redacted_owed(two_hours)
+            await settle(7)
+            assert not await pg_memory.redacted_owed(half_hour)
+
+            # Parked out of attempts, in another org.
+            await owe(1, row, parked, refused, org=OTHER)
+            assert await pg_memory.redacted_owed(half_hour)
+            await settle(1, OTHER)
+
+            # A redacted row that stores no reason.
+            await owe(8, row, leased, row=stamp)
+            assert await pg_memory.redacted_owed(half_hour)
+            await settle(8)
+            assert not await pg_memory.redacted_owed(half_hour)
+
+            # Of an org no claim takes.
+            await owe(1, row, leased, org="gone")
+            await conn.execute(
+                "INSERT INTO loom.orgs (org, state, change_seq) VALUES ('gone', 'deleted', 1)"
+            )
+            assert await pg_memory.redacted_owed(half_hour)
+        finally:
+            await conn.close()
+
+
 async def test_an_index_of_that_name_with_another_predicate_refuses_the_boot() -> None:
     import asyncpg
 

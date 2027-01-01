@@ -2447,6 +2447,24 @@ registry row, and a sweep after that reads every row of its namespaces
 (`org_registry.changed_since`). Under the ClickHouse authority a write is in ClickHouse when
 it answers, and a sweep begins at its own start.
 
+A version that is redacted before ClickHouse holds its row reaches ClickHouse stamped
+`redacted_at`, through its delivery. The `redacted_operand_sweep` worker reads the stamps
+ClickHouse holds, so its walk starts once no revision, in any org, still owes ClickHouse a
+memory row that a redaction stamped while a process that stores operands with no content
+hash could still write (`pg_memory.redacted_owed`): no later than the newest beat of such a
+process plus the margin it may still write in and the 60-second clock margin between
+servers. A redaction stamped later deletes its operands itself and holds no walk. A parked
+delivery counts too, and holds the start until it is retried or deleted; one parked with
+nothing to send does not count, and neither does a row an `anonymize` expiry stamped. A
+delivery no claim takes, such as one of a suspended, deleting or deleted org, counts as
+well: it holds the start until the org is active again or its rows are deleted. A delivery
+counts until it is cleared, with or without an unconfirmed marker: the walk reads with
+sequential consistency, which on one server and on SharedMergeTree sees every acknowledged
+insert ([confirmed publication](#confirmed-publication)). The read is one statement over the
+owed and the parked deliveries and the journal rows they point at, sent only by a pass that
+may start a walk. Under the ClickHouse authority the worker does not ask ([scrubbing
+history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
+
 ### Confirmed publication
 
 On a replicated ClickHouse an insert's acknowledgement does not mean every replica shows its

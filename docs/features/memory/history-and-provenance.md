@@ -1351,8 +1351,11 @@ holds loses its operands stored with no hash with the rest. A version whose reas
 part of `redaction_reason` before its `|`, starts with `expired:anonymize` is an expiry's
 marker and counts as none, and so does a profile version a builder folded, which a
 redaction of a memory it was built from stamps while it deletes no operand at the
-profile's key. The worker reads each key once; a `memory.redact` of a version deletes its
-operands whenever the version was redacted
+profile's key. Under the Postgres memory authority the worker starts once no version that
+was redacted while a server process that stored no hash could still write still owes
+ClickHouse its row; a parked delivery of such a version holds the start until it is sent
+(`loom deliveries release`). The worker reads each key once; a `memory.redact` of a
+version deletes its operands whenever the version was redacted
 ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed

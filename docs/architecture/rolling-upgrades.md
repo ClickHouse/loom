@@ -30747,12 +30747,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       drain (`instances.read_below`). Until then each pass answers `waiting`. The walk
       reads the namespaces that hold operands in order, 200 keys a page, each key once,
       and judges a page's keys by the heads it read before the page's delete. Under the
-      Postgres memory authority it reads the stamps ClickHouse holds. N's `memory.redact`
-      of a version deletes its operands whenever the version was redacted. On a cell the
-      walk holds where it is while the cell gate is shut or a move lists the org it
-      reached `moving`, `sealed` or `incoming`, and passes by an org listed `moved`, which
-      this cell no longer serves or changes. It keeps the time it started and its cursor
-      on `loom.worker_status` under either authority. The cursor names an org, a namespace
+      Postgres memory authority it reads the stamps ClickHouse holds, and it starts once
+      no version redacted while a process below 543 could still write still owes
+      ClickHouse its row (`pg_memory.redacted_owed`): a row stamped no later than the
+      newest beat of such a process plus the live window, the drain and the 60-second
+      clock margin between servers. While the delivery of such a version is still to be
+      sent, a parked one included, each pass answers `waiting`. N's `memory.redact` of a
+      version deletes its operands whenever the version was redacted. On a cell the walk
+      holds where it is while the cell gate is shut or a move lists the org it reached
+      `moving`, `sealed` or `incoming`, and passes by an org listed `moved`, which this
+      cell no longer serves or changes. It keeps the time it started and its cursor on
+      `loom.worker_status` under either authority. The cursor names an org, a namespace
       and an agent, never a user or a memory key, so a process that resumes from it reads
       that agent's keys again, and a page read twice deletes nothing; a walk that has
       passed names no place. A page that fails in a way a retry may pass is sent once more

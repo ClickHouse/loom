@@ -7152,6 +7152,40 @@ async def redacted_since(after: datetime) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+# A journal row as a redaction leaves it: not a row one has yet to clear (`_unscrubbed`),
+# so a redacted row that stores no reason is one, and a row an `anonymize` expiry stamped
+# is not.
+_REDACTION_STAMPED = _unscrubbed(_PAYLOAD_FIELDS) + " IS NOT TRUE"
+
+
+async def redacted_owed(ago_s: float) -> bool:
+    """Whether a revision, of any org, still owes ClickHouse a memory row that a redaction
+    stamped at least `ago_s` seconds ago: its delivery owes MEMORY_ROW and points at a
+    journal row that carries `redacted_at`, a time that long before Postgres's now, with a
+    reason that does not start with the marker of an `anonymize` expiry
+    (`_REDACTION_STAMPED`), so its send publishes the row stamped. What the redacted
+    operand sweep asks before its walk starts, with the time since a process that stores
+    an operand with no content hash could last stamp a row: a redaction stamped later
+    deletes its operands itself and is not counted. A parked delivery counts, since an
+    operator's retry sends it; one parked with PAYLOAD_CLEARED never sends and does not.
+    A delivery of an org no claim takes (`org_registry.work_refused`) counts too: a claim
+    takes it once the org is active again. One statement over the deliveries of every
+    org that are not settled; each delivery it reads is one probe of the journal row it
+    points at."""
+    return bool(
+        await pg.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries d "
+            f"JOIN loom.memory_journal j ON {_POINTED} "
+            f"WHERE (({_OWED_DELIVERY}) OR ({_PARKED_DELIVERY} "
+            f"AND d.last_error <> '{PAYLOAD_CLEARED}')) AND d.targets & {MEMORY_ROW} <> 0 "
+            f"AND {_REDACTION_STAMPED} "
+            f"AND ({_PAYLOAD_FIELDS['redacted_at']})::timestamp AT TIME ZONE 'UTC' "
+            "<= now() - make_interval(secs => $1))",
+            float(ago_s),
+        )
+    )
+
+
 # A purge's rows of its (namespace, memory_id) pairs ($2, $3), the id arm first so it
 # reads the (org, memory_id) index, as an erasure page's (`steps_pg._page_where`).
 def _pairs_where(alias: str) -> str:

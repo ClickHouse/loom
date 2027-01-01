@@ -23,6 +23,7 @@ from server.core.naming import shadow_of
 from server.core.seal import SEALED
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import instructions
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.sealed_memory import CONTENT_FIELDS
@@ -667,6 +668,47 @@ async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> N
     assert "memory_current" not in sql and f"<> '{pg_memory.PAYLOAD_CLEARED}'" in sql
     assert await pg_memory.barrier(NUL, None, pg_memory.SEARCHED) == pg_memory.Barrier({})
     assert len(fake.calls) == 1  # Postgres holds no such org: nothing sent
+
+
+@pytest.mark.asyncio
+async def test_the_redacted_versions_still_owed_are_one_read_of_every_orgs_deliveries(
+    fake: _PG,
+) -> None:
+    """Whether a version redacted at least so many seconds ago still owes ClickHouse its
+    row is one statement with the seconds as its only argument, over the deliveries of
+    every org: those still owed, and the parked ones but one parked with its payload
+    cleared, that owe the memory row, each joined to the journal row it points at. A
+    delivery counts when its row carries `redacted_at`, a time that long before Postgres's
+    now, with a reason that does not start with the marker of an `anonymize` expiry. The
+    answer is the statement's."""
+    fake.rows = [{"exists": True}]
+    assert await pg_memory.redacted_owed(90.5) is True
+    sql, args = fake.only()
+    assert args == (90.5,)
+    assert sql.startswith("SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries d ")
+    assert f"JOIN loom.memory_journal j ON {pg_memory._POINTED} " in sql
+    assert "d.org" not in sql.replace(pg_memory._POINTED, "")  # every org's
+    cleared = f"d.last_error <> '{pg_memory.PAYLOAD_CLEARED}'"
+    owed, parked = pg_memory._OWED_DELIVERY, pg_memory._PARKED_DELIVERY
+    assert f"(({owed}) OR ({parked} AND {cleared}))" in sql
+    assert f"AND d.targets & {pg_memory.MEMORY_ROW} <> 0 " in sql
+    # The journal row's payload, as a redaction's statements name it: a delivery has none.
+    row = "(payload->'row')->>"
+    # Stamped by a redaction: redacted, and not with the expiry's marker. A redacted row
+    # that stores no reason reads NULL there, which is not the marker.
+    assert (
+        f"AND ({row}'redacted_at' IS NULL "
+        f"OR starts_with({row}'redaction_reason', '{ANONYMIZED_REASON}')) IS NOT TRUE "
+    ) in sql
+    assert sql.endswith(
+        f"AND ({row}'redacted_at')::timestamp AT TIME ZONE 'UTC' "
+        "<= now() - make_interval(secs => $1))"
+    )
+
+    fake.calls.clear()
+    fake.rows = [{"exists": False}]
+    assert await pg_memory.redacted_owed(90.5) is False
+    assert fake.only() == (sql, args)
 
 
 @pytest.mark.asyncio
