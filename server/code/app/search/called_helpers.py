@@ -9,7 +9,11 @@ from typing import Any
 from server.code.app.search import connectivity as graph
 from server.code.app.search import script_bindings
 from server.code.app.search.priors import _noise_path, query_names_file
-from server.code.app.search.python_bindings import binding_counts, writes_attribute
+from server.code.app.search.python_bindings import (
+    binding_counts,
+    namespace_access,
+    writes_attribute,
+)
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.app.symbol.resolve import _indexed_commit
 from server.code.domain.index.state import IndexState
@@ -84,6 +88,8 @@ def _nested_sites(unit: CodeUnit, lines: list[str]) -> tuple[_Sites, tuple[int, 
     if len(children) != 1:
         return None
     child = children[0]
+    if any(map(namespace_access, ast.walk(fn))):
+        return None
     bindings = binding_counts(ast.walk(fn))
     if bindings["self"] != 1 or bindings[child.name] != 1 or child.decorator_list:
         return None

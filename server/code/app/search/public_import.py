@@ -18,7 +18,12 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.mirrors import present_dir
 from server.code.app.read import _verified_blob
 from server.code.app.search.priors import _noise_path, asks_for_implementation
-from server.code.app.search.python_bindings import binding_counts, identity_check, writes_attribute
+from server.code.app.search.python_bindings import (
+    binding_counts,
+    identity_check,
+    namespace_access,
+    writes_attribute,
+)
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.stable_head import at_stable_head
@@ -60,38 +65,6 @@ def _import_scope(bindings: list[ast.AST]) -> list[ast.AST]:
     return scope + targets
 
 
-def _namespace_access(node: ast.AST) -> bool:
-    # A later write through a dictionary alias leaves no binding to check.
-    match node:
-        # Storing an unbound instance setter is different from calling it.
-        case ast.Call(func=ast.Attribute(attr=name) | ast.Name(id=name)):
-            return name in {"__getattr__", "__getattribute__", "__setattr__", "__delattr__"}
-        # Replacing an entry in the module table replaces every export.
-        case ast.Attribute(attr="modules") | ast.alias(name="modules"):
-            return True
-        case (
-            ast.Name(id=name, ctx=ast.Load())
-            | ast.Attribute(attr=name, ctx=ast.Load())
-            | ast.alias(name=name)
-        ):
-            return name in {
-                "globals",
-                "locals",
-                "vars",
-                "exec",
-                "eval",
-                "__dict__",
-                "__globals__",
-                "__builtins__",
-                "f_globals",
-                "f_locals",
-                "getattr",
-                "setattr",
-                "delattr",
-            }
-    return False
-
-
 def _changes_export(
     tree: ast.Module,
     names: set[str],
@@ -102,7 +75,7 @@ def _changes_export(
     scope = _import_scope(
         bindings if bindings is not None else py_member_reads._binding_nodes(tree)
     )
-    if any(map(_namespace_access, scope)):
+    if any(map(namespace_access, scope)):
         return True
     # An initializer can call a function that replaces a helper or marker.
     # Check explicit writes through any alias, but a dynamic setter in an

@@ -173,7 +173,15 @@ async def _find(repo: _Packets, query: str = _QUERY, **opts: Any) -> CodeSearchR
 
     # The manual clock jumps to the deadline while an external thread runs.
     async def local(fn: Any, *args: Any) -> Any:
-        return fn(*args)
+        # Inline parsing spends no simulated time. Do not count a cold parser
+        # launch against the next module's lock wait on the real clock.
+        wait = script_bindings.bounded_parse.LOCK_WAIT
+        assert wait.get() is not None
+        token = wait.set(None)
+        try:
+            return fn(*args)
+        finally:
+            wait.reset(token)
 
     with (
         idle_time(loop, clock),
@@ -278,7 +286,17 @@ async def test_the_callback_extent_must_agree_with_the_enclosing_source(
 
 @pytest.mark.parametrize(
     "bind",
-    ["deliver = other", "self = other", "self.report = other", "setattr(self, 'report', other)"],
+    [
+        "deliver = other",
+        "self = other",
+        "self.report = other",
+        "setattr(self, 'report', other)",
+        "self.__dict__['report'] = other",
+        "vars(self)['report'] = other",
+        "self.__setattr__('report', other)",
+        "object.__setattr__(self, 'report', other)",
+        "namespace = self.__dict__; namespace['report'] = other",
+    ],
 )
 async def test_a_reassigned_callback_or_receiver_keeps_the_original_results(bind: str) -> None:
     repo = _worker()
