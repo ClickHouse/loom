@@ -67,7 +67,6 @@ from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
 from server.core import (
     ch,
-    ch_params,
     environment_tier,
     governance_journal,
     ifc,
@@ -3196,13 +3195,28 @@ async def document_addresses_in(
     out holds nothing, as a form with no row, and so does one whose document a labelled
     write moved into the derived shadow under a set the scope does not read: the
     tombstone the move left under the namespace is judged by the shadow's row
-    (`documents.label_hidden` with `deleted_heads`). None reads every row. One team-id
-    read, only when a value is a Slack message link, then a head read of every candidate,
-    and with a scope a label read of every candidate under the namespace and under its
-    shadow, whatever the candidates hold (none in an org that holds no labelled row while
-    the scope leaves no row of the namespace out, and of the namespace alone in such an
-    org while the scope leaves rows out): each one statement for each list a parameter
-    carries."""
+    (`documents.label_hidden` with `deleted_heads`). None reads every row. The reads are
+    `judged_document_addresses`'s."""
+    return (await judged_document_addresses(org, namespace, values, src=src, scope=scope))[0]
+
+
+async def judged_document_addresses(
+    org: str,
+    namespace: str,
+    values: Sequence[str],
+    *,
+    src: KnowledgeSource | None = None,
+    scope: LabelScope | None = None,
+) -> tuple[dict[str, str | None], set[str]]:
+    """`document_addresses_in`, and apart from it the forms among those it read that
+    `scope` hides (none without a scope): for a caller that also takes an address with a
+    row of any age unless the scope hides it (`legal_holds._validated`), and so reads each
+    form's labels once. One team-id read, only when a value is a Slack message link, then
+    a head read of every form, and with a scope a label read of every form under the
+    namespace and under its shadow, whatever the forms hold (none in an org that holds no
+    labelled row while the scope leaves no row of the namespace out, and of the namespace
+    alone in such an org while the scope leaves rows out): each one statement for each
+    list a parameter carries."""
     # in-body: restore's own imports reach this module
     from server.knowledge.app import restore
 
@@ -3212,10 +3226,9 @@ async def document_addresses_in(
     hidden: set[str] = set()
     if scope is not None:
         with sequential_reads():  # where the last write is, as the heads are read
-            for part in ch_params.chunks(addresses):
-                hidden |= await documents_repo.label_hidden(
-                    org, namespace, part, scope=scope, deleted_heads=True
-                )
+            hidden = await documents_repo.label_hidden(
+                org, namespace, addresses, scope=scope, deleted_heads=True
+            )
     floor = utc_now() - restore.RESTORE_WINDOW
 
     def stored(address: str) -> bool:
@@ -3227,7 +3240,8 @@ async def document_addresses_in(
         deleted_at = as_aware_utc(head.superseded_at)
         return deleted_at is not None and deleted_at >= floor
 
-    return {v: next(filter(stored, found), None) for v, found in candidates.items()}
+    found = {v: next(filter(stored, forms), None) for v, forms in candidates.items()}
+    return found, hidden
 
 
 async def handle_knowledge_source_inspect(
@@ -9387,6 +9401,7 @@ __all__ = [
     "deactivate_namespace_sources",
     "document_address",
     "document_addresses_in",
+    "judged_document_addresses",
     "failing_sources",
     "held_partition_sources",
     "mark_removal_done",

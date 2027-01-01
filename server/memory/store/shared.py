@@ -474,6 +474,30 @@ async def live_copies(
     return {r["memory_key"]: r for r in rows}
 
 
+async def live_keys(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _Reads | None = None
+) -> set[str]:
+    """Those of `keys` at which `namespace` holds a live shared row, reading no content:
+    under the Postgres authority those whose head is live (`pg_shared.live_keys`). The
+    answer decides access, so the read takes the decision settings (`decision_reads`),
+    and the keys are bound a slice at a time (`query_all_sliced`), so the 5,000 keys a
+    judgment may name stay under a parameter's size cap (`ch_params.FIELD_BYTES`)."""
+    if not keys:
+        return set()
+    if pg.enabled():
+        return await pg_shared.live_keys(org, namespace, keys)
+    with decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            "SELECT memory_key FROM loom.shared FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND memory_key IN {keys:Array(String)}"
+            " AND tombstoned_at IS NULL",
+            {"org": org, "ns": namespace, "keys": sorted(set(keys))},
+            "keys",
+        )
+    return {str(r["memory_key"]) for r in rows}
+
+
 async def shared_values(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, tuple[str, int]]:

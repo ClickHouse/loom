@@ -46,13 +46,14 @@ async def admit(
     scope = await pg_validation.caller_scope(org, namespaces)
     if scope is None:  # no Postgres authority
         return {}, False
-    whole, apart = pg_validation.split_by_scope(namespaces, scope)
-    if not apart:
+    split = pg_validation.split_by_scope(namespaces, scope)
+    if not split.apart:
         return await _overlaid(org, namespaces, cap_s)
     deadline = pg_validation.wait_deadline(None, cap_s)
+    whole = split.whole
     overlays, sequential = await _overlaid(org, whole, cap_s, deadline) if whole else ({}, False)
     readable = await pg_validation.admit_readable(
-        org, apart, owed=pg_memory.SEARCHED, scope=scope, deadline=deadline, parked="heads"
+        org, split.apart, owed=pg_memory.SEARCHED, scope=scope, deadline=deadline, parked="heads"
     )
     return overlays, readable or sequential
 

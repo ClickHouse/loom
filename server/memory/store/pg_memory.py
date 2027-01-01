@@ -293,6 +293,13 @@ _POINTED = (
 _VECTORS_FOLLOW = f"(d.vectors_follow AND d.targets & {SEARCHED} = {SEARCH_DOC})"
 # An owed delivery a check reading ClickHouse waits for.
 _OWED_SEARCHABLE = f"{_OWED_DELIVERY} AND NOT {_VECTORS_FOLLOW}"
+# The same, and a parked delivery, for `own_unpublished`: the predicates of
+# memory_deliveries_owed_writer and memory_deliveries_parked_writer, the lease read through
+# isfinite, from which neither memory_deliveries_owed's predicate nor
+# memory_deliveries_parked's follows, so each plan reads the writer's range and never a
+# namespace's range holding another writer's rows. A lease is never '-infinity'.
+_OWN_OWED = f"NOT d.settled AND isfinite(d.lease_until) AND NOT {_VECTORS_FOLLOW}"
+_OWN_PARKED = "NOT d.settled AND NOT isfinite(d.lease_until)"
 
 
 def _floor(org: str, namespace: str) -> str:
@@ -1024,22 +1031,48 @@ async def unpublished(
     args: list[Any] = [org, owed]
     bind = label_scope.binder(args)
     names = f"unnest({bind(held)}::text[]) AS n(namespace)"
-    most = bind(UNPUBLISHED_MAX)
-    scanned = bind(UNPUBLISHED_MAX + 1)
     admitted = label_scope.pg_namespaces(
         scope, bind, alias="j", row="payload->'row'", table="loom.memory"
     )
-    read = f"(j.seq IS NULL OR {admitted})"
+    sql = _unpublished_sql(bind, names, marked=marked, parked=parked, admitted=admitted)
+    return _pending(await pg.fetch(sql, *args))
 
-    def first(table: str, alias: str, where: str, columns: str, order: str = "") -> str:
-        # The first rows of the name whoever reads them, numbered, so a row past the bound
-        # says the name holds more; the limit inside keeps the planner from merging the
-        # names back into one scan. In `order`, or with '' in the index's own order.
+
+def _unpublished_sql(
+    bind: Callable[[Any], str],
+    names: str,
+    *,
+    marked: bool,
+    parked: Parked | None,
+    admitted: str = "",
+    writer: str = "",
+) -> str:
+    """The statement of `unpublished` and `own_unpublished` over `names` (SQL, a row
+    `n.namespace` a name), the org bound as $1, the targets as $2 and the rest by `bind`:
+    each name's owed deliveries by seq, with `marked` its delivery markers by id, and with
+    `parked` its parked deliveries, each read no further than `UNPUBLISHED_MAX` + 1 rows,
+    numbered, so a row past the bound says the name holds more, and the limit inside
+    keeps the planner from merging the names back into one scan. With `writer` (SQL, the
+    writer bound), only the rows naming it, under the predicates of its indexes
+    (`_OWN_OWED`, `_OWN_PARKED`), the parked ones by seq too; with none, the parked ones in
+    no order, as their index holds them. With `admitted` (SQL on the journal row, alias
+    `j`), a revision whose journal row is not found or that `admitted` holds of is kept,
+    a parked "heads" one only when that row is found; with none, each is kept and the
+    journal is read for a parked "heads" one alone. The rows `_pending` reads, one past the
+    bound and the parked row besides."""
+    most = bind(UNPUBLISHED_MAX)
+    scanned = bind(UNPUBLISHED_MAX + 1)
+    read = f"(j.seq IS NULL OR {admitted})" if admitted else ""
+    journal = f"LEFT JOIN loom.memory_journal j ON {_POINTED}"
+
+    def first(table: str, alias: str, where: str, columns: str, order: str) -> str:
+        # The name's first rows, in `order`, or with '' in the index's own order.
         ordered = f"ORDER BY {alias}.{order}" if order else ""
+        named = f" AND {alias}.actor = {writer}" if writer else ""
         return (
             f"(SELECT {columns}, row_number() OVER ({ordered}) AS nth "
-            f"FROM {table} {alias} WHERE {alias}.org = $1 AND {alias}.namespace = n.namespace "
-            f"AND {where} {ordered} LIMIT {scanned}) {alias}"
+            f"FROM {table} {alias} WHERE {alias}.org = $1 AND {alias}.namespace = n.namespace"
+            f"{named} AND {where} {ordered} LIMIT {scanned}) {alias}"
         )
 
     def kept(rows: str, columns: str = "o.namespace, o.seq, o.marker, o.kind") -> str:
@@ -1048,17 +1081,21 @@ async def unpublished(
             f"SELECT {columns} FROM {names} CROSS JOIN LATERAL ({rows}) o WHERE o.kind IS NOT NULL"
         )
 
+    def kind(alias: str, name: str) -> str:
+        # Past the bound, else `name` when the revision is kept.
+        kept_one = f"WHEN {read} THEN" if read else "ELSE"
+        return f"CASE WHEN {alias}.nth > {most} THEN 'past' {kept_one} '{name}' END AS kind"
+
     deliveries = first(
         "loom.memory_deliveries",
         "d",
-        f"{_OWED_SEARCHABLE} AND d.targets & $2 <> 0",
+        f"{_OWN_OWED if writer else _OWED_SEARCHABLE} AND d.targets & $2 <> 0",
         "d.org, d.namespace, d.seq, d.committed_at",
         "seq",
     )
     sql = kept(
-        "SELECT d.namespace, d.seq, 0::bigint AS marker, CASE WHEN d.nth > "
-        f"{most} THEN 'past' WHEN {read} THEN 'owed' END AS kind FROM {deliveries} "
-        f"LEFT JOIN loom.memory_journal j ON {_POINTED}"
+        f"SELECT d.namespace, d.seq, 0::bigint AS marker, {kind('d', 'owed')} "
+        f"FROM {deliveries}{f' {journal}' if read else ''}"
     )
     if marked:
         markers = first(
@@ -1068,26 +1105,30 @@ async def unpublished(
             "u.org, u.namespace, u.seq, u.id, u.committed_at",
             "id",
         )
-        sql += " UNION ALL " + kept(
-            f"SELECT u.namespace, u.seq, u.id AS marker, CASE WHEN u.nth > {most} THEN 'past' "
-            f"WHEN {read} THEN 'marker' END AS kind FROM {markers} "
-            "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) = "
+        joined = (
+            " LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) = "
             "(u.org, u.namespace, u.seq, u.committed_at)"
         )
+        sql += " UNION ALL " + kept(
+            f"SELECT u.namespace, u.seq, u.id AS marker, {kind('u', 'marker')} "
+            f"FROM {markers}{joined if read else ''}"
+        )
     if parked is not None:
-        joins = f"LEFT JOIN loom.memory_journal j ON {_POINTED}"
-        which = read
+        joins, which = (f" {journal}", read) if read else ("", "TRUE")
         if parked == "heads":
-            joins += (
-                " LEFT JOIN loom.memory_current c ON c.org = j.org AND c.memory_id = j.memory_id"
-                " AND c.namespace = j.namespace AND c.seq = j.seq"
+            joins = (
+                f" {journal} LEFT JOIN loom.memory_current c ON c.org = j.org "
+                "AND c.memory_id = j.memory_id AND c.namespace = j.namespace AND c.seq = j.seq"
             )
-            which = f"(c.seq IS NOT NULL AND c.row->>'tombstoned_at' IS NULL AND {admitted})"
+            which = "(c.seq IS NOT NULL AND c.row->>'tombstoned_at' IS NULL"
+            which += f" AND {admitted})" if admitted else ")"
         held_parked = first(
             "loom.memory_deliveries",
             "d",
-            f"{_PARKED_DELIVERY} AND d.targets & $2 <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}'",
+            f"{_OWN_PARKED if writer else _PARKED_DELIVERY} AND d.targets & $2 <> 0 "
+            f"AND d.last_error <> '{PAYLOAD_CLEARED}'",
             "d.org, d.namespace, d.seq, d.committed_at",
+            "seq" if writer else "",
         )
         # One row, for the first name holding a parked revision it follows or more parked
         # deliveries than it reads, which nothing drains: a parked one of either kind.
@@ -1095,13 +1136,18 @@ async def unpublished(
             " UNION ALL ("
             + kept(
                 f"SELECT CASE WHEN d.nth > {most} OR {which} THEN 'parked' END AS kind "
-                f"FROM {held_parked} {joins}",
+                f"FROM {held_parked}{joins}",
                 "NULL::text, NULL::bigint, NULL::bigint, o.kind",
             )
             + " LIMIT 1)"
         )
     # One row past the bound, and the parked row, which does not count toward it.
-    rows = await pg.fetch(f"{sql} LIMIT {bind(UNPUBLISHED_MAX + 2)}", *args)
+    return f"{sql} LIMIT {bind(UNPUBLISHED_MAX + 2)}"
+
+
+def _pending(rows: Sequence[Mapping[str, Any]]) -> Pending | None:
+    """What `unpublished` and `own_unpublished` answer of the rows they read (`kind`
+    'owed', 'marker', 'past' for a row past the bound, 'parked'): None past the bound."""
     counted = [r for r in rows if r["kind"] != "parked"]
     if len(counted) > UNPUBLISHED_MAX or any(r["kind"] == "past" for r in counted):
         return None
@@ -1113,6 +1159,41 @@ async def unpublished(
         ],
         any(r["kind"] == "parked" for r in rows),
     )
+
+
+async def own_unpublished(
+    org: str,
+    namespaces: Sequence[str],
+    owed: int,
+    *,
+    actor: str,
+    marked: bool,
+    parked: Parked | None = None,
+) -> Pending | None:
+    """The revisions `actor` wrote in `namespaces` that a read at their barrier waits for,
+    found as `unpublished` finds them but by the writer each delivery and each delivery
+    marker carries (`memory_deliveries.actor`, `memory_unconfirmed.actor`) in place of a
+    label scope: for a read that serves a derived shadow it does not list, which waits
+    there for its caller's own writes alone (`pg_validation.admit`). Each delivery owing
+    one of the `owed` targets but a document whose vectors follow, with `marked` each
+    delivery marker (`unconfirmed.DELIVERED`), and with `parked` whether one of them holds
+    a parked delivery owing one of `owed` of the kind `Parked` names (a "heads" revision
+    judged by its journal row and its key's head, one parked with PAYLOAD_CLEARED not
+    counted). Each name is one range of memory_deliveries_owed_writer, of
+    memory_deliveries_parked_writer and of memory_unconfirmed_writer, each read no further
+    than `UNPUBLISHED_MAX` + 1 rows, so the statement reads `actor`'s rows alone, and
+    neither its cost nor its answer turns on another writer's. None when a name holds more
+    than `UNPUBLISHED_MAX` owed deliveries or markers of `actor`, or the names hold more in
+    all; a name holding more parked ones of `actor` holds a parked one. A row that names no
+    writer, as an older build leaves it, is no one's."""
+    held = sorted({n for n in namespaces if not pg.unstorable(n)})
+    if not actor or pg.unstorable(org) or pg.unstorable(actor) or not held:
+        return Pending([], False)  # no writer, or nothing Postgres holds of these names
+    args: list[Any] = [org, owed]
+    bind = label_scope.binder(args)
+    names = f"unnest({bind(held)}::text[]) AS n(namespace)"
+    sql = _unpublished_sql(bind, names, marked=marked, parked=parked, writer=bind(actor))
+    return _pending(await pg.fetch(sql, *args))
 
 
 async def other_sets_unpublished(
@@ -1443,8 +1524,8 @@ class _WriteArgs(NamedTuple):
     source_classes: list[str]
     request_ids: list[str]
     audits: list[Any]
-    # $27-$28, `deliveries`: each row's targets, with $16-$18, $37 and $41, and the seconds
-    # after the commit it is due.
+    # $27-$28, `deliveries`: each row's targets, with $16-$18, $37, $41 and $42, and the
+    # seconds after the commit it is due.
     targets: list[int]
     due_s: float
     # $29-$32, `idempotency`: the key, its lease token and the revisions it commits.
@@ -1467,6 +1548,9 @@ class _WriteArgs(NamedTuple):
     stage_marks: list[datetime | None]
     # $41: the deliveries' lease token.
     delivery_token: int
+    # $42: the commit's writer (`commit_versions`' `writer`), whom each delivery names: a
+    # copy's row keeps its earlier writer's `actor`, the revision is the committer's.
+    writer: str
 
 
 # A commit's writes, one statement: the namespaces' generation rows that still hold the
@@ -1475,12 +1559,13 @@ class _WriteArgs(NamedTuple):
 # (`held`), each advanced past the commit's revisions, the heads upserted, the revisions'
 # journal rows, their search documents' vectors (the stage), their deliveries (unsent, due
 # `due_s` later, stamped with the commit's time, which names the journal row's partition,
-# and marked `vectors_follow` when left to the lanes owing a document with no vectors), the
-# idempotency key's committed state and the usage deltas written. Otherwise it writes
-# nothing, but keeps the rows it locked, a row found moved after a wait among them; the loop
-# in `commit_versions` says when it lets go of them. Its parameters are `_WriteArgs`, then
-# `usage_counts.apply_args`. It answers a row for each org whose live heads it changes
-# (`usage_counts.USAGE_ANSWER`), or one with no org when it changes none.
+# and with the commit's writer, and marked `vectors_follow` when left to the lanes owing a
+# document with no vectors), the idempotency key's committed state and the usage deltas
+# written. Otherwise it writes nothing, but keeps the rows it locked, a row found moved
+# after a wait among them; the loop in `commit_versions` says when it lets go of them. Its
+# parameters are `_WriteArgs`, then `usage_counts.apply_args`. It answers a row for each
+# org whose live heads it changes (`usage_counts.USAGE_ANSWER`), or one with no org when it
+# changes none.
 _WRITE = f"""
 WITH judged AS (
     SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[], $4::bigint[])
@@ -1534,9 +1619,11 @@ WITH judged AS (
     ON CONFLICT (org, namespace, memory_id, version) DO NOTHING
 ), deliveries AS (
     INSERT INTO loom.memory_deliveries
-        (org, namespace, seq, committed_at, targets, lease_token, lease_until, vectors_follow)
+        (org, namespace, seq, committed_at, targets, lease_token, lease_until, vectors_follow,
+         actor)
     SELECT org, namespace, seq, now(), targets, $41::bigint, now() + make_interval(secs => $28),
-           targets & {SEARCH_DOC} <> 0 AND model IS NULL AND $41::bigint = {UNSENT_TOKEN}
+           targets & {SEARCH_DOC} <> 0 AND model IS NULL AND $41::bigint = {UNSENT_TOKEN},
+           $42::text
     FROM unnest($16::text[], $17::text[], $18::bigint[], $27::smallint[], $37::text[])
       AS d(org, namespace, seq, targets, model)
     WHERE (SELECT ok FROM held)
@@ -1892,9 +1979,11 @@ async def _write(
     token: int,
     idempotency: tuple[str, str, int] | None,
     staged: list[_Staging | None],
+    writer: str,
 ) -> bool:
     """`_WRITE`: whether it wrote, every generation still the one judged. `slim[i]` is
-    `stored[i]` as the head and the journal store it (`slim_row`), sealed. Raises
+    `stored[i]` as the head and the journal store it (`slim_row`), sealed. `writer`: the
+    commit's, whom its deliveries name. Raises
     IdempotencyFenced when the idempotency key moved to another request, and
     QUOTA_EXCEEDED for an org it would take past its limit (`usage_counts.settle`)."""
     scopes = list(judged)
@@ -1942,6 +2031,7 @@ async def _write(
         stage_key_embeddings=[s.key_embedding if s else None for s in staged],
         stage_marks=[s.mark if s else None for s in staged],
         delivery_token=token,
+        writer=writer,
     )
     usage = usage_counts.apply_args(
         org_quota.MEMORIES,
@@ -2030,7 +2120,8 @@ async def commit_versions(
     raises whatever refusal the head at commit calls for. `writer`, `rules` and
     `protection`: who the request writes as and the rules read for the rows' namespaces
     before this call, which the admission judges under each head's lock
-    (`review_policy.enforce_policy`, `protection.enforce_protection`). What the
+    (`review_policy.enforce_policy`, `protection.enforce_protection`); each delivery names
+    `writer`, whose reads wait for it (`own_unpublished`). What the
     refused-value check answers is raised after the admission (`_held_refusal`), and a
     copy's deleted memory before both (`_refuse_deleted_copies`), followed, with
     `Admission.heads_first`, by the heads' recheck."""
@@ -2124,6 +2215,7 @@ async def commit_versions(
                 token=FIRST_TOKEN if follow_ups else UNSENT_TOKEN,
                 idempotency=idempotency,
                 staged=staged,
+                writer=writer,
             ):
                 break
             # A commit landed in a namespace since the judgement: judge again, within the
@@ -2384,7 +2476,8 @@ async def _complete_in(
     # its revision's commit on Postgres's clock.
     locked = await conn.fetch(
         "SELECT d.org, d.namespace, d.seq, d.committed_at, d.targets, d.lease_token, "
-        "d.vectors_follow, extract(epoch FROM clock_timestamp() - d.committed_at) * 1000 AS lag_ms "
+        "d.vectors_follow, d.actor, "
+        "extract(epoch FROM clock_timestamp() - d.committed_at) * 1000 AS lag_ms "
         f"FROM loom.memory_deliveries d, {_HELD_LIST} "
         f"WHERE {_HELD_MATCH} ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d",
         *keys,
@@ -2404,6 +2497,7 @@ async def _complete_in(
             [r["committed_at"] for r in marked],
             [int(r["targets"]) & mark for r in marked],
             named,
+            [r["actor"] for r in marked],
         )
     # Deleted when nothing is left, else updated: one dead row per delivery, not two. A
     # delivery cleared takes its staged vectors with it, unless its search document's marker
@@ -5034,8 +5128,9 @@ async def profile_keys_built_from(
 def _mark_sql() -> str:
     """One unconfirmed marker per cleared target ($5, a delivery's MEMORY_ROW and
     SEARCH_DOC bits) of each delivery ($1-$4), witnessed by the key and version of the
-    journal row it points at (`unconfirmed.spec`), whose seq and commit time it keeps; its
-    search document's also by scope 'private' and the model it was built with ($6)."""
+    journal row it points at (`unconfirmed.spec`), whose seq and commit time it keeps, and
+    the writer the delivery names ($7); its search document's also by scope 'private' and
+    the model it was built with ($6)."""
 
     def witness(table: str) -> str:
         given = {"scope": "'private'::text", "embedding_model": "d.model"}
@@ -5044,11 +5139,11 @@ def _mark_sql() -> str:
 
     return (
         f"INSERT INTO {unconfirmed.TABLE} (org, namespace, tbl, witness, version, user_id, seq, "
-        f"committed_at) SELECT j.org, j.namespace, t.tbl, CASE t.bit WHEN {MEMORY_ROW} THEN "
-        f"{witness('memory')} ELSE {witness('memory_embeddings')} END, j.version, j.user_id, "
-        "j.seq, j.committed_at FROM unnest($1::text[], $2::text[], $3::bigint[], "
-        "$4::timestamptz[], $5::int[], $6::text[]) AS d(org, namespace, seq, committed_at, bits, "
-        "model) "
+        f"committed_at, actor) SELECT j.org, j.namespace, t.tbl, CASE t.bit WHEN {MEMORY_ROW} "
+        f"THEN {witness('memory')} ELSE {witness('memory_embeddings')} END, j.version, "
+        "j.user_id, j.seq, j.committed_at, d.actor FROM unnest($1::text[], $2::text[], "
+        "$3::bigint[], $4::timestamptz[], $5::int[], $6::text[], $7::text[]) "
+        "AS d(org, namespace, seq, committed_at, bits, model, actor) "
         f"JOIN loom.memory_journal j ON {_POINTED} "
         f"JOIN (VALUES ({MEMORY_ROW}, 'memory'), ({SEARCH_DOC}, 'memory_embeddings')) "
         "AS t(bit, tbl) ON d.bits & t.bit <> 0"

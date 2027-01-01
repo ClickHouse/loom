@@ -7329,13 +7329,14 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
     control_plane_url, ch_client, mint_test_token
 ) -> None:
     """A run label is a client's own value, and receipts under it can sit in a namespace
-    the caller cannot read. Fails when any field of the caller's answer differs with
-    and without such receipts, or when naming that namespace answers anything but the
-    refusal it gave before they existed."""
+    the caller cannot read, of memories stored there. Fails when any field of the caller's
+    answer differs with and without such receipts, or when naming that namespace answers
+    anything but the refusal it gave before they existed."""
     org = unique_org("reliance-leak")
     tag = uuid.uuid4().hex[:6]
     home, secret = f"home-{tag}", f"secret-{tag}"
     ann = mint_test_token(org=org, namespaces=[home], roles=["writer"], subject=f"ann-{tag}")
+    bob = mint_test_token(org=org, namespaces=[secret], roles=["writer"], subject=f"bob-{tag}")
     mine = {"org": org, "namespace": home}
 
     def ok(op: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -7346,6 +7347,20 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
     run = ok("run.begin", {**mine, "agent": "a", "goal": "answer"})["run_id"]
     now = datetime.now(UTC).replace(microsecond=0)
     nonce = _canary()
+    # An item is listed only while a memory is stored at its key.
+    for token, namespace, key in (
+        (ann, home, "own-key"),
+        (bob, secret, "own-key"),
+        (bob, secret, f"secret-key-{nonce}"),
+    ):
+        memory = {"org": org, "namespace": namespace, "agent": "a", "memory_key": key}
+        r = _post(
+            control_plane_url,
+            token,
+            "memory.set",
+            {**memory, "value": f"the note {key}", "labels": []},
+        )
+        assert r.status_code == 200, r.text[:300]
 
     def receipt(namespace: str, key: str) -> list[Any]:
         reader = [f"sa:other-{nonce}", f"jti-{nonce}", f"user-{nonce}", f"session-{nonce}"]
@@ -7375,6 +7390,17 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
         parameters={"org": org, "ns": secret, "run": run},
     ).result_rows
     assert stored == [(2,)]
+    wait_until(
+        lambda: (
+            ch_client.query(
+                "SELECT uniqExact(memory_key) FROM loom.memory WHERE org = {org:String}"
+                " AND namespace = {ns:String}",
+                parameters={"org": org, "ns": secret},
+            ).result_rows
+            == [(2,)]
+        ),
+        description="the memories of the unreadable namespace are stored",
+    )
 
     assert _without_timing(ok("run.reliance", reliance)) == before
     refused = _post(control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]})
@@ -7974,6 +8000,13 @@ def test_two_principals_under_one_label_each_see_only_their_runs_window(
         return r.json()
 
     runs: dict[str, str] = {}
+    # An item is listed only while a memory is stored at its key.
+    for key in ("read-in-anns-window", "read-in-bobs-window"):
+        ok(
+            "ann",
+            "memory.set",
+            {"namespace": team, "agent": "a", "memory_key": key, "value": key, "labels": []},
+        )
 
     def team_read(who: str, key: str, at: datetime) -> None:
         """A read of the team's `key` by `who` at `at`, filed under each run's id."""
