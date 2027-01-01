@@ -21,7 +21,9 @@ from server.memory.domain.delete_marks import (
     AMEND_TRACE,
     CASCADE_TRACE,
     DELETE_VERSION_TRACE,
+    DELETED_LABEL_TRACE,
     MOVE_MARK,
+    RESTORE_CARRY_TRACE,
     SET_ASIDE_TRACE,
     WITHDRAW_VERSION_TRACE,
 )
@@ -689,7 +691,13 @@ _CARRIED_TRACE = (
 _TRACE_MARKS: Final = {
     "rb_aside": SET_ASIDE_TRACE,
     "rb_amend": AMEND_TRACE,
-    "rb_dropped": [DELETE_VERSION_TRACE, WITHDRAW_VERSION_TRACE, CASCADE_TRACE],
+    "rb_dropped": [
+        DELETE_VERSION_TRACE,
+        WITHDRAW_VERSION_TRACE,
+        RESTORE_CARRY_TRACE,
+        DELETED_LABEL_TRACE,
+        CASCADE_TRACE,
+    ],
     "rb_moved": MOVE_MARK,
     "rb_swept": SWEEP_REASON_PREFIX,
 }

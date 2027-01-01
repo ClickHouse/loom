@@ -649,9 +649,10 @@ unless it names another document; an update that sends the text drops those thre
 `memory.set` of the row, a pin that names a trace, a revision that holds another text, a
 copy of the row and a restored row drop the trace. The server alone writes a
 `source_trace` that starts with `memory.delete_version:`, `memory.withdraw_version:`,
-`copy_rule:`, `correction:`, `amend:`, `restore-carry:`, `decision_cascade:`, `memory.set_aside:` or
-`live.proven:` (a [proven query](../live-queries.md#proven-queries)'s): a caller's write
-that carries one is refused with 422.
+`copy_rule:`, `correction:`, `amend:`, `restore-carry:`, `deleted:label`,
+`decision_cascade:`, `memory.set_aside:` or `live.proven:` (a
+[proven query](../live-queries.md#proven-queries)'s): a caller's write that carries one is
+refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new

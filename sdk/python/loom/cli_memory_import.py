@@ -157,6 +157,7 @@ RESERVED_TRACES: Final = (
     "correction:",
     "amend:",
     "restore-carry:",
+    "deleted:label",
     "decision_cascade:",
     "memory.set_aside:",
     "live.proven:",

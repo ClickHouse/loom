@@ -238,8 +238,8 @@ def _store(
             }
         ],
     )
-    ch.on("content_sha256 IN ('', '0')", [])
     ch.on("source_trace = {unserved:String}", unserved or [])
+    ch.on("content_sha256 IN ('', '0') AS scrubbed", [])
     ch.on("duplicate_of AS moved_to FROM loom.memory_versions", [])
     # The calls that asked for the tombstones: a `memory.delete` of the store's one.
     deleted = [{"namespace": "n", "user_id": "u1", "memory_key": "k1"}]
@@ -343,7 +343,7 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
 
     out = tmp_path / "carry.jsonl"
     hidden = {"namespace": "n~derived", "agent": "a", "user_id": "u1", "session_id": "-"}
-    hidden |= {"memory_key": "k2", "memory_id": "m-2", "version": 9}
+    hidden |= {"memory_key": "k2", "memory_id": "m-2", "version": 9, "memory_type": "semantic"}
     ch = _store(unserved=[hidden | {"tombstoned_at": "2000-01-01T00:00:00Z"}])
     assert asyncio.run(restore_carry.export(ch, out)) == 0
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
@@ -399,7 +399,7 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
         # trace; the unhashed read leaves those to these.
         assert read.params["carried"] == "restore-carry:"
         assert "startsWith(source_trace, {carried:String})" in read.sql
-    (unhashed,) = ch.statements("content_sha256 IN ('', '0')")
+    (unhashed,) = ch.statements("content_sha256 IN ('', '0') AS scrubbed")
     assert unhashed.params["carried"] == "restore-carry:"
     assert "NOT startsWith(source_trace, {carried:String})" in unhashed.sql
     # And a sweep's, whatever its hash.
@@ -620,7 +620,7 @@ def _unserved(
     who = ("org", "agent", "user_id", "session_id", "memory_key", "memory_id")
     delete = _delete(at, key, version)
     entry = {"kind": "unserved_delete", "at": delete["at"], "namespace": namespace}
-    return entry | {c: delete[c] for c in who} | {"version": version}
+    return entry | {c: delete[c] for c in who} | {"version": version, "memory_type": "semantic"}
 
 
 def _refusal(at: datetime) -> dict[str, Any]:
@@ -2571,7 +2571,7 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
         return calls
 
     ch.on("event_type = 'memory.delete'", delete_calls)
-    ch.on("content_sha256 IN ('', '0')", page)
+    ch.on("content_sha256 IN ('', '0') AS scrubbed", page)
     ch.on("AS next_shared_version", [])
     ch.on("FROM loom.memory_versions", [])
     ch.on("FROM loom.audit_log", [])
@@ -2594,7 +2594,7 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     assert [sorted(c["keys"]) for c in called] == [named]
     assert [len(part) for part in asked] == [2, 2]
     assert asked[0][0] == ("n", "a", "u1", "-", sha256_value("deleted"))
-    pages = [s.params["after"] for s in ch.statements("content_sha256 IN ('', '0')")]
+    pages = [s.params["after"] for s in ch.statements("IN ('', '0') AS scrubbed")]
     assert pages[1:] == [("n", "a", "u1", "-", "k2", 3), ("n", "a", "u1", "-", "k4", 3)]
 
     # The org list reads the tombstones' table too: a sweep records no refusal.
@@ -3873,7 +3873,7 @@ def test_the_search_rows_of_a_version_a_delete_did_not_serve_are_retired(
     search rows before the delete and the heads after, or the heads before the write, holds
     such a row: it goes, with the version's chunks, within the tombstone's version and time,
     under a removal of the version's id. A later head keeps its own rows, and the key's
-    records, runs and summaries stay."""
+    runs and summaries stay."""
     from server.core import governance_journal
     from server.memory.app import handlers
 
@@ -3912,8 +3912,161 @@ def test_the_search_rows_of_a_version_a_delete_did_not_serve_are_retired(
         "apply": apply,
         "head": head if held == "a later head" else None,
         "summaries": False,
+        "cleared": False,
     }
     assert bodies == ([("memory.delete", "n~derived", {"ids": ["m-k1"]})] if apply else [])
+
+
+@pytest.mark.parametrize("other", ["none", "deleted", "served"])
+def test_the_record_of_a_kind_a_delete_did_not_serve_goes_unless_the_other_name_serves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, other: str
+) -> None:
+    """A kind's record is under the target whichever name its row is stored under: the
+    delete closed it with the version, unless its writer's row under the other name stayed.
+    Where the copy serves that row, the record is that row's, and the carry leaves it."""
+    from server.memory.app import handlers
+    from server.memory.domain.delete_marks import Removed
+
+    copy = _Copy(monkeypatch, _other_name_search_rows())
+    asked: list[Any] = []
+
+    async def retire_headless(key: Any, types: Any, **_: Any) -> int:
+        asked.append(types)
+        return 1
+
+    monkeypatch.setattr(handlers, "retire_headless", retire_headless)
+    copy.heads = {} if other == "none" else {"k1": _head(5, tombstoned=other == "deleted")}
+    path = _record(tmp_path, _unserved(AFTER) | {"memory_type": "decision"})
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    gone = {"decision": Removed(9, AFTER.replace(tzinfo=None))}
+    assert asked == [{} if other == "served" else gone]
+
+
+@pytest.mark.parametrize("apply", [True, False])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "rows of both values",
+        "rows of the first alone",
+        "the first value served",
+        "the first delete's, under the other name",
+        "a later head",
+    ],
+)
+def test_the_rows_of_a_value_written_after_a_proven_delete_go_with_the_later_one(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    apply: bool,
+) -> None:
+    """The record proves a delete of the key at v10, and a later delete served its caller
+    no version of it at v30: a value was written in between. The delete step retires what
+    was made by its own time alone, so the later delete's line retires the chunks of the
+    second value, which search serves without a head. The dry run names on each line what
+    the apply does: the second counts none the first takes. Fails when the key's second
+    line is skipped because the first tombstoned it, or when the dry run counts the first
+    value's rows twice."""
+    from server.memory.app import handlers
+
+    ch = RecordingCH()
+    row = {"agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k1", "lowest": 5}
+    row["namespace"] = "n~derived"
+    ch.on("AS lowest FROM loom.memory_embeddings", [row])
+    copy = _Copy(monkeypatch, _copy(ch))
+    later = AFTER + timedelta(minutes=5)
+    first, second = (AFTER - timedelta(seconds=5)), (later - timedelta(seconds=5))
+    alone = case == "rows of the first alone"
+    chunks = [t.replace(tzinfo=None) for t in ((first,) if alone else (first, second))]
+
+    async def retire_headless(key: Any, types: Any, **kwargs: Any) -> int:
+        if key[1] != "n~derived":
+            return 0
+        gone = [made for made in chunks if made <= kwargs["before"]]
+        if kwargs["apply"]:
+            chunks[:] = [made for made in chunks if made not in gone]
+        return len(gone)
+
+    async def carry_tombstone(head: Any, **kwargs: Any) -> None:
+        chunks[:] = [made for made in chunks if made > kwargs["before"]]
+        copy.shadowed = {"k1": _head(40, tombstoned=True)}
+
+    monkeypatch.setattr(handlers, "retire_headless", retire_headless)
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
+    heads = {"the first value served": _head(5), "a later head": _head(50)}
+    copy.shadowed = {"k1": heads[case]} if case in heads else {}
+    namespace = "n" if case.endswith("other name") else "n~derived"
+    proven = _delete(AFTER, "k1", 10) | {"namespace": namespace}
+    path = _record(tmp_path, proven, _unserved(later, version=30))
+    assert _run(path, apply=apply, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    status = restore_carry.ISSUED if apply else restore_carry.WOULD
+    (own,) = (x for x in out.splitlines() if "m-k1 v10 " in x)
+    (line,) = (x for x in out.splitlines() if "m-k1 v30 " in x)
+    assert f": {status}" in own, out
+    if alone:
+        assert ": skipped: " in line, out
+    else:
+        assert f": {status}, only the rows derived from " in line, line
+    assert len(chunks) == (0 if apply else 1 if alone else 2)
+
+
+def test_a_delete_a_later_version_undid_is_not_exported() -> None:
+    """On clickhouse-local, against the table as schema.sql has it. A delete that served
+    its caller no version records no refusal, so a `memory.restore` or a write of the same
+    text brings the version back: its tombstone is passed over, whatever text the key took
+    after, and an earlier one of another text stands. A write of another text undoes none,
+    nor does an older version of the text, and rows with no hash are told by their value."""
+    from tests.unit import clickhouse_local
+
+    if clickhouse_local.CLICKHOUSE is None:
+        pytest.skip("no clickhouse binary on PATH")
+    base = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
+    base |= {"memory_type": "decision"}
+
+    def version(key: str, v: int, text: str, trace: str | None = None, **row: Any) -> str:
+        held = {"memory_id": _M, "memory_key": key, "version": v, "source_trace": trace or ""}
+        held |= {"value": json.dumps(text), "content_sha256": f"{ord(text):064x}"}
+        gone = {} if trace is None else {"tombstoned_at": "2026-01-02 00:00:00"}
+        return _insert("memory_versions", json.dumps(base | held | gone | row))
+
+    mark = "deleted:label"
+    rows = [
+        *(version("deleted", 1, "x"), version("deleted", 2, "x", mark)),
+        *(version("restored", 1, "x"), version("restored", 2, "x", mark)),
+        *(
+            version("restored", 3, "x"),
+            version("changed", 1, "x"),
+            version("changed", 2, "x", mark),
+        ),
+        *(version("changed", 3, "x"), version("changed", 4, "y")),
+        *(version("other text", 2, "x", mark), version("other text", 3, "y")),
+        *(version("expired since", 2, "x", mark), version("expired since", 3, "x", "")),
+        *(version("first stands", 2, "x", mark), version("first stands", 4, "y", mark)),
+        version("first stands", 5, "y"),
+        *(version("twice", 2, "x", mark), version("twice", 3, "x"), version("twice", 4, "x", mark)),
+        version("unhashed", 2, "x", mark, content_sha256=""),
+        version("unhashed", 3, "x", content_sha256=""),
+        version("unhashed other", 2, "x", mark, content_sha256=""),
+        version("unhashed other", 3, "y", content_sha256=""),
+        version("another delete's", 2, "x", "conversation:t1"),
+        version("another org's", 2, "x", mark, org="p"),
+    ]
+    setup = [clickhouse_local.ddl("memory_versions"), *rows]
+    got = clickhouse_local.run(
+        setup, restore_carry._UNSERVED_DELETES, {"org": "o", "unserved": mark}
+    )
+    assert {r["memory_key"]: int(r["version"]) for r in got} == {
+        "deleted": 2,
+        "other text": 2,
+        "expired since": 2,
+        "first stands": 2,
+        "twice": 4,
+        "unhashed other": 2,
+    }
+    assert {(r["memory_id"], r["memory_type"], r["namespace"]) for r in got} == {
+        (_M, "decision", "n")
+    }
 
 
 def test_a_failed_tombstone_under_the_other_name_fails_that_key_s_entry(
@@ -10518,10 +10671,7 @@ def test_a_floor_keeps_a_proven_memory_delete_s_reach_over_the_chunks() -> None:
         chunk_rules={key: ChunkRule(30, t1)},
     )
     own = restore_carry._Bound(15, False, t0, {"semantic": Removed(15, t0)}, False, t0)
-    e = dict(
-        zip(("org", "namespace", "agent", "user_id", "session_id", "memory_key"), key, strict=True)
-    )
-    floor = restore_carry._floor(run, e, own)  # type: ignore[arg-type]
+    floor = restore_carry._floor(run, key, own)  # type: ignore[arg-type]
     assert floor is not None and (floor.checked, floor.whole_by) == (True, t0)
     assert restore_carry._covers(run, key, own) is True  # type: ignore[arg-type]
     # A memory.delete after the proven one's reaches past it: the carry does not cover it.
@@ -10624,10 +10774,8 @@ def test_a_dry_run_counts_a_chunk_both_parts_of_a_bound_take_once(
         swept={},
         chunk_rules={key: ChunkRule(30, t1)},
     )
-    names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
-    e = dict(zip(names, key, strict=True))
     own = restore_carry._Bound(41, False, t4, {"semantic": Removed(41, t4)}, False, t4)
-    floor = restore_carry._floor(run, e, own)  # type: ignore[arg-type]
+    floor = restore_carry._floor(run, key, own)  # type: ignore[arg-type]
     assert floor is not None and (floor.checked, floor.before, floor.whole_by) == (True, t3, t1)
     unproven = asyncio.run(counted(t4, False, t4))
     assert unproven - asyncio.run(counted(floor.before, floor.checked, floor.whole_by)) == 1

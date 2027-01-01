@@ -779,9 +779,10 @@ class MemorySetInput(
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and
     # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`,
-    # `amend:`, `restore-carry:`, `decision_cascade:`, `memory.set_aside:` and
-    # `live.proven:` are refused. Not in the MCP listing. A `memory.pin` that restates the
-    # live value keeps each of the row's trace, class and resource id it does not change.
+    # `amend:`, `restore-carry:`, `deleted:label`, `decision_cascade:`,
+    # `memory.set_aside:` and `live.proven:` are refused. Not in the MCP listing. A
+    # `memory.pin` that restates the live value keeps each of the row's trace, class and
+    # resource id it does not change.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other

@@ -166,15 +166,28 @@ _DELETE_MATCH = (
     "user_id, session_id, digest FROM loom.memory_refusals WHERE org = {org:String} "
     "AND scope_kind = 'identity' AND kind = 'value')) "
 )
-# The tombstone of the newest version of each key a delete removed with no refusal and no
-# call that names it, told by its trace (`handlers.DELETED_LABEL_TRACE`): a version under
-# the other name of the key a `memory.delete` removed, one its caller is not served, and
-# one that reads for nobody (`memory.delete_unreadable`).
+# The newest tombstone of each key a delete wrote with no refusal and no call that names
+# it, told by its trace (`delete_marks.DELETED_LABEL_TRACE`): of a version under the other
+# name of the key a `memory.delete` removed, of one its caller is not served, and of one
+# that reads for nobody (`memory.delete_unreadable`). With no refusal a `memory.restore` or
+# a write of the text undoes it: a tombstone a later live version holds the text of is
+# passed over. A version with no hash is compared by its value.
+_UNSERVED_TEXT = "(toStringCutToZero(content_sha256), if(content_sha256 IN ('', '0'), value, ''))"
+_UNSERVED_MARK = "tombstoned_at IS NOT NULL AND source_trace = {unserved:String}"
 _UNSERVED_DELETES = (
-    "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
-    "tombstoned_at FROM loom.memory_versions WHERE org = {org:String} "
-    "AND tombstoned_at IS NOT NULL AND source_trace = {unserved:String} "
-    "ORDER BY version DESC LIMIT 1 BY namespace, agent, user_id, session_id, memory_key"
+    "SELECT namespace, agent, user_id, session_id, memory_key, gone.1 AS memory_id, "
+    "gone.2 AS version, gone.3 AS tombstoned_at, gone.4 AS memory_type FROM ("
+    "SELECT namespace, agent, user_id, session_id, memory_key, "
+    "groupArrayIf((memory_id, version, assumeNotNull(tombstoned_at), "
+    f"toString(memory_type), {_UNSERVED_TEXT}), {_UNSERVED_MARK}) AS marks, "
+    f"groupUniqArrayIf(({_UNSERVED_TEXT}, version), tombstoned_at IS NULL) AS served, "
+    "arrayReverseSort(m -> m.2, arrayFilter(m -> NOT arrayExists("
+    "s -> s.1 = m.5 AND s.2 > m.2, served), marks))[1] AS gone "
+    "FROM loom.memory_versions WHERE org = {org:String} "
+    "AND (namespace, agent, user_id, session_id, memory_key) IN ("
+    "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory_versions "
+    f"WHERE org = {{org:String}} AND {_UNSERVED_MARK}) "
+    "GROUP BY namespace, agent, user_id, session_id, memory_key) WHERE gone.2 > 0"
 )
 # A tombstone that names another row (`duplicate_of`), as a move's does, and that no
 # sweep or apply wrote.
@@ -1252,7 +1265,7 @@ async def _entries(
         pinned_person_hashes,
         pinned_spelling_hashes,
     )
-    from server.memory.app.handlers import DELETED_LABEL_TRACE as unserved
+    from server.memory.domain.delete_marks import DELETED_LABEL_TRACE as unserved
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, WITHDRAW_VERSION_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
@@ -3700,18 +3713,16 @@ def _as_entry(newest: tuple[int, int | None]) -> dict[str, Any]:
     return {"version": newest[0], "checked": newest[1]}
 
 
-def _floor(run: _Apply, e: dict[str, Any], derived: _Bound) -> _Bound | None:
+def _floor(run: _Apply, key: tuple[str, ...], derived: _Bound) -> _Bound | None:
     """What of the rows an entry the record does not prove counts (`derived`) the carry of
-    the record's proven deletes of its key also retires: each part of the bound at the
+    the record's proven deletes of its `key` also retires: each part of the bound at the
     narrower of the two, its version and time, its chunk rule, a memory.delete_version's
     when either is one, and each of its types at the earlier of its two last deletes, of
     none they did not remove, and a clear's when either is one; else None. Counted at both
     bounds, the rows only its own delete removed are the difference, in the dry run as in
     the apply."""
     from server.memory.domain.delete_marks import Removed
-    from server.memory.store.rows import identity_key
 
-    key = identity_key(e)
     if key not in run.newest:
         return None
     before, proven = run.deleted[key]
@@ -4462,15 +4473,28 @@ def _unserved_deletes(path: Path) -> dict[tuple[str, ...], int]:
 
 async def _unserved_heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     """The copy's head of each entry's key, tombstoned ones included, or None, and the bound
-    of the search rows and memory.set chunks its delete retired when the copy may hold any
-    of them (`_derived_held`)."""
+    of what its delete retired of the key's own when the copy may hold any of it
+    (`_derived_held`): its search rows, its memory.set chunks and, unless the copy serves
+    the key under its other name, whose record it may be, its writer's record of a kind. A
+    procedure's runs are its key's, whoever recorded them, and stay."""
     import server.memory.store as memory_repo
+    from server.memory.domain.delete_marks import Removed
+    from server.memory.domain.memory_types import KIND_TYPES
 
     keys = [memory_repo.identity_key(e) for e in entries]
     by_key = await memory_repo.memory_rows_by_identity_keys(
-        keys, ch=run.ch, sequential=True, include_tombstoned=True
+        [*keys, *(_other_name_key(key) for key in keys)],
+        ch=run.ch,
+        sequential=True,
+        include_tombstoned=True,
     )
-    bounds = [_Bound(int(e["version"]), False, to_naive_utc(_at(e["at"])), {}) for e in entries]
+    bounds = []
+    for e, key in zip(entries, keys, strict=True):
+        version, at, kind = int(e["version"]), to_naive_utc(_at(e["at"])), str(e["memory_type"])
+        other = by_key.get(_other_name_key(key))
+        own = kind in KIND_TYPES and (other is None or other.tombstoned_at is not None)
+        types = {kind: Removed(version, at)} if own else {}
+        bounds.append(_Bound(version, False, at, types))
     # Its summaries are not judged here, as under the other name of a memory.delete's key.
     bounded = [({**e, "other_name": True}, b) for e, b in zip(entries, bounds, strict=True)]
     held, _, _ = await _derived_held(run, bounded)
@@ -4485,36 +4509,46 @@ async def _unserved_delete(run: _Apply, e: dict[str, Any], held: tuple[Any, _Bou
     (`_UNSERVED_DELETES`), once the delete step carried those that went with a version the
     record names (`_other_name`). Which of the key's summaries went with it, those its
     caller was not served, no row tells, so the key is left to the operator. Where the copy
-    serves no such version, the search rows and chunks of it that a backup copied before
-    the delete, which search serves without a head, are retired as the delete retired them,
-    a later head keeping its own (`retire_headless`)."""
+    serves no such version, the rows derived from it that a backup copied before the
+    delete, which search serves without a head, are retired as the delete retired them
+    (`_unserved_heads`), a later head keeping its own (`retire_headless`): those of a value
+    written since an earlier delete of the key that the delete step carried too. The dry
+    run counts them less what that step would retire (`_carried_rows`)."""
     from server.memory.app import handlers
     from server.memory.store.rows import identity_key
 
     key, (head, derived) = identity_key(e), held
-    if key in run.tombstoned:
-        return "skipped: deleted in the copy"
-    live = head is not None and head.tombstoned_at is None
+    if key in run.failed_keys:
+        return "failed: an earlier entry of the key failed; run again"
+    carried = key in run.tombstoned
+    live = head is not None and head.tombstoned_at is None and not carried
     if not live or int(head.version) >= int(e["version"]):
         left, rows = "skipped: the copy holds a later version", _REMOVED_ROWS
         if not live:
             left, rows = "skipped: deleted in the copy", _DELETED_ROWS
-        if head is None:
+        if head is None and not carried:
             left, rows = "skipped: the copy does not hold the key", _DERIVED_ROWS
         if derived is None:
             return left
-        async with _removing(run, e):
-            found = await handlers.retire_headless(
+
+        async def retire(bound: _Bound) -> int:
+            return await handlers.retire_headless(
                 key,
-                {},
-                version=derived.version,
-                before=derived.before,
+                bound.types,
+                version=bound.version,
+                before=bound.before,
                 checked=False,
                 apply=run.apply,
                 head=head if live else None,
                 summaries=False,
+                cleared=bound.cleared,
             )
-        return f"{ISSUED if run.apply else WOULD}, {rows}" if found else left
+
+        async with _removing(run, e):
+            found = await retire(derived)
+        if found and not run.apply and (rows_gone := _carried_rows(run, key, derived, head)):
+            found -= await retire(rows_gone)
+        return f"{ISSUED if run.apply else WOULD}, {rows}" if found > 0 else left
     if key in run.deletes_left:
         return "not carried: an earlier line names the key"
     run.unserved_left.add(key)
@@ -4524,6 +4558,24 @@ async def _unserved_delete(run: _Apply, e: dict[str, Any], held: tuple[Any, _Bou
         f"{run.lines[_entry_at(e)]} of the record names, with `memory.delete` as a caller "
         "that is served it, or with `memory.delete_unreadable` when nobody is"
     )
+
+
+def _carried_rows(run: _Apply, key: IdentityKey, derived: _Bound, head: Any) -> _Bound | None:
+    """Of the rows within `derived`, those the delete step retires by the record's proven
+    deletes of `key`, or by one of its other name that it carried here too
+    (`_other_name`), the later of the two (`_floor`); every search row of the key when it
+    tombstones the copy's live `head`. None when it carries neither."""
+    other = _other_name_key(key)
+    proven = [key] if key in run.newest else []
+    if ("other name", *other) in run.taken:
+        proven.append(other)
+    if not proven:
+        return None
+    floor = _floor(run, max(proven, key=lambda k: run.newest[k][0]), derived)
+    served = head is not None and head.tombstoned_at is None
+    if floor is not None and served and key in run.tombstoned:
+        return floor._replace(version=derived.version)
+    return floor
 
 
 def _removes_kept(e: dict[str, Any]) -> bool:
@@ -4862,7 +4914,7 @@ async def _unproven_rows(
         )
 
     found = await count(derived)
-    if found and (floor := _floor(run, e, derived)) is not None:
+    if found and (floor := _floor(run, key, derived)) is not None:
         found -= await count(floor)
     # Tombstones of search rows alone, as that summary's own tombstone retired them: no
     # removal the guard watches, and no record of the delete this entry leaves.

@@ -133,6 +133,7 @@ from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import (
     CORRECTION_TRACE,
+    DELETED_LABEL_TRACE,
     Removed,
     delete_version_trace,
     trace_body,
@@ -181,9 +182,6 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 MEMORY_PIN = "memory.pin"
-# The source_trace of the tombstone memory.delete leaves on a version of the key the
-# caller is not served, or under the other name than the one it deleted.
-DELETED_LABEL_TRACE = "deleted:label"
 # The versions memory.delete removes with a person's kept version: none, as it goes alone
 # (`Pair.others`), so none is read for it.
 _ALONE: Final[Pair[Any]] = Pair(served=None, hidden=(), live=())

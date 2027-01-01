@@ -2392,64 +2392,78 @@ names none, takes [its own steps](#when-the-copy-ties-a-user-other-spellings) fi
 copy taken before its deployment recorded an id records none, or another once a start
 records one: check it is this deployment's and pass `--other-deployment`.
 
-The apply runs an erasure again under its own id, tombstones a key the copy still serves
-at a version older than its delete or sweep, over a lock the copy holds (the delete came
-after its unlock, which the restore lost) and over a person's pin or verification the
-namespace's `memory_protection` keeps from agents (the store admitted the delete),
-retiring what was derived from the value as the delete retired it, below its version and
-by its time (a backup that copied the derived tables after a later write of the key holds
-that write's rows, which stay but for its search rows: the copy holds no version of the
-write, and a deletion leaves no live search row of a key whose head it deletes), first
-writing that head's history row where the copy lacks
-it (a redaction of its version, or of a version it copies, then reaches the row and the
-tombstone, which copies its text and names that head's version in its trace, so the
-redaction scrubs it on every run, past a later version of other text the copy's history
-holds when the backup copied it after the head, and under a placeholder hash), finishes a
-tombstone an earlier apply of the file wrote and stopped after (it retires the rows
-derived from the value and writes the audit row), retires what a backup holds derived from
-a deleted key when the copy holds no live row of it, one that copied `loom.memory` before
-the key was written or the derived tables before the delete and `loom.memory` after it,
-which holds the store's tombstone, as the file's deletes of the key retired it and no
-later write's (its search rows below the tombstone of the one that removed the newest
-version, the active records of a kind its writer wrote below the last delete that removed
-a row of that kind, its `memory.set` chunks that no live head of the copy writes, made by
-the last delete (a clear retires no chunk: the rule is that of the newest other delete, so
-a `memory.delete_version` before a clear keeps every live head's, and a `memory.delete`
-before a `memory.delete_version` still takes every chunk of the key made by its time; the
-apply's tombstone names that rule, which a later export of the copy carries), and a
-procedure's runs, made by the last delete that removed a procedure (another writer's
-procedure may record a run at the key after it and before a later delete of another type,
-and that run stays), each to its second, a later write's in that second too, and the live
-search rows of a summary built from the key that the copy holds tombstoned; the dry run
-counts them; before it retires any, it writes the tombstone of the file's newest delete of
-the key into the copy's history alone, with no value, with the writer, the class and the
-label entries and removals the removed row carried, with a sweep's marker for a sweep's
-and with the bound its trace names, at the delete's version, or the one above where the
-history holds the store's tombstone, which no call in a copy's audit log may prove, so a
-later export of the copy carries the delete and a restore of the same backup again retires
-them again), retires so, within the delete's own version and time, what a backup that
-copied the derived tables before a delete and `loom.memory` after a later write of the key
-holds of the deleted value, keeping the delete's tombstone in the copy's history below
-that head as above, and keeps that later head and its chunks (a `memory.delete_version`
-removed no write after its check, which is put back above its tombstone: under a head
-between the two, the bound is that head's version, and the kept tombstone goes at the
-highest free version below the head above the one it checked, its trace naming its own;
-when none is free, the line says the tombstone is not kept, an export of the copy does not
-carry the delete, and the apply exits 3: keep the record for another restore of that
-backup), retires with a `memory.delete_version` it carries over a head older than the
-version it checked, and with a `memory.delete`, whose head may be of a type that writes no
-chunks, the key's `memory.set` chunks no live head of the copy writes, created by the
-delete's time, which a backup that copied `loom.memory` before the removed value was
-written and the chunks after holds, and scrubs again a version the copy holds unredacted,
-or holds scrubbed by a redaction that may not have reached its derived rows and no apply
-has ended since, in place when it is the copy's head (the write that replaced it was lost
-with the restore), read by the head's own mark when the copy lacks its history row, which
-a backup that copied the tables apart can leave, unless the store's head still serves its
-text, which a redaction leaves: that head keeps its value, and loses its evidence,
-rejection reason and set-aside note, and its extracted terms, each where the store's head
-holds others, since equal values need not share them, and the typed records of the version
-(a decision's, requirement's, hypothesis's or experiment's) the store's redaction did not
-keep, since equal text need not name the same maker.
+The apply runs an erasure again under its own id. What it does for a delete or a sweep
+depends on what the copy holds of the key:
+
+- **A version older than the delete.** The apply tombstones it, over a lock the copy holds
+  (the delete came after its unlock, which the restore lost) and over a person's pin or
+  verification the namespace's `memory_protection` keeps from agents (the store admitted
+  the delete). It retires what was derived from the value as the delete retired it, below
+  its version and by its time. A backup that copied the derived tables after a later write
+  of the key holds that write's rows, which stay but for its search rows: the copy holds no
+  version of the write, and a deletion leaves no live search row of a key whose head it
+  deletes. Before the tombstone the apply writes that head's history row where the copy
+  lacks it. A redaction of its version, or of a version it copies, then reaches the row and
+  the tombstone, which copies its text and names that head's version in its trace. So the
+  redaction scrubs it on every run, past a later version of other text the copy's history
+  holds when the backup copied it after the head, and under a placeholder hash.
+- **A tombstone an earlier apply of the file wrote and stopped after.** The apply finishes
+  it: it retires the rows derived from the value and writes the audit row.
+- **No live row, or the store's tombstone.** A backup that copied `loom.memory` before the
+  key was written, or the derived tables before the delete and `loom.memory` after it, can
+  hold rows derived from the key. The apply retires them as the file's deletes of the key
+  retired them, and no later write's. The dry run counts them.
+- **A later version.** The apply keeps that head and its chunks, and retires, within the
+  delete's own version and time, what a backup that copied the derived tables before the
+  delete and `loom.memory` after the later write holds of the deleted value. A
+  `memory.delete_version` removed no write after its check, which is put back above its
+  tombstone: under a head between the two, the bound is that head's version.
+
+With no live row, each kind of derived row has a bound of its own, each time to its second,
+a later write's in that second too:
+
+| Derived rows | Retired |
+|---|---|
+| The key's search rows | Those below the tombstone of the delete that removed the newest version |
+| The active records of a kind its writer wrote | Those below the last delete that removed a row of that kind |
+| `memory.set` chunks that no live head of the copy writes | Those made by the last delete |
+| A procedure's runs | Those made by the last delete that removed a procedure: another writer's procedure may record a run at the key after it and before a later delete of another type, and that run stays |
+| The live search rows of a summary built from the key that the copy holds tombstoned | All |
+
+A clear retires no chunk, so the rule for chunks is that of the newest other delete: a
+`memory.delete_version` before a clear keeps every live head's, and a `memory.delete`
+before a `memory.delete_version` still takes every chunk of the key made by its time. The
+apply's tombstone names that rule, which a later export of the copy carries.
+
+Before it retires any rows of a key the copy holds no live row of, or of one under a later
+version, the apply writes the tombstone of the file's newest delete of the key into the
+copy's history alone. That tombstone holds no value. It holds the writer, the class and
+the label entries and removals the removed row carried, a sweep's marker for a sweep's, and
+the bound its trace names. A later export of the copy then carries the delete, and a
+restore of the same backup again retires the rows again. Its version is the delete's, or
+the one above where the history holds the store's tombstone, which no call in a copy's
+audit log may prove. Under a later version it goes below that head, above the version the
+delete checked, at the highest free version when the delete's is not below it, its trace
+naming its own. When none is free, the line says the tombstone is not kept, an export of
+the copy does not carry the delete, and the apply exits 3: keep the record for another
+restore of that backup.
+
+Over a head older than the version it checked, a `memory.delete_version` also retires the
+key's `memory.set` chunks that no live head of the copy writes, created by the delete's
+time, and so does a `memory.delete`, whose head may be of a type that writes no chunks. A
+backup that copied `loom.memory` before the removed value was written and the chunks after
+holds such chunks.
+
+For a redaction, the apply scrubs again a version the copy holds unredacted, or holds
+scrubbed by a redaction that may not have reached its derived rows and no apply has ended
+since. It scrubs it in place when it is the copy's head (the write that replaced it was
+lost with the restore), read by the head's own mark when the copy lacks its history row,
+which a backup that copied the tables apart can leave. A head whose text the store's head
+still serves keeps its value, as the redaction left it. It loses its evidence, rejection
+reason and set-aside note, and its extracted terms, each where the store's head holds
+others, since equal values need not share them. It also loses the typed records of the
+version (a decision's, requirement's, hypothesis's or experiment's) that the store's
+redaction did not keep, since equal text need not name the same maker.
 
 A `memory.delete` or `memory.delete_version` judges the summaries built from its key after
 its tombstone: it deletes each one left with no live source and flags the others
@@ -2628,13 +2642,17 @@ whichever name the row is stored under, and so does its carry. A `memory.delete`
 served the caller no version tombstoned each one it did not serve, and
 `memory.delete_unreadable` a version that reads for nobody, with neither a refusal nor a
 call that names it. The file holds the newest such tombstone of each key as an
-`unserved_delete` entry. Which of the summaries built from the key went with it depends on
+`unserved_delete` entry, but one that a later `memory.restore` or a later write of the same
+text undid: the store serves that version again. Which of the summaries built from the key went with it depends on
 what its caller read, which no row says, so the apply deletes none of them: it names each
 such key the copy serves again and exits 3. Once the deployment serves, delete each one
 again, with `memory.delete` and a token that reads its labelled version, or with
 `memory.delete_unreadable` when nobody reads it. Where the copy serves no such version and
-holds search rows or `memory.set` chunks of it, which a backup copied before the delete,
-the apply retires those within the tombstone's version and time.
+holds search rows, `memory.set` chunks or a kind's record of it, which a backup copied
+before the delete, the apply retires those within the tombstone's version and time. It
+does so too when the file proves an earlier delete of the key, whose own carry leaves the
+rows of a value written since. A kind's record stays while the copy serves the key under
+its other name: it may be that version's.
 
 A revocation that would leave a namespace no admin whose grant does not expire is refused
 when its other lasting admin was granted after the backup: start the server with its

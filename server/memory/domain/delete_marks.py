@@ -48,6 +48,12 @@ scrubbed, each by its key, version and next shared version:
 `restore-carry:<export time>@redaction/<schemas>/<key>:<version>:<next>`, a later export
 reading the redaction and those bounds from it.
 
+memory.delete stamps `deleted:label` on the tombstone of a version its caller is not
+served, or under the other name of a namespace and its derived shadow than the one it
+deleted, and memory.delete_unreadable on its own: none records a refusal or is named by a
+call's audit row, so `loom restore-carry export` tells such a delete by it. Every other
+version drops it.
+
 memory.move keeps a moved row's lineage behind its trace: a line `moved:` and a JSON
 object naming the source row's id and key (`MOVE_MARK`), on the version it writes at the
 new key when the old key has watched edges or the source is itself a marked move's row.
@@ -81,7 +87,7 @@ tag of the answer's run (`live.proven:<run tag>`, `proven_trace`), which a refus
 of proven queries requires. A copy of the record in another namespace and a version that
 holds another text drop it (`copied_trace`): only the live plane says it kept a record.
 
-No caller may write any of the nine prefixes (`RESERVED_TRACES`), nor the move marker
+No caller may write any of the ten prefixes (`RESERVED_TRACES`), nor the move marker
 anywhere in a trace.
 """
 
@@ -104,6 +110,7 @@ COPY_RULE_TRACE = "copy_rule:"
 CORRECTION_TRACE = "correction:"
 AMEND_TRACE = "amend:"
 RESTORE_CARRY_TRACE = "restore-carry:"
+DELETED_LABEL_TRACE = "deleted:label"
 CASCADE_TRACE = "decision_cascade:"
 CASCADE_PRIVACY_TRACE = "decision_cascade:privacy:"
 SET_ASIDE_TRACE = "memory.set_aside:"
@@ -117,6 +124,7 @@ RESERVED_TRACES = (
     CORRECTION_TRACE,
     AMEND_TRACE,
     RESTORE_CARRY_TRACE,
+    DELETED_LABEL_TRACE,
     CASCADE_TRACE,
     SET_ASIDE_TRACE,
     PROVEN_TRACE,
@@ -502,11 +510,13 @@ def caller_trace(trace: str) -> str:
 def carried_trace(trace: str | None) -> str:
     """A row's `source_trace` as a new version of the row carries it: the marker stays on
     memory.delete_version's own tombstone, a withdrawal's too, `loom restore-carry`'s own
-    tombstones and the decision cascade's on its own tombstone, memory.amend's prefix on
-    its own correction, whose trace behind the prefix is carried, memory.move's marker on
-    the version the move wrote, and memory.set_aside's prefix on the versions it wrote."""
+    tombstones, a delete's of a version it did not serve its caller and the decision
+    cascade's on its own tombstone, memory.amend's prefix on its own correction, whose
+    trace behind the prefix is carried, memory.move's marker on the version the move
+    wrote, and memory.set_aside's prefix on the versions it wrote."""
     trace = trace or ""
-    if removes_a_version(trace) or trace.startswith((RESTORE_CARRY_TRACE, CASCADE_TRACE)):
+    tombstones = (RESTORE_CARRY_TRACE, DELETED_LABEL_TRACE, CASCADE_TRACE)
+    if removes_a_version(trace) or trace.startswith(tombstones):
         return ""
     return trace_body(trace.removeprefix(AMEND_TRACE))
 

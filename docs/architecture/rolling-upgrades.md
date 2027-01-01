@@ -38825,7 +38825,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `kept_version`, `kept_agent` and `kept_session_id`; N-1 writes none, so a kept version
       an N-1 call removed beside the user's row is unproven. The row of each delete a
       request to forget in a conversation made names its tombstone the same way; N-1's
-      holds the delete's input alone. N's
+      holds the delete's input alone. N refuses a caller's `source_trace` that starts with
+      `deleted:label`, 422, and keeps that trace only on the tombstone of a version a delete
+      removed without serving it, by which N's export reads such a delete. N-1 stores one a
+      caller sends, and its `memory.restore` leaves it on the restored row, so N's export
+      can name a later expiry of that row as such a delete. N's
       `loom restore-carry export` counts a call whose row names its answer for the
       tombstone of that version, agent and session alone, its own identity's included, and
       a row that names no answer, N-1's, for none of another identity's tombstones. N's

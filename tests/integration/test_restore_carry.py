@@ -5041,7 +5041,11 @@ async def test_a_split_backup_s_search_rows_of_the_other_name_s_deleted_version_
     assert statuses == [f"would issue, {rows}", f"issued, {rows}", "skipped: deleted in the copy"]
 
 
-@pytest.mark.parametrize("split", [False, True], ids=["whole backup", "split backup"])
+@pytest.mark.parametrize(
+    ("split", "earlier"),
+    [(False, False), (True, False), (True, True)],
+    ids=["whole backup", "split backup", "split backup, the key deleted before"],
+)
 async def test_a_version_a_delete_served_nobody_is_named_or_its_search_rows_go(
     control_plane_url: str,
     mint_test_token: Any,
@@ -5051,12 +5055,15 @@ async def test_a_version_a_delete_served_nobody_is_named_or_its_search_rows_go(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     split: bool,
+    earlier: bool,
 ) -> None:
     """A delete of a version its caller is not served, as `memory.delete_unreadable` makes,
     records no refusal and its call names no key. A copy from before it serves the key
     again: each apply names it and exits 3, until the operator deletes it. A backup that
     copied the search rows before the delete and the memory tables after holds the store's
-    tombstone beside them: the apply retires them, as the delete did."""
+    tombstone beside them: the apply retires them, as the delete did, those of a value
+    written after an `earlier` delete of the key too, whose own carry leaves them. A
+    `memory.restore` undoes such a delete, so an export after it holds none."""
     import server.memory.store as memory_repo
     from server.cli import restore_carry
     from server.core import ch as core_ch
@@ -5075,14 +5082,18 @@ async def test_a_version_a_delete_served_nobody_is_named_or_its_search_rows_go(
     monkeypatch.setattr(instances, "read_live", none_live)
     o = _Org(control_plane_url, mint_test_token)
     key = f"unserved-{uuid.uuid4().hex[:8]}"
-    await o.set("u", key, _DELETED)
+    await o.set("u", key, "The ferry to the island leaves at nine." if earlier else _DELETED)
     searched = (
         "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
         "AND namespace = {ns:String} AND memory_key = {k:String} AND tombstoned_at IS NULL"
     )
-    assert _count(ch_client, searched, o.org, ns=o.ns, k=key)
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # the backup starts after the point's second
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    if earlier:
+        assert (await o.call("memory.delete", k))["tombstoned"]
+        await o.set("u", key, _DELETED)
+    assert _count(ch_client, searched, o.org, ns=o.ns, k=key)
     before = {t: _rows(ch_client, o.org, t) for t in _TABLES}
     identity = (o.org, o.ns, "a", "u", "-", key)
     monkeypatch.setattr(core_ch, "get_client", lambda: store)
@@ -5097,9 +5108,17 @@ async def test_a_version_a_delete_served_nobody_is_named_or_its_search_rows_go(
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
-    entries = [json.loads(x) for x in record.read_text().splitlines()[1:-1]]
-    ((kind, named),) = ((e["kind"], e["memory_key"]) for e in entries)
-    assert (kind, named) == (restore_carry.UNSERVED, key)
+
+    def carried(path: Path) -> list[tuple[str, str]]:
+        entries = (json.loads(x) for x in path.read_text().splitlines()[1:-1])
+        return sorted((e["kind"], e["memory_key"]) for e in entries if e["kind"] != "refusal")
+
+    deletes = [("memory_delete", key)] if earlier else []
+    assert carried(record) == [*deletes, (restore_carry.UNSERVED, key)]
+    assert (await o.call("memory.restore", k))["restored"]
+    undone = tmp_path / "undone.jsonl"
+    assert await restore_carry.export(store, undone, orgs={o.org}) == 0
+    assert carried(undone) == deletes
     for t, rows in backup.items():
         _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
     assert _live_names(ch_client, o.org, key) == ([] if split else [o.ns])
@@ -5126,7 +5145,6 @@ async def test_a_version_a_delete_served_nobody_is_named_or_its_search_rows_go(
             assert rc == 3, status
             assert status.startswith("not carried: a delete removed this version"), status
             assert await o.served("u", key)
-        k = {"agent": "a", "user_id": "u", "memory_key": key}
         assert (await o.call("memory.delete", k))["tombstoned"]
     assert not _count(ch_client, searched, o.org, ns=o.ns, k=key)
     assert await applied() == done
