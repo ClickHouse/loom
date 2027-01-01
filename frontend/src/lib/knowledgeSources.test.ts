@@ -86,6 +86,7 @@ import {
   pageIds,
   pageStoreDashedId,
   participantsUnavailableLine,
+  turnMapped,
   turnTimesLine,
   RECORDING_LINKS_HELP,
   probeCount,
@@ -115,6 +116,9 @@ import {
   failedObjects,
   sourceActions,
   syncBadge,
+  syncCountsWithheld,
+  SYNC_COUNTS_WITHHELD,
+  SYNC_COUNTS_WITHHELD_BADGE,
   syncCounts,
   syncRequestWords,
   unconvertedDetail,
@@ -127,6 +131,10 @@ import {
   keptWithoutRetention,
   noRetentionLabel,
   pendingChangeLine,
+  pendingWhat,
+  foundNothing,
+  storeFollowToast,
+  seriesRuleToast,
   previewDeletes,
   previewSentences,
   retentionClause,
@@ -134,6 +142,7 @@ import {
   retentionSavedToast,
   retentionSentence,
   retentionSummary,
+  quietSentence,
   retireRetentionLines,
   takesRetention,
   waitingLine,
@@ -528,15 +537,18 @@ describe("syncBadge", () => {
     expect(revocationLine({ revocation: { ...times, state: "pending" } })).toBe(
       "Purging after revocation, due Apr 1, 2026, 10:00 UTC",
     );
-    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", purged: 12 };
+    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", removed: 12, purged: 12 };
     expect(revocationLine({ revocation: done })).toBe("Purged Apr 1, 2026, 09:40 UTC");
     expect(revocationLine({ revocation: { ...done, deferred: 1, hold_ids: ["H-3"] } })).toBe(
       "Purged Apr 1, 2026, 09:40 UTC; 1 copy deferred by hold H-3",
     );
-    // A caller who is not an admin is not told which holds.
+    // An answer that counts the deferred copies and names no hold.
     expect(revocationLine({ revocation: { ...done, deferred: 2, hold_ids: null } })).toBe(
       "Purged Apr 1, 2026, 09:40 UTC; 2 copies deferred by legal holds",
     );
+    // A signed-in caller is answered no count and no hold: the line says so.
+    const withheld = { ...times, state: "done" as const, done_at: done.done_at, hold_ids: null };
+    expect(revocationLine({ revocation: withheld })).toBe("Purged Apr 1, 2026, 09:40 UTC; counts withheld");
     // A source that was not rolling, a cancelled purge, none started, an older server: nothing.
     expect(revocationLine({ revocation: { ...times, state: "not_rolling" } })).toBe("");
     expect(revocationLine({ revocation: { ...times, state: "cancelled" } })).toBe("");
@@ -722,6 +734,27 @@ describe("a held retirement", () => {
     expect(syncBadge({ ...HELD, absent_held: 0 }, "worker").text).toBe("Synced");
   });
 
+  // Fails when an assigned source whose sync counts the server withheld reads "Synced":
+  // its 0 held is no count, and a retirement may be held.
+  it("withheld counts take the place of Synced", () => {
+    const zeros = { ...HELD, absent_held: 0, copies: 0 };
+    expect(syncBadge(zeros, "worker", 0, "", { countsWithheld: true })).toEqual({
+      text: SYNC_COUNTS_WITHHELD_BADGE,
+      tone: "muted",
+      tip: SYNC_COUNTS_WITHHELD,
+    });
+    expect(
+      syncBadge({ ...zeros, status: "failed", reason: "timeout" }, "worker", 0, "", { countsWithheld: true }).text,
+    ).toBe("Sync failed");
+    const entry = { kind: "mcp", worker_subject: "sa:fleet:scout", managed_by: "sa:host-control", access: "namespace" };
+    expect(syncCountsWithheld({ ...entry, counts_withheld: true })).toBe(true);
+    // Counted, a mirrored assignment's, a native source's and an older server's entry.
+    expect(syncCountsWithheld({ ...entry, counts_withheld: false })).toBe(false);
+    expect(syncCountsWithheld({ ...entry, access: "mirrored", counts_withheld: true })).toBe(false);
+    expect(syncCountsWithheld({ ...entry, kind: "slack", counts_withheld: true })).toBe(false);
+    expect(syncCountsWithheld(entry)).toBe(false);
+  });
+
   // Fails when the Sources toggle counts an entry whose row draws no held line (a source
   // worker's registration, a shared source), or misses one that does.
   it("the toggle's words count the sources that hold a retirement", () => {
@@ -749,6 +782,16 @@ describe("a held retirement", () => {
     expect(acceptAbsentDescription("notes", { absent_held: 1, copies: 0 })).toBe(
       `The last full listing of notes no longer names 1 document. ${does}`,
     );
+  });
+
+  // Fails when the confirm of a source whose counts were withheld names the 0 it was sent.
+  it("the dialog names no count the server withheld", () => {
+    const zeros = { absent_held: 0, copies: 0 };
+    expect(acceptAbsentTitle(zeros, true)).toBe("Accept the loss of the documents the source no longer lists?");
+    const said = acceptAbsentDescription("notes", zeros, true);
+    expect(said).toContain("Your labels may hide a document of this namespace, or could not be read");
+    expect(said).toContain("past the share guard, whether or not a retirement is held now");
+    expect(said).not.toMatch(/\b0\b/);
   });
 });
 
@@ -2044,6 +2087,12 @@ describe("retiredMessage", () => {
       "Retired d; its mirrored copies are queued for retirement once sync is on for this deployment",
     );
   });
+
+  // Fails when an assigned source's withheld count reads as every copy removed.
+  it("withholds an assigned source's count when the answer does", () => {
+    expect(retiredMessage("d", null, true, "namespace", true)).toBe("Retired d; its copies are being removed");
+    expect(retiredMessage("d", 0, true, "namespace", true)).toBe("Retired d; its copies are removed");
+  });
 });
 
 describe("removedForGoodMessage", () => {
@@ -2750,6 +2799,13 @@ describe("sourceActions", () => {
     // A closed place keeps Retire alone.
     expect(names(held, { ...registrant, closed: true })).toEqual(["retire"]);
     expect(names(held, { ...reader, closed: true })).toEqual([]);
+    // Withheld counts read 0 and may hide a held retirement: those the server lets accept
+    // the loss are offered it, with the registrant's own reasons, and no one else is.
+    const withheld = { ...settled, access: "namespace", counts_withheld: true };
+    expect(names(withheld, registrant)).toEqual(["pause", "sync", "accept-absent", "retire"]);
+    expect(names(withheld, orgAdmin)).toEqual(["accept-absent", "retire"]);
+    for (const caller of [writer, admin, reader]) expect(names(withheld, caller)).not.toContain("accept-absent");
+    expect(names({ ...withheld, access: "mirrored" }, registrant)).not.toContain("accept-absent");
     // The registrant's own reasons: a pause, and before it a withdrawn access.
     const accept = (...args: Parameters<typeof sourceActions>) =>
       sourceActions(...args).find((item) => item.action === "accept-absent");
@@ -2841,7 +2897,7 @@ describe("copiesWords", () => {
     );
     expect(copiesWords({ copies: "retiring" })).toBe("Its stored copies will be removed.");
     expect(copiesWords({ copies: "purging" })).toBe("Its copies are being deleted for good.");
-    expect(copiesWords({ copies: "none" }, "pause")).toBe("Nothing is stored for this source.");
+    expect(copiesWords({ copies: "none" }, "pause")).toBe("No copy you can read is stored for this source.");
     expect(copiesWords({ copies: "" }, "pause")).toBe("");
     expect(copiesWords({})).toBe("");
     expect(copiesWords({ copies: "archived" })).toBe("archived");
@@ -3118,6 +3174,47 @@ describe("a source's retention in words", () => {
     );
   });
 
+  // Fails when a preview whose counts are withheld reads as deleting nothing, prints a
+  // count, or is saved without the typed confirm the server asks of it.
+  it("says a withheld preview deletes what it reaches and asks for the confirm", () => {
+    const counts = ["documents", "by_type", "decisions_deleted", "decisions_kept", "decisions_exact"] as const;
+    const withheld = {
+      ...W,
+      ...Object.fromEntries(counts.map((k) => [k, null])),
+      documents_on_hold: null,
+      unknown_time: null,
+      counts_withheld: true,
+    };
+    expect(previewSentences(withheld, "gdrive", "all", 30)).toEqual([
+      "Your labels may hide documents of this namespace, so no count is shown. Everything older than 30 days, including what you cannot read, will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    ]);
+    expect(previewSentences(withheld, "recording", "all", 0, true)[0]).toContain(
+      "Every transcript Zoom deleted, including what you cannot read,",
+    );
+    expect(previewDeletes(withheld)).toBe(true);
+  });
+
+  // Fails when a change whose counts the server withholds reads as "0 documents will be
+  // deleted", or a change it answered no preview of claims no document is past it.
+  it("words a withheld change by what it reaches, with no count", () => {
+    const change = { id: "pc_3", deletes_at: "2999-01-01T00:00:00Z", documents: null, by_type: null };
+    expect(retentionSavedToast(30, { ...change, cause: "retention" }, "recording")).toMatch(
+      /^Retention set to 30 days\. The documents past retention will be deleted on .+\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(waitingLine({ ...change, cause: "retention" }, "slack")).toMatch(
+      /^A deletion is pending: the documents past retention will be deleted on /,
+    );
+    expect(pendingWhat({ ...change, cause: "store_check" })).toBe("the transcripts Zoom deleted");
+    expect(pendingWhat({ ...change, cause: "rule:r_14" })).toBe("the stored items it matches");
+    expect(retireRetentionLines(30, [{ ...change, cause: "retention" }])).toEqual([
+      "Its retention ends with it: the documents you keep stay until someone deletes them.",
+      "The pending deletion is cancelled; what it would delete stays with the documents you keep.",
+    ]);
+    expect(quietSentence("recording", "all", 90, false)).toBe(
+      "This change deletes no meeting transcript the retention in force keeps. They will be deleted as they pass 90 days.",
+    );
+  });
+
   // Fails when a pending change that only cuts threads reads as "0 documents will be
   // deleted", which tells an admin nothing goes while a cut that cannot be undone waits.
   it("words a pending change that cuts threads as the cut", () => {
@@ -3130,7 +3227,57 @@ describe("a source's retention in words", () => {
     );
     const days = { ...cut, documents: 2, by_type: { slack_thread: 2 } };
     expect(pendingChangeLine(days, "slack")).toMatch(/^2 Slack threads will be deleted on /);
-    expect(pendingChangeLine(cut, "recording")).toMatch(/^0 documents will be deleted on /);
+    expect(pendingChangeLine(cut, "recording")).toMatch(/^The retention change takes effect on .+\.$/);
+    const rule = { ...cut, cause: "rule" };
+    expect(pendingChangeLine(rule, "slack")).toBe(pendingChangeLine(rule, "recording"));
+    expect(pendingChangeLine(rule, "slack")).toMatch(/takes effect on .+\.$/);
+  });
+
+  // Fails when a change that found nothing when it was confirmed, which waits its hour in an
+  // org with labelled documents, reads as "0 documents will be deleted" anywhere it is shown.
+  it("words a pending change that found nothing by when it takes effect", () => {
+    const none = { id: "pc_4", cause: "retention", deletes_at: "2999-01-01T00:00:00Z", documents: 0, by_type: {} };
+    expect(foundNothing(none)).toBe(true);
+    expect(foundNothing({ ...none, by_type: { meeting_transcript: 0 } })).toBe(true);
+    expect(foundNothing({ ...none, documents: null, by_type: null })).toBe(false);
+    expect(foundNothing({ ...none, documents: 2, by_type: { meeting_transcript: 2 } })).toBe(false);
+    expect(retentionSavedToast(30, none, "recording")).toMatch(
+      /^Retention set to 30 days\. It takes effect on .+, and deletes what is older than 30 days then\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(waitingLine(none, "recording")).toMatch(
+      /^A change is pending: the retention change takes effect on .+\. Stop it, or wait until it applies\.$/,
+    );
+    expect(pendingChangeLine({ ...none, cause: "store_check" }, "recording")).toMatch(
+      /^Deleting what Zoom deleted takes effect on /,
+    );
+    expect(pendingWhat(none)).toBe("the documents past retention");
+    expect(pendingWhat({ ...none, cause: "rule:r_14" })).toBe("the stored items it matches");
+    expect(retireRetentionLines(30, [none])).toEqual([
+      "Its retention ends with it: the documents you keep stay until someone deletes them.",
+      "The pending deletion is cancelled; what it would delete stays with the documents you keep.",
+    ]);
+    expect(storeFollowToast("board-calls", { ...none, cause: "store_check" }, true)).toMatch(
+      /^board-calls starts deleting the transcripts Zoom has deleted on .+\.$/,
+    );
+    expect(seriesRuleToast("board-calls", "8812", { ...none, cause: "rule:r_2" })).toMatch(
+      /^board-calls never reads meeting 8812 again\. The rule takes effect on .+\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(retentionSavedToast(30, none, "slack", 0)).toMatch(
+      /^Retention set to 30 days\. Older messages of chat threads/,
+    );
+  });
+
+  // Fails when a source whose counts the server withheld shows its turn times as none, or
+  // a source whose documents get no turn map shows a line for them.
+  it("says withheld turn times were not counted", () => {
+    expect(turnTimesLine("recording", {}, true)).toBe("Not counted: your labels may hide documents of this namespace.");
+    expect(turnTimesLine("recording", {}, false)).toBe("");
+    // Only a source whose documents get turn maps, as the server decides: a recording
+    // source of a removed provider gets none, so no reader is shown a line for it.
+    expect(turnMapped({ kind: "recording", config: { provider: "zoom" } })).toBe(true);
+    expect(turnMapped({ kind: "recording", config: { provider: "meet" } })).toBe(false);
+    expect(turnMapped({ kind: "gdrive", config: {} })).toBe(true);
+    expect(turnMapped({ kind: "github", config: {} })).toBe(false);
   });
 
   // Fails when a source with no retention says nothing of what keeps its documents, or the

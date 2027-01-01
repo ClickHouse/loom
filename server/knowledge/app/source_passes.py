@@ -13,9 +13,9 @@ namespace source and one assigned to a worker subject with namespace access:
 `source_passes.counts_shown`) shows every caller of its progress only the documents they
 may read, which `knowledge.catalog` counts and `knowledge.source.list` and
 `knowledge.source.inspect` leave null; the passes recorded in its mirror go to no caller.
-So does one assigned with namespace access to a caller whose label scope of the namespace
-may hide one of its copies (`every_copy_served`): a copy there carries its upload's label,
-and a turn counts every copy once for every reader. A source's last good passes go only to
+So does one assigned with namespace access to a caller whose label scope may hide a
+document of the namespace (`counts_decided`): a copy there carries its upload's label, and
+a turn counts every copy once for every reader. A source's last good passes go only to
 a caller shown its sync block, which says when it synced and why, and of them only their
 codes and times where its counts are not shown."""
 
@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from typing import Any
 
-from server.core import instances, label_scope, request_work
+from server.core import instances, request_work
 from server.core.ch import query_tag
 from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
@@ -37,6 +37,7 @@ from server.knowledge.api.models_source_progress import (
     KnowledgeSourcePass,
     KnowledgeSourceProgress,
 )
+from server.knowledge.app import served_counts
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.sources import KnowledgeSource, is_assigned, json_object
 from server.knowledge.store import source_passes as store
@@ -68,40 +69,38 @@ async def record(records: Sequence[passes.PassRecord]) -> None:
         metrics.record_source_pass_records("failed", len(records))
 
 
-async def every_copy_served(org: str, namespace: str, srcs: Iterable[KnowledgeSource]) -> bool:
-    """Whether the caller's label scope of `namespace` serves every copy a source of `srcs`
-    stores there under its upload's label (`passes.copies_labelled`): it leaves no row of
-    the namespace itself out (`LabelScope.leaves_out`), so it holds every removal entry such
-    a copy can carry, and the removals were read. A turn counts those copies once, for every
-    reader, so a caller this answers False for is shown none of the counts
-    (`counts_shown_to`); a scope that cannot be read fails the request. True, reading no
-    scope, when no source of `srcs` stores such a copy."""
+async def counts_decided(
+    org: str, namespace: str, srcs: Iterable[KnowledgeSource], *, op: str
+) -> bool:
+    """Whether the caller of `op` is answered what the turns of `srcs`, sources of
+    `namespace`, counted over the copies a source stores there under its upload's label
+    (`passes.copies_labelled`): the one decision of every count over every document of the
+    namespace (`served_counts.counts_whole`: the caller's label scope keeps every row of
+    the namespace and of its derived shadow; a scope that cannot be read answers False and
+    is noted in `degraded`). A turn counts those copies once, for every reader, so a
+    caller this answers False for is shown none of the counts (`counts_shown_to`). True,
+    reading no scope, when no source of `srcs` stores such a copy."""
     if not any(passes.copies_labelled(s) for s in srcs):
         return True
-    return await scope_serves_every_row(org, namespace)
+    return await served_counts.counts_whole(org, namespace, op=op)
 
 
-async def scope_serves_every_row(org: str, namespace: str) -> bool:
-    """Whether the caller's label scope of `namespace` leaves none of its rows out, with
-    the removals read (`LabelScope.leaves_out`); a scope that cannot be read fails the
-    request."""
-    labels = await label_scope.scope(org, [namespace])
-    return not labels.leaves_out(namespace)
-
-
-def counts_shown_to(src: KnowledgeSource, *, every_copy: bool) -> bool:
+def counts_shown_to(src: KnowledgeSource, *, counted: bool) -> bool:
     """Whether the caller is shown what `src`'s passes and turns counted: a source whose
     counts every reader of its namespace may see (`passes.counts_shown`), and of those
-    whose copies carry their uploads' labels only where the caller's scope serves every
-    copy (`every_copy`, `every_copy_served`)."""
-    return passes.counts_shown(src) and (every_copy or not passes.copies_labelled(src))
+    whose copies carry their uploads' labels only a caller `counted`
+    (`served_counts.counts_whole`, `counts_decided`)."""
+    return passes.counts_shown(src) and (counted or not passes.copies_labelled(src))
 
 
 @dataclass(slots=True)
 class Coverage:
-    """One source's `progress` and `last_good_pass`, as one caller is shown them."""
+    """One source's `progress` and `last_good_pass`, as one caller is shown them, and
+    whether that caller is shown what the source's turns counted (`counts_shown_to`)."""
 
     progress: KnowledgeSourceProgress
+    # Required, so no coverage shows what the decision withholds for want of one.
+    counts_shown: bool
     last_good_pass: list[KnowledgeSourcePass] = field(default_factory=list)
 
 
@@ -174,6 +173,7 @@ async def coverage(
     *,
     op: str,
     sync_block_shown: Container[str],
+    counted: bool,
     admitted: Mapping[str, int | None] | None = None,
 ) -> dict[str, Coverage]:
     """{name: Coverage} of `srcs`, the namespace's, from their sync states `details` (by
@@ -181,18 +181,18 @@ async def coverage(
     readers of the namespace may read, are shown to no caller. Only the sources
     `sync_block_shown` names, whose sync block the caller is shown, answer their last good
     passes (of the last `GOOD_WINDOW`). A caller is shown the counts of a source whose
-    counts every reader may see, but for one whose copies carry their uploads' labels where
-    its scope may hide one (`counts_shown_to`). `admitted` gives the documents the caller
-    may read of each source whose counts it is not shown, by name: the catalogue's cards
-    count them; a source it does not name shows none, and neither does one whose copies
-    carry their uploads' labels to that caller, as a card counts every copy. The records
-    are read only once every live replica writes them (`record`); records that cannot be
-    read leave the rate and the last good passes out, which is noted (`passes_unread`)."""
+    counts every reader may see, but for one whose copies carry their uploads' labels to a
+    caller not `counted` (`counts_decided`, `counts_shown_to`). `admitted` gives the
+    documents the caller may read of each source whose counts it is not shown, by name:
+    the catalogue's cards count them; a source it does not name shows none, and neither
+    does one whose copies carry their uploads' labels to that caller, as a card counts
+    every copy. The records are read only once every live replica writes them (`record`);
+    records that cannot be read leave the rate and the last good passes out, which is noted
+    (`passes_unread`)."""
     if not srcs:
         return {}
     now = utc_now()
-    every_copy = await every_copy_served(org, namespace, srcs)
-    shown = {s.name: counts_shown_to(s, every_copy=every_copy) for s in srcs}
+    shown = {s.name: counts_shown_to(s, counted=counted) for s in srcs}
     admitted = admitted or {}
     good: dict[str, list[KnowledgeSourcePass]] = {}
     rates: dict[tuple[str, str], int] = {}
@@ -237,5 +237,6 @@ async def coverage(
         out[src.name] = Coverage(
             progress=KnowledgeSourceProgress(**asdict(view)),
             last_good_pass=sorted(good.get(src.name, []), key=lambda p: p.engine),
+            counts_shown=shown[src.name],
         )
     return out

@@ -16,10 +16,9 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import namespace_labels
-from server.core import label_scope
 from server.core.errors import BadConfigError
 from server.knowledge.domain.removal_request import names_an_address, requester_of
-from server.knowledge.domain.removals import COUNTING_EVENTS, Removal, decision_subject
+from server.knowledge.domain.removals import Removal, decision_subject
 from server.observability import audit
 
 PURGED = "knowledge.document.purged"
@@ -60,29 +59,14 @@ async def copies_audited(org: str, namespace: str, uris: Sequence[str]) -> dict[
     hash of each address (`address_hmacs`), which a document check matches. Such a copy is
     stored under its upload's label, which can carry a removal entry, and every reader of
     the namespace reads the row, whose scopes its writer does not hold: wherever the org
-    may hold a labelled row the count is null and no hash is named, as a removal for
-    good's own row withholds its count. Decided by the org's label state as
+    may hold a labelled row the count is null and no hash is named. A row that holds them
+    is served whole only to a reader served the counts over the namespace's documents
+    (`failure_reason.caller_audit_subject`). Decided by the org's label state as
     `namespace_labels` reads it in any process, the workers child among them, which
     installs no label scope loader, and never by the copies `uris` names."""
     if await namespace_labels.may_hold_labelled_rows(org):
         return {"documents": None}
     return documents_counted(org, namespace, uris)
-
-
-async def counts_served(org: str, rows: Sequence[tuple[str, str]]) -> list[bool]:
-    """For each (event type, namespace) of `rows`, whether its audit row is answered with
-    what it counts and names of the namespace's documents (`removals.COUNTING_EVENTS`):
-    only where the caller's label scope of that namespace leaves none of its rows out, so
-    it holds every removal entry a document there can carry. A row an earlier build wrote,
-    or one written where the org held no labelled row, may count or name a document the
-    caller is not served. Decided by the scope of the row's namespace alone, one scope of
-    the namespaces of such rows; True for a row of any other event, and no scope read
-    without one."""
-    counting = sorted({ns for event, ns in rows if event in COUNTING_EVENTS})
-    if not counting:
-        return [True] * len(rows)
-    held = await label_scope.scope(org, counting)
-    return [event not in COUNTING_EVENTS or not held.leaves_out(ns) for event, ns in rows]
 
 
 def documents_counted(org: str, namespace: str, uris: Sequence[str]) -> dict[str, Any]:
@@ -100,7 +84,7 @@ def sha256_hmac(org: str, namespace: str, sha256: str) -> str:
     derives from the root secret and the label `document-audit`. Over the sha256, not the
     address, so a row an earlier build wrote, which holds the sha256, gives the keyed hash
     of its document with no other read."""
-    return _scoped_hmac(DOCUMENT_AUDIT_LABEL, org, namespace, sha256)
+    return scoped_hmac(DOCUMENT_AUDIT_LABEL, org, namespace, sha256)
 
 
 def requester_hmac(org: str, namespace: str, address: str) -> str:
@@ -115,10 +99,10 @@ def requester_hmac(org: str, namespace: str, address: str) -> str:
     and a namespace admin, by a `knowledge.source.set_rules` dry run, each writing a row
     that names them. A guess hashed in one namespace matches no row of another, so one
     requester's rows in two namespaces hold two values."""
-    return _scoped_hmac(REQUESTER_AUDIT_LABEL, org, namespace, address)
+    return scoped_hmac(REQUESTER_AUDIT_LABEL, org, namespace, address)
 
 
-def _scoped_hmac(label: bytes, org: str, namespace: str, value: str) -> str:
+def scoped_hmac(label: bytes, org: str, namespace: str, value: str) -> str:
     """The hex HMAC-SHA-256 of the compact JSON `[org, namespace, value]` under the key
     `audit.keyed` derives from the root secret and `label`."""
     scoped = json.dumps([org, namespace, value], separators=(",", ":"), ensure_ascii=False)

@@ -3,22 +3,26 @@ under the Postgres authority (docs/architecture/content-shards.md#postings-and-t
 a retried delta adds nothing; the marked namespace's recount corrects a delta counted twice,
 in one term range or several and with heavy terms read in document slices, finds nothing in
 exact counts, clears the mark in the check that ends the sweep, and repeats a pass killed
-before it clears the mark; a pass whose lease went stale after its reads writes nothing; a
-pass's reads are bounded by half of its time, not the read class's deadline, and a pass
-without twice that deadline left sends none; a batch in flight at a read holds back only the
-keys its document holds; the statistics leave out what a reader of the namespace may not
-see; and the lexical leg, planned from the cell's term statistics, reads a bounded range of
-a term at any number of parts, a stale posting count changes only what it reads, and a
-narrow reader's leg finds its best rows. A retried delta adds no second row of an hour to
-`term_changes` either, on any server profile."""
+before it clears the mark; a restore's recount reads its ranges at once and writes what it
+writes reading them one at a time; the start check finds a mark beside a shard that does not
+answer; a pass whose lease went stale after its reads writes nothing; a pass's reads are
+bounded by half of its time, not the read class's deadline, and a pass without twice that
+deadline left sends none; a batch in flight at a read holds back only the keys its document
+holds; the statistics leave out what a reader of the namespace may not see; and the lexical
+leg, planned from the cell's term statistics, reads a bounded range of a term at any number
+of parts, a stale posting count changes only what it reads, and a narrow reader's leg finds
+its best rows. A retried delta adds no second row of an hour to `term_changes` either, on
+any server profile."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import logging
 import math
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,6 +31,7 @@ import pytest
 from scripts.codegen import content_schema
 from scripts.gates.testsupport.fault_gate import directory_cases, recount_cases
 from server.core import ch, content_directory
+from server.core.schema import content_migrate
 from server.knowledge.app import content_bm25, content_recount
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain.content_postings import Chunk
@@ -234,6 +239,68 @@ async def test_heavy_terms_read_in_document_slices_end_exact(
     assert not await _marked(c, ns)
 
 
+async def test_a_recount_now_reads_its_ranges_at_once_and_writes_what_one_at_a_time_does(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two namespaces of the same documents, each with every delta counted twice and heavy
+    terms read in slices: `recount_now` at 4 ranges at a time on one and at 1 on the other
+    writes the same corrections of each range and leaves both exact. Run again with the
+    same run it writes nothing, and its corrections sent again add nothing."""
+    shard = shards.pooled[0]
+    monkeypatch.setattr(settings, "knowledge_content_recount_range_postings", 2)
+    insert, recount = store.insert_term_counts, store.recount
+    sent: dict[int, list[tuple[list[postings.TermCount], str]]] = {}
+    # Range statements running now, and the most at once.
+    running = most = 0
+
+    async def recorded(
+        c: ch.ContentShardClient, rows: Sequence[postings.TermCount], token: str
+    ) -> None:
+        sent.setdefault(rows[0].ns_id, []).append((list(rows), token))
+        await insert(c, rows, token)
+
+    async def counted(*args: Any) -> list[postings.TermCount]:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        try:
+            return await recount(*args)
+        finally:
+            running -= 1
+
+    monkeypatch.setattr(store, "recount", counted)
+    # Each range's corrections, by its first term, as the same rows of either namespace.
+    corrections: dict[int, dict[int, list[tuple[int, int, int, int]]]] = {}
+    for concurrency, label in ((4, "tp-now-a"), (1, "tp-now-b")):
+        c, ns = await _namespace(shard, label)
+        rows = await documents.write(c, ns, "a", ["alpha beta", "alpha gamma"])
+        rows += await documents.write(c, ns, "b", ["alpha delta epsilon", "zeta eta"])
+        want = await documents.term_df(c, ns)
+        twice = postings.term_counts(rows, chunk_sign=1, posting_sign=1)
+        await insert(c, twice, f"{ns.org}:retried")
+        found = await store.plan(c, ns.org_id, ns.ns_id, 2)
+        # 18 postings as the doubled term_df counts them, alpha's 6 apart, 2 a range.
+        assert (
+            len(postings.recount_steps(found.postings, found.heavy, 2, 0, postings.LAST_TERM)) == 6
+        )
+        monkeypatch.setattr(settings, "knowledge_content_recount_now_concurrency", concurrency)
+        monkeypatch.setattr(store, "insert_term_counts", recorded)
+        most = 0
+        assert await content_recount.recount_now(c, ns.org_id, ns.ns_id, "it-now") > 0
+        assert most == concurrency
+        assert await documents.term_df(c, ns) == want
+        assert await content_recount.recount_now(c, ns.org_id, ns.ns_id, "it-now") == 0
+        monkeypatch.setattr(store, "insert_term_counts", insert)
+        for written, token in sent[ns.ns_id]:
+            await insert(c, written, token)
+        assert await documents.term_df(c, ns) == want
+        corrections[concurrency] = {
+            int(token.rsplit(":", 2)[1]): [(r.term, r.level, r.chunks, r.postings) for r in written]
+            for written, token in sent[ns.ns_id]
+        }
+    assert len(corrections[1]) > 1 and corrections[4] == corrections[1]
+
+
 async def test_a_sweeps_last_check_clears_its_mark_before_the_next_check(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -276,6 +343,72 @@ async def test_a_sweeps_last_check_clears_its_mark_before_the_next_check(
 
 async def test_a_recount_killed_before_it_clears_its_mark_is_repeated(shards: Shards) -> None:
     assert await recount_cases.recount_killed_midway(shards.pooled[0]) == []
+
+
+async def test_a_shard_that_does_not_answer_leaves_the_start_check_to_the_others(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A serving shard on a service that takes connections and never answers, read before
+    the shard that holds a mark. The start check cuts its connect at the shard's own bound,
+    half the supervisor's, and still finds the mark; with the mark cleared it reads "not
+    due" within the supervisor's bound, which never fires."""
+    from server.knowledge.workers import content_recount as worker
+    from server.workers import registry, supervisor
+
+    monkeypatch.setattr(supervisor, "FIRST_PASS_DUE_TIMEOUT_SECONDS", 6.0)
+    monkeypatch.setattr(worker, "FIRST_PASS_DUE_TIMEOUT_SECONDS", 6.0)
+    caplog.set_level(logging.WARNING)
+    done = asyncio.Event()
+
+    async def silent(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # Held until the test ends, then closed: the server's close waits for it.
+        await done.wait()
+        writer.close()
+
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    endpoint = f"127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    prefix = shards.databases[0].rpartition("_")[0]
+    spec = registry.worker_spec("content_recount")
+    registered: list[int] = []
+    try:
+        async with content_directory.writing() as w:
+            await content_directory.register_warehouse(w, f"{prefix}-silent", endpoint, endpoint)
+            for warehouse, database in (("silent", "silent"), ("pooled", "later")):
+                registered.append(
+                    await content_directory.register_shard(
+                        w, "pooled", "", f"{prefix}-{warehouse}", f"{prefix}_{database}", 1 << 40
+                    )
+                )
+        hung, later = registered
+        # Read again at once, as the registration's notice would have this process read it.
+        content_directory.clear()
+        await content_migrate.apply_shard(later)
+        assert (await content_directory.serving_shards())[-2:] == [hung, later]
+        c, ns = await _namespace(later, "tp-silent")
+        await _mark(c, ns)
+        assert await supervisor.first_pass_is_due(spec)
+        for pass_name in (store.RECOUNT, store.UNEMBEDDED):
+            for mark in await store.marks(c, pass_name):
+                await store.clear_mark(c, mark, pass_name)
+        assert not await supervisor.first_pass_is_due(spec)
+        warned = [
+            r.getMessage()
+            for r in caplog.records
+            if "start check" in r.getMessage() or "first_pass_due" in r.getMessage()
+        ]
+        assert warned == 2 * [
+            f"content_recount: shard {hung} did not answer the start check: TimeoutError()"
+        ]
+    finally:
+        if registered:
+            async with content_directory.writing() as w:
+                for shard in registered:
+                    await content_directory.set_shard_state(w, shard, content_directory.REPLACED)
+            admin = await content_directory.endpoint_client(shards.writer)
+            await admin.execute(f"DROP DATABASE IF EXISTS {prefix}_later SYNC")
+        done.set()
+        server.close()
+        await server.wait_closed()
 
 
 async def _stale_pass(shard: int) -> None:
@@ -465,7 +598,7 @@ async def test_a_batch_in_flight_at_a_read_holds_back_the_keys_its_document_hold
     await store.insert_term_counts(c, twice, f"{ns.org}:retried")
     await _quiet()
     key = documents.doc_key("doc")
-    rows = postings.postings(
+    rows, _ = postings.posting_rows(
         org_id=ns.org_id,
         ns_id=ns.ns_id,
         doc_key=key,
@@ -664,7 +797,7 @@ class _Leg:
         held = stats.terms[_TERM][self.ns.ns_id]
         crossings = tuple((lv, before * stale, n * stale) for lv, before, n in held.crossings)
         terms = {_TERM: {self.ns.ns_id: postings.TermStats(held.chunks, crossings)}}
-        scope = postings.ScopeStats(stats.chunks, stats.length, terms, stats.namespaces)
+        scope = dataclasses.replace(stats, terms=terms)
         plan = content_bm25.lexical_plan(scope, [_TERM], {self.ns.ns_id: share})
         # The candidate statement's lexical arm, the reader's bitmap holding `groups`.
         params: dict[str, Any] = {"org_id": self.ns.org_id, "rg": groups}

@@ -12,9 +12,11 @@ import dataclasses
 import json
 import time
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,6 +25,7 @@ from server.auth import aliases, machines
 from server.code.app import person_rows
 from server.core import keyed_hash
 from server.core.datetimes import naive_utc_now
+from server.core.errors import OverloadedError
 from server.core.naming import is_reserved_name
 from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import scopes
@@ -409,8 +412,13 @@ class World:
     outside_versions: dict[tuple[str, str, str], int] = field(default_factory=dict)
     # key -> the texts of a served decision, as `texts_of` answers them
     decision_texts: dict[MemoryKey, list[str]] = field(default_factory=dict)
+    # key -> (the namespace its served row is stored in, that row's label set) of a
+    # decision a labelled write stored in the derived shadow, whose texts and versions only
+    # a read with `apart` reaches; any other is stored under its own namespace with none
+    decision_stored: dict[MemoryKey, tuple[str, int]] = field(default_factory=dict)
     # key -> its judgement over its versions; otherwise judged over `decision_versions`,
-    # else as its pages found it, else as a decision with no record version
+    # else as its pages found it, else as a decision with no record version (a read that
+    # does not reach a decision stored in the shadow judges it as its pages found it)
     judged: dict[MemoryKey, Judged] = field(default_factory=dict)
     # key -> its record versions, as the version reader answers them
     decision_versions: dict[MemoryKey, list[VersionRead]] = field(default_factory=dict)
@@ -422,6 +430,12 @@ class World:
     # leaves and the edges a version stamp leaves; key -> what a kept decision still holds
     # by census key, and each page of kept decisions the census read
     kept_changes: list[tuple[str, MemoryKey, Any]] = field(default_factory=list)
+    # the writers' decision keys whose review lease the step holds now (`rewrite_lease`:
+    # every writer's at the memory key), those another holder keeps, and each kept change
+    # written to a writer's key outside that key's lease
+    leased: list[MemoryKey] = field(default_factory=list)
+    lease_busy: set[MemoryKey] = field(default_factory=set)
+    unleased: list[tuple[str, MemoryKey]] = field(default_factory=list)
     restamp_left: int = 0
     stamp_left: int = 0
     kept_left: dict[MemoryKey, dict[str, int]] = field(default_factory=dict)
@@ -921,18 +935,24 @@ class World:
             ]
             return out
 
+        def reached(k: MemoryKey, kw: Mapping[str, Any]) -> bool:
+            """Whether a read reaches the decision's rows: one a labelled write stored in
+            the derived shadow only with `apart`, as the erasure reads, not as the
+            namespace's reader is served."""
+            return kw.get("apart") is True or w.decision_stored.get(k, (k[0], 0))[0] == k[0]
+
         async def judge_keys(
             org: str, keys: Any, quoted_of: Any, **kw: Any
         ) -> dict[MemoryKey, Judged]:
             w.calls.append("judge_keys")
-            read = {k: w.decision_versions.get(k, []) for k in keys}
+            read = {k: w.decision_versions.get(k, []) if reached(k, kw) else [] for k in keys}
             quoted = set(await quoted_of(read))
             found = [f for fs in w.quoting.values() for f in fs]
             found += [f for mined in w.mined.values() for f, _r, _t in mined]
             out: dict[MemoryKey, Judged] = {}
             for k in keys:
                 mine = [f for f in found if f.key == k]
-                if k in w.judged:
+                if k in w.judged and reached(k, kw):
                     out[k] = w.judged[k]
                 elif read[k]:
                     out[k] = judged_versions(
@@ -969,7 +989,25 @@ class World:
             """Every writer's decision key at `key`'s memory key."""
             return [k for k in w.people_rows if (k[0], k[4]) == (key[0], key[4])]
 
+        @asynccontextmanager
+        async def rewrite_lease(org: str, key: MemoryKey) -> AsyncIterator[None]:
+            # Every writer's key at the memory key, the purged key's included.
+            keys = sorted({key, *at_key(key)})
+            if w.lease_busy.intersection(keys):
+                raise OverloadedError("another review of this decision is being saved; retry")
+            w.leased.extend(keys)
+            try:
+                yield
+            finally:
+                for k in keys:
+                    w.leased.remove(k)
+
+        def leased(what: str, *keys: MemoryKey) -> None:
+            w.unleased.extend((what, k) for k in keys if k not in w.leased)
+
         async def restamp_kept(org: str, key: MemoryKey, scrub: Any, **kw: Any) -> int:
+            # A rewrite takes every writer's records at the memory key.
+            leased("restamp", key, *at_key(key))
             w.kept_changes.append(("restamp", key, (sorted(scrub), sorted(kw["person_keys"]))))
             if kw["person_keys"] and not w.restamp_left:
                 for k in at_key(key):
@@ -979,16 +1017,19 @@ class World:
             return w.restamp_left
 
         async def scrub_versions(org: str, key: MemoryKey, scrub: Any, **kw: Any) -> int:
+            leased("scrub", key)
             if scrub:
                 w.kept_changes.append(("scrub", key, {r: list(v) for r, v in scrub.items()}))
             return w.stamp_left
 
         async def delete_proposals(org: str, key: MemoryKey, ids: Sequence[str]) -> int:
+            leased("proposals", key)
             if ids:
                 w.kept_changes.append(("proposals", key, list(ids)))
             return 0
 
         async def clear_people(org: str, key: MemoryKey, person_keys: Any) -> int:
+            leased("clear", key, *at_key(key))
             w.kept_changes.append(("clear", key, sorted(person_keys)))
             for k in at_key(key):
                 w.people_rows[k].pop("loom.memory", None)
@@ -1050,18 +1091,37 @@ class World:
                 w.people_rows.pop(k, None)
             return sorted(set(keys) & w.unconfirmed)
 
-        async def texts_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
+        async def decision_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Any]:
+            # The served row of each decision with texts or versions, where it is stored.
+            return {
+                k: SimpleNamespace(
+                    namespace=w.decision_stored.get(k, (k[0], 0))[0],
+                    label_set_id=w.decision_stored.get(k, (k[0], 0))[1],
+                )
+                for k in keys
+                if k in w.decision_texts or w.decision_versions.get(k)
+            }
+
+        def texts(keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
             return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
 
-        async def every_text_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
+        async def texts_of(
+            org: str, keys: Sequence[MemoryKey], **kw: Any
+        ) -> dict[MemoryKey, list[str]]:
+            return texts([k for k in keys if reached(k, kw)])
+
+        async def every_text_of(
+            org: str, rows: Mapping[MemoryKey, Any]
+        ) -> dict[MemoryKey, list[str]]:
             # Over every record version, as `texts_of` answers one with none.
+            keys = list(rows)
             whole = [k for k in keys if not w.decision_versions.get(k)]
             out = {
                 k: [t for v in w.decision_versions[k] for t in version_texts(v)]
                 for k in keys
                 if k not in whole
             }
-            return out | await texts_of(org, whole)
+            return out | texts(whole)
 
         async def record_outside(
             org: str, erasure_id: str, rows: Sequence[Left], person: Sequence[str], **kw: Any
@@ -1286,6 +1346,7 @@ class World:
         monkeypatch.setattr(speaker_decisions, "holding_pages", holding_pages)
         monkeypatch.setattr(speaker_decisions, "served_keys", served_keys)
         monkeypatch.setattr(speaker_decisions, "decision_namespaces", decision_namespaces)
+        monkeypatch.setattr(speaker_decisions, "rewrite_lease", rewrite_lease)
         monkeypatch.setattr(speaker_decisions, "restamp_kept", restamp_kept)
         monkeypatch.setattr(speaker_decisions, "scrub_versions", scrub_versions)
         monkeypatch.setattr(speaker_decisions, "delete_proposals", delete_proposals)
@@ -1297,6 +1358,7 @@ class World:
         monkeypatch.setattr(speaker_decisions, "residue", residue)
         monkeypatch.setattr(speaker_decisions, "texts_of", texts_of)
         monkeypatch.setattr(speaker_decisions, "every_text_of", every_text_of)
+        monkeypatch.setattr(speaker_decisions, "stored_rows", decision_rows)
         monkeypatch.setattr(outside_rows, "record", record_outside)
         monkeypatch.setattr(outside_rows, "for_person", for_person)
         monkeypatch.setattr(outside_rows, "mark_removed", mark_removed)

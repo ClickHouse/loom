@@ -237,8 +237,10 @@ the refused read with an empty or partial result.
 
 A search that reads the whole namespace (scope `private`, no agent, `user_id`,
 `session_id` or `session_ids`) over a namespace past `LOOM_SEARCH_SCOPE_CEILING_ROWS`
-vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope`; `memory.search_trace`
-does the same. Narrow it by agent, user or session, or with `read_scope` ([search cost
+vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope` and `ceiling`;
+`memory.search_trace` does the same. The answer carries the namespace's count in
+`vector_rows` only when the caller's labels hide no row of the namespace. Narrow it by
+agent, user or session, or with `read_scope` ([search cost
 per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 `namespace_scope: "taken_up"` answers the addressed namespace as `this` does and adds a
@@ -715,9 +717,22 @@ from the tags the search legs already read with each hit:
   `loom.memory` returns the fact, not the record. The records leg serves an active record
   while its `valid_to` has not passed, as `memory.record.query` does; a requirement,
   hypothesis, experiment or decision record whatever its end
-  ([typed records](writing.md#typed-records)). Under `unit` a record keeps the text the
-  records leg renders from its own row, the text `full` serves: up to 12 of its fields, with
-  no length clip. It is not marked `body_truncated`.
+  ([typed records](writing.md#typed-records)). It serves none to a reader its writer's
+  memory row at the key is not served to, whatever label the record carries
+  ([labels](../../architecture/labels.md#every-rewrite-carries-them)). Under `unit` a record
+  keeps the text the records leg renders from its own row, the text `full` serves: up to 12
+  of its fields, with no length clip. It is not marked `body_truncated`.
+- Under `source`, a fact is served the turn of its oldest live link whose evidence row the
+  read's scope admits, with that link's span. `loom.memory_belief_sources` keeps one row
+  per namespace, key and turn, with no memory id in its key, so a later link of another
+  memory with the same key replaces a memory's link to that turn, and a later live link
+  ends a tombstone. A link is read by its latest row, the one a merge keeps, and dated by
+  it. A turn two memories of one key link in different seconds is the passage of the
+  memory of the later link alone, and a link written again in a later second than its
+  tombstone is open, merged or not. `created_at` is whole seconds and a tombstone wins a
+  tie, so a link written again in its tombstone's second is closed until a merge keeps the
+  row written last; of two live links of one second the read takes the first it meets until
+  a merge keeps the one written last.
 - Under `source`, a shared row other than a governed definition, and a record, are
   served the passage linked to their key, as a fact is; a governed definition keeps its
   whole value. A shared row's `next` there is the one the `unit` step named, which
@@ -806,6 +821,15 @@ When the best hit is not good enough, the response says `abstain=true`:
 as "Loom does not know". Branch on `abstain_code`, never on the free-text
 `abstain_reason`. If `pending_extraction > 0`, a deferred `memory.set_from_messages` for
 this scope has not run yet, so a thin result is not evidence of absence.
+
+`calibration_explanation` names what `retrieval_confidence` weighs. Its `evidence_support`
+counts the live links from the memories the hits name to their source turns, and no link
+of another row of the same key that the caller is not served. A record hit names the
+memory it cites. A shared hit names the row its copy was promoted from and counts the
+memory of that row's newest version, only where the search reads it and while that version
+in the namespace is live: a restored memory's own links, and after the key is set again
+the new memory's alone. A copy that names no memory counts nothing. A conversation chunk
+and an observation count nothing either: no link is stored under their keys.
 
 ### Where an empty answer looked
 
@@ -931,14 +955,19 @@ directly behind the fact that replaced it carries `replaced_lift`, how far that 
 score is above its own.
 
 With `LOOM_SEARCH_TRACE_LOG_ENABLED=true`, every search appends a row to
-`loom.search_trace_log` (keys and scores returned, abstain, risk, latency, run id,
-calling op), kept 180 days and read with `memory.search_trace_log`. The query text is
-stored only when the namespace consents to text capture, and a query Loom composed from
-records only when its composer knows that none of them is a rolling source's copy
-([rolling sources](../../architecture/source-governance.md#rolling-sources)). A non-admin
-sees only its own rows, and an empty answer names its reason in `empty_reason`
-(`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's
-own searches are listed).
+`loom.search_trace_log` (keys and scores returned, the row each key came from, abstain,
+risk, latency, run id, calling op), kept 180 days and read with `memory.search_trace_log`.
+The query text is stored only when the namespace consents to text capture, and a query Loom
+composed from records only when its composer knows that none of them is a rolling source's
+copy ([rolling sources](../../architecture/source-governance.md#rolling-sources)). A
+non-admin sees only its own rows, and an empty answer names its reason in `empty_reason`
+(`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's own
+searches are listed). Each row lists only the keys whose row the reader's labels read now,
+each with the score that row took; a key it names no row for (a chunk, a digest, a summary,
+a computed figure, a hit whose row the search did not find, a row an older build logged)
+only when the reader's labels hide no row of the namespace, and then, for a key, a chunk or
+a summary, while it is still stored. Its `result_count` counts those alone
+([labels](../../architecture/labels.md)).
 `run.get` uses this log to report which keys a run was served.
 
 ## `memory.ask`
@@ -1126,25 +1155,36 @@ empty runs outside the cache. A hit is listed under its own key and under the ke
 memories it quotes or names, as its leg read them: a chunk's parent memory
 (`parent_memory_key`), the memories a session digest compressed, the memory a
 current-state observation repeats, the memories whose derived facts a derived aggregate
-lists and the memories the note on code that moved, changed or went
+lists, the memories the note on code that moved, changed or went
 ([memories linked to code](../../concepts/memory.md#memories-linked-to-code)) names
-(`derived_from`). A derived aggregate is a count, a sum or a date span over derived facts,
-and lists the object, amount and date of up to eight of them; a sum also prints the unit
-of the first fact that carries one, and names that fact's memory. The count, the total and
-a span's two dates are computed over every matching fact and add no key. A synthesis
-prompt stands for the ranked rows the window leaves out with one line (their count, a date
-span and some of their keys), the choice of the facts whose source turns to open prints
-them as candidates, and the consistency check reads an answer written from such a prompt.
-An entity summary restates memories and carries none of their keys, so a call that prints
-one runs outside the cache too. A hit that neither quotes nor restates a memory row (the
-interval between two event dates, which prints the dates alone, and a typed record or a
-session passage with no parent memory) is listed under its own key. A stored answer lists
-each hit of its window under the hit's own key alone, since the read that serves it
-compares that list with the fresh window. So an answer is not stored when its window holds
-an entity summary, or a hit that quotes or names a memory under another key (a chunk with
-a parent memory, a digest of memories it names, an observation, a derived aggregate, the
-note on code that moved, changed or went) while no hit of the window has that memory's
-key.
+(`derived_from`), and the row that replaced a superseded row (`superseded_by`), which that
+row's line names in an ask that includes superseded rows. A derived aggregate is a count,
+a sum or a date span over derived facts, and lists the object, amount and date of up to
+eight of them; a sum also prints the unit of the first fact that carries one, and names
+that fact's memory. The count, the total and a span's two dates are computed over every
+matching fact and add no key. A synthesis prompt stands for the ranked rows the window
+leaves out with one line (their count, a date span and some of their keys), the choice of
+the facts whose source turns to open prints them as candidates, and the consistency check
+reads an answer written from such a prompt. An entity summary restates memories and
+carries none of their keys, so a call that prints one runs outside the cache too. A hit
+that neither quotes nor restates a memory row (the interval between two event dates, which
+prints the dates alone, and a typed record or a session passage with no parent memory) is
+listed under its own key. A stored answer lists each hit of its window under the hit's own
+key alone, since the read that serves it compares those rows with the fresh window. The
+comparison is by key and content hash, for a superseded row also by the row that replaced
+it and the day it was replaced, and it leaves out a row past its `expires_at` or
+`valid_to`, as a search does. So an answer is not stored when its window holds an entity
+summary, or a hit that quotes or names a memory under another key (a chunk with a parent
+memory, a digest of memories it names, an observation, a derived aggregate, the note on
+code that moved, changed or went, a superseded row that names the row that replaced it)
+while no hit of the window has that memory's key. A stored answer also lists each ranked
+row its window leaves out, under the row's key and the keys of the memories it quotes or
+names, as a cached response lists it. The read that serves a stored answer compares none
+of those rows. No answer is stored when one of them is a row of a namespace the ask does
+not read, or a labelled row its label scope leaves out, as for a row of the window
+([labels](../../architecture/labels.md#reading-labelled-rows)). A `user_id` erasure and
+`memory.redact` delete a stored answer by their keys, and a `namespace` erasure by the
+namespace such a row is stored in.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text
@@ -1279,21 +1319,32 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   memory authority a search scores the writes the publication lanes have not sent, parked
   ones included, beside what ClickHouse holds, so it waits for none while its namespace has
   at most `LOOM_PG_SEARCH_OVERLAY_ROWS` of them; past that it waits for the publication of
-  those not parked. Once the lanes publish the row of an ordinary new memory that answered
-  at its commit, a search neither scores nor waits for it until the step after its answer
-  stores its search document ([after the
-  answer](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)). On self-managed
-  replicas a sent write that no confirm has yet seen on every replica is scored from
-  Postgres too, and counts toward that cap; the search waits for its confirm only when it
-  cannot score it ([confirmed
-  publication](../../architecture/storage-authority.md#confirmed-publication)). A write
-  ClickHouse kept refusing waits, parked, until an operator retries it ([Postgres
-  operations](../../operations/postgres.md#what-the-boot-checks)). A search reads without a
-  parked write when it has a time field, when its namespace is past that cap, or when the
-  write left no vectors to score, and names `memory.search: writes_parked` in `degraded`:
-  with no time field while the write is its key's current version, with one until ClickHouse
-  holds it. The note is the namespace's, so a search narrowed to one user or agent names
-  another's parked write too.
+  those not parked. A search whose read scope is `own_user` or `own_session` counts and
+  waits for its user's or session's writes alone, while its namespace holds fewer than 1,000
+  pending writes of a kind ([search](../../architecture/storage-authority.md#search)), with
+  three exceptions: on self-managed replicas another user's direct write still makes it
+  wait for the confirm of the namespace's sent writes, a search with a time field waits for
+  every writer's writes, and in a derived shadow it waits for its writer's own labelled
+  writes, whatever their session. A labelled write is stored in its namespace's derived
+  shadow, which the search does not score from Postgres: it waits for the publication of
+  the caller's own labelled writes there, not another writer's, and answers 503
+  `PROJECTION_BEHIND` when they are not published within `LOOM_PG_PROJECTION_WAIT_MS`
+  ([waiting for publication](../../architecture/labels.md#waiting-for-publication)). Once
+  the lanes publish the row of an ordinary new memory that answered at its commit, a search
+  neither scores nor waits for it until the step after its answer stores its search document
+  ([after the answer](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)). On
+  self-managed replicas a sent write that no confirm has yet seen on every replica is scored
+  from Postgres too, and counts toward that cap; the search waits for its confirm only when
+  it cannot score it
+  ([confirmed publication](../../architecture/storage-authority.md#confirmed-publication)).
+  A write ClickHouse kept refusing waits, parked, until an operator retries it
+  ([Postgres operations](../../operations/postgres.md#what-the-boot-checks)). A search reads
+  without a parked write when it has a time field, when its namespace is past that cap, or
+  when the write left no vectors to score, and names `memory.search: writes_parked` in
+  `degraded`: with no time field while the write is its key's current version, with one
+  until ClickHouse holds it. The note is the namespace's, so a search filtered to one user
+  or agent names another's parked write too; one whose read scope is `own_user` or
+  `own_session` names only its user's or session's, unless it has a time field.
 - **A `reviewed_only` page can be short.** The pool is widened by a fixed multiplier and
   no further, so where rows a service account attested fill it, the page holds fewer
   than `top_k` rows.

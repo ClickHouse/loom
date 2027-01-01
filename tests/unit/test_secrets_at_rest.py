@@ -439,6 +439,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     purpose = "org_oidc_connections.client_secret"
     old_root = seal(purpose, "kept")
     old_token = seal("code_repos.token", "ghp")
+    route_key = seal("org_embedding_endpoints.key", "route-key")
     lost = "gAAAA-not-a-token"
     rows = [
         {"org": "acme", "connection_id": "c-1", "client_secret_sealed": old_root},
@@ -469,6 +470,8 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
                 return []  # no governance journal month key here
             # Read in key order from past the cursor: one page holds every row.
             assert args == ("", "") and f"LIMIT {secrets._PG_BATCH}" in sql
+            if "FROM loom.org_embedding_endpoints" in sql:
+                return [{"org": "acme", "role": "served", "key_enc": route_key}]
             if "FROM loom.code_repos" in sql:
                 return repos
             assert "FROM loom.org_oidc_connections" in sql
@@ -499,6 +502,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
         keys: 0,
         key: 1,
         repo_key: 1,
+        "loom.org_embedding_endpoints.key_enc": 1,
         "loom.provider_configuration.envelope": 0,
         "loom.provider_configuration.progress": 0,
         "loom.audit_keys.sealed_private": 0,
@@ -518,6 +522,9 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal(purpose, new, warn=False) == "kept"
     assert unseal("code_repos.token", new_token, warn=False) == "ghp"
+    ((org, role, new_key, read_key),) = written["key_enc"]
+    assert (org, role, read_key) == ("acme", "served", route_key)
+    assert unseal("org_embedding_endpoints.key", new_key, warn=False) == "route-key"
     # With ClickHouse alone there is no table to read.
     monkeypatch.setattr(pg, "enabled", lambda: False)
     assert await secrets.reseal_postgres(dry_run=False) == ({}, {})
@@ -603,6 +610,11 @@ SHORT_LIVED: dict[str, str] = {
         "the position inside an audit listing's page cursor, which only the caller holds: "
         "nothing is stored to reseal, and one that does not open is refused with "
         "CURSOR_INVALID, so the listing is started again"
+    ),
+    "conflicts-row-cursor": (
+        "the position inside a conflicts.list page, which only the caller holds: nothing "
+        "is stored to reseal, and one that does not open is refused with CURSOR_INVALID, "
+        "so the listing is started again"
     ),
     "erasure-export-cursor": (
         "the position inside an erasure export's cursor, which only the caller holds: nothing "

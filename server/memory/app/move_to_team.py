@@ -25,7 +25,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import KeyTakenError, NotFoundError
 from server.core.naming import SENTINEL
 from server.memory.api.models_private import MemoryMoveToTeamInput, MemoryMoveToTeamOutput
-from server.memory.app import after_write, private_notes, set_chunks, webhooks
+from server.memory.app import after_write, pin_guard, private_notes, set_chunks, webhooks
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import resolver_mark, start_write_config
 from server.memory.app.copy_ops import copied_memory_row, search_document
@@ -182,7 +182,9 @@ async def _team_holds(row: dict[str, Any], note: MemoryRow) -> MemoryRow | None:
     org, team, key = row["org"], row["namespace"], row["memory_key"]
     scope_id = fact_scope.scope_id(row["tags"], row["session_id"])
     writer = Identity(**{field: row[field] for field in Identity.model_fields})
-    pinned = await pinned_key_holders(get_client(), writer, [key], [scope_id])
+    pinned = await pinned_key_holders(
+        get_client(), writer, [key], [scope_id], held_now=pin_guard.entries_held
+    )
     ids = [
         str(r["memory_id"])
         for r in await private_notes.heads(org, team, [key])
@@ -191,8 +193,10 @@ async def _team_holds(row: dict[str, Any], note: MemoryRow) -> MemoryRow | None:
     ids += [h.memory_id for h in pinned.values()]
     if not ids:
         return None
-    # As the caller reads them: a memory their reads leave out is named by nothing.
-    shown = await memory_repo.heads_by_ids(org, team, ids, strong=True)
+    # The team's own rows as the caller reads them: a memory their reads leave out is named
+    # by nothing, and neither a person's kept version nor a labelled row of the team's
+    # derived shadow is the team's memory the note would be retired behind.
+    shown = await memory_repo.own_heads_by_ids(org, team, ids, strong=True)
     rows = [shown[i] for i in ids if i in shown]
     for held in rows:
         if (

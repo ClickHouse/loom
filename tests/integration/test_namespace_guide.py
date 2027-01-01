@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import unique_org
 
 
@@ -165,7 +166,8 @@ def test_a_namespace_erasure_deletes_every_revision_and_audits_no_text(
         {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": "ops"},
     )
     assert erased["status"] == "completed", erased
-    steps = {s["step"]: s for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, _ = erasure_counts.kept(None, erased["erasure_id"])
     assert steps["namespace_guides.delete"]["rows_affected"] == 2
     assert _ok(control_plane_url, admin, "namespace.guide_get", base)["revision"] == 0
     assert _ok(control_plane_url, admin, "namespace.guide_history", base)["revisions"] == []

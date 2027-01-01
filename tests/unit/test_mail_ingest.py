@@ -25,6 +25,7 @@ from server.auth.jwt import AuthorizationClaims
 from server.core import instances, label_scope, leases
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     ChecksRequiredError,
     OverloadedError,
     SourceAddressTakenError,
@@ -42,6 +43,8 @@ from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutOu
 from server.knowledge.app import (
     catalog_tags,
     collection_wide_ack,
+    dependency_checks,
+    dependency_holds,
     extractors,
     ingest,
     ingest_run,
@@ -533,6 +536,33 @@ def test_a_mail_job_that_cannot_be_written_fails_with_its_code_and_words(
     assert (job["error_code"], job["error_message"]) == ("mail_not_own", rules.NOT_OWN_TEXT)
 
 
+def test_a_mail_job_whose_uploaders_handle_could_not_be_read_is_tried_again_then_fails(
+    world: World, ran: list[Any], settings_override: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mail job that could not read its uploader's login handle
+    (`rules.HANDLE_UNREAD_TEXT`, raised before a thread is written) ends ready, or leaves
+    its queue without a word: it is a store failure whose store answers, so each run
+    spends an attempt, the last fails the job with the refusal's words, and nothing holds
+    the process."""
+
+    async def answers() -> bool:
+        return True
+
+    monkeypatch.setattr(dependency_checks, "_stores_answer", answers)
+    settings_override(knowledge_ingest_max_attempts=2)
+    ran.extend(BackendUnavailableError(rules.HANDLE_UNREAD_TEXT) for _ in range(2))
+    job_id = _own(world, _mail_upload(world), source_uri=URI)
+    assert _run(world, job_id) == "pending"
+    job = world.job(job_id)
+    assert job is not None
+    assert (job["error_code"], job["error_message"]) == ("retrying", rules.HANDLE_UNREAD_TEXT)
+    assert _run(world, job_id) == "failed"
+    job = world.job(job_id)
+    assert job is not None and job["error_message"] == rules.HANDLE_UNREAD_TEXT
+    assert (job["error_code"], job["failure_class"]) == ("retries_exhausted", "dependency")
+    assert dependency_holds.held_shared() is None
+
+
 def test_a_cancelled_mail_job_ends_cancelled_with_the_threads_it_wrote_counted(
     world: World, submit: _Submit, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -808,6 +838,31 @@ def test_a_file_with_no_thread_of_the_uploaders_fails_mail_not_own(own: _Own) ->
     own.verified = ((ANA,), False)
     with pytest.raises(JobFailed, match="verified addresses"):
         asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX, own.cancelled))
+    assert own.writes == [] and own.recorded == []
+
+
+def test_an_own_upload_whose_uploaders_handle_read_ends_at_its_bound_writes_nothing(
+    own: _Own, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an own upload stamps its threads with a user of its own choosing where
+    the directory's read of the uploader's handle ended at its bound with none that is the
+    name (`aliases.TooManySpellings`): the account's handle may be stored past the bound,
+    and it is the user id an erasure under that handle matches exactly. The run raises 503
+    `BACKEND_UNAVAILABLE` before the label's set or a thread is written."""
+
+    async def account_handle(org: str, name: str) -> str | None:
+        raise aliases.TooManySpellings
+
+    monkeypatch.setattr(aliases, "account_handle", account_handle)
+    with pytest.raises(BackendUnavailableError) as refused:
+        asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX, own.cancelled))
+    assert refused.value.to_detail() == {
+        "code": "BACKEND_UNAVAILABLE",
+        "message": rules.HANDLE_UNREAD_TEXT,
+        "operation": "",
+        "outcome_unknown": False,
+        "retry_after_s": 1,
+    }
     assert own.writes == [] and own.recorded == []
 
 

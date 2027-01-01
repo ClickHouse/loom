@@ -17,7 +17,9 @@ from typing import Any, get_args
 
 import pytest
 
+from server.core import label_scope
 from server.core.ifc import copied_class
+from server.core.naming import shadow_of
 from server.identity.api.models_worklist import WorklistItem
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
@@ -41,6 +43,8 @@ from server.memory.domain import lineage
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.domain.provenance import SOURCE_CLASSES, fenced_class
 from server.memory.store import decision_reviews
+from server.memory.store.decision_proposals import Proposal
+from server.memory.store.reads import LiveHead
 from server.observability import degradations
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -182,8 +186,10 @@ def _head(metadata: dict[str, Any], *, deleted: bool = False) -> HeadFacts:
 @pytest.fixture
 def reads(monkeypatch):
     """The page's reads, scripted: edges by key, item facts by address, the viewer check
-    and the document heads the fallback reads, each call counted, and the keys whose
-    versions are being stated again."""
+    and the document heads the fallback reads, each call counted, the keys whose
+    versions are being stated again, and the live heads a row that waits for its shared
+    row is told by, which decide whether it takes the lineage and active record stored
+    under the namespace's key (`shared`: identity key -> the `LiveHead` served there)."""
     state = SimpleNamespace(
         edges={},
         facts={},
@@ -205,6 +211,9 @@ def reads(monkeypatch):
         pending={},
         rederiving={},
         rederiving_calls=0,
+        shared={},
+        shared_calls=[],
+        pending_calls=[],
     )
 
     async def edges_of_decisions(org, keys):
@@ -241,7 +250,9 @@ def reads(monkeypatch):
         return {k: state.head_rows[k] for k in keys if k in state.head_rows}
 
     async def active_decision_records(org, ns, keys):
-        return [r for r in state.active if r.memory_key in keys]
+        # Kept under NS alone, as a decision's records are kept under its namespace
+        # whichever name holds its row: a read under another name finds none.
+        return [r for r in state.active if ns == NS and r.memory_key in keys]
 
     async def ids_of(org, ns, keys):
         state.proposal_calls.append((ns, sorted(keys)))
@@ -254,22 +265,30 @@ def reads(monkeypatch):
         }
 
     async def pending_of(org, ns, keys):
-        return {k: list(v) for k, v in state.pending.items() if k in keys}
+        state.pending_calls.append((ns, sorted(keys)))
+        # Each proposal under the namespace its key names: a read under another finds none.
+        found = {k: [p for p in v if p.key[0] == ns] for k, v in state.pending.items() if k in keys}
+        return {k: held for k, held in found.items() if held}
 
     async def pending_rederivations(org, keys, **kw):
         state.rederiving_calls += 1
         return {k: set(v) for k, v in state.rederiving.items() if k in keys}
 
+    async def served_live_heads(keys):
+        state.shared_calls.append(list(keys))
+        return {k: state.shared[k] for k in keys if k in state.shared}
+
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
     monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
-    # The active decision records, which `active` scripts: by default none is found.
+    # The active decision records, which `active` scripts under NS: by default none.
     monkeypatch.setattr(decision_trust, "active_decision_records", active_decision_records)
     # The ids of each key's stored proposals, which `proposals` scripts by key.
     monkeypatch.setattr(decision_trust.decision_proposals, "ids_of", ids_of)
     # The pending proposals the review actions show, which `pending` scripts by memory key.
     monkeypatch.setattr(decision_trust.decision_proposals, "pending_of", pending_of)
     monkeypatch.setattr(decision_trust.decision_rederivations, "pending_of", pending_rederivations)
+    monkeypatch.setattr(decision_trust, "served_live_heads", served_live_heads)
     return state
 
 
@@ -306,6 +325,7 @@ async def test_a_meeting_edge_serves_its_outcome_quote(reads):
     assert t.quote.time_precision == "turn"
     assert (t.quote.link, t.quote.link_kind) == ("https://zoom.us/rec/share/x", "recording")
     assert t.quote.recording_files == 1
+    assert reads.shared_calls == [], "a call with no kept version reads no shared row"
     assert t.source_gone is False
 
 
@@ -661,6 +681,74 @@ async def test_a_page_that_serves_no_quote_reads_no_cited_document(reads):
     assert not any("decision_source_unverified" in n for n in noted)
 
 
+@pytest.mark.asyncio
+async def test_a_kept_version_and_the_shared_one_on_one_page_each_take_their_own_fields(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A page that serves the shared decision in `team` and a person's kept version of it
+    in the derived shadow, with one id, beside another decision: the trust read answers
+    by id, so the page is read in two calls, each holding one stored row of the id, within
+    one time bound, and each entry takes the fields of the row it was served. Fails when
+    the page is read in one call, where one row's fields serve both."""
+    calls: list[tuple[list[tuple[str, str]], float | None]] = []
+
+    async def trust_fields(org: str, rows: Any, *, timeout_s: float | None = None, **_: Any):
+        calls.append(([(r["namespace"], r["memory_id"]) for r in rows], timeout_s))
+        return {
+            r["memory_id"]: TrustFields(origin="meeting" if r["namespace"] == NS else "chat")
+            for r in rows
+        }
+
+    monkeypatch.setattr(decision_trust, "trust_fields", trust_fields)
+    shared = {"namespace": NS, "memory_id": "id-1", "memory_type": "decision"}
+    kept = {**shared, "namespace": shadow_of(NS)}
+    other = {**shared, "memory_id": "id-2"}
+    entries = [_list_entry(k) for k in ("shared", "kept", "other", "shared-again")]
+    rows = [shared, kept, other, shared]
+    await apply_page_trust(ORG, list(zip(entries, rows, strict=True)), timeout_s=1.0)
+    assert [e.origin for e in entries] == ["meeting", "chat", "meeting", "meeting"]
+    assert [c[0] for c in calls] == [
+        [(NS, "id-1"), (NS, "id-2"), (NS, "id-1")],
+        [(shadow_of(NS), "id-1")],
+    ]
+    assert all(t is not None and t <= 1.0 for _, t in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copy_first", [False, True], ids=["original_first", "copy_first"])
+async def test_a_copy_under_another_writer_and_its_original_on_one_page_each_take_their_own_fields(
+    reads, records, copy_first: bool
+):
+    """A namespace restored into itself under another agent holds each decision's id at a
+    second writer: the extractor's mined decision speaks from its meeting with its own
+    record's owner, and the copy, another agent's row, reads as recorded with its own
+    record's owner. A page that lists both serves each row what a page of that row alone
+    serves, whichever comes first. Fails when the page is read in one call, where the trust
+    read answers by id and one row's origin or record serves both."""
+    original = _row()
+    copy = {**original, "agent": "agent:restorer"}
+    _with_edge(reads, original, _edge(original))
+    records.by_ns = {
+        NS: [
+            _people_record(original, owner="Ana Ruiz", owner_basis="stated"),
+            _people_record(copy, owner="Bo Chen", owner_basis="stated"),
+        ]
+    }
+
+    async def page(rows: list[dict[str, Any]]) -> list[tuple[str | None, Any]]:
+        entries = [_list_entry(r["memory_key"]) for r in rows]
+        await apply_page_trust(ORG, list(zip(entries, rows, strict=True)))
+        return [(e.origin, e.model_dump(mode="json").get("owner")) for e in entries]
+
+    alone = {r["agent"]: (await page([r]))[0] for r in (original, copy)}
+    assert alone == {
+        EXTRACTOR_AGENT: ("meeting", "Ana Ruiz"),
+        "agent:restorer": ("recorded", "Bo Chen"),
+    }
+    rows = [copy, original] if copy_first else [original, copy]
+    assert await page(rows) == [alone[r["agent"]] for r in rows]
+
+
 def _classed(*namespaces: str) -> list[Any]:
     from server.core.field_classes import Declaration
 
@@ -876,6 +964,26 @@ async def test_a_chat_edge_serves_no_flags(reads):
 
 
 @pytest.mark.asyncio
+async def test_a_mined_decision_stored_in_the_shadow_speaks_by_its_namespace_s_edges(reads):
+    """A labelled mined decision with no shared row at its key is stored in the derived
+    shadow, while the extractor writes its edges and re-derivations under the namespace's
+    key (`upstream.RowRef.under_target`). Fails when they are read under the shadow's key,
+    which finds none: the row then serves no origin of its own, quote or check flags."""
+    row = _row(ns=f"{NS}~derived")
+    at_target = {**row, "namespace": NS}
+    # The row carries no label entries, so its own head tells it is no kept version.
+    reads.shared[(ORG, *_key(row))] = LiveHead(row["memory_id"], ("team#7",))
+    _with_edge(reads, at_target, _edge(at_target, check_flags=(_flag(),)))
+    reads.rederiving[_key(at_target)] = {"v2"}
+    reads.facts[(NS, "zoom://m")] = _facts()
+    t = await _one(row, with_links=True)
+    assert t.origin == "meeting"
+    assert t.quote is not None and t.quote.text == QUOTE.text
+    assert [(f.text, f.recording_file) for f in t.check_flags] == [("18", 1)]
+    assert t.rederiving
+
+
+@pytest.mark.asyncio
 async def test_a_confirm_at_the_current_content_reviews_every_flag(reads):
     from server.memory.domain.review_state import ReviewRecord
 
@@ -1010,6 +1118,26 @@ async def test_a_read_of_every_trust_field_reads_the_people_but_no_address(
     row = _row("beta-date", agent="claude")
     records.by_ns = {NS: [_people_record(row, owner="Ana Ruiz")]}
     people = (await _one(row)).people
+    assert people is not None and people.owner is not None and people.owner.name == "Ana Ruiz"
+    assert records.calls == [(NS, ["beta-date"])]
+
+
+@pytest.mark.asyncio
+async def test_a_shadow_row_s_records_are_read_under_its_target_s_label_scope(reads, records):
+    """A decision stored in the derived shadow is matched to the records read under its
+    target's name, whose label scope admits the shadow rows the request may read, as a
+    read at stored names is scoped (`label_scope.where_stored`). Fails when the records
+    are read under the shadow's own name, whose scope holds none of its label sets and
+    admits every record stored there, another person's kept one among them."""
+    shadow = f"{NS}~derived"
+    row = _row("beta-date", agent="claude", ns=shadow)
+    # The row carries no label entries, so its own head tells it is no kept version.
+    reads.shared[(ORG, *_key(row))] = LiveHead(row["memory_id"], ("team#7",))
+    records.by_ns = {
+        NS: [_people_record(row, owner="Ana Ruiz")],
+        shadow: [_people_record(row, owner="Mal Hidden")],
+    }
+    people = (await _one(row, want=frozenset({"owner"}))).people
     assert people is not None and people.owner is not None and people.owner.name == "Ana Ruiz"
     assert records.calls == [(NS, ["beta-date"])]
 
@@ -1510,6 +1638,25 @@ def _versioned(
 
 
 @pytest.mark.asyncio
+async def test_each_live_row_of_an_identity_is_given_its_pending_revision(reads):
+    """Fails when the proposal round keeps one memory id per stored key: a labelled write
+    whose retirement of the other version failed leaves a live row of one identity under
+    the namespace and one under its derived shadow, each with its own id, and both rest
+    on the proposal stored under the namespace's key, so each is offered it."""
+    own = _row()
+    moved = {**_row(ns=shadow_of(NS)), "memory_id": "id-moved"}
+    proposal = Proposal(
+        key=_key(own), proposal_id="p-1", base_record_id="r-beta-date", record_json="{}",
+        source_class="", said_at=SAID, doc_namespace=NS, source_uri="slack://c",
+        doc_user_id="-", quotes=(LATER,), state="pending", decided_by="", decided_at=None,
+        created_at=SAID, version=1,
+    )  # fmt: skip
+    reads.pending["beta-date"] = [proposal]
+    found = await decision_trust._proposal_round(ORG, [own, moved], timeout_s=None)
+    assert found == {"id-beta-date": proposal, "id-moved": proposal}
+
+
+@pytest.mark.asyncio
 async def test_an_edge_that_names_a_proposal_never_speaks(reads, records):
     """Fails when a pending change a later chat proposed speaks for the decision: its
     quote, origin and flags would describe text the decision does not serve."""
@@ -1642,6 +1789,250 @@ async def test_a_meeting_that_restates_a_chat_serves_its_quote_flags_alone(reads
     assert [(f.field, f.recording_file) for f in t.check_flags] == [("quote", 2)]
 
 
+# ------------------------------------------------------------------ a kept version's lineage
+
+
+def _kept(
+    reads: Any, row: dict[str, Any], *, served: bool = True, labelled: bool = True
+) -> dict[str, Any]:
+    """A person's kept version of the decision `row` in the derived shadow, with its
+    identity and id; with `served`, the caller is served `row`, the shared row beside it
+    (`reads.shared`). `labelled` gives it its label entries, as a memory row carries them;
+    without them, as a listing's row comes, its own head names them."""
+    kept = {**row, "namespace": shadow_of(NS)}
+    entries = ("team#7", label_scope.kept_entry("ann"))
+    if labelled:
+        kept["input_namespaces"] = list(entries)
+    else:
+        reads.shared[(ORG, *_key(kept))] = LiveHead(row["memory_id"], entries)
+    if served:
+        reads.shared[(ORG, *_key(row))] = LiveHead(row["memory_id"], ())
+    return kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labelled", [True, False])
+async def test_a_kept_version_beside_its_served_shared_row_takes_its_lineage(
+    reads, records, labelled: bool
+):
+    """The caller is served the extractor's decision and their kept version of it. The
+    kept version takes the lineage stored under the namespace's key: its edge speaks by the
+    active record read there, so its meeting quote speaks and not the chat that restated
+    an older version later; it counts the folded sources and is being stated again. Fails
+    when a kept version's lineage is read under the shadow's key, or never read."""
+    row = _row()
+    kept = _kept(reads, row, labelled=labelled)
+    records.by_ns = {NS: [_people_record(row)]}
+    current = _versioned(row, "r-beta-date", "changes")
+    restated = _versioned(row, "r-v1", "restates", said=LATER, origin="chat", uri="slack://c")
+    folded = replace(_edge(row, uri="zoom://n", quotes=()), said_at=LATER.said_at, stance="folded")
+    _with_edge(reads, row, restated, current, folded)
+    reads.rederiving[_key(row)] = {"v2"}
+    t = await _one(kept)
+    assert t.quote is not None
+    assert (t.origin, t.quote.turn_id) == ("meeting", QUOTE.turn_id)
+    assert (t.lineage_folded, t.rederiving) == (1, True)
+    asked = [(ORG, *_key(row))] if labelled else sorted([(ORG, *_key(kept)), (ORG, *_key(row))])
+    assert reads.shared_calls == [asked]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", ["hidden", "another_id", "unread"])
+@pytest.mark.parametrize("labelled", [True, False])
+async def test_a_kept_version_beside_no_served_shared_row_takes_none_of_its_lineage(
+    reads, monkeypatch: pytest.MonkeyPatch, shared: str, labelled: bool
+):
+    """The caller is served the kept version but not the shared row beside it: one under
+    a removal the kept version does not carry, or a row of another id at the key, or a
+    head read that failed. The kept version takes no origin, quote, flag or re-derivation
+    of the namespace's key, as a kept version beside no shared row: its edges and
+    re-derivations are read once, beside the head read, whatever that finds, and dropped,
+    so no read follows from them (no version or proposal of the edge, no document it
+    quotes); the failed read is named in `degraded`. A kept version that carries its
+    label, as a memory row a read asks review actions on does, reads no pending proposal
+    either. Fails when a kept version keeps the namespace's lineage whatever the shared
+    row's reach."""
+    row = _row(cite=None)
+    kept = _kept(reads, row, served=False, labelled=labelled)
+    if shared == "another_id":
+        reads.shared[(ORG, *_key(row))] = LiveHead("id-other", ())
+    scripted = decision_trust.served_live_heads
+    if shared == "unread":
+
+        async def failing(keys: Any) -> Any:
+            await scripted(keys)
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(decision_trust, "served_live_heads", failing)
+    first = _versioned(row, "r-v1", "states", check_flags=(_flag(),))
+    _with_edge(reads, row, first)
+    reads.rederiving[_key(row)] = {"v2"}
+    reads.pending["beta-date"] = ["a pending proposal of the namespace's key"]
+    with degradations.scoped() as noted:
+        got = await trust_fields(ORG, [kept], with_actions=labelled)
+    assert got == {}
+    asked = [(ORG, *_key(row))] if labelled else sorted([(ORG, *_key(kept)), (ORG, *_key(row))])
+    assert reads.shared_calls == [asked]
+    assert (reads.edge_calls, reads.rederiving_calls) == (1, 1)
+    assert (reads.proposal_calls, reads.pending_calls, reads.facts_calls) == ([], [], [])
+    assert any("decision_trust: shared_rows_unread" in n for n in noted) == (shared == "unread")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labelled", [True, False])
+async def test_a_shared_row_of_another_id_on_the_page_keeps_the_lineage_its_kept_version_drops(
+    reads, labelled: bool
+):
+    """One call reads a person's kept version of `beta-date` and the shared row served at
+    its key, which holds another id, as a search that finds both answers them: the kept
+    version takes none of that key's lineage, and the shared row keeps its origin, quote
+    and check flags, read under the key both share. Fails when a dropped kept version takes
+    its key's edges from the rows that still hold that key."""
+    row = _row(cite=None)
+    kept = _kept(reads, row, served=False, labelled=labelled)
+    other = {**row, "memory_id": "id-other"}
+    reads.shared[(ORG, *_key(row))] = LiveHead("id-other", ())
+    _with_edge(reads, other, _edge(other, check_flags=(_flag(),)))
+    got = await trust_fields(ORG, [other, kept])
+    assert list(got) == ["id-other"]
+    t = got["id-other"]
+    assert t.quote is not None
+    assert (t.origin, t.quote.turn_id) == ("meeting", QUOTE.turn_id)
+    assert [f.field for f in t.check_flags] == ["quote"]
+    assert reads.edge_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_head_read_names_each_live_heads_id_and_label_entries(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Under the Postgres authority the head read a kept version's lineage waits for
+    (`reads.served_live_heads`) takes each head's id, deletion and label entries from the
+    authority's head as it stores it (`pg_memory.guidance_heads_in`): the shared row names
+    its id and no entry, the kept version its id and its kept entry, and a deleted head is
+    absent. Fails when the authority's head carries no column the read judges by, which
+    takes a deleted shared row as served or a kept version as the shared one."""
+    from server.core import pg
+    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.store import pg_memory
+    from server.memory.store import reads as store_reads
+
+    shared = (ORG, NS, EXTRACTOR_AGENT, "-", "-", "beta-date")
+    kept = (ORG, shadow_of(NS), *shared[2:])
+    gone = (*shared[:5], "launch")
+    beta, launch = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+    entries = ["team#7", label_scope.kept_entry("ann")]
+
+    def head(key: tuple[str, ...], memory_id: str, **over: Any) -> dict[str, Any]:
+        """The head of `key` as `_GUIDANCE_HEADS` selects it: its typed columns and its
+        stored row, sparse and without its sealed text."""
+        names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+        row = dict(zip(names, key, strict=True))
+        row |= {"memory_id": memory_id, "memory_type": "decision", "version": 2}
+        row |= {"content_sha256": "c" * 64, **over}
+        stored = pg_memory.sparse_row(pg_memory.encode_row(row))
+        typed = {c: row.get(c) for c in TYPED_HEAD_FIELDS}
+        return {**typed, "procedural": False, "row": stored, "content_key": None}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [
+            head(shared, beta),
+            head(kept, beta, label_set_id=7, input_namespaces=entries),
+            head(gone, launch, tombstoned_at=datetime(2026, 1, 2, 3, 4, 5)),
+        ]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow_of(NS): (7,)})
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    got = await store_reads.served_live_heads([shared, kept, gone])
+    assert got == {shared: LiveHead(beta, ()), kept: LiveHead(beta, tuple(entries))}
+
+
+@pytest.mark.asyncio
+async def test_a_listed_shadow_row_whose_own_head_is_unread_takes_no_lineage(reads):
+    """A listing's row in the derived shadow carries no label entries, and its own head is
+    not served (gone since it was listed): whether it is a kept version is not known, so it
+    takes none of the namespace's lineage, read beside its head read, though the shared row
+    beside it is served. Fails when such a row is taken as the shared version."""
+    row = _row(cite=None)
+    kept = {**row, "namespace": shadow_of(NS)}
+    reads.shared[(ORG, *_key(row))] = LiveHead(row["memory_id"], ())
+    _with_edge(reads, row, _edge(row))
+    assert await trust_fields(ORG, [kept]) == {}
+    assert reads.edge_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_kept_versions_lineage_is_read_beside_the_head_read_of_its_shared_row(
+    reads, monkeypatch: pytest.MonkeyPatch
+):
+    """One call reads the extractor's decision `launch`, stored in its target, beside a
+    kept version of `beta-date` whose shared row the caller is served. The head read of
+    that shared row takes 0.7 s of a 1 s bound and each edge read 0.5 s: every row's edges
+    are read beside the head read, so both rows speak and the call takes 0.7 s. Fails when
+    the kept version's lineage reads wait for the head read, which leaves them 0.3 s. Time
+    moves only while every task waits."""
+    launch, row = _row("launch"), _row()
+    kept = _kept(reads, row)
+    _with_edge(reads, launch, _edge(launch))
+    _with_edge(reads, row, _edge(row))
+    scripted_edges, scripted_heads = (
+        decision_trust.decision_sources.edges_of_decisions,
+        decision_trust.served_live_heads,
+    )
+
+    async def slow_edges(org: str, keys: Any) -> Any:
+        await asyncio.sleep(0.5)
+        return await scripted_edges(org, keys)
+
+    async def slow_heads(keys: Any) -> Any:
+        await asyncio.sleep(0.7)
+        return await scripted_heads(keys)
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(decision_trust.decision_sources, "edges_of_decisions", slow_edges)
+    monkeypatch.setattr(decision_trust, "served_live_heads", slow_heads)
+    monkeypatch.setattr(decision_trust.time, "monotonic", clock.monotonic)
+    with idle_time(asyncio.get_running_loop(), clock), degradations.scoped() as noted:
+        got = await trust_fields(ORG, [launch, kept], timeout_s=1.0)
+    assert [got[r["memory_id"]].origin for r in (launch, kept)] == ["meeting", "meeting"]
+    assert not any("decision_trust: edges_unread" in n for n in noted), noted
+    assert clock.t == pytest.approx(1000.7), "the lineage was read beside the head read"
+
+
+@pytest.mark.asyncio
+async def test_each_round_of_a_page_reads_within_the_whole_bound(monkeypatch: pytest.MonkeyPatch):
+    """A page that serves the shared decision and a person's kept version of it is read in
+    two calls (`_id_rounds`), side by side, each within the page's whole bound: the first
+    call's reads take most of it, and the second still answers its fields, so the page
+    takes one call's time. Fails when the calls run one after the other within one bound,
+    where the second has too little left and answers nothing. Time moves only while every
+    task waits."""
+
+    async def trust_fields(org: str, rows: Any, *, timeout_s: float | None = None, **_: Any):
+        await asyncio.sleep(0.7)
+        if timeout_s is not None and timeout_s < 0.7:
+            return {}
+        return {
+            r["memory_id"]: TrustFields(origin="meeting" if r["namespace"] == NS else "chat")
+            for r in rows
+        }
+
+    shared = {"namespace": NS, "memory_id": "id-1", "memory_type": "decision"}
+    kept = {**shared, "namespace": shadow_of(NS)}
+    entries = [_list_entry(k) for k in ("shared", "kept")]
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(decision_trust, "trust_fields", trust_fields)
+    monkeypatch.setattr(decision_trust.time, "monotonic", clock.monotonic)
+    with idle_time(asyncio.get_running_loop(), clock):
+        await apply_page_trust(ORG, list(zip(entries, [shared, kept], strict=True)), timeout_s=1.0)
+    assert [e.origin for e in entries] == ["meeting", "chat"]
+    assert clock.t == pytest.approx(1000.7), "the two calls ran side by side"
+
+
 # ------------------------------------------------------------------ the people fields
 
 
@@ -1731,6 +2122,164 @@ def test_a_question_precedent_takes_the_people_of_its_decision_row():
     assert "decision_maker" not in dumped, "a decision with no maker named leaves it out"
     poll = QuestionPrecedent(memory_key="k", namespace=NS).model_dump(mode="json")
     assert not set(models_trust.PEOPLE_SERVED) & set(poll)
+
+
+# ------------------------------------------------------------------ a kept version's people
+
+
+def _record_columns(row: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    """The active record of `row`'s writer at its key as the records read selects it under
+    either memory authority, holding `fields`."""
+    return {
+        "memory_key": row["memory_key"],
+        "rid": "00000000-0000-4000-8000-00000000000a",
+        "record_json": json.dumps({"outcome": "ship", **fields}),
+        "valid_at": None,
+        "created_at": SAID.replace(tzinfo=None),
+        "identity_agent": row["agent"],
+        "user_id": row["user_id"],
+        "session_id": row["session_id"],
+        "source_class": "",
+        "version": 3,
+        "proposed": False,
+    }
+
+
+@pytest.fixture(params=["clickhouse", "postgres"])
+def stored_records(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, reads: Any):
+    """The active decision records the people read finds, read through
+    `records.active_decision_records` in place of the scripted one `reads` sets, under the
+    memory authority the case names: `rows` holds the record rows its statement answers,
+    by key, whatever the request's label scope (a scope with no loader hides nothing)."""
+    from server.core import pg
+    from server.memory.store import records as records_store
+
+    state = SimpleNamespace(rows=[])
+    monkeypatch.setattr(
+        decision_trust, "active_decision_records", records_store.active_decision_records
+    )
+    if request.param == "postgres":
+
+        async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+            assert "FROM loom.records r" in sql and "w.*" in sql, sql
+            # The lateral join returns the writer's label columns even for an unlabelled row.
+            writer = {
+                "input_namespaces": [],
+                "reach_removed": [],
+                "label_set_id": 0,
+                "derived_from_run": "",
+            }
+            return [r | writer for r in state.rows if r["memory_key"] in args[3]]
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "fetch", fetch)
+    else:
+
+        async def query_all_sliced(ch: Any, sql: str, params: dict[str, Any], name: str) -> Any:
+            assert "FROM loom.memory_records FINAL" in sql, sql
+            return [r for r in state.rows if r["memory_key"] in params["keys"]]
+
+        monkeypatch.setattr(records_store, "query_all_sliced", query_all_sliced)
+        monkeypatch.setattr(records_store, "_default_client", lambda: object())
+    return state
+
+
+_EVERY_FIELD_OR_PEOPLE = pytest.mark.parametrize(
+    "want", [None, frozenset({"owner"})], ids=["every_field", "people_alone"]
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "want",
+    [None, frozenset({"owner"}), frozenset({"owner_address"})],
+    ids=["every_field", "people_alone", "addresses"],
+)
+@pytest.mark.parametrize("agent", [EXTRACTOR_AGENT, "agent-a"], ids=["mined", "recorded"])
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "listed"])
+async def test_a_kept_version_beside_a_shared_row_of_another_id_takes_none_of_its_people(
+    reads,
+    stored_records,
+    monkeypatch: pytest.MonkeyPatch,
+    want: frozenset[str] | None,
+    agent: str,
+    labelled: bool,
+):
+    """The caller is served a person's kept version of `beta-date` and, at its identity in
+    the namespace, the shared row of another id, whose writer's active record names an
+    owner no person confirmed. The kept version takes no lead or people from that record,
+    whether the read serves every field (a mined kept version then takes the origin of its
+    own citation, read with no time bound), the people fields alone or their addresses,
+    which are looked up for the other row's people alone; the shared row of the other id
+    takes them. The kept version carries its label entries, as a memory row does, or none,
+    as a listed row comes, when its own head names them. Both rows are told apart by the
+    one head read of the call. Fails when a key's active record serves every row at its
+    identity whatever its id, or when a listed kept version is taken as no kept version."""
+    from server.memory.domain.decision_people import PeopleAddresses
+
+    looked_up: list[list[Any]] = []
+
+    async def served_addresses(org: str, people: Any, *, timeout_s: Any) -> Any:
+        looked_up.append(list(people))
+        return [PeopleAddresses(owner="entity:person/0") for _ in people]
+
+    monkeypatch.setattr(decision_trust, "served_addresses", served_addresses)
+    row = _row(agent=agent)
+    kept = _kept(reads, row, served=False, labelled=labelled)
+    other = {**row, "memory_id": "id-other"}
+    reads.shared[(ORG, *_key(row))] = LiveHead("id-other", ())
+    stored_records.rows = [_record_columns(row, owner="Ana Ruiz", owner_basis="field")]
+    got = await trust_fields(ORG, [other, kept], want=want)
+    theirs = got["id-other"]
+    assert theirs.people is not None and theirs.people.owner is not None
+    assert theirs.people.owner.name == "Ana Ruiz"
+    mine = got[kept["memory_id"]]
+    assert mine.people is None and mine.people_class == ""
+    assert mine.people_addresses is None
+    assert (theirs.lead, mine.lead) == ((True, False) if want is None else (False, False))
+    asked = [(ORG, *_key(row))] if labelled else sorted([(ORG, *_key(kept)), (ORG, *_key(row))])
+    assert reads.shared_calls == [asked]
+    if want is not None and "owner_address" in want:
+        assert [[p.owner.name for p in page] for page in looked_up] == [["Ana Ruiz"]]
+        assert theirs.people_addresses == PeopleAddresses(owner="entity:person/0")
+    else:
+        assert looked_up == []
+
+
+@pytest.mark.asyncio
+@_EVERY_FIELD_OR_PEOPLE
+@pytest.mark.parametrize("shared", ["served", "hidden", "unread"])
+async def test_a_kept_version_takes_the_people_of_its_shared_row_only_while_it_is_served(
+    reads, stored_records, monkeypatch: pytest.MonkeyPatch, want: frozenset[str] | None, shared: str
+):
+    """A person's kept version of a decision a person recorded, read alone, keeps the
+    shared row's id, and its writer's active record is the shared row's. It takes that
+    record's people while the request is served the shared row, and none when the shared
+    row is hidden from the request (even where the records read still finds its record,
+    as one whose relabel did not reach it would be found) or its head read failed, which
+    names itself in `degraded`. Fails when a kept version takes the record whatever the
+    shared row's reach, or never takes it."""
+    row = _row(agent="agent-a", cite=None)
+    kept = _kept(reads, row, served=shared == "served")
+    if shared == "unread":
+        scripted = decision_trust.served_live_heads
+
+        async def failing(keys: Any) -> Any:
+            await scripted(keys)
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(decision_trust, "served_live_heads", failing)
+    stored_records.rows = [_record_columns(row, owner="Ana Ruiz")]
+    with degradations.scoped() as noted:
+        got = await trust_fields(ORG, [kept], want=want)
+    people = got[kept["memory_id"]].people
+    if shared == "served":
+        assert people is not None and people.owner is not None
+        assert people.owner.name == "Ana Ruiz"
+    else:
+        assert people is None
+    assert reads.shared_calls == [[(ORG, *_key(row))]]
+    assert any("decision_trust: shared_rows_unread" in n for n in noted) == (shared == "unread")
 
 
 # --------------------------------------------- a high decision served without its value
@@ -2005,3 +2554,59 @@ async def test_memory_list_serves_no_people_of_a_high_decision_in_either_order(
     assert (entry.memory_key, entry.memory_id) == ("beta-date", _MINUTED_ID)
     assert (entry.memory_type, entry.sensitivity) == ("decision", "high")
     assert (entry.value, entry.value_truncated) == (None, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["score", "recency"])
+@pytest.mark.parametrize("sensitivity", ["high", "medium", ""])
+async def test_memory_list_serves_no_people_tag_of_a_high_decision_in_either_order(
+    reads, records, monkeypatch, sensitivity, order
+):
+    """A people tag names the decision's owner or decision maker, and a list serves a
+    `high` decision without its value. Fails when either order of `memory.list` serves a
+    people tag of a `high` decision, drops one of its other tags, or drops a tag of a
+    decision that is not `high`."""
+    from server.memory import store as memory_repo
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import query
+    from server.memory.store import MemoryRow
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(query.labels, "view_of", nothing)
+    monkeypatch.setattr(query, "mark_protected", nothing)
+    # With a known outcome, so the trust read asks no directory whether the owner left.
+    known = "decision:outcome-known"
+    tags = ["decision", "decision:owner:kb", "deploy", "Decision:Maker:ka", known]
+    stored = {**_minuted(reads, records, sensitivity), "org": ORG, "source_class": "derived"}
+    stored |= {"value": json.dumps("Ship the beta on the 18th"), "created_at": SAID}
+    stored |= {"expires_at": None, "on_expire": "", "tombstoned_at": None, "tags": tags}
+    asked = MemoryListInput(org=ORG, namespace=NS, agent="*")
+    head = MemoryRow(
+        **{k: v for k, v in stored.items() if k in MemoryRow.model_fields},
+        confidence=1,
+        version=1,
+    )
+
+    async def listed(*_: Any, **__: Any) -> list[MemoryRow]:
+        return [head]
+
+    async def one(*_: Any, **__: Any) -> int:
+        return 1
+
+    async def no_refs(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", listed)
+    monkeypatch.setattr(memory_repo, "count_by_namespace", one)
+    monkeypatch.setattr(memory_repo, "namespace_version", one)
+    monkeypatch.setattr(query, "_instruction_refs", no_refs)
+    query.reset_list_counts_cache()
+    if order == "score":
+        (entry,) = await query._score_entries(asked, [stored], {}, code_states=False)
+    else:
+        (entry,) = (await query._handle_memory_list(asked, None)).entries
+    served = ["decision", "deploy", known] if sensitivity == "high" else tags
+    assert entry.tags == served
+    assert entry.sensitivity == sensitivity

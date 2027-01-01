@@ -108,6 +108,15 @@ def _exists(name: str, why: str) -> OrgRefused:
     return OrgRefused(f"org {quoted_name(name)} exists: {why}", status=409, code="ORG_EXISTS")
 
 
+def _stale(name: str, at: int, wanted: int) -> OrgRefused:
+    return OrgRefused(
+        f"org {quoted_name(name)} is at version {at}, not {wanted}: read it again",
+        status=409,
+        code="PRECONDITION_FAILED",
+        extra={"reason": "version"},
+    )
+
+
 def _retired(name: str) -> OrgRefused:
     return OrgRefused(
         f"org {quoted_name(name)} was deleted, and its name is retired",
@@ -492,12 +501,7 @@ async def update(
         if row is None:
             raise _not_found(name)
         if row["version"] != version:
-            raise OrgRefused(
-                f"org {quoted_name(name)} is at version {row['version']}, not {version}: "
-                "read it again",
-                status=409,
-                code="PRECONDITION_FAILED",
-            )
+            raise _stale(name, row["version"], version)
         if row["state"] not in (ACTIVE, SUSPENDED):
             raise OrgRefused(
                 f"org {quoted_name(name)} is {row['state']}: "
@@ -512,6 +516,7 @@ async def update(
                 f"so a reissue is claim version {row['owner_claim_version'] + 1}, not {claim[1]}",
                 status=409,
                 code="PRECONDITION_FAILED",
+                extra={"reason": "version"},
             )
         if refused := _reconciling(await conn.fetchrow(_CALLER, row["cell"])):
             raise refused
@@ -564,13 +569,15 @@ async def delete(
     receipt_sha256: bytes | None,
     due: bool,
     reissue: bool,
+    version: int | None = None,
 ) -> dict[str, Any]:
     """Delete org `name` for the first cell, or for the cell it is placed on, in one
     transaction under the name lock and the row's lock, with an audit row: the first call
     schedules the deletion, or with `immediate`, the first cell's alone, starts it; a call
     past `delete_after` starts it; a resend answers the row as it is; `due`, the
     org_delete job's call, only starts a due one; `reissue` writes only a new receipt's
-    hash, for an org whose deletion is scheduled, under way or ended
+    hash, for an org whose deletion is scheduled, under way or ended. With `version`, a
+    call that would write a row at another version is refused with 409
     (docs/architecture/cells.md, "Deleting an org")."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
@@ -597,6 +604,8 @@ async def delete(
             row["state"] in org_names.RETIRED or due or (after is not None and not immediate)
         ):
             return answer(row)
+        if version is not None and row["version"] != version:
+            raise _stale(name, row["version"], version)
         if refused := _reconciling(await conn.fetchrow(_CALLER, row["cell"])):
             raise refused
         if moving := await moves.unfinished(conn, name):
@@ -619,16 +628,17 @@ async def delete(
             action, detail = "org_delete_receipt", {"org": name}
         elif after is not None:
             # A scheduled deletion starts, once due or at an `immediate`, and keeps the
-            # first call's facts and receipt.
+            # first call's facts and receipt. An `immediate` is audited with its reason,
+            # past `delete_after` or not.
             await conn.execute(
                 "UPDATE loom_router.org_directory SET state = 'deleting', deleting_at = now(), "
                 "version = version + 1, updated_at = now() WHERE org = $1",
                 name,
             )
-            if row["past"]:
-                action, detail = "org_deleting", {"org": name}
-            else:
+            if immediate:
                 action, detail = "org_delete", {"org": name, "immediate": True, "reason": reason}
+            else:
+                action, detail = "org_deleting", {"org": name}
         elif immediate:
             await conn.execute(
                 "UPDATE loom_router.org_directory SET state = 'deleting', deleting_at = now(), "
@@ -666,8 +676,8 @@ async def deleted(cell_name: str, presented: str, name: str) -> dict[str, Any]:
     verified mail domains, with an `org_deleted` audit row. It loses who asked for the
     deletion and why, and keeps the receipt's hash, so the receipt answers to the end. A
     row already deleted answers as it is and changes no count, so a resend or a re-run's
-    post is harmless; any other state answers 409 `PRECONDITION_FAILED`. The placement
-    stays, so the name is retired."""
+    post is harmless; any other state answers 409 `PRECONDITION_FAILED`, reason `state`. The
+    placement stays, so the name is retired."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         await calling_cell(conn, cell_name, presented, lock=True)
@@ -681,6 +691,7 @@ async def deleted(cell_name: str, presented: str, name: str) -> dict[str, Any]:
                 f"org {quoted_name(name)} is {row['state']}, not deleting",
                 status=409,
                 code="PRECONDITION_FAILED",
+                extra={"reason": "state"},
             )
         await conn.execute(
             "UPDATE loom_router.org_directory SET state = $2, deleted_at = now(), "
@@ -893,6 +904,7 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
                 "nothing to carry",
                 status=409,
                 code="PRECONDITION_FAILED",
+                extra={"reason": "version"},
             )
         prior = None if held is None else held["state"]
         # A copy with no claim columns posts no claim version: the directory's claim

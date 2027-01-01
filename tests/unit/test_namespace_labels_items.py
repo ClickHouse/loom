@@ -32,7 +32,8 @@ creator grants included, and a read inside the block takes its scope with no sta
 shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets load in
 parts that each fit a form field, or as bigints from Postgres, and the statement that
 finds the caller's own sets sends its ids in such parts too, and asks once per request and
-writer of a set, also from scopes built at once."""
+writer of a set, also from scopes built at once. The scope names each shadow's sets whose
+every item was checked, read or refused (`items_judged`)."""
 
 from __future__ import annotations
 
@@ -708,6 +709,73 @@ async def test_past_the_item_bound_the_remaining_sets_are_refused_and_counted(
     assert world.loads == [[101]] and world.unverified == 0
 
 
+@pytest.mark.parametrize(
+    ("how", "judged"),
+    [
+        ("admitted", {21, 22}),
+        ("refused", {21, 22}),
+        ("retired", {21, 22}),
+        ("unverified", set()),
+        ("loads short", {21, 22}),
+        ("load fails", set()),
+        ("past the item bound", {21}),
+        ("past the id bound", {21}),
+    ],
+)
+async def test_the_scope_names_each_set_whose_every_item_was_checked(
+    world: Any, monkeypatch: pytest.MonkeyPatch, how: str, judged: set[int]
+) -> None:
+    """`items_judged` holds a shadow's sets whose every item the request checked, read or
+    refused by a list or the retired marker (a purge, or a load short of an erased item):
+    none an unverified check, a failed load or a bound left unchecked, nor 23, whose
+    entries the request does not hold. A pin guard reads by it whether a write's own set
+    was checked (`conflict_candidates._reads_unseen`), so a bound another set met says
+    nothing of it."""
+    if how == "refused":
+        world.check.admits = {A, C}
+    elif how == "retired":
+        world.items[102] = (RETIRED_ITEM, B)
+    elif how == "unverified":
+        world.check.admits = None
+    elif how == "loads short":
+        world.items[102] = (B,)
+    elif how == "load fails":
+
+        async def down(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+            raise ConnectionError("replica down")
+
+        monkeypatch.setattr(namespace_labels, "_read_item_sets", down)
+    elif how == "past the item bound":
+        monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 2)
+    elif how == "past the id bound":
+        monkeypatch.setattr(label_scope, "SHADOW_IDS_BOUND_MAX", 1)
+    scope = await _read()
+    assert scope.items_judged == ({SHADOW: frozenset(judged)} if judged else {})
+
+
+async def test_a_set_checked_beside_sets_an_unverified_check_left_is_judged_alone(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the scope judges its sets by whether any was left unchecked: the
+    request's memo keeps that the check could not verify A, B and C, so 21 and 22 stay
+    unchecked, while 25, whose one item E the check admits, is checked whole and judged
+    on its own."""
+    world.check.admits = None
+    await _read()
+    world.items[105] = (E,)
+    world.check.admits = {A, B, C, D, E}
+    sets = (*SETS, ShadowSet(25, ("r1#0",), 105, 1))
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(sets if s == SHADOW else ()) for s in shadows}
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    scope = await _read()
+    assert scope.items_unchecked is True
+    assert scope.items_judged == {SHADOW: frozenset({25})}
+    assert scope.per_item == {SHADOW: frozenset({25})}
+
+
 async def test_a_set_an_unverified_check_refused_earlier_stays_unchecked(world: Any) -> None:
     """A repeat of the request's read is answered from its memo, which keeps that the
     check could not verify the items: the set is still unchecked, not refused by a list."""
@@ -896,7 +964,7 @@ async def test_a_citation_checks_the_items_of_the_cited_sets_alone(
     cited = await _cited(21)
     assert cited.shadows == {SHADOW: (21, 24)} and cited.per_item == {SHADOW: frozenset({21})}
     assert world.loads == [[101]] and world.check.asked == [[A, B]]
-    assert await _cited() == replace(cited, shadows={SHADOW: (24,)}, per_item={})
+    assert await _cited() == replace(cited, shadows={SHADOW: (24,)}, per_item={}, items_judged={})
 
 
 async def test_a_citation_has_the_whole_item_bound_and_leaves_the_requests_memos(
@@ -1438,6 +1506,69 @@ async def test_a_read_inside_a_citation_takes_its_scope_with_no_statement(
     assert taken == cited and taken.per_item == {SHADOW: frozenset({21})}
     assert (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes) == (0, 0, 0)
     assert world.loads == [[101]] and world.check.asked == [[A, B]]
+
+
+@pytest.mark.parametrize("targets", [["c"], ["c", "d"]], ids=["scope", "check"])
+async def test_a_read_inside_a_citation_notes_no_cut_its_build_made_on_the_request(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch, targets: list[str]
+) -> None:
+    """Set 23 of the loaded copy names `r2`, which the request's group audience cuts: the
+    gate check of `r2` in the citation's build notes `r2` as cut, as the gate's audience
+    step does, inside the block the build runs apart in. Fails when a read inside the
+    citation notes the cut on the request, whether it takes the build's scope
+    (`LabelScope.withheld`) or builds one of its own from the build's gate checks
+    (`_Verdict.withheld`): a citation notes no audience cut (`citing`), and the write's
+    answer would name a namespace only a row it never served names."""
+    checked: list[str] = []
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        checked.append(name)
+        if name == "r2":
+            reach.note_withheld(name)
+            return False
+        return name == "r1"
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    audience = reach.Reach(org=ORG, audience=reach.parse_audience("group:g"))
+    with reach.bound(audience, metered=False):
+        async with namespace_labels.citing(ORG, "c", [_head(21)]) as cited:
+            taken = await label_scope.scope(ORG, targets)
+        # The gate checked `r2` once, in the citation's build.
+        assert (taken == cited) is (targets == ["c"]) and checked.count("r2") == 1
+        assert reach.withheld_namespaces() == frozenset() and not reach.audience_cut()
+
+
+async def test_a_scope_loaded_for_a_wait_alone_notes_its_checks_cut_and_no_shadow(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request narrowed to a group audience loads its label scope of `c` for a wait
+    alone (`label_scope.unnoted_scope`, as `pg_validation.caller_scope` loads it). Set 23
+    of the shadow names `r2`, which the audience cuts: the build's gate check of `r2` notes
+    that cut on the request, as every gate check of the request does, while the load notes
+    no shadow it lets in. Fails when the load notes its shadows, which no read served, or
+    when it no longer notes its checks' cut, which the docs say it notes; a read that takes
+    the scope after notes the shadows, from the request's memo, with no second check."""
+    checked: list[str] = []
+    noted: list[dict[str, Any]] = []
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        checked.append(name)
+        if name == "r2":
+            reach.note_withheld(name)
+            return False
+        return name == "r1"
+
+    def note_admitted(shadows: Any, capped: Any) -> None:
+        noted.append(dict(shadows))
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(request_work, "note_admitted", note_admitted)
+    audience = reach.Reach(org=ORG, audience=reach.parse_audience("group:g"))
+    with reach.bound(audience, metered=False):
+        loaded = await label_scope.unnoted_scope(ORG, ["c"])
+        assert reach.withheld_namespaces() == frozenset({"r2"}) and noted == []
+        assert await label_scope.scope(ORG, ["c"]) == loaded
+        assert noted == [{SHADOW: loaded.shadows[SHADOW]}] and checked.count("r2") == 1
 
 
 async def test_a_memo_changed_in_place_inside_memos_apart_stays_in_the_block() -> None:

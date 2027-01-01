@@ -10,6 +10,7 @@ import {
   updateLegalHold,
   type HoldTargetInput,
   type LegalHold,
+  type TargetCoverage,
 } from "../api/legalHolds";
 import { listKnowledgeSources } from "../api/knowledgeSources";
 import { Alert, ChoiceGroup } from "../components/ui";
@@ -19,7 +20,7 @@ import { errorLine } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isWorkerSource, type KnowledgeSource } from "../lib/knowledgeSources";
-import { conflictsLine, MIRROR_KEPT, MIRROR_SYNCED_MODES } from "../lib/legalHolds";
+import { COUNTS_WITHHELD, conflictsLine, MIRROR_KEPT, MIRROR_SYNCED_MODES } from "../lib/legalHolds";
 
 const REASON_MAX = 500;
 
@@ -54,7 +55,7 @@ export function placeErrorCopy(err: unknown): { text: string; blocks: boolean } 
   }
   if (reason === "target_limit") {
     return {
-      text: "A legal hold takes up to 500 targets. Add a source instead of its documents, or place a second hold for the same matter.",
+      text: "A legal hold takes up to 500 targets, and when your labels may hide a document, each address a link is held at counts as one. Add a source instead of its documents, or place a second hold for the same matter.",
       blocks: false,
     };
   }
@@ -113,25 +114,28 @@ export function repositoriesIn(rows: readonly CodeRepoSummary[], namespace: stri
 }
 
 /** "Covers 38 documents: weekly-planning 31, acme/handbook 12, 7 documents"; a mirrored
- *  source reads "drive: copies in the mirror are kept (not counted)". `names`: a
- *  repository's name by its id. */
+ *  source reads "drive: copies in the mirror are kept (not counted)"; a hold that
+ *  withholds its counts says why. `names`: a repository's name by its id. */
 export function coverageLine(hold: LegalHold, names: Readonly<Record<string, string>> = {}): string {
-  const docs = hold.coverage.filter((c) => c.target.startsWith("document:")).reduce((n, c) => n + c.documents, 0);
+  if (hold.counts_withheld) return COUNTS_WITHHELD;
+  const count = (c: TargetCoverage) => c.documents ?? 0;
+  const docs = hold.coverage.filter((c) => c.target.startsWith("document:")).reduce((n, c) => n + count(c), 0);
   const kept = MIRROR_KEPT.toLowerCase();
   const parts = hold.coverage.flatMap((c) => {
     if (c.target.startsWith("source:")) {
       const name = c.target.slice("source:".length);
-      if (c.mirrored && c.documents === 0) return [`${name}: ${kept}`];
-      return [`${name} ${c.documents.toLocaleString()}${c.mirrored ? ` (${kept})` : ""}`];
+      if (c.mirrored && count(c) === 0) return [`${name}: ${kept}`];
+      return [`${name} ${count(c).toLocaleString()}${c.mirrored ? ` (${kept})` : ""}`];
     }
     if (c.target.startsWith("repository:")) {
       const id = c.target.slice("repository:".length);
-      return [`${names[id] ?? `repository ${id}`} ${c.documents.toLocaleString()}`];
+      return [`${names[id] ?? `repository ${id}`} ${count(c).toLocaleString()}`];
     }
     return [];
   });
   if (docs) parts.push(`${docs.toLocaleString()} document${docs === 1 ? "" : "s"}`);
-  const total = `Covers ${hold.documents.toLocaleString()} document${hold.documents === 1 ? "" : "s"}`;
+  const n = hold.documents ?? 0;
+  const total = `Covers ${n.toLocaleString()} document${n === 1 ? "" : "s"}`;
   return parts.length ? `${total}: ${parts.join(", ")}` : total;
 }
 

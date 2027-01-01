@@ -175,10 +175,9 @@ vi.mock("../../api/definitions", () => ({
   allowBoth: vi.fn(),
   confirmDisagreement: vi.fn(),
 }));
-// The Curator tab's read, which no other tab makes, beside how many findings it asks for:
-// the module's own constant, and nothing else of it.
+// The Curator and Proposals tabs' read: the module's own exports, with `curator.status` stubbed.
 vi.mock("../../api/curator", async (importOriginal) => ({
-  CURATOR_FINDINGS_MAX: (await importOriginal<typeof import("../../api/curator")>()).CURATOR_FINDINGS_MAX,
+  ...(await importOriginal<typeof import("../../api/curator")>()),
   curatorStatus: vi.fn(async () => ({})),
 }));
 const confirmAction = vi.hoisted(() => vi.fn(async (_options: { signal?: AbortSignal }) => true));
@@ -612,6 +611,20 @@ describe("ReviewQueue", () => {
     ).toBeVisible();
     expect(listConflicts).toHaveBeenCalledTimes(3);
     expect(listAuditLog).toHaveBeenCalledTimes(1);
+  });
+
+  // Rows the entity pass re-emits share a version. Fails when the next page is asked with
+  // the version alone, which starts below it and never lists the rest of that version.
+  it("asks the next page within a version with the row cursor the page answered", async () => {
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: pairOf("a", "b", 30), next_before_version: 30, next_row_cursor: "after-b" })
+      .mockResolvedValue({ rows: pairOf("c", "d", 30), next_before_version: null });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
+    await waitFor(() => expect(listConflicts).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(listConflicts).mock.calls[1][1]).toMatchObject({ before_version: 30, row_cursor: "after-b" });
   });
 
   it("retries the failed history read without adding another page of conflicts", async () => {
@@ -8885,6 +8898,25 @@ describe("ReviewQueue", () => {
     expect(screen.getAllByText("Restored")).toHaveLength(1);
   });
 
+  it("offers Undo for a row retired behind a memory the reader may not read", async () => {
+    // memory.statuses names no successor the reader may not read, so nothing says the row
+    // moved: the guarded restore checks the memory it is retired behind.
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAutoResolved).mockResolvedValue(
+      page([
+        retired("hidden", { current: { status: "superseded", superseded_by: "" } }),
+        retired("failed", { current: { status: "superseded", superseded_by: "" } }),
+      ]),
+    );
+    vi.mocked(listUnsuperseded).mockResolvedValue(new Map([["id-failed", "2026-10-02T10:00:00Z"]]));
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await openBrowse(/Auto-resolved/);
+    expect(await screen.findByRole("button", { name: "Undo retirement of hidden" }, WAIT)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo retirement of failed" })).toBeTruthy();
+    expect(screen.queryByText("Restored")).toBeNull();
+  });
+
   it("offers Undo for a row whose state could not be read, whatever its records say", async () => {
     // A repeat Undo of a restored row answers restored, so offering it is harmless.
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
@@ -10224,6 +10256,10 @@ describe("ReviewQueue", () => {
   });
 
   it("counts the queue under its heading and shows each conflict's time as a list time", async () => {
+    // A list time names the year of a date outside this one.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => void vi.useRealTimers());
+    vi.setSystemTime(new Date("2026-12-23T12:00:00Z"));
     vi.mocked(countReview).mockResolvedValue({ total: 4 });
     vi.mocked(listConflicts).mockResolvedValue({
       rows: [conflict("k/one"), conflict("k/two")],

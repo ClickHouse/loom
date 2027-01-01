@@ -1668,12 +1668,11 @@ async def witness_candidates(
     the sources whose copies the read keeps, the stored keys that may admit the reader and
     the observed sources whose copies store none. The read scans the namespaces by their
     names, so it holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`)."""
+    (`request_work.decided_scope`)."""
     if not f.namespaces:
         return []
     params: dict[str, Any] = {"org": org, "w_ns": after[0], "w_uri": after[1], "n": n}
-    label = await label_scope.scope(org, f.namespaces)
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, f.namespaces)
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params, prefix="wl"),

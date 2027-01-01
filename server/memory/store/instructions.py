@@ -29,7 +29,7 @@ from server.core import governance_journal, label_scope
 from server.core.ch import statement_ceilings
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_params import chunks, one_of
-from server.core.naming import every_key_name, key_names
+from server.core.naming import every_key_name, key_names, other_key_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.instruction_lines import NIL_ID
@@ -108,7 +108,8 @@ class MemoryRef:
 
 
 # The namespaces by their names before the versions are resolved, and the whole label
-# condition on the newest tagged version, in HAVING, with the label columns it tests.
+# condition on the newest tagged version, in HAVING, with the label columns and the writer
+# it tests.
 _LOCATE_SQL = """
 SELECT namespace, agent, user_id, session_id, memory_key,
        argMax(memory_id, version)             AS head_id,
@@ -117,7 +118,7 @@ SELECT namespace, agent, user_id, session_id, memory_key,
        argMax(tombstoned_at IS NULL, version) AS head_live,
        argMax(pinned, version)                AS head_pinned,
        argMax(reinforcement_count, version)   AS head_reinforcement,
-       max(updated_at)                        AS last_updated/*newest_label*/
+       max(updated_at)                        AS last_updated/*newest_label*//*newest_writer*/
 FROM loom.memory
 WHERE org = {{org:String}}
   AND /*key*/
@@ -152,7 +153,9 @@ async def locate_repo_keys(
         params["prefixes"] = list(prefixes)
         prefix_clause = "\n  AND substring(toString(memory_id), 1, 13) IN {prefixes:Array(String)}"
     sql = _LOCATE_SQL.format(prefixes=prefix_clause, scope=scope_and(scope, params))
-    sql = await label_scope.filled(sql, params, org=org, targets=namespaces)
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     rows = await _query_located(sql, params, ch)
     return [
         Located(
@@ -420,12 +423,6 @@ LIMIT 10000
 """
 
 
-def _other_name(namespace: str) -> str:
-    """The other name of `namespace`'s target (`naming.key_names`): its derived shadow, or
-    the target of a shadow."""
-    return next(n for n in key_names(namespace) if n != namespace)
-
-
 async def refs_for_memories(
     org: str, keys: Collection[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], list[MemoryRef]]:
@@ -456,7 +453,7 @@ async def refs_for_memories(
     out: dict[tuple[str, str], list[MemoryRef]] = {}
     for r in rows:
         namespace = str(r["namespace"])
-        key = (_other_name(namespace) if r["moved"] else namespace, str(r["memory_id"]))
+        key = (other_key_name(namespace) if r["moved"] else namespace, str(r["memory_id"]))
         state, sha8 = str(r["last_state"]), str(r["last_sha8"])
         if key not in wanted or (state == "declined" and not sha8):
             continue

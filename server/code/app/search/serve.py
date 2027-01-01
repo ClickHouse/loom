@@ -8,6 +8,7 @@ from typing import Any
 from server.code.app import history as code_history
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.routes import _scoped_route
+from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
 from server.code.app.search.state import _model_name, _SearchState
 from server.code.app.search.track import _track
@@ -82,6 +83,17 @@ async def _serve_unfused(
         )
 
 
+def _body_group(st: _SearchState, ranked: list[CodeUnit], top_k: int) -> tuple[int, ...]:
+    """A partial group cannot displace an earlier result on a shorter page."""
+    if group := st.body_group:
+        page = ranked[:top_k]
+        positions = tuple(i for i, u in enumerate(page) if u.unit_id in group)
+        if not all(group) or tuple(page[i].unit_id for i in positions) != group:
+            return ()
+        return positions
+    return ()
+
+
 async def _serve_page(
     repo: CodeRepo,
     org: str,
@@ -94,6 +106,7 @@ async def _serve_page(
     bodies: str,
     track_path: str,
     embedder: Any,
+    question: str = "",
 ) -> int:
     """Settle the route, pay for the history section, fill the page's
     bodies within the budget and track the named path; returns the
@@ -117,6 +130,54 @@ async def _serve_page(
             section_tokens = int(history_section.get("tokens", 0))
             result.history = history_section
     with code_span("search.bodies", route=result.route):
+        from server.code.app.search.function_question import called_body, group_subject
+        from server.code.app.search.go_callbacks import CALLBACK_STAGE
+        from server.code.app.search_fanout import FANOUT_MEMBER
+
+        prefer = (
+            question
+            and bodies == "auto"
+            and token_budget
+            and not FANOUT_MEMBER.get()
+            and not result.page_offset
+            and not constrained
+            and not st.reranked
+            and not history_rows
+            and not history_section
+            and not result.abstain
+            # Timing out on optional supporting source does not undo a
+            # verified direct call. The reply still discloses the timeout.
+            and (
+                not result.partial
+                or (
+                    st.body_group
+                    and not result.incomplete_retrieval
+                    and result.budget is not None
+                    and result.budget.cut == [CALLBACK_STAGE]
+                )
+            )
+        )
+        preferred = None
+        group: tuple[int, ...] = ()
+        if prefer:
+            allow_group = (st.body_group or st.named_method_id) and group_subject(
+                st.group_question or question,
+                ranked[:top_k],
+                st.body_group + st.supporting_ids or (st.named_method_id,),
+            )
+            if allow_group:
+                group = _body_group(st, ranked, top_k)
+            if (
+                allow_group
+                and st.named_method_id
+                and min(top_k, len(ranked)) > 1
+                and ranked[1].unit_id == st.named_method_id
+            ):
+                preferred = 1
+            elif not result.partial:
+                preferred = called_body(
+                    question, ranked, page_size=top_k, verified_export=st.imported_id
+                )
         await fill_page(
             repo,
             org,
@@ -127,7 +188,20 @@ async def _serve_page(
             bodies=bodies,
             token_budget=token_budget,
             section_tokens=section_tokens,
+            preferred_body=preferred,
+            body_group=group,
         )
+        if (
+            len(group) == 3
+            and len(result.units) == min(len(ranked), top_k)
+            and any(result.units[i].elided for i in group)
+            and (
+                alternative := await factory_page(
+                    ranked[:top_k], group, token_budget, result.budget
+                )
+            )
+        ):
+            result.units, result.tokens_returned = alternative
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:
@@ -161,9 +235,10 @@ def _explain_score(
     shortlist_n: int,
 ) -> None:
     """Write `result.score_explanation`: how the answer was reached, from
-    the fusion label through every phase's part, and name the package entries the
+    the fusion label through every phase's part, and name the optional lookups the
     deadline cut."""
     if st.result.budget is not None:
+        st.result.budget.drop(st.definitions_cut)
         st.result.budget.drop(st.entries_cut)
     result, work, constrained, scope = st.result, st.work, st.constrained, st.scope
     lexical_rows, vector_rows, history_rows = st.lexical_rows, st.vector_rows, st.history_rows

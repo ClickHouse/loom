@@ -42,7 +42,7 @@ from typing import Any, ClassVar, Literal, Protocol, cast
 
 from server.auth import authz, reach, sharing
 from server.auth.context import current_auth, principal_of
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.code.domain import units
 from server.core import request_work
@@ -380,7 +380,8 @@ async def _viewer(auth: AuthInfo | None, org: str, namespace: str) -> Viewer:
     request narrowed to an audience holds none."""
     if reach.narrowed():
         return Viewer(namespace_admin=False)
-    return Viewer(namespace_admin=await authz.row_reach(org, namespace, Role.ADMIN) is True)
+    with keeping_unverified():
+        return Viewer(namespace_admin=await authz.row_reach(org, namespace, Role.ADMIN) is True)
 
 
 async def _details(
@@ -1086,6 +1087,7 @@ async def _namespace_cards(
             held,
             op=OP,
             sync_block_shown=(),  # a card carries no last good pass
+            counted=await source_passes.counts_decided(org, namespace, srcs, op=OP),
             admitted={card.name: card.documents for card in out.cards},
         )
         for card in out.cards:

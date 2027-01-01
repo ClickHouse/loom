@@ -216,11 +216,14 @@ class Runner:
 
     async def until_org_d_left_wait(self) -> None:
         org = schedule.ORGS[3]
-        end = time.monotonic() + 1800
+        end = time.monotonic() + schedule.ORG_D_WAIT_S
         waiting = ("", org_deletions.WAIT)  # no record yet, or in its stop wait
         while (step := await self.blocking(self.d.org_deletion_step, org)) in waiting:
             if time.monotonic() > end:
-                raise GateError(f"F4: org D's deletion still at {step or 'no row'} after 30 min")
+                minutes = schedule.ORG_D_WAIT_S // 60
+                raise GateError(
+                    f"F4: org D's deletion still at {step or 'no row'} after {minutes} min"
+                )
             await asyncio.sleep(10)
 
     # -- workload ---------------------------------------------------------------------------
@@ -695,7 +698,7 @@ class Runner:
         d = self.d
         assert isinstance(d, ContentDeployment), d.profile
         found = await self.blocking(
-            lambda: d.child(command, {"case": case, "shards": d.shard_ports})
+            lambda: d.child(command, {"case": case, "shards": d.shard_targets()})
         )
         self.fact(case, found["problems"])
         for problem in found["problems"]:
@@ -723,7 +726,7 @@ class Runner:
             lambda: wait_for(lambda: bool(self.d.holder()), 300, "a workers-lease holder")
         )
 
-    async def suspend_and_delete_d(self) -> None:
+    async def suspend_and_delete_d(self, immediate: bool) -> None:
         org = schedule.ORGS[3]
         url = self.d.servers["A"].url
         got = await self.wl.client.call(
@@ -740,9 +743,10 @@ class Runner:
         if a.status != 200:
             raise GateError(f"F4: org.update suspended answered {a}")
         self.wl.stopped_orgs.add(org)
-        a = await self.wl.client.call(
-            url, "org.delete", {"name": org}, org=schedule.ADMIN_ORG, admin=True
-        )
+        body: dict[str, Any] = {"name": org}
+        if immediate:
+            body |= {"immediate": True, "reason": "fault gate"}
+        a = await self.wl.client.call(url, "org.delete", body, org=schedule.ADMIN_ORG, admin=True)
         if a.status != 200:
             raise GateError(f"F4: org.delete answered {a}")
         self.deleted.add(org)
@@ -895,51 +899,58 @@ class Runner:
 
     async def oracle(self) -> None:
         wl = self.wl
-        readback, docs = await wl.readback(self.deleted)
-        covered = {
-            w.sentinel
-            for w in wl.ledger.writes
-            for e in wl.ledger.erasures
-            if w.sentinel and e.covers(w)
-        }
-        payload = {
-            "orgs": list(schedule.ORGS),
-            "deleted": sorted(self.deleted),
-            "watched": sorted(covered),
-            "erasures": [e.scope() for e in wl.ledger.erasures if e.state != "refused"],
-            "ch_ports": list(self.d.ch_ports),
-            "rewritten": oracle.rewritten(wl.ledger.writes, readback),
-        }
-        snap = child.load(await self.blocking(self.d.child, "snapshot", payload))
-        for e in wl.ledger.erasures:
-            if e.contended or e.scope_type == "speaker":
-                snap.residue[f"census of erasure {e.id}"] = {t: n for t, n in e.census.items() if n}
-        report = oracle.judge(
-            wl.ledger.writes,
-            wl.ledger.reads,
-            wl.ledger.erasures,
-            readback,
-            docs,
-            snap,
-            self.deleted,
-            two_stores=self.d.two_stores,
-        )
-        statements, reads = await self.blocking(self.d.search_reads)
-        cold_reads.judge(statements, reads, self.windows, report)
-        marks = [t for _, _, t in self.marks]
-        for line in await wl.visibility(marks, self.deleted):
-            report.add("I1", "search", line)
-        report.violations = self.violations + report.violations
-        self.violations = []
-        self.report["oracles"].append(
-            {
-                "phase": self.phase,
-                "violations": [str(v) for v in report.violations],
-                "derived": report.derived,
-                "notes": report.notes,
-                "markers": snap.markers,
+        report, markers = oracle.Report(), 0
+        try:
+            readback, docs = await wl.readback(self.deleted)
+            covered = {
+                w.sentinel
+                for w in wl.ledger.writes
+                for e in wl.ledger.erasures
+                if w.sentinel and e.covers(w)
             }
-        )
+            payload = {
+                "orgs": list(schedule.ORGS),
+                "deleted": sorted(self.deleted),
+                "watched": sorted(covered),
+                "erasures": [e.scope() for e in wl.ledger.erasures if e.state != "refused"],
+                "ch_ports": list(self.d.ch_ports),
+                "rewritten": oracle.rewritten(wl.ledger.writes, readback),
+            }
+            snap = child.load(await self.blocking(self.d.child, "snapshot", payload))
+            for e in wl.ledger.erasures:
+                if e.contended or e.scope_type == "speaker":
+                    snap.residue[f"census of erasure {e.id}"] = {
+                        t: n for t, n in e.census.items() if n
+                    }
+            report = oracle.judge(
+                wl.ledger.writes,
+                wl.ledger.reads,
+                wl.ledger.erasures,
+                readback,
+                docs,
+                snap,
+                self.deleted,
+                two_stores=self.d.two_stores,
+            )
+            markers = snap.markers
+            statements, reads = await self.blocking(self.d.search_reads)
+            cold_reads.judge(statements, reads, self.windows, report)
+            await self.blocking(self.d.judge_backups, report)
+            marks = [t for _, _, t in self.marks]
+            for line in await wl.visibility(marks, self.deleted):
+                report.add("I1", "search", line)
+        finally:  # an error ends the run, whose report keeps the violations found before it
+            report.violations = self.violations + report.violations
+            self.violations = []
+            self.report["oracles"].append(
+                {
+                    "phase": self.phase,
+                    "violations": [str(v) for v in report.violations],
+                    "derived": report.derived,
+                    "notes": report.notes,
+                    "markers": markers,
+                }
+            )
 
 
 def _web_worker(pid: int) -> bool:

@@ -93,6 +93,7 @@ from server.memory.app.search.scope import (
     _prelaunch_canonical_lookup,
     _resolve_entity_scope,
     _SearchRun,
+    query_reads,
 )
 from server.memory.app.search.shared_definitions import without_withheld_definitions
 from server.memory.app.search.side_legs import (
@@ -249,7 +250,7 @@ async def _search_op(input: MemorySearchInput) -> MemorySearchOutput:
     if not input.page:
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
-            scan_ceiling.refuse_search(input.org, input.namespace)
+            await scan_ceiling.refuse_search(input.org, input.namespace)
     input = input.model_copy()
     input._private_notes = input._names_replaced = input._follow_replaced = True
     input._ranks_settled = rank_reasons(input.tags)
@@ -467,8 +468,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
 
         await _prelaunch_canonical_lookup(input, run, llm_query_entities, actual_work)
 
+        reads = query_reads(input, run)
         query_vec = await _embed_search_query(
-            input, embedder, hyde_query, date_suffix, search_budget, actual_work, _clock
+            input, embedder, hyde_query, date_suffix, search_budget, actual_work, _clock, reads
         )
 
         await _resolve_entity_scope(input, run, llm_query_entities, actual_work)
@@ -515,6 +517,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             pool_top_k=pool_top_k,
             endpoint=endpoint,
             prompt_template=prompt_template,
+            reads=reads,
             actual_work=actual_work,
             clock=_clock,
             derived_aggregate_cache=_derived_aggregate_cache,
@@ -665,8 +668,12 @@ async def _admit(
     """The search overlay's gap read (`overlay.admit`), then the term leg's launch. The
     rest of the pass reads sequentially when the read found an unconfirmed marker or
     waited. A namespace past the cap and holding an owed delivery waits as at the barrier
-    instead, a re-entrant pass (a fallback, a re-read) no longer than its parent's time
-    left, a first pass the barrier's own bound; a parked delivery is named in `degraded`."""
+    instead, or under a read scope narrowed to a user or a session for that user's or
+    session's revisions, one whose rows the caller's label scope may leave out waits for the
+    revisions the caller reads, and a derived shadow the scope reads a label set of waits
+    for the caller's own revisions, a re-entrant pass (a fallback, a re-read) no longer than
+    its parent's time left, a first pass the barrier's own bound; a parked delivery is named
+    in `degraded`."""
     cap_s = search_budget.wall_left_s() if getattr(input, "_pass_depth", 0) else None
     run.overlays, sequential = await overlay.admit(input.org, run.namespaces, cap_s)
     if sequential:

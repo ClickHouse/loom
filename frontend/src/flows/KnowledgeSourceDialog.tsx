@@ -137,6 +137,7 @@ import {
   type SetField,
   type SourceForm,
   type WorkerKind,
+  syncCountsWithheld,
 } from "../lib/knowledgeSources";
 import { miningAppliedLine, miningDefault } from "../lib/decisionMining";
 import { toast } from "../components/Toast";
@@ -1386,8 +1387,8 @@ export function AcceptAbsentDialog({
       open={open}
       onOpenChange={onOpenChange}
       width={460}
-      title={acceptAbsentTitle(source.sync)}
-      description={acceptAbsentDescription(name, source.sync)}
+      title={acceptAbsentTitle(source.sync, syncCountsWithheld(source))}
+      description={acceptAbsentDescription(name, source.sync, syncCountsWithheld(source))}
       footer={
         <>
           <CancelButton />
@@ -1487,8 +1488,7 @@ export function RetireSourceDialog({
   /** The kind of a worker source: its copies always go with it, whatever the request asks. */
   worker?: WorkerKind | null;
   /** Its documents a legal hold preserves, as the list answers a namespace admin; absent
-   *  for anyone else, and for an admin whose labels may hide one of an assigned source's
-   *  copies, whose removal then withholds its counts. */
+   *  for anyone else. */
   documentsOnHold?: number | null;
   /** Its retention and the changes that delete its documents once their hour has passed,
    *  as the list answers them: retiring it without its documents ends both. */
@@ -1539,10 +1539,10 @@ export function RetireSourceDialog({
       // A worker source's answer words its copies; an answer without the word, as of any
       // other source, keeps the sentence its kind and access give. A source assigned with
       // namespace access answers the copies still live, which says more than `retiring`,
-      // unless it withholds the count (`documents_withheld`); a mirrored one's copies are
-      // only queued for the mirror, so its answer counts none.
+      // or withholds the count, which `retiredMessage` words too; a mirrored one's copies
+      // are only queued for the mirror, so its answer counts none.
       const inNamespace = worker === "assigned" && access === "namespace";
-      const said = inNamespace && out.copies === "retiring" && !out.documents_withheld ? "" : copiesWords(out);
+      const said = inNamespace && out.copies === "retiring" ? "" : copiesWords(out);
       // A server a release behind retires the documents restorably: never said to be gone.
       const behind = forGood && notApplied(out, ["reason", "requester"]).length > 0;
       const retired = behind
@@ -1632,9 +1632,9 @@ export function RetireSourceDialog({
 }
 
 /** A retirement's message, then the documents a legal hold keeps. An answer that
- *  withholds its counts (`documents_withheld`) answers 0 however many a hold keeps, so the
- *  message says they stay uncounted, in words every caller may read, rather than let the
- *  retirement read as taking every copy. An answer that counts them names the hold only
+ *  withholds its counts (`documents_withheld`) counts none however many a hold keeps, so
+ *  the message says they stay uncounted, in words every caller may read, rather than let
+ *  the retirement read as taking every copy. An answer that counts them names the hold only
  *  where the list showed the held count (`holdsShown`), and otherwise says a namespace
  *  admin preserves them. */
 function withKept(said: string, held: number, holdsShown: boolean, withheld: boolean): string {

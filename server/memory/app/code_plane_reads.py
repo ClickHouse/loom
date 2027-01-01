@@ -18,8 +18,9 @@ from server.code.domain.declaration import fingerprint_version
 from server.code.domain.draft_doc import Scope
 from server.code.domain.extract import bounded_parse
 from server.code.domain.lesson import copied_class
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.background import gather_or_cancel
+from server.core.ch import uncounted_in_request
 from server.core.hashing import hash_text
 from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_narrowed
@@ -40,7 +41,7 @@ from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.store import code_links as links_store
 from server.memory.store import code_plane_reads as reads
 from server.memory.store import records
-from server.memory.store.code_links import LinkRow
+from server.memory.store.code_links import LinkRow, StoredAt
 from server.observability import degradations
 from server.settings import settings
 
@@ -153,15 +154,15 @@ async def lessons_for_symbol(
     served = await reads.served_excerpts(
         org,
         namespaces,
-        [links_store.linked_memory(a) for a, _, _ in matched],
+        [links_store.stored_at(a) for a, _, _ in matched],
         limit=limit,
         changed=_changed_memories(matched),
     )
     served, _dropped = await current_file_rows(org, served, requested=False)
     _note_lessons(served)
-    rows = {str(r["mid"]): r for r in served}
+    rows = {links_store.stored_at(r): r for r in served}
     # a link of a row the read left out (another writer's in a shadow) names nothing
-    matched = [(a, state, hint) for a, state, hint in matched if a["memory_id"] in rows]
+    matched = [(a, s, hint) for a, s, hint in matched if links_store.stored_at(a) in rows]
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(
         (on_trunk and a["deps_changed"]) or relocation(_on_branch(a, state))
@@ -170,7 +171,7 @@ async def lessons_for_symbol(
     out: dict[str, tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = {}
     local_code_changes: set[str] = set()
     for a, state, suggestion in matched:
-        row = rows[a["memory_id"]]
+        row = rows[links_store.stored_at(a)]
         if row["mid"] in out:
             continue
         if inputs_now(org, row | {"sha": hash_text(row["content_sha256"])}) != a["inputs_hash"]:
@@ -214,8 +215,14 @@ async def lesson_names(org: str, namespaces: Sequence[str]) -> list[str]:
     """The names a lesson read of `namespaces` may serve a row under (`served_excerpts`):
     the namespaces and each shadow of them the request reads on loom.memory, with no
     version an open publication request lets in. A shadow row's links carry the shadow's
-    name, so the links of the lessons are read under these."""
+    name, so the links of the lessons, and those `memory.for_file` reads for a file
+    (`for_file._linked`), are read under these. Those reads take the links of memories
+    the caller is not served too, and whether the heads read after each runs follows them
+    (`code_links.heads_by_identity`, `path_hint_heads`), so the request holds its store
+    figures back by the scope and the org here, before the links are read
+    (`request_work.withhold_store_parts_under`)."""
     label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    await request_work.withhold_store_parts_under(org, label)
     return label_scope.read_names(label, table="loom.memory")
 
 
@@ -223,14 +230,19 @@ async def _lesson_links(
     org: str, trunk: str, paths: Sequence[str], namespaces: Sequence[str]
 ) -> list[LinkRow]:
     """The live links of `trunk` on `paths`, those there before a move or made there
-    included, of the memories the lesson read may serve (`lesson_names`)."""
-    return await links_store.for_paths(
-        org,
-        [trunk],
-        list(paths),
-        include_former=True,
-        namespaces=await lesson_names(org, namespaces),
-    )
+    included, of the memories the lesson read may serve (`lesson_names`). The link table
+    carries no label column and sorts by code path, then by symbol, before memory
+    namespace, so each of the three statements of `links_store.for_paths` reads the links
+    of every memory namespace linked to the files, those of namespaces the caller cannot
+    read among them: the names prune nothing inside a path's granules. So the statements
+    count in none of the request's figures (`ch.uncounted_in_request`), in any org. The
+    links they answer are the names' alone, and the reads of those links' memories after
+    them stay counted."""
+    names = await lesson_names(org, namespaces)
+    with uncounted_in_request():
+        return await links_store.for_paths(
+            org, [trunk], list(paths), include_former=True, namespaces=names
+        )
 
 
 def _note_lessons(served: Sequence[Mapping[str, Any]]) -> None:
@@ -571,13 +583,13 @@ async def _parse_link_source[T](read: Awaitable[T]) -> T:
     return result
 
 
-def _changed_memories(matched: list[tuple[LinkRow, str, str]]) -> list[str]:
-    """The memories whose code changed: a memory's state is that of its first matched
-    link, as the ranking of `lessons_for_symbol` reads it."""
-    states: dict[str, str] = {}
+def _changed_memories(matched: list[tuple[LinkRow, str, str]]) -> list[StoredAt]:
+    """The memories whose code changed, by their stored rows: a memory's state is that of its
+    first matched link, as the ranking of `lessons_for_symbol` reads it."""
+    states: dict[StoredAt, str] = {}
     for a, state, _ in matched:
-        states.setdefault(a["memory_id"], state)
-    return [mid for mid, state in states.items() if state == "changed"]
+        states.setdefault(links_store.stored_at(a), state)
+    return [at for at, state in states.items() if state == "changed"]
 
 
 def _verified_matches(
@@ -585,11 +597,11 @@ def _verified_matches(
 ) -> list[tuple[LinkRow, str, str]]:
     """Check every matching link before a branch or a permission check hides its marks."""
     blocked = {
-        link["memory_id"]
+        links_store.stored_at(link)
         for link, state, _ in matched
         if state != "fresh" or link["deps_changed"] or link["deps_more"]
     }
-    return [entry for entry in matched if entry[0]["memory_id"] not in blocked]
+    return [entry for entry in matched if links_store.stored_at(entry[0]) not in blocked]
 
 
 def _matched(

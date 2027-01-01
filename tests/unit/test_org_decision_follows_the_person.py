@@ -835,6 +835,9 @@ _ASKS_FOR_A_SUBJECT = {
     ("server/auth/oauth.py", "_sign_in_refusal"),
     ("server/auth/oauth.py", "issue_session"),
     ("server/auth/oauth.py", "_refresh_session"),
+    # A password sign-in's read before its session count, in the account's own org: the
+    # sign-in's own check answers from its memo.
+    ("server/auth/oauth.py", "admit_password_session"),
     ("server/auth/device.py", "device_approve"),
     ("server/auth/org_claims.py", "_redeem_for_email"),
     ("server/knowledge/app/connected_accounts.py", "_standing"),

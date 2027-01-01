@@ -41,7 +41,8 @@ class KnowledgeSourceProgress(BaseModel):
         "assigned to a worker subject whose copies every reader of the namespace reads; "
         "`admitted`: of any other source (mirrored, connected, crawl or a source worker's "
         "registration), only the documents the caller may read, and every other figure null; "
-        "of an assigned one whose copies the caller's labels may hide, every figure null.",
+        "of an assigned one where your labels may hide a document of the namespace, or could "
+        "not be read, every figure null.",
     )
     pages_listed: int | None = Field(
         None,

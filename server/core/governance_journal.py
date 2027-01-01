@@ -230,6 +230,7 @@ _SHARD_CONTENT = frozenset(
         "vector_centres",
         "chunk_terms",
         "postings",
+        "pair_postings",
         "term_df",
         "term_changes",
         "document_blobs",
@@ -374,15 +375,17 @@ _PATHS: dict[str, PathRule] = {
     "memory.delete_version": _removal(_MEMORY_RETIRE),
     "memory.clear": _removal(_MEMORY),
     "memory.demote": _removal(_SHARED),
-    # The version's text and every row derived from it: search documents, excerpts, kind
-    # records and the decision proposals built on them, cached answers and precedents that
-    # quote the key, link suggestions, and what agents asked to change on the memory.
+    # The version's text and every row derived from it: search documents, excerpts, the
+    # operands stated beside its text, kind records and the decision proposals built on
+    # them, cached answers and precedents that quote the key, link suggestions, and what
+    # agents asked to change on the memory.
     "memory.redact": _removal(
         frozenset(
             {
                 "loom.memory",
                 "loom.memory_embeddings",
                 "loom.memory_chunks",
+                "loom.derived_facts",
                 "loom.memory_records",
                 "loom.memory_record_versions",
                 "loom.memory_record_fields",
@@ -696,8 +699,9 @@ _PATHS: dict[str, PathRule] = {
     # An org's IVF lists (`server/knowledge/store/org_lists.py`): a generation no writer
     # codes into and no search reads, a re-list's or a move's rows of versions that ended,
     # a namespace's rows and records under a model it no longer serves, every org's sets
-    # after a restore of the cell's ClickHouse, and an org's after a restore of its rows on
-    # a content shard.
+    # after a restore of the cell's ClickHouse, and an org's, with its rows on the restored
+    # shard and its restored namespaces' on their other shards, after a restore of its rows
+    # on a content shard.
     "knowledge.org_lists": PathRule(
         "housekeeping",
         frozenset({"loom.content_org_lists", "content.vector_codes_org"}),
@@ -708,7 +712,9 @@ _PATHS: dict[str, PathRule] = {
             "re-list or a move wrote of versions that ended meanwhile, which the masking pass "
             "deleted already, a moved row's old copy, a namespace's rows and records under a "
             "model it no longer serves once their members left the sums, and every set whose "
-            "sums a restore may have outdated; a set is derived, and the org trains again"
+            "sums a restore may have outdated, with its org's rows on a restored shard and "
+            "the restored namespaces' on their other shards; a set is derived, and the org "
+            "trains again"
         ),
     ),
     # A content slice's training deleting every generation of a model's space but the one
@@ -783,6 +789,18 @@ _PATHS: dict[str, PathRule] = {
             "id, an org deletion dropped or a move took elsewhere, which no directory row "
             "places there, and an org's current rows before their backed-up copy and the "
             "batch logs since bring them back; what ended them was recorded"
+        ),
+    ),
+    # A split's source shard (`server/knowledge/app/content_move.py`): the rows of the
+    # buckets it moved, once a backup of the target holds them.
+    "content.move": PathRule(
+        "housekeeping",
+        _SHARD_CONTENT,
+        "cli",
+        reason=(
+            "deletes from a split's source shard the rows of the writer buckets the split "
+            "moved, once a backup of the target that holds them is complete; every read "
+            "serves those buckets from the target since the flip"
         ),
     ),
     # A dropped content namespace's batch logs, term statistics and org lists' records,
@@ -1017,6 +1035,7 @@ _PATHS: dict[str, PathRule] = {
             "pg:loom.run_read_items",
             "loom.decision_proposals",
             "loom.decision_mining",
+            "loom.document_label_heads",
         },
         # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
         # the head of a document whose removal is purged.
@@ -1041,6 +1060,18 @@ _PATHS: dict[str, PathRule] = {
             "sweeps originals that no live document names and no pending write still needs, "
             "with their upload records, and bytes rows no catalog row holds; no reader is "
             "served them, and the next pass sweeps a restored one again"
+        ),
+    ),
+    # Each document's label head, written again after a delete of loom.documents rows.
+    "knowledge.label_heads": PathRule(
+        "housekeeping",
+        frozenset({"loom.document_label_heads"}),
+        # after the deletes of a restore that takes itself back, a document purge and a
+        # purge of named revisions, whichever op, worker or command runs them
+        ("op", "worker", "cli"),
+        reason=(
+            "writes each document's label head again from the newest row loom.documents still "
+            "holds, after a delete there that no view sees; no reader is served it"
         ),
     ),
     # The `knowledge_chunk_terms` pass: its orphan step and its answer to a reset.
@@ -1185,6 +1216,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.memory_record_conflicts",
             "loom.memory_doc_stats",
             "loom.memory_reinforcement",
+            "loom.memory_folds",
             "loom.memory_categories",
             "loom.memory_belief_sources",
             "loom.memory_code_links",

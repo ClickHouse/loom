@@ -312,13 +312,13 @@ def receipt_subject(
     late: bool | None = None,
     purged: int | None = None,
     hold_ids: Sequence[int] = (),
-    decisions_kept: int | None = None,
-    copies_reached: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """The subject of every `COPIES_PURGED` row: the source, its kind, the cause and how it
     was decided, the records removed and deferred, and when no live copy was left, always;
     each of the other keys only when given, so every purge's row has one shape and an
-    unset key never reads as null. Ids, names, counts and times only."""
+    unset key never reads as null. Ids, names, counts and times only. Stored whole, and
+    read without its counts and holds by a reader who may not read every copy
+    (`uncounted_receipt`)."""
     subject: dict[str, Any] = {
         "source": source,
         "source_id": source_id,
@@ -335,34 +335,42 @@ def receipt_subject(
         "late": late,
         "purged": purged,
         "hold_ids": [int(h) for h in hold_ids],
-        "decisions_kept": decisions_kept,
-        "copies_reached": [dict(c) for c in copies_reached],
     }
     subject.update((k, v) for k, v in optional.items() if v not in ("", None, []))
     return subject
 
 
-# The audit rows whose subject counts or names documents of a namespace, which may carry
-# a removal entry a reader of the namespace does not hold: a `knowledge.delete` row that
-# names its addresses in a list (a retirement page's and a released hold's delete,
-# `address_hmacs` and an earlier build's `address_sha256s`) and a removal's row, which
-# counts the documents left (`documents_pending`) and those a legal hold keeps
-# (`documents_on_hold`). A person's delete and a sync's retirement of one document name
-# one `source_uri` and count nothing.
-COUNTING_EVENTS: Final = frozenset({"knowledge.delete", "knowledge.source.remove"})
+# The keys of a `COPIES_PURGED` subject that count the source's copies.
+RECEIPT_COUNTS: Final = ("removed", "purged", "deferred")
+
+
+def uncounted_receipt(subject: Mapping[str, Any]) -> dict[str, Any]:
+    """A `COPIES_PURGED` subject as a reader who may not read every copy gets it
+    (`failure_reason.caller_audit_subject`): each count it holds (`RECEIPT_COUNTS`) null,
+    and no `hold_ids`. Its source, cause, mechanism and times stay. The counts take the
+    source's copies at every home, its namespace's mirror among them, which each reader
+    reads through its own access list, and a hold named says a copy was deferred; the
+    copies are gone once the purge has counted them, so no reader with a principal, a
+    namespace admin included, can be judged to read them all."""
+    cut = {k: v for k, v in subject.items() if k != "hold_ids"}
+    cut.update((k, None) for k in RECEIPT_COUNTS if k in cut)
+    return cut
+
+
+# The event of a delete's audit row. One of a retirement page or of a released hold's
+# delete names its addresses in a list (`LISTED_ADDRESSES`: `address_hmacs`, or an earlier
+# build's `address_sha256s`) and counts them; a person's delete and a sync's retirement of
+# one document name one `source_uri` and count nothing.
+DELETE_EVENT: Final = "knowledge.delete"
 LISTED_ADDRESSES: Final = ("address_hmacs", "address_sha256s")
-REMOVAL_COUNTS: Final = ("documents_pending", "documents_on_hold")
 
 
-def uncounted(event_type: str, subject: Mapping[str, Any]) -> dict[str, Any]:
-    """`subject`, a parsed row of one of COUNTING_EVENTS, with nothing that counts or names
-    its documents: a `knowledge.delete` row that names its addresses in a list
-    (`LISTED_ADDRESSES`) with `documents` null and neither list, as a retirement writes one
-    wherever the org may hold a labelled row; a removal's counts null. Any other subject as
-    given."""
-    if event_type == "knowledge.delete" and any(f in subject for f in LISTED_ADDRESSES):
-        kept = {k: v for k, v in subject.items() if k not in LISTED_ADDRESSES}
-        return {**kept, "documents": None}
-    if event_type == "knowledge.source.remove":
-        return {**subject, **{k: None for k in REMOVAL_COUNTS if k in subject}}
-    return dict(subject)
+def uncounted_delete(subject: Mapping[str, Any]) -> dict[str, Any]:
+    """A `DELETE_EVENT` subject as a reader not served its counts gets it
+    (`failure_reason.caller_audit_subject`): one that lists its addresses with `documents`
+    null and neither list, as a retirement writes one wherever the org may hold a labelled
+    row; any other as given."""
+    if not any(f in subject for f in LISTED_ADDRESSES):
+        return dict(subject)
+    kept = {k: v for k, v in subject.items() if k not in LISTED_ADDRESSES}
+    return {**kept, "documents": None}

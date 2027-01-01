@@ -123,6 +123,8 @@ OPEN_ENUMS = frozenset(
         "ConfirmationState",
         "ConversationAppendOutputNotIndexed",
         "DryRunWarningCode",
+        "GapKind",
+        "GapReason",
         "KindAssessmentOutcome",
         "KindAssessmentSource",
         "KindStateKind",

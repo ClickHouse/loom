@@ -13,12 +13,12 @@ It changes nothing it reads: plain reads of the namespace's rows, ledger, direct
 guide, categories, grants and extraction policy, and no recall credit. Its one write is
 an exposure-ledger row for the rows it lists, as memory.list writes, which inside a run
 can feed the usage fold's `acted` credit. A section that cannot be read lands in
-`skipped`, never raises. Under Postgres the report starts once ClickHouse holds what
-the namespace committed (`pg_validation.published_reads`), so its counts, tags and
-categories show every committed write but a parked one, which is not waited for; as
-for a search, the wait may publish another writer's lapsed deliveries. A wait that
-runs out, or a Postgres that does not answer, is reported as `projection` in
-`skipped`.
+`skipped`, never raises. Under Postgres the report starts once ClickHouse holds what the
+namespace committed that the caller's label scope admits
+(`pg_validation.published_reads`), so its counts, tags and categories show every such
+write but a parked one, which is not waited for; as for a search, the wait may publish
+another writer's lapsed deliveries. A wait that runs out, or a Postgres that does not
+answer, is reported as `projection` in `skipped`.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from server.core import request_work
 from server.core.datetimes import naive_utc_now
 from server.identity.api.models_namespace_catalog import NamespaceListCategoriesInput
 from server.identity.api.models_namespace_guide import NamespaceGuideGetInput
@@ -118,8 +119,9 @@ class _Inspect:
         self.scope = request_scope()
         self.skipped: list[str] = []
         self.category_names: dict[str, str] = {}
-        # Under Postgres, whether ClickHouse held what the namespace committed when the
-        # views were read (`published_reads`); a view read short of it is not complete.
+        # Under Postgres, whether ClickHouse held what the namespace committed that the
+        # caller's label scope admits when the views were read (`published_reads`); a view
+        # read short of it is not complete.
         self.published = True
 
     def unpublished(self, reason: str) -> None:
@@ -296,7 +298,12 @@ def _record_exposure(input: MemoryInspectInput, keys: list[str]) -> None:
 
 async def handle_memory_inspect(input: MemoryInspectInput) -> MemoryInspectOutput:
     run = _Inspect(input)
-    async with pg_validation.published_reads(input.org, [input.namespace], run.unpublished):
+    # Each view prunes by the names and applies the label condition to the rows it reads:
+    # the scope and the org decide the store figures before the first read.
+    scope = await request_work.scope_and_withhold(input.org, [input.namespace])
+    async with pg_validation.published_reads(
+        input.org, [input.namespace], run.unpublished, scope=scope
+    ):
         return await _inspect(input, run)
 
 

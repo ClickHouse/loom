@@ -28,6 +28,8 @@ DOC_A = bytes(range(16))
 DOC_B = bytes(range(1, 17))
 WIDE = b"w" * 16
 NARROW = b"n" * 16
+# A user erasure of bob, spelled as his step folds his names.
+BOBS = replay.Erasure(uuid.UUID(int=1), "bob", frozenset({"bob"}))
 
 
 def _head(doc: bytes, version: int, hv: int, state: str = "live", **row: Any) -> dict[str, Any]:
@@ -67,7 +69,7 @@ def _log(
     hv = cb.head_version(epoch, batch)
     if rows is None:
         rows = {"heads": [_head(DOC_A, hv, hv)]} if kind == replay.BATCH else {}
-    return Log(7, 9, 0, hv, kind, prev_landed, cb.payload(rows), written)
+    return Log(7, 9, "acme", 0, hv, kind, prev_landed, cb.payload(rows), written)
 
 
 def _versions(found: list[replay.Batch]) -> list[int]:
@@ -211,6 +213,20 @@ def test_a_logged_batch_comes_back_as_inserted() -> None:
     assert found[0].rows["sync_entries"][0]["source_id"] == group
     # A replay's page is measured by the logged payload.
     assert found[0].size == len(logged.payload) > 0
+
+
+def test_a_logged_batchs_pair_rows_come_back_as_inserted_and_replay_by_their_key() -> None:
+    hv = cb.head_version(1, 1)
+    posting = {"org_id": 7, "ns_id": 9, "term": 3, "level": 1, "doc_key8": 99}
+    posting |= {"content_version": hv, "chunk": 0, "term_count": 2, "hidden_passage": 0}
+    pair = {**posting, "term": 4}
+    rows = {"postings": [posting], "pair_postings": [pair], "heads": [_head(DOC_A, hv, hv)]}
+    found = replay.batches([_log(1, 1, rows=rows), _log(1, 1, replay.CLOSING)])
+    assert found[0].rows["pair_postings"] == [pair]
+    pairs = replay.TABLES["pair_postings"]
+    assert replay.candidates(pairs, found) == [pair]
+    assert replay.missing(pairs, [pair], {replay.present_key(pairs, posting)}) == [pair]
+    assert replay.missing(pairs, [pair], {replay.present_key(pairs, pair)}) == []
 
 
 # -- what a restored table lacks ----------------------------------------------------------
@@ -361,36 +377,37 @@ def test_an_erased_users_version_of_an_unknown_batch_is_ended() -> None:
     theirs = _head(DOC_A, hv, hv, user_id="bob", title="secret")
     found = replay.batches([_log(1, 2, rows={"heads": [theirs]})])
     at = cb.head_version(2, 0)
-    heads = replay.erasure_heads(found, replay.Erased(frozenset({"bob"})), at)
+    heads = replay.erasure_heads(found, [BOBS], at)
     assert len(heads) == 1
-    ended = heads[0]
+    ended, by = heads[0]
     assert (ended["state"], ended["head_version"], ended["title"]) == ("erased", at, "")
     assert ended["access_group"] == GROUP_ZERO and ended["user_id"] == "-"
     assert cb.version_of(ended) == (DOC_A, hv)
+    assert by == [BOBS]
 
 
 def test_an_erased_person_named_on_an_unknown_batch_is_scrubbed() -> None:
     hv = cb.head_version(1, 2)
     named = _head(DOC_A, hv, hv, published_by="human:Bob", protected_by="human:ann")
     found = replay.batches([_log(1, 2, rows={"heads": [named]})])
-    erased = replay.Erased(names=frozenset({"bob"}))
-    (head,) = replay.erasure_heads(found, erased, cb.head_version(2, 0))
+    # Cy's erasure spells no one the head names: it does not reach the version.
+    cys = replay.Erasure(uuid.UUID(int=2), "cy", frozenset({"cy"}))
+    ((head, by),) = replay.erasure_heads(found, [BOBS, cys], cb.head_version(2, 0))
     assert head["state"] == "live"
     assert (head["published_by"], head["protected_by"]) == (ERASED, "human:ann")
+    assert by == [BOBS]
 
 
 def test_a_batch_a_record_names_gets_no_erasure_head() -> None:
     hv = cb.head_version(1, 1)
     theirs = _head(DOC_A, hv, hv, user_id="bob")
     found = replay.batches([_log(1, 1, rows={"heads": [theirs]}), _log(1, 1, replay.CLOSING)])
-    erased = replay.Erased(frozenset({"bob"}), frozenset({"bob"}))
-    assert replay.erasure_heads(found, erased, cb.head_version(2, 0)) == []
+    assert replay.erasure_heads(found, [BOBS], cb.head_version(2, 0)) == []
 
 
 def test_another_users_version_of_an_unknown_batch_is_kept() -> None:
     found = replay.batches([_log(1, 2)])
-    erased = replay.Erased(frozenset({"bob"}), frozenset({"bob"}))
-    assert replay.erasure_heads(found, erased, cb.head_version(2, 0)) == []
+    assert replay.erasure_heads(found, [BOBS], cb.head_version(2, 0)) == []
 
 
 def test_unknown_since_is_the_earliest_unknown_batchs_log_time() -> None:
