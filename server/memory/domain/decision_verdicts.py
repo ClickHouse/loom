@@ -283,10 +283,12 @@ def kept_record(
 ) -> dict[str, object]:
     """A kept decision's record rewritten: with `scrub`, its texts emptied and marked
     scrubbed; always, the person's keys out of its owner and decision maker refs. Its
-    names, groups, bases, status and said time stay. A ref with a `keys` list, as
-    `decision_people.to_record` writes it, loses the person's keys; one of any other shape
-    stays as stored, since no reader finds a key in it (`decision_people` reads its name
-    alone, the stored people-field match no key)."""
+    names, groups, bases, status and said time stay. A ref whose `keys` list, as
+    `decision_people.to_record` writes it, holds one of the person's keys loses them and
+    is written as `to_record` writes a ref. One that holds none of them stays as stored,
+    in the text its writer gave it, so its field row is written again as stored too. One
+    of any other shape stays as stored, since no reader finds a key in it
+    (`decision_people` reads its name alone, the stored people-field match no key)."""
     out = dict(record)
     if scrub:
         out.update({f: "" for f in SCRUBBED_FIELDS if out.get(f)})
@@ -295,7 +297,7 @@ def kept_record(
     for name in REF_FIELDS:
         ref = _json_object(out.get(name))
         keys = ref.get("keys") if ref is not None else None
-        if ref is None or not isinstance(keys, list):
+        if ref is None or not isinstance(keys, list) or gone.isdisjoint(keys):
             continue
         ref["keys"] = [k for k in keys if k not in gone]
         out[name] = json.dumps(ref, separators=(",", ":"), sort_keys=True)

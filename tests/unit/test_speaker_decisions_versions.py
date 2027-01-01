@@ -7,7 +7,8 @@ A defect these fail on: a decision purged because an earlier version quotes the 
 decision named only as owner left linked, a kept decision's quoting proposal kept, a quote
 tagged to another version counted for this one, a scrub that redacts a memory version a
 version kept as written still holds, a kept record that loses its names or keeps the
-person's keys, and a record rewrite that fails on a ref holding no key.
+person's keys, one whose ref the rewrite removes no key from and writes in another text,
+and a record rewrite that fails on a ref holding no key.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from datetime import date, datetime
 from server.memory.app import speaker_decisions as sd
 from server.memory.domain import decision_verdicts as dv
 from server.memory.domain.decision_people import People, PersonRef
+from server.memory.domain.decision_schema import REF_FIELDS
 from server.memory.domain.decision_versions import EdgeRead, VersionRead
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
 
@@ -236,6 +238,21 @@ def test_a_kept_record_keeps_a_ref_with_no_keys_list_as_stored() -> None:
         {"owner_ref": json.dumps({"keys": ["pk-ana"]})}, scrub=False, person_keys=KEYS
     )
     assert json.loads(str(nameless["owner_ref"])) == {"keys": []}
+
+
+def test_a_kept_record_keeps_a_ref_that_holds_none_of_the_persons_keys_as_stored() -> None:
+    """A ref the rewrite removes no key from keeps the text its writer stored, here with
+    a space after each separator and `name` before `keys`; a ref that loses a key is
+    written as `decision_people.to_record` writes one. Fails when the rewrite writes
+    every ref that has a `keys` list again, which changes the text of one it left."""
+    theirs = json.dumps({"name": "Ana Ruiz", "keys": ["pk-ana", "pk-other"]})
+    other = json.dumps({"name": "Ben Ode", "keys": ["pk-ben"]})
+    cleared = '{"keys":["pk-other"],"name":"Ana Ruiz"}'
+    for mine, left in (REF_FIELDS, REF_FIELDS[::-1]):
+        kept = dv.kept_record({mine: theirs, left: other}, scrub=False, person_keys=KEYS)
+        assert kept == {mine: cleared, left: other}
+    scrubbed = dv.kept_record({"owner_ref": theirs}, scrub=True, person_keys=())
+    assert scrubbed == {"owner_ref": theirs, "scrubbed": True}
 
 
 def test_only_the_extractors_decisions_are_purged_whole() -> None:
