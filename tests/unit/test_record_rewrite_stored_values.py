@@ -779,6 +779,33 @@ async def test_the_erasure_form_writes_a_ref_stored_in_another_state_as_its_scru
     assert held.rows(OTHER)["outcome"] == ("value", "ship", 0.0, False)
 
 
+@pytest.mark.parametrize("state", ["value", "unknown", "rejected"])
+@pytest.mark.parametrize("name", decision_schema.REF_FIELDS)
+async def test_the_erasure_form_leaves_a_ref_that_holds_none_of_the_persons_keys_as_stored(
+    monkeypatch: pytest.MonkeyPatch, state: str, name: str
+) -> None:
+    """A record stores an owner or decision maker ref in another text than
+    `decision_people.to_record` writes, a space after each separator and `name` before
+    `keys`, as a record write can store one, and the ref holds none of the person's keys.
+    The erasure form leaves it: the record's text keeps the ref as stored, and its row is
+    written again as stored, a `value` that holds that text or the `unknown` or `rejected`
+    state with no value, each with its evidence. Fails when a rewrite writes a ref it
+    removes no key from in another text, which turns a row stored `unknown` or `rejected`
+    into a `value` and drops the row's evidence id."""
+    ref = json.dumps({"name": "Ana Ruiz", "keys": [BO]})
+    assert ref != _ref([BO]) and json.loads(ref) == json.loads(_ref([BO]))
+    whole, stored = _stated(state, name, ref)
+    if state == "value":
+        stored[name] = stored[name]._replace(value_string=ref)
+    held = _install(monkeypatch, whole, stored)
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    _holds_no_key(held)
+    assert held.record(OTHER) == {**whole, "owner_ref": _ref([]), name: ref}
+    assert held.rows(OTHER)[name] == (state, ref if state == "value" else "", 0.0, False)
+    assert _evidence(held, OTHER, name) == EVIDENCE
+    assert held.rows(OTHER)["outcome"] == ("value", "ship", 0.0, False)
+
+
 @pytest.mark.parametrize("state", ["unknown", "rejected", "absent"])
 async def test_the_erasure_form_empties_a_text_stored_in_another_state_in_that_state(
     monkeypatch: pytest.MonkeyPatch, state: str
