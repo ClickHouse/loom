@@ -297,6 +297,9 @@ def select_operations(
         or not production_source(first, methods=True)
         or not query.endswith("?")
         or len(query) > MAX_BODY_CHARS
+        # Inline code can rebind the receiver or supply a different target.
+        # The literal filter would remove the whole span before those checks.
+        or "`" in query
     ):
         return ()
     prose = _QUOTED_INPUT.sub("''", query)
