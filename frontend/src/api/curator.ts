@@ -214,6 +214,9 @@ export interface CuratorCode {
 /** What the deployment's model answered about one pending proposal. */
 export interface CuratorOpinion {
   memory_id: string;
+  /** The key of the copy of the proposal the opinion was judged against: one id can be
+   *  held at several keys, and each copy's text can differ. */
+  memory_key: string;
   verdict: CuratorCode;
   reason: CuratorCode;
   /** Sent only by a server one release behind, for an opinion given under an earlier
@@ -225,6 +228,7 @@ export interface CuratorOpinion {
  *  for `reason`: `proposal_changed` or `evidence_changed`. */
 export interface CuratorWithheldOpinion {
   memory_id: string;
+  memory_key: string;
   reason: string;
   title: string;
 }
@@ -273,24 +277,32 @@ export function consistentOpinion(o: CuratorOpinion): boolean {
   }
 }
 
-/** The `opinions` section by proposal id: the served verdict or the withheld entry. A
- *  proposal with neither has no key. An item marked `earlier_guide` reads as withheld for
- *  `evidence_changed`, and an answer with no `withheld` list as one that withholds nothing
- *  else. */
+/** The key of a proposal's row in `opinionsByProposal`: its id and the key of the copy.
+ *  One id can be held at several keys, and the server judges one copy of it. */
+export function opinionKey(proposal: { memory_id: string; memory_key: string }): string {
+  return JSON.stringify([proposal.memory_id, proposal.memory_key]);
+}
+
+/** The `opinions` section by proposal row (`opinionKey`): the served verdict or the
+ *  withheld entry, under the copy the server judged, so another copy of the id listed
+ *  beside it shows neither. A proposal with neither has no key. An item marked
+ *  `earlier_guide` reads as withheld for `evidence_changed`, and an answer with no
+ *  `withheld` list as one that withholds nothing else. */
 export function opinionsByProposal(answer: CuratorStatus): Map<string, OpinionOnProposal> {
   const out = new Map<string, OpinionOnProposal>();
-  for (const withheld of answer.opinions?.withheld ?? []) out.set(withheld.memory_id, { withheld });
+  for (const withheld of answer.opinions?.withheld ?? []) out.set(opinionKey(withheld), { withheld });
   for (const o of answer.opinions?.items ?? []) {
+    const judged = { memory_id: o.memory_id, memory_key: o.memory_key };
     if (o.earlier_guide) {
-      out.set(o.memory_id, {
-        withheld: { memory_id: o.memory_id, reason: "evidence_changed", title: "Guide changed since opinion" },
+      out.set(opinionKey(o), {
+        withheld: { ...judged, reason: "evidence_changed", title: "Guide changed since opinion" },
       });
     } else if (!consistentOpinion(o)) {
-      out.set(o.memory_id, {
-        withheld: { memory_id: o.memory_id, reason: "inconsistent", title: "The verdict and reason disagree" },
+      out.set(opinionKey(o), {
+        withheld: { ...judged, reason: "inconsistent", title: "The verdict and reason disagree" },
       });
     } else {
-      out.set(o.memory_id, { served: o });
+      out.set(opinionKey(o), { served: o });
     }
   }
   return out;

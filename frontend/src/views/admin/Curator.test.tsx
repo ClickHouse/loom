@@ -431,6 +431,7 @@ describe("CuratorPanel", () => {
     opinions: {
       items: Array.from({ length: count }, (_, i) => ({
         memory_id: String(i),
+        memory_key: `key_${i}`,
         reason: { code: "in_scope", title: "The guide covers it" },
         verdict: { code: "fits", title: "Fits the guide" },
       })),
@@ -474,6 +475,7 @@ describe("CuratorPanel", () => {
     const previous = { ...queue({ pending: 1, with_opinion: 1, opinion_withheld: undefined }), mode: "assist" };
     const earlier = {
       memory_id: "m1",
+      memory_key: "deploy_window",
       earlier_guide: true,
       reason: { code: "in_scope", title: "The guide covers it" },
       verdict: { code: "fits", title: "Fits the guide" },
