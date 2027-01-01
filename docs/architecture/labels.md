@@ -1566,6 +1566,9 @@ pinned rows that the `primer` and `unpin` sections measure, the queue's counts, 
 and citing rows of `stale` and the rows `opinions` lists, as does the setup checks' read of
 the namespace's documents. The scope and the org decide the store figures once, before the
 first read, whichever sections a call asks for (`curator_status.handle_curator_status`).
+`curator.opinions_request` reads the chosen proposals under the scope with `FINAL` across
+the namespace and decides the same way before its first read
+(`curator_requests.handle_curator_opinions_request`).
 `memory.sweep_expired` and `memory.reindex` read the namespace's own rows by its name alone,
 never its shadow's, under the caller's removal term (`label_scope.removals_and`), and decide
 under that scope too. A row a removal hides from the caller is then no candidate of a sweep,
@@ -5208,9 +5211,11 @@ caller, counts what each copy at a candidate's key decided, a copy no request re
 included. Its count of stopped copies covers those under the destination's own name.
 Either row's `pending` counts only the undecided proposals every reader of the destination
 reads, which carry no label ([copy rules](copy-rules.md#answer)). The
-`curator.opinions_request` row of a filed request names no proposal and counts those it
-asks about, so it carries the entry of each labelled proposal it asks about; a proposal
-passed over adds none. A request passes over a proposal stored in the shadow, which the
+`curator.opinions_request` row of a filed request names no proposal, and its counts turn
+on the row the plan judged of each id, so it carries the entry of each judged row that
+carries a removal, whether its proposal is asked about or passed over: a newer copy of an
+id that is passed over can displace an older one the plan would ask about. A copy the plan
+does not judge adds none. A request passes over a proposal stored in the shadow, which the
 curator's worker never reads, as `labelled`, so its entries are those of the proposals of
 the target that carry a removal ([filing a request](curator.md#filing-a-request)). `erasure.export` reads
 no shadow (every export read leaves the reserved names out), but it reads the label

@@ -22,9 +22,9 @@ A proposal stored in the derived shadow is passed over, since the worker never a
 one, and of an id's other rows the caller reads, the one the worker would read is judged.
 The request row holds ids, keyed hash prefixes and counts. The requester is named in the
 audit row alone, which holds counts and the request's id, and carries the removal entries
-of the proposals asked about, so that no reader whose label scope leaves one out is
-served counts of it (docs/architecture/curator.md). The label scope decides the call's
-store figures before its first read, as for `curator.status`.
+of the rows judged, asked about or passed over, so that no reader whose label scope leaves
+one out is served counts that turn on it (docs/architecture/curator.md). The label scope
+decides the call's store figures before its first read, as for `curator.status`.
 """
 
 from __future__ import annotations
@@ -92,8 +92,10 @@ class _Plan:
     chosen: list[tuple[str, str]] = field(default_factory=list)
     # The cut text of each proposal asked about, in the order of `asked`.
     texts: list[str] = field(default_factory=list)
-    # The row judged of each proposal asked about: what the counts and the estimate of
-    # the audit row turn on. A proposal passed over counts as a missing id does.
+    # The row judged of each id the plan judged, asked about or passed over: what the
+    # counts and the estimate of the audit row turn on, since that row decides how the id
+    # is answered, and it can be a copy that displaced another the plan would ask about.
+    # An id with no row of the namespace's own name counts as a missing one does.
     counted: list[Mapping[str, Any]] = field(default_factory=list)
 
 
@@ -248,9 +250,11 @@ async def _plan(
             shadow.setdefault(r["id"], r)
         else:
             target.setdefault(r["id"], []).append(r)
+    judged: dict[str, Mapping[str, Any]] = {}
     rows: dict[str, Mapping[str, Any]] = {}
     for memory_id, held in target.items():
         read = next((r for r in held if not r["high"] and not r["scoped"]), held[0])
+        judged[memory_id] = read
         # A row without a content hash names no content an opinion could be stored on,
         # and the worker reads no older row in its place.
         if read["content_sha256"]:
@@ -285,7 +289,7 @@ async def _plan(
         plan.asked.append(CuratorAsked(memory_id=memory_id, memory_key=row["memory_key"]))
         plan.chosen.append((memory_id, prefix))
         plan.texts.append(text or "")
-    plan.counted = [rows[a.memory_id] for a in plan.asked]
+    plan.counted = [judged[i] for i in sent if i in judged]
     return plan
 
 

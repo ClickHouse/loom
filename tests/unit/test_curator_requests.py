@@ -800,37 +800,79 @@ async def test_the_store_figures_are_held_back_before_the_first_read(
     assert held == [True, True]
 
 
-async def test_the_audit_row_carries_the_removal_of_each_proposal_it_asks_about(
+async def test_the_audit_row_carries_the_removal_of_each_proposal_the_plan_judges(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the audit row of a filed request counts a proposal that carries a
-    removal and does not carry its entry: `audit.list` would serve its `asked`,
-    `passed_over` and estimate to a reader whose label scope leaves the proposal out. A
-    proposal passed over counts as a missing id does, so its removal rides no row; so
-    does a copy of an asked id that the plan does not judge, which no count turns on;
-    and a request that asks about no such proposal stores no label."""
+    """Fails when the audit row of a filed request counts a proposal whose judged row
+    carries a removal and does not carry its entry: `audit.list` would serve its `asked`,
+    `passed_over` and estimate to a reader whose label scope leaves that row out. A row
+    judged and passed over carries its entry too: a newer copy of an id can displace an
+    older one the plan would ask about, so the counts turn on the copy. A copy the plan
+    does not judge decides no count and adds no entry, and a request whose judged rows
+    carry no removal stores no label."""
     removal, other = "fin#0:default_label", "hr#0:default_label"
+    displaced, unhashed = "ops#0:default_label", "eng#0:default_label"
     # A newer copy of the second id, marked high, is not the row the worker reads.
     copy = _proposal(2, version=2, high=True, memory_key="deploy/fact-2-copy")
+    # Newer copies the worker reads over an older copy it would ask about: one with a
+    # stored opinion on its content, one with no content hash.
+    opined = _proposal(4, version=2, memory_key="deploy/fact-4-copy", content_sha256=_sha(41))
+    no_hash = _proposal(5, version=2, memory_key="deploy/fact-5-copy", content_sha256="")
     world.proposals = [
         _proposal(1, reach_removed=[removal]),
         _proposal(2),
         {**copy, "reach_removed": [other]},
         _proposal(3, high=True, reach_removed=[other]),
+        _proposal(4),
+        {**opined, "reach_removed": [displaced]},
+        _proposal(5),
+        {**no_hash, "reach_removed": [unhashed]},
     ]
-    sent = await _call([_id(1), _id(2), _id(3)], dry_run=False)
+    world.lookback = [
+        {
+            "prompt_version": 1,
+            "opinions": [
+                {
+                    "memory_id": _id(4),
+                    "hash_prefix": curator_opinions.hash_prefix(_sha(41)),
+                    "verdict": "fits",
+                    "reason": "in_scope",
+                    "guide_revision": REVISION,
+                }
+            ],
+        }
+    ]
+    sent = await _call([_id(n) for n in range(1, 6)], dry_run=False)
     assert [a.memory_id for a in sent.asked] == [_id(1), _id(2)]
+    assert [(p.memory_id, p.code) for p in sent.passed_over] == [
+        (_id(3), "sensitive"),
+        (_id(4), "has_opinion"),
+        (_id(5), "not_pending"),
+    ]
     (row,) = world.audits
-    entry = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": [removal]}
-    assert row["subject"][audit_label.FIELD] == [entry]
+
+    def entry(removed: str) -> dict[str, Any]:
+        return {
+            "namespace": NS,
+            "input_namespaces": [],
+            "label_set_id": 0,
+            "reach_removed": [removed],
+        }
+
+    assert row["subject"][audit_label.FIELD] == [
+        entry(removal),
+        entry(other),
+        entry(displaced),
+        entry(unhashed),
+    ]
     subject = json.dumps(audit_label.stored_subject(ORG, NS, row["subject"]), sort_keys=True)
-    for unheld, served in (((), True), ((other,), True), ((removal,), False)):
+    for unheld, served in (((), True), ((removal,), False), ((displaced,), False)):
         _reads(monkeypatch, label_scope.LabelScope(targets=(NS,), unheld={NS: unheld}))
         assert await audit_label.served(ORG, [subject]) == [served], unheld
 
     world.audits.clear()
     world.requests.clear()
-    await _call([_id(2), _id(3)], dry_run=False)
+    await _call([_id(2)], dry_run=False)
     (row,) = world.audits
     assert audit_label.FIELD not in audit_label.stored_subject(ORG, NS, row["subject"])
 

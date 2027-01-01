@@ -34968,43 +34968,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1327. **A `curator.opinions_request` passes over a proposal stored in the derived shadow,
       judges the row of an id its worker reads, holds its store figures back, and its
-      audit row carries the removal of each proposal it asks about** (no migration, no
+      audit row carries the removal of each proposal the plan judged** (no migration, no
       setting, no stored form, no wire field; the answer changes and takes a new
       `passed_over[].code` value, `labelled`; `curator_requests._plan`,
       `curator_requests.handle_curator_opinions_request`, `curator.chosen_rows`,
       `curator.opinion_rows`). N answers a proposal its caller reads only in the shadow
-      under `passed_over` as `labelled`, with its key and title, and neither files,
-      prices nor counts it in `asked` or the estimate; it counts in the audit row's
-      `passed_over` as a missing id does. A client that does not know the code shows the
-      `title` sent, as the dashboard and `loom curator opinions` do. N-1 asks about one
-      the caller's label scope reads, files it in the request row and counts it in
-      `asked`, the estimate and the audit row, while its worker, which reads under the
-      plain filter, never asks about it. N reads every row of each id sent, newest
-      first, and of the rows the caller reads judges the one its worker would read: the
-      newest of the id's rows under the namespace's own name that is neither marked
-      `high` nor filed under a user or a session, else the newest. N's worker reads the
-      newest such row of an id before its cut. N-1 cuts both reads at as many rows as
-      ids, so an id that names several rows, as a namespace restored into itself under
-      another agent holds a proposal's id under a second key, can push another id out,
-      which its plan passes over as `not_pending` and its worker never asks about; N-1's
-      plan judges whichever of an id's rows it read last, and its worker the oldest in
-      its cut. So a request N-1 filed with one copy's hash prefix can be skipped by N's
-      worker, and one N filed by N-1's worker, where the copies' texts differ. N holds
-      the call's store figures back under the caller's label scope before its first
-      read, as `curator.status` does, so its `Server-Timing` carries no `ch` part and its
-      ledger row no statement figures in an org that may hold a labelled row; N-1 counts
-      them. N's audit row of a filed request carries in `row_labels` the entry of each
-      proposal it asks about whose judged row carries a removal; N-1's carries none, and
-      every reader of the namespace is served it. Both builds judge `row_labels` the
-      same way, so a stored row is served alike by either build. While both serve, one
-      plan can ask about a shadow proposal on N-1 and pass it over on N. A request N-1
-      filed with one is taken by either worker, which asks nothing about it, and
-      `curator.status` serves its figures withheld (`asked` 0, `counts_withheld: true`),
-      as it serves every request's in an org that may hold a labelled row, which an org
-      with a shadow row is. Rows already written are not rewritten. A rollback needs no
-      step, and no operator step is needed. `tests/unit/test_curator_requests.py` and
-      `tests/unit/test_curator_opinions.py` check N's side; the mixed-version gate does
-      not check this rule.
+      under `passed_over` as `labelled`, with its key and title, and neither files, prices
+      nor counts it in `asked` or the estimate; it counts in the audit row's `passed_over`
+      as a missing id does. A client that does not know the code shows the `title` sent,
+      as the dashboard and `loom curator opinions` do. N-1 asks about one the caller's
+      label scope reads, files it in the request row and counts it in `asked`, the
+      estimate and the audit row, while its worker, which reads under the plain filter,
+      never asks about it. N reads every row of each id sent, newest first, and of the
+      rows the caller reads judges the one its worker would read: the newest of the id's
+      rows under the namespace's own name that is neither marked `high` nor filed under a
+      user or a session, else the newest. N's worker reads the newest such row of an id
+      before its cut. N-1 cuts both reads at as many rows as ids, so an id that names
+      several rows, as a namespace restored into itself under another agent holds a
+      proposal's id under a second key, can push another id out, which its plan passes
+      over as `not_pending` and its worker never asks about; N-1's plan judges whichever
+      of an id's rows it read last, and its worker the oldest in its cut. So a request N-1
+      filed with one copy's hash prefix can be skipped by N's worker, and one N filed by
+      N-1's worker, where the copies' texts differ. N holds the call's store figures back
+      under the caller's label scope before its first read, as `curator.status` does, so
+      its `Server-Timing` carries no `ch` part and its ledger row no statement figures in
+      an org that may hold a labelled row; N-1 counts them. N's audit row of a filed
+      request carries in `row_labels` the entry of each proposal the plan judged, asked
+      about or passed over, whose judged row carries a removal, since a newer copy of an
+      id that is passed over can displace an older one the plan would ask about; N-1's
+      carries none, and every reader of the namespace is served it. Both builds judge
+      `row_labels` the same way, so a stored row is served alike by either build. While
+      both serve, one plan can ask about a shadow proposal on N-1 and pass it over on N. A
+      request N-1 filed with one is taken by either worker, which asks nothing about it,
+      and `curator.status` serves its figures withheld (`asked` 0,
+      `counts_withheld: true`), as it serves every request's in an org that may hold a
+      labelled row, which an org with a shadow row is. Rows already written are not
+      rewritten. A rollback needs no step, and no operator step is needed.
+      `tests/unit/test_curator_requests.py` and `tests/unit/test_curator_opinions.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
