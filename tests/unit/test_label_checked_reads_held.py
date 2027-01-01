@@ -306,9 +306,9 @@ async def test_a_read_whatever_the_caller_reads_holds_where_labels_may_be(
     org_labels: Callable[[bool], list[str]],
 ) -> None:
     """A declassification's selection and a labelled list's reads take every row of the
-    names they read, whatever the caller's scope, and a declassification's review is
-    decided where its selection is: the org decides, before the first statement, under
-    any scope."""
+    names they read, whatever the caller's scope, and a declassification's review, which
+    reads the target's audit rows, is held to the same check at the handler's entry: the
+    org decides, before the first statement, under any scope."""
     client = world(postgres)
     scope_of(READS_A_SET if scope == "reads a set" else PLAIN)
     asked = org_labels(possible)
