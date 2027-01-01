@@ -415,6 +415,12 @@ open. The head stores the document key wrapped by AES key wrap under its source 
 subkey, 40 bytes, with the source key's `key_no`; the source keys are in Postgres ([storage
 authority](storage-authority.md#content-shard-keys)).
 
+A per-document row a write or a carry brings (`content_batch.PER_DOCUMENT`) names each
+sealed column plain, under its `_enc` name, and its writer seals it under the version's
+document key at the row's place (`content_batch.seal_carried`), so the batch log holds it
+sealed too. A column keyed by an HMAC, a turn's `speaker_keys` or a text facet's value,
+comes from the caller as it is stored.
+
 A reader reads the source keys its heads name by number in one Postgres statement, a deleted
 key an active legal hold keeps included, unwraps each document key it needs and opens the
 rows, holding the keys for that request alone. A version whose source key the statement does
@@ -2877,11 +2883,14 @@ A content namespace's writer checks its org's quotas in each batch, before any i
 documents limit of [org quotas](org-quotas.md) (the org's own, else
 `org_default_max_documents`), `content_org_max_bytes` stored and
 `content_org_max_written_bytes_per_hour` written in a UTC hour. An entry that would take the
-org past one of them is refused `QUOTA_EXCEEDED` with the unit it passes (`documents`,
-`stored_bytes` or `written_bytes_per_hour`) and nothing of it is written; one that adds no
-document and no bytes (a deletion, a metadata change, a new version past the documents limit
-alone) is admitted whatever the org holds. An erasure step (an erasure or a scrub) is never
-refused and makes no room for the entries after it in its batch.
+org past one of them is refused and nothing of it is written: 409 `QUOTA_EXCEEDED` with the
+unit it passes (`documents` or `stored_bytes`), or, as the hourly bytes free themselves when
+the hour turns, 429 `RATE_LIMITED` with `reason` `written_bytes_per_hour` and a wait until
+then. Either names the org's usage only where the answering process has read it, since the
+refusing writer may be another process's. One that adds no document and no bytes (a
+deletion, a metadata change, a new version past the documents limit alone) is admitted
+whatever the org holds. An erasure step (an erasure or a scrub) is never refused and makes
+no room for the entries after it in its batch.
 
 The check reads the org's usage as this process last read it, plus what its batches
 committed since: its live documents, the running count of its content namespaces plus the
@@ -3224,11 +3233,14 @@ The run brings the namespaces back several at once, smallest first, under one bo
 `knowledge_content_recount_now_concurrency` (8 by default) statements at a time. A
 namespace's steps hold one slot, and during its `term_df` recount the statement that plans
 its term ranges, then each of the ranges, holds one instead. No more namespaces are under
-way than the bound. A freed slot goes to the statement that has waited longest, so a
-namespace's next step can wait behind every range another has queued; the run never has
-more statements under way than the bound. The bound is at most `ch_pool_maxsize` when that
-is above 0: past the pool a statement would wait for a slot and be refused. Each namespace
-serves once its own steps end, while the others go on.
+way than the bound, nor than `pg_pool_max_size`: a namespace's steps hold one pooled
+Postgres connection at a time, and past the pool a step could wait out
+`pg_statement_timeout_ms` for one and fail, leaving its namespace `restoring`. A freed
+statement slot goes to the statement that has waited longest, so a namespace's next step can
+wait behind every range another has queued; the run never has more statements under way than
+the bound. The bound is at most `ch_pool_maxsize` when that is above 0: past the ClickHouse
+pool a statement would wait for a pool slot and be refused. Each namespace serves once its
+own steps end, while the others go on.
 
 The `term_df` recount reads the term ranges of the [daily recount](#the-daily-recount) and
 writes each range's corrections once it has read them. The ranges' terms are disjoint and
@@ -3260,17 +3272,20 @@ shard restores into a service whose writer replicas are scaled so, and scaled ba
 run ends, about 192 vCPU-hours a shard restored; a split's target is scaled the same way
 before its step 4. On writer replicas of 2 × 8 vCPU each, 8 statements share 16 vCPU: at
 best about 4×10^6 postings a second, about 5 hours for a whole shard, since more statements
-on the same cores only queue. The writer replicas the recount runs on also take writes, and
-those writes slow meanwhile: an org's restore runs in place while the shard's other orgs
-write, a split's target serves its other namespaces, and in a whole shard's restore the
-namespaces already back write while the others come back. At 1 the statements run one after
-another. The commands read the setting from their own environment or settings file, not from
-the deployment's runtime overrides.
+on the same cores only queue. The writer replicas the recount runs on take the shard's other
+writes meanwhile, and those writes slow, whichever run recounts: an org's restore runs in
+place while the shard's other orgs write, a split's target serves its other namespaces, a
+whole shard's restore serves the namespaces already back while the others come back, and a
+cutover, which runs while its own cell serves nothing, slows the namespaces another cell
+serves from the shard. At 1 the statements run one after another. The commands read the
+setting from their own environment or settings file, not from the deployment's runtime
+overrides.
 
 The content scale gates judge a full shard of the layout whose recount gains only from the
 namespaces at once: 10^4 namespaces of 10^5 chunks, each one range at the default
 `knowledge_content_recount_range_postings`, restored on writer replicas of 2 × 32 vCPU at
-the default 8. They fail a run set up otherwise (`bench/content_scale_gates.py`).
+the default 8, by a process whose `pg_pool_max_size` is at least 8 so that 8 namespaces are
+under way. They fail a run set up otherwise (`bench/content_scale_gates.py`).
 
 A namespace whose step fails is logged as it fails while the others go on, and stays
 `restoring`, named in `coverage`, if it failed before it was set `active`. The run then

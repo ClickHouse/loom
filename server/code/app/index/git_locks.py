@@ -32,10 +32,11 @@ import logging
 import os
 import re
 import stat
+import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from server.code.app.index.entry_lock import check_held
@@ -85,6 +86,10 @@ class _Hold:
     fd: int | None = None
     # Whether a take found `.git` there: until then the next one tries again.
     settled: bool = False
+    # Set as the block ends. A thread the block started can still run then (a cut pass
+    # abandons its `to_thread`), and its take must not keep a lock nothing will close.
+    ended: bool = False
+    mutex: threading.Lock = field(default_factory=threading.Lock)
 
 
 _hold: ContextVar[_Hold | None] = ContextVar("loom_checkout_hold", default=None)
@@ -102,8 +107,10 @@ async def holding(checkout: Path | str, who: str, *, at_once: bool = False) -> A
         yield
     finally:
         _hold.reset(token)
-        if hold.fd is not None:
-            os.close(hold.fd)
+        with hold.mutex:
+            hold.ended = True
+            if hold.fd is not None:
+                os.close(hold.fd)
 
 
 def _start(checkout: Path | str, who: str, *, at_once: bool) -> _Hold:
@@ -147,7 +154,13 @@ def _take(hold: _Hold) -> None:
         os.close(fd)
         _not_taken(hold, e)
         return
-    hold.fd = fd
+    with hold.mutex:
+        if not hold.ended:
+            hold.fd = fd
+            return
+    # The block is over, so this thread holds nothing there: it stops as if another did.
+    os.close(fd)
+    raise CheckoutHeld(hold.checkout)
 
 
 def _not_taken(hold: _Hold, error: OSError) -> None:
@@ -162,7 +175,8 @@ def _not_taken(hold: _Hold, error: OSError) -> None:
 def take(checkout: Path | str) -> None:
     """Take the running pass's lock of `checkout` now, the tier having accepted the tree
     (`compiler_tier._prepare_checkout`), unless the pass took it already. Nothing when the
-    pass is not `holding` `checkout`; `CheckoutHeld` when another holds it."""
+    pass is not `holding` `checkout`; `CheckoutHeld` when another holds it, or when the
+    pass ended while this thread ran (a pass cut at its deadline)."""
     _held(checkout)
 
 

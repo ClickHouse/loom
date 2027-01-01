@@ -83,6 +83,7 @@ from server.knowledge.domain.legal_holds import (
     LEGAL_HOLDS_MIGRATION,
     MAX_ACTIVE_HOLDS,
     MAX_TARGETS,
+    PRESERVED,
     TARGET_KINDS,
     HeldSet,
     Hold,
@@ -522,12 +523,7 @@ def _message(verb: str, said: _Said, admin: bool) -> str:
             )
         return f"A namespace admin has preserved {n} of these {m} documents, so nothing was {done}."
     if not admin:
-        if verb == "retag":
-            return (
-                "A namespace admin has preserved this document, so its source:* tags can't be "
-                "changed now. Keep them in the write."
-            )
-        return "A namespace admin has preserved this document, so it can't be deleted or moved now."
+        return PRESERVED["retag" if verb == "retag" else "delete"]
     if verb == "retag":
         return (
             f"'{said.title}' {said.on_hold()}, so its source tags can't be removed while the "

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import logging
 import os
@@ -17,7 +18,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -79,6 +80,7 @@ from server.knowledge.domain.content_seal import (
     place,
     subkeys,
     unseal,
+    unwrap,
     wrap,
 )
 from server.knowledge.domain.content_vectors import sign_code
@@ -400,9 +402,9 @@ def _hold_row(*targets: tuple[str, str], namespace: str = "team") -> dict[str, A
 
 
 def test_a_carry_writes_rows_alone_for_a_version_with_any_head_row() -> None:
-    """A carry names a stored version whatever its newest head's state, a withdrawn one
-    included, moves no head and deletes nothing, so neither step refuses it but for a
-    version with no head row; it carries rows, and nothing else."""
+    """A carry of a hold's rows names a stored version whatever its newest head's state, a
+    withdrawn one included, moves no head and deletes nothing, so neither step refuses it
+    but for a version with no head row; it carries rows, and nothing else."""
     rows = {"hold_waits": ({"hold": 1},)}
     carry = Entry(URI, Op.CARRY, content_version=100, rows=rows)
     withdrawn = [_head(100, cb.head_version(1, 1), cb.WITHDRAWN)]
@@ -453,14 +455,29 @@ def test_a_write_that_names_no_tags_drops_a_held_tag_as_one_that_names_others() 
 # -- the batch log's payload and the forwarding codec ---------------------------------------
 
 
-def test_the_payload_and_the_wire_keep_every_value() -> None:
-    rows = {
-        "segments": [{"doc_key": KEY, "content_version": 5, "enc": b"\x00\xff", "chunk": 0}],
-        "heads": [{"source_id": DIRECT, "hidden_visible_at": datetime(2026, 1, 2, 3)}],
-        "vector_codes": [{"code": [1]}],
-    }
-    back = cb.rows_of(cb.payload(rows))
-    assert back == {k: v for k, v in rows.items() if k != "vector_codes"}
+def _forwarded_write() -> Entry:
+    """A write whose segment sets every field but the context, which a forwarded write
+    carries apart, to a value other than its default."""
+    span = HiddenSpan(
+        passage_sha256="a" * 64, reason="markup_comment", place="body", start=0, end=9
+    )
+    segment = Segment(
+        chunk=1,
+        chunk_count=2,
+        window_start=4,
+        window_end=30,
+        text="numbers went up",
+        path=("Plan", "Numbers"),
+        speakers=("ann",),
+        blanks=((0, 3),),
+        hidden=1,
+        hidden_reason="markup_comment",
+        hidden_passage=7,
+        spans=(span,),
+        depth=2,
+        section_idx=3,
+        noise=True,
+    )
     entry = _write(
         over=Read(1, 2),
         built_from=((KEY, 1),),
@@ -468,13 +485,35 @@ def test_the_payload_and_the_wire_keep_every_value() -> None:
         sync=({"entry": "e"},),
         rows={"hold_waits": ({"hold": 1, "erasure": DIRECT},)},
     )
-    assert cb.entry_from_wire(cb.entry_to_wire(entry)) == entry
-    # A forwarded write keeps the hidden passages its segments carry, which a read cuts by.
-    span = HiddenSpan(
-        passage_sha256="a" * 64, reason="markup_comment", place="body", start=0, end=9
+    return replace(entry, segments=(segment,))
+
+
+def test_the_payload_and_the_wire_keep_every_value() -> None:
+    rows = {
+        "segments": [{"doc_key": KEY, "content_version": 5, "enc": b"\x00\xff", "chunk": 0}],
+        "heads": [{"source_id": DIRECT, "hidden_visible_at": datetime(2026, 1, 2, 3)}],
+        "document_mark_events": [{"day": date(2026, 1, 2), "mark_id": DIRECT}],
+        "vector_codes": [{"code": [1]}],
+    }
+    back = cb.rows_of(cb.payload(rows))
+    assert back == {k: v for k, v in rows.items() if k != "vector_codes"}
+    entry = _forwarded_write()
+    [segment] = entry.segments
+    assert all(
+        getattr(segment, f.name) != f.default
+        for f in dataclasses.fields(Segment)
+        if f.name != "context"
     )
-    hidden = replace(entry, segments=(replace(_segment(), spans=(span,)),))
-    assert cb.entry_from_wire(cb.entry_to_wire(hidden)) == hidden
+    assert cb.entry_from_wire(cb.entry_to_wire(entry)) == entry
+
+
+def test_a_forwarded_segment_and_span_read_past_a_newer_builds_fields() -> None:
+    entry = _forwarded_write()
+    wire = cb.entry_to_wire(entry)
+    sent = wire["d"]["segments"][0]["d"]
+    sent["later"] = 1
+    sent["spans"][0]["d"]["later"] = 1
+    assert cb.entry_from_wire(wire) == entry
 
 
 def test_a_batch_that_did_not_land_is_withdrawn_only_for_versions_with_no_head() -> None:
@@ -832,6 +871,116 @@ async def test_a_carry_writes_its_rows_for_its_version_and_logs_them_with_no_hea
     [log] = _logs(fakes)
     assert (log.kind, log.head_version) == ("batch", cb.head_version(2, 1))
     assert cb.rows_of(log.payload) == {"held_keys": [row]}
+
+
+async def test_a_carry_seals_each_sealed_column_under_its_versions_key_at_its_row(
+    fakes: _Fakes,
+) -> None:
+    """A per-document row's sealed columns, held plain by the entry, are sealed under the
+    stored version's document key at a place that names the row's key, so a value opens in
+    no other row; its plain columns stay as they are."""
+    wrap_key, _ = subkeys(fakes.key)
+    document = DocumentKey(os.urandom(32))
+    fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=wrap(wrap_key, document))]
+    parse = {"sections_enc": '[{"path": ["Intro"]}]', "parser": "markdown", "version": 3}
+    mark = {"cause": "code", "mark_id": uuid.UUID(int=9), "parts_enc": ["a"], "version": 3}
+    carry = Entry(
+        URI,
+        Op.CARRY,
+        content_version=100,
+        rows={"document_parses": (parse,), "document_marks": (mark,)},
+    )
+    assert await cw.run(_bucket(), [carry]) == [None]
+    inserted = _inserted(fakes)
+    [stored] = inserted["document_parses"]
+    assert stored["parser"] == "markdown" and stored["sections_enc"] != parse["sections_enc"]
+    at = place("document_parses", "sections_enc", 7, NS_ID, KEY, 100)
+    assert unseal(stored["sections_enc"], document, at) == parse["sections_enc"]
+    [marked] = inserted["document_marks"]
+    at = place("document_marks", "parts_enc", 7, NS_ID, KEY, 100, "code", str(uuid.UUID(int=9)))
+    assert unseal(marked["parts_enc"], document, at) == ["a"]
+    with pytest.raises(SealBroken):
+        unseal(
+            marked["parts_enc"], document, place("document_marks", "parts_enc", 7, NS_ID, KEY, 100)
+        )
+    # The batch log carries the rows as sealed, which a replay inserts as they are.
+    [log] = _logs(fakes)
+    assert cb.rows_of(log.payload)["document_parses"] == [stored]
+
+
+async def test_a_write_seals_its_carried_rows_under_its_new_versions_key(fakes: _Fakes) -> None:
+    turn = {"revision": 1, "topic_enc": "standup", "kind": "transcript", "version": 1}
+    assert await cw.run(_bucket(), [_write(rows={"discussion_turns": (turn,)})]) == [None]
+    inserted = _inserted(fakes)
+    [head] = inserted["heads"]
+    [stored] = inserted["discussion_turns"]
+    wrap_key, _ = subkeys(fakes.key)
+    document = unwrap(wrap_key, head["wrapped_key"])
+    version = head["content_version"]
+    assert (stored["doc_key"], stored["content_version"]) == (KEY, version)
+    at = place("discussion_turns", "topic_enc", 7, NS_ID, KEY, version, 1)
+    assert unseal(stored["topic_enc"], document, at) == "standup"
+
+
+async def test_a_carry_of_per_document_rows_whose_key_is_gone_is_refused_as_erased(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-document rows belong to their version's text, sealed columns or not: with its
+    key gone they go nowhere, while a legal hold's rows still go onto the version."""
+    fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=b"w")]
+
+    async def keys_without_reads(_c: Any, _org: str, addresses: Any, refs: Any, _ns: str) -> Any:
+        return source_keys.BatchKeys({a: (1, fakes.key) for a in addresses}, {}, [])
+
+    monkeypatch.setattr(source_keys, "batch_keys", keys_without_reads)
+    sealed = Entry(
+        URI, Op.CARRY, content_version=100, rows={"document_parses": ({"sections_enc": "s"},)}
+    )
+    plain = Entry(URI, Op.CARRY, content_version=100, rows={"datasets": ({"dataset_id": "d"},)})
+    wait = Entry(URI, Op.CARRY, content_version=100, rows={"hold_waits": ({"hold": 1},)})
+    assert await cw.run(_bucket(), [sealed, plain, wait]) == [Refusal.ERASED, Refusal.ERASED, None]
+    inserted = _inserted(fakes)
+    assert "document_parses" not in inserted and "datasets" not in inserted
+    assert [r["hold"] for r in inserted["hold_waits"]] == [1]
+
+
+@pytest.mark.parametrize(
+    ("state", "refusal"),
+    [
+        ("erased", Refusal.ERASED),
+        (cb.WITHDRAWN, Refusal.ABSENT),
+        (cb.TAKEN_BACK, Refusal.ABSENT),
+        ("deleted", None),
+        ("superseded", None),
+    ],
+)
+def test_per_document_rows_go_onto_no_ended_version_that_no_head_row_of_theirs_masks(
+    state: str, refusal: Refusal | None
+) -> None:
+    """A carry writes no head row, so the masking pass never stages its rows: per-document
+    rows go onto no erased, withdrawn or taken-back version. A deleted version keeps them
+    for a restore and a superseded one for history reads; a hold's rows go onto any."""
+    heads = [_head(100, cb.head_version(1, 1)), _head(100, cb.head_version(1, 2), state)]
+    links = Entry(URI, Op.CARRY, content_version=100, rows={"document_links": ({"kind": "k"},)})
+    kept = Entry(URI, Op.CARRY, content_version=100, rows={"held_keys": ({"hold_no": 1},)})
+    assert cb.check([links, kept], heads) == [refusal, None]
+
+
+async def test_a_turns_sync_entries_alone_land_in_a_batch_with_no_head(fakes: _Fakes) -> None:
+    turn = ({"source_id": DIRECT, "entry": "e", "member": "m"},)
+    alone = Entry("sync:s", Op.SYNC, sync=turn)
+    assert cb.check([alone], []) == [None]
+    assert cb.held(alone, [], None) is None
+    assert await cw.run(_bucket(), [alone]) == [None]
+    inserted = _inserted(fakes)
+    assert "heads" not in inserted
+    [row] = inserted["sync_entries"]
+    assert (row["entry"], row["namespace"]) == ("e", "team")
+    assert cb.entry_from_wire(cb.entry_to_wire(alone)) == alone
+    with pytest.raises(ValueError, match="a sync entry carries"):
+        Entry("sync:s", Op.SYNC)
+    with pytest.raises(ValueError, match="a sync entry carries"):
+        Entry("sync:s", Op.SYNC, sync=turn, content_version=5)
 
 
 async def test_an_operation_writes_a_batch_in_an_epoch_it_opens_under_its_own_lease(

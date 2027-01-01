@@ -34,7 +34,8 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time, past_time_list
 from server.memory.app.search import past_time as past_search
 from server.memory.domain.past_time import list_served_statuses
-from server.memory.store import Identity, history, past_time_search
+from server.memory.store import Identity, history, past_time_search, pg_memory
+from server.memory.store.rows import key_in_namespace
 from server.settings import settings
 from tests.unit._past_time_labels import (
     HIDDEN,
@@ -1285,12 +1286,12 @@ async def test_a_key_whose_readable_versions_decide_nothing_about_the_world_time
     differ in status, are deletes and start after the world time, with a live version the
     reader reads below them and a head today it reads that the history lacks: in the
     namespace without the hidden version no version decides under that name, so its
-    naming statement leaves the key out too and no gap counts it. The history is a plain
-    MergeTree (`_unfolded`), which a page's `FINAL` read cannot take, so the statement is
-    called alone over each namespace. Fails when the statement takes such a key for its
-    readable head's differing rows (`head_differs`) without the naming statement's test
-    of the deciding version over the readable versions (`unhidden`): it returns the key
-    where the namespace without the hidden version returns nothing."""
+    naming statement leaves the key out too and no gap counts it. The history holds the
+    two rows unfolded (`_unfolded`), which a page's `FINAL` reads would fold, so the
+    statement is called alone over each namespace. Fails when the statement takes such a
+    key for its readable head's differing rows (`head_differs`) without the naming
+    statement's test of the deciding version over the readable versions (`unhidden`): it
+    returns the key where the namespace without the hidden version returns nothing."""
     late = {"at": _BETWEEN, "deleted": True, "valid_at": _LATER}
     readable = (
         _readable(way),
@@ -1388,6 +1389,133 @@ async def test_a_key_left_out_for_a_hidden_version_counts_a_deleted_head_the_win
     )
     assert _behind(pages_without) == [("retention_window", 1)]
     assert pages == pages_without
+
+
+# A shadow set the reader reads, a shared line's, and a reader of it and of the shadow's set
+# 1 who does not read the person's kept set `THEIRS`, which the loader marks kept.
+_LINE_SET: tuple[int, tuple[str, ...]] = (3, ())
+_KEPT_READER = replace(READER, shadows={SHADOW: (1, 3)}, kept={SHADOW: frozenset({THEIRS[0]})})
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_key_left_out_for_a_hidden_version_counts_the_gap_of_a_head_below_a_kept_one(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, world_time: bool
+) -> None:
+    """A key whose version under the namespace that decides at the time asked carries a
+    removal the reader lacks, above one the reader reads, and whose shared line in the
+    shadow ends before that time in a delete past its own expiry under a retention window,
+    with another person's kept version stored over that delete as the shadow row key's
+    head, counts once as `retention_window`, as in the namespace without the kept version,
+    whose shadow head is the delete, and as a read by key answers (`not_retained`), which
+    takes the shadow's head from the history below the kept version. Both read by key
+    alike, by the same statements, and every page answers alike. Fails when the statement
+    that reads the heads of the keys a list reads for a hidden version reads the kept head
+    under the whole condition alone: the key then has no head the reader may read under
+    either name, and no gap counts it."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(_KEPT_READER, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    target = (_values(NS, "m", SHARED), _values(NS, "m", SHARED, (REMOVAL,), at=_BETWEEN))
+    line = (
+        _values(SHADOW, "m", _LINE_SET),
+        _values(SHADOW, "m", _LINE_SET, at=_BETWEEN, deleted=True, expires_at=_LATER),
+    )
+    kept = _values(SHADOW, "m", THEIRS, at=_LATER)
+    worlds = (
+        ((*target, *line, kept), (target[-1], kept)),
+        ((*target, *line), (target[-1], line[-1])),
+    )
+    world = _ASKED if world_time else None
+    reads = [
+        await _read_key(clickhouse, versions, heads, _ASKED, world) for versions, heads in worlds
+    ]
+    assert reads[1][0][0] == "not_retained"
+    assert reads[0] == reads[1]
+    runs = [
+        await _list(
+            clickhouse,
+            _setup(*_READABLE, *versions, heads=(*_READABLE, *heads)),
+            world_time=world_time,
+            limit=10,
+        )
+        for versions, heads in worlds
+    ]
+    assert _listed(runs[1][0]) == ["a", "z"]
+    assert _behind(runs[1][0]) == [("retention_window", 1)]
+    assert runs[0] == runs[1]
+
+
+async def test_under_postgres_a_key_left_out_for_a_hidden_version_counts_no_gap_of_a_kept_head(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a read by key checks the authority's heads, read under
+    the whole condition (the stub reads the stored heads under it; the history holds every
+    committed revision and no refusal matches). A key whose version under the namespace
+    that decides at the time asked carries a removal the reader lacks, and whose shared
+    line in the shadow ends before that time in a delete with another person's kept
+    version stored over it, then has no head the reader may read, so a read by key drops
+    it, and the list counts no gap for it. The list reads the stored heads of the keys it
+    reads for a hidden version under the whole condition there too, and takes no head
+    from the history (`_heads_taken`). No answer tells the two apart: Postgres applies no
+    retention window, and a head taken from the history is never above the readable
+    version the statement compares it with, so it counts no gap either. Fails when that
+    statement takes heads from the history under the Postgres authority as on ClickHouse."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(_KEPT_READER, targets=targets)
+
+    async def stored_heads(
+        org: str, ids: Any, *, label: LabelScope, scope: Any
+    ) -> dict[tuple[str, Any], Any]:
+        params: dict[str, Any] = {"org": org}
+        sql = "SELECT * FROM loom.memory FINAL WHERE org = {org:String} AND /*label*/"
+        sql = label_scope.fill(sql, label, params, table="loom.memory")
+        rows = await ch_module.get_client().query_all(sql, params)
+        asked = set(ids)
+        return {
+            (str(r["namespace"]), key): r for r in rows if (key := key_in_namespace(r)) in asked
+        }
+
+    async def admitted(*_: Any) -> None:
+        return None
+
+    async def unrefused(*_: Any) -> set[Any]:
+        return set()
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_memory, "key_heads_by_name", stored_heads)
+    monkeypatch.setattr(past_time, "_admit", admitted)
+    monkeypatch.setattr(past_time, "_refused_postgres", unrefused)
+    taken: list[Any] = []
+    heads_taken = past_time.store._heads_taken
+
+    def from_history(*args: Any) -> str:
+        taken.append(args)
+        return heads_taken(*args)
+
+    monkeypatch.setattr(past_time.store, "_heads_taken", from_history)
+    target = (_values(NS, "m", SHARED), _values(NS, "m", SHARED, (REMOVAL,), at=_BETWEEN))
+    line = (
+        _values(SHADOW, "m", _LINE_SET),
+        _values(SHADOW, "m", _LINE_SET, at=_BETWEEN, deleted=True),
+    )
+    kept = _values(SHADOW, "m", THEIRS, at=_LATER)
+    versions, heads = (*target, *line, kept), (target[-1], kept)
+    read, _ = await _read_key(clickhouse, versions, heads, _ASKED)
+    assert (read[0], read[6]) == ("no_recorded_assertion", True)
+    pages, _ = await _list(
+        clickhouse,
+        _setup(*_READABLE, *versions, heads=(*_READABLE, *heads)),
+        world_time=False,
+        limit=10,
+    )
+    assert _listed(pages) == ["a", "z"]
+    assert _behind(pages) == []
+    assert taken == []
 
 
 async def _both_worlds(
@@ -1948,14 +2076,16 @@ async def test_a_key_is_named_when_a_row_of_its_head_version_is_readable(
 
 
 def _unfolded(*held: str, heads: tuple[str, ...] | None = None) -> list[str]:
-    """The setup of `_setup(*held, heads=heads)` with the history as a plain MergeTree,
-    which keeps every row of a version, as the history holds them until a merge folds
-    them: one insert into the history's own engine would fold them at once."""
-    history = ddl("memory_versions")
-    unfolded = history.replace("ENGINE = ReplacingMergeTree", "ENGINE = MergeTree", 1)
-    return [
-        unfolded if statement == history else statement for statement in _setup(*held, heads=heads)
-    ]
+    """The setup of `_setup(*held, heads=heads)` with the history inserted unfolded
+    (`optimize_on_insert = 0`), which keeps every row of a version in the insert's one part
+    of each month, as the history holds them until a merge folds them: an insert that
+    folds would fold them at once, and no merge takes a month's only part. A `FINAL` read
+    folds them as it folds the history's."""
+    insert = f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES"
+    unfolded = (
+        f"INSERT INTO loom.memory_versions ({_COLUMNS}) SETTINGS optimize_on_insert = 0 VALUES"
+    )
+    return [statement.replace(insert, unfolded, 1) for statement in _setup(*held, heads=heads)]
 
 
 @pytest.mark.parametrize("readable_first", [True, False])

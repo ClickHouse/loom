@@ -10,9 +10,8 @@ a large repository, where the brief one carries the
 watermarks, lags and tiers. So over MCP the op defaults to `brief: true`,
 and a model that wants the rest passes `brief: false`.
 
-`code.search` runs with the same body mode and token budget over MCP and HTTP:
-automatic bodies by default, with no token cap unless configured or supplied by the caller.
-The reply is then shaped as places unless the call asks for source, paths or a preview
+`code.search` on coding connections can default to a bounded source page for a
+behavior question. Other calls list places unless they ask for source, paths or a preview
 (`server.transport.code_lean`); the bodies the op read supply the matching lines, so
 for that reply the op runs without a budget and the call's bounds the places
 (`server.transport.mcp_call._validated_input`).
@@ -51,6 +50,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import EDIT_TEST_CONTEXT_LINES
 from server.core.read_envelope import Applied
 from server.operations.toolsets import RECALL_TOOLSET, resolve_toolset, toolset_parts
@@ -77,6 +77,41 @@ _CODING_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
 }
 
 
+def _coding_connection(toolset: str | None) -> bool:
+    from server.settings import settings
+
+    return "coding" in toolset_parts(resolve_toolset(toolset, settings.mcp_toolset))
+
+
+# The source page the coding tool recommends for behavior questions.
+_BEHAVIOR_TOKENS = 2400
+
+
+def behavior_search_budget(search: CodeSearchInput, toolset: str | None) -> int | None:
+    """A first source page must respect a deployment's tighter budget and places policy."""
+    from server.settings import Settings, settings
+
+    if (
+        "bodies" in search.model_fields_set
+        or "token_budget" in search.model_fields_set
+        or search.cursor
+        or search.splits_audience()
+        or search.report
+        or not _coding_connection(toolset)
+        or settings.code_search_bodies_default != "auto"
+        or settings.code_search_places_token_budget
+        != Settings.model_fields["code_search_places_token_budget"].default
+        or settings.code_search_places_source_max_lines
+        != Settings.model_fields["code_search_places_source_max_lines"].default
+    ):
+        return None
+    from server.code.app.search.function_question import asks_for_behavior_source
+
+    if not asks_for_behavior_source(search.query):
+        return None
+    return min(settings.code_search_token_budget or _BEHAVIOR_TOKENS, _BEHAVIOR_TOKENS)
+
+
 def mcp_argument_defaults(op_name: str, toolset: str | None = None) -> dict[str, Any]:
     if op_name == "search.query":
         from server.settings import settings
@@ -90,11 +125,8 @@ def mcp_argument_defaults(op_name: str, toolset: str | None = None) -> dict[str,
             }
     defaults = MCP_DEFAULT_ARGUMENTS.get(op_name, {})
     coding_defaults = _CODING_ARGUMENT_DEFAULTS.get(op_name)
-    if coding_defaults:
-        from server.settings import settings
-
-        if "coding" in toolset_parts(resolve_toolset(toolset, settings.mcp_toolset)):
-            return {**defaults, **coding_defaults}
+    if coding_defaults and _coding_connection(toolset):
+        return {**defaults, **coding_defaults}
     return defaults
 
 
