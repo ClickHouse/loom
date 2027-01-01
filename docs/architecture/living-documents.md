@@ -1173,7 +1173,15 @@ the label. The audit row of a reject of a draft that records no label of its own
 (`carried`, or none recorded) leaves out the draft's hash where the address's row's
 label may lack a removal the text was written under: for a draft that records nothing,
 whose author's label is not known, and for a `carried` one once outdated, as the label
-of the revision it was written over is not known ([labels](labels.md)).
+of the revision it was written over is not known ([labels](labels.md)). A person is
+served a draft, and decides it, only as its reads serve it: one whose label scope the
+draft's recorded label leaves out, or who is not served the address's live row, is
+answered 404 as for a missing draft, after the same reads as for an id no draft holds,
+before anything is decided and again under the claim; one that records no label of its
+own and no longer holds its base is served only to a person whose scope leaves out no row
+of the namespace ([a draft's own label](labels.md#a-drafts-own-label)). A publish
+outdates every other open draft of the address and names in `outdated_drafts` those the
+person is served.
 
 **A draft's links.** The publish's write carries the draft's `derived_from` and its
 `replaces` but the frontmatter entries a new address's draft stored, which the parse
@@ -1263,8 +1271,12 @@ ClickHouse's `loom.documents`, as are the counts behind the limits and `has_open
 under the Postgres memory authority they trail a commit by its publication, which the
 next read corrects. Erasure deletes a draft whole, every version in one statement, for a
 namespace and for a user who wrote, decided or authorized it (`document_drafts.delete`,
-predicate `DRAFT_PERSON`); `loom erasure-re-verify` deletes the versions written before
-a completed erasure's census. A user erasure's `document_people.scrub` rewrites the
+predicate `DRAFT_PERSON`), and for a label namespace each draft in another namespace with
+a version that carries its removal, at an address a hold covers once the hold is released
+([labels](labels.md#erasure)); `loom erasure-re-verify` deletes the versions written
+before a completed erasure's census, and with `--completed-since` a reached draft left
+beside a completed label erasure ([labels](labels.md#erasure)). A user erasure's
+`document_people.scrub` rewrites the
 documents other people wrote that name the user as `published_by`, `protected_by` or
 `hidden_visible_by` (`PERSON_COLUMNS`, predicate `DOCUMENT_PERSON`): `<erased>` stands
 in for the person on every version, in the Postgres authority's heads and owed rows

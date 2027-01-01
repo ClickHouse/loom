@@ -44,6 +44,10 @@ class ConflictsListInput(ReplyResume, PerItemInput, AudienceInput):
     limit: int = Field(default=50, ge=1, le=500)
     # Keyset cursor — pass previous response's earliest version to paginate.
     before_version: int | None = None
+    # The previous response's `next_row_cursor`, sent with its `before_version`: the page
+    # starts after that row among the rows of that version, so rows sharing a version are
+    # each listed once; unset, the page starts below `before_version`.
+    row_cursor: str | None = None
     # A badge needs the numbers, not the rows. With count_only the answer is `total`,
     # `open_conflicts` and `proposals` and no row (no value column read).
     count_only: bool = False
@@ -143,6 +147,10 @@ class ConflictsListOutput(AudienceEcho):
     next_before_version: int | None = None
     # The same cursor as decimal text for readers whose JSON numbers lose precision.
     next_version_cursor: str | None = None
+    # The last row the page located, as its place among the rows of its version: pass it
+    # as `row_cursor` beside `before_version`, or the next page skips the rest of that
+    # version; null on the last page.
+    next_row_cursor: str | None = None
     # The live conflicted rows of the namespace; set on a count_only call.
     total: int | None = None
     # The open conflicts in the same scope, as a person decides them: two conflicted rows

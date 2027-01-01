@@ -694,7 +694,8 @@ async def _parked_slice(
     On every page the current checks can withhold inaccessible content. `served_at`, when
     given, gets the index of each served hit's row. The rows at `label_denied` (the
     reader's label condition leaves them out, `_label_withheld_rows`) are skipped as an
-    unreadable namespace's are, and counted as neither served nor stale."""
+    unreadable namespace's are, and counted as neither served nor stale, as is a row whose
+    key's head that condition leaves out (`pg_validation.Verdict.HIDDEN`)."""
     from server.memory.app import search_pages as _pages
 
     # Recheck the match against the search that earned it, even on a bare continuation.
@@ -749,7 +750,9 @@ async def _parked_slice(
         if reviewed_only:
             # A row whose review is gone since the page before is dropped as a stale one.
             stale = [
-                gone or not hit._reviewed for hit, gone in zip(window_hits, stale, strict=True)
+                gone
+                or (pg_validation.Verdict.SERVED if hit._reviewed else pg_validation.Verdict.STALE)
+                for hit, gone in zip(window_hits, stale, strict=True)
             ]
         servable = [
             h
@@ -775,6 +778,8 @@ async def _parked_slice(
             if len(hits) == top_k:
                 j = at  # the first row of the next page
                 break
+            if is_stale == pg_validation.Verdict.HIDDEN:
+                continue  # a row of a key whose head the caller's scope leaves out
             if is_stale or (not is_withheld and hit is not None and id(hit) not in current_ids):
                 dropped += 1
             elif not is_withheld and hit is not None:

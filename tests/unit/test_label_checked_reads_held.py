@@ -204,6 +204,11 @@ async def _declassify() -> Any:
     return await DECLASSIFY(asked)
 
 
+async def _declassify_review() -> Any:
+    asked = GovernanceDeclassifyInput(org=ORG, namespace=NS, run="r1", reviewed=True)
+    return await DECLASSIFY(asked)
+
+
 async def _labelled_rows() -> Any:
     return await LABELLED_LIST(GovernanceLabelledListInput(org=ORG, namespace=LABEL, view="rows"))
 
@@ -220,6 +225,7 @@ BY_SCOPE: dict[str, Read] = {
 # Each reader that takes rows whatever its caller reads: the org decides.
 BY_ORG: dict[str, Read] = {
     "declassification": _declassify,
+    "declassification's review": _declassify_review,
     "labelled list's rows": _labelled_rows,
     "labelled output worklist items": _labelled_output_items,
 }
@@ -300,8 +306,9 @@ async def test_a_read_whatever_the_caller_reads_holds_where_labels_may_be(
     org_labels: Callable[[bool], list[str]],
 ) -> None:
     """A declassification's selection and a labelled list's reads take every row of the
-    names they read, whatever the caller's scope: the org decides, before the first
-    statement, under any scope."""
+    names they read, whatever the caller's scope, and a declassification's review, which
+    reads the target's audit rows, is held to the same check at the handler's entry: the
+    org decides, before the first statement, under any scope."""
     client = world(postgres)
     scope_of(READS_A_SET if scope == "reads a set" else PLAIN)
     asked = org_labels(possible)

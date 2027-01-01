@@ -193,7 +193,7 @@ clock's version, the idle close one second of the nanosecond clock above the row
 read), so a close that lands at the same moment stands with the summary it sent or
 kept, and of two saves that land together only one's additions are kept. A run the
 caller's token does not reach, a run under an id the server reserves (an MCP session's
-run, a curator pass or a request:
+run, a curator pass, a request or a pipeline's run:
 [ids the server reserves](#ids-the-server-reserves)) and a save that adds no done item
 or dead end are left alone. With conversation recording off, an automatic save
 (`precompact`, `session_end`, `stop`) stores nothing and fills nothing; a `manual` or
@@ -2821,13 +2821,14 @@ so no run dated before the erasure comes back.
 
 ## Ids the server reserves
 
-Three shapes of `run_id` are the server's, and `run.begin` hands out none of them:
+Four shapes of `run_id` are the server's, and `run.begin` hands out none of them:
 
-| Shape                         | The row under it                                                                                                              |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `mcp-` and 40 hex digits      | An MCP session's run, which the transport opens and closes ([MCP sessions](#mcp-sessions)).                                   |
-| `cur-` and 10 decimal digits  | A curator pass, which only the server writes. The digits are the pass's start in epoch seconds.                               |
-| `curq-` and 10 decimal digits | A request for the curator's opinions, which only the server writes. The digits are the second it was filed, in epoch seconds. |
+| Shape                         | The row under it                                                                                                                                                                                                                                         |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mcp-` and 40 hex digits      | An MCP session's run, which the transport opens and closes ([MCP sessions](#mcp-sessions)).                                                                                                                                                              |
+| `cur-` and 10 decimal digits  | A curator pass, which only the server writes. The digits are the pass's start in epoch seconds.                                                                                                                                                          |
+| `curq-` and 10 decimal digits | A request for the curator's opinions, which only the server writes. The digits are the second it was filed, in epoch seconds.                                                                                                                            |
+| `process:` and a name         | None: the run a pipeline of the server's own writes its memories under, such as `process:session_contrast` for the [contrast reflections](memory/procedures-and-learnings.md#reflections). A caller's run under it would take those memories as its own. |
 
 A `run.begin` that supplies an id of one of these shapes opens a run under an id the
 server makes for that caller, as it does for an id another user holds. The answer carries
@@ -2836,8 +2837,9 @@ the id to use, and the same begin sent again lands on the same run.
 A `run.complete` on an id of one of these shapes answers as for a run that does not
 exist, whether or not a row holds it, and whether the call names the id in `run_id` or
 takes it from the `X-Loom-Run-Id` header. The server alone closes a session's run, which
-reports nothing, and a curator's row. A `session.brief_save` whose `run_id` is of one of
-these shapes stores the brief and fills no summary.
+reports nothing, and a curator's row, and no one opens or closes a pipeline's run. A
+`session.brief_save` whose `run_id` is of one of these shapes stores the brief and fills
+no summary.
 
 `run.grade` on the id of a curator pass or of a request answers the same way, and a grade
 addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a pass's
