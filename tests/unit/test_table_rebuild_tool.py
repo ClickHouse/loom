@@ -1002,6 +1002,11 @@ def test_a_delete_around_the_exchange_that_the_live_table_lacks_stops_the_run(
             "1 delete(s) or update(s) reached loom.code_test_facets_pre_rebuild after the "
             "swapping run's last check and not loom.code_test_facets"
         ) in out
+    if on_old and not on_live:
+        assert (
+            f"{len(named)} delete(s) or update(s) reached loom.code_test_facets_pre_rebuild "
+            "after the swapping run's last check and not loom.code_test_facets"
+        ) in out
     if any(not row[2:] for row in on_live):
         assert (
             "1 delete(s) or update(s) reached loom.code_test_facets before the post-swap "
@@ -3405,6 +3410,23 @@ def test_a_statement_is_done_once_each_of_its_mutations_is(
     assert "1 delete(s) or update(s) on loom.code_test_facets are not done yet" in out
 
 
+@pytest.mark.parametrize(
+    ("done", "running"), [((0, 0), 2), ((1, 0), 1)], ids=["both-running", "one-running"]
+)
+def test_each_of_two_statements_that_bind_different_values_is_done_by_its_own_mutations(
+    done: tuple[int, int], running: int, capsys: Any
+) -> None:
+    """Two statements of one saga that bind different values are each done once their own
+    mutations are: the rollback waits for each one still running, counted by itself."""
+    tables = _rolled_back_tables()
+    tables["code_test_facets"]["mutations"] = [(_KEYED, done[0]), (_KEYED_OTHER, done[1])]
+    tables["code_test_facets_pre_rebuild"]["mutations"] = [(_KEYED, 1), (_KEYED_OTHER, 1)]
+    ch = _CH(**tables)
+    assert _run(ch, "--rollback", "--yes") == tool.REFUSED and _writes(ch) == []
+    out = capsys.readouterr().out
+    assert f"{running} delete(s) or update(s) on loom.code_test_facets are not done yet" in out
+
+
 def test_a_mutation_is_named_by_the_statement_that_runs_it_again() -> None:
     """`system.mutations` writes a lightweight delete as an update of `_row_exists`: given
     as `ALTER ... DELETE`, which a table takes while its merges are stopped and runs once
@@ -3443,11 +3465,14 @@ def test_a_mutation_is_named_by_the_statement_that_runs_it_again() -> None:
     alone = "DELETE WHERE (memory_key = 'erasure:plans:0a') AND ('erasure:9f2c' = 'erasure:9f2c')"
     assert tool.mutation_key(alone) == alone
     tag, tag_key = "('erasure:s1:aaa111' = 'erasure:s1:aaa111')", "('erasure:s1' = 'erasure:s1')"
-    # A bound value that spells the pair is one literal, its quotes escaped; and the value
-    # an update sets.
+    # A bound value that spells the pair is one literal, its quotes escaped; the value an
+    # update sets; and a value that names the tag's own saga, alone and in a list of pairs.
     for bound in (
         r"DELETE WHERE (memory_key = '(\'erasure:s1:0a\' = \'erasure:s1:0a\')') AND ",
         "UPDATE v = 'erasure:plans:0a' WHERE (k = 1) AND ",
+        "DELETE WHERE (memory_key = 'erasure:s1:0a') AND ",
+        "DELETE WHERE ((memory_key, namespace) IN _CAST([('erasure:s1:0a', 'a'), "
+        "('erasure:s1:0b', 'a')], 'Array(Tuple(String, String))')) AND ",
     ):
         assert tool.mutation_key(bound + tag) == bound + tag_key
     # Two literals that differ are not the tag's pair.
