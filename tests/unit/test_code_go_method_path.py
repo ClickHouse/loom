@@ -242,12 +242,18 @@ async def test_an_embedded_field_can_name_the_type_that_implements_the_call() ->
 
 
 @pytest.mark.parametrize("unknown", [False, True])
-async def test_different_field_targets_keep_the_ranked_body_under_budget(unknown: bool) -> None:
+@pytest.mark.parametrize("same", [False, True])
+@pytest.mark.parametrize(
+    "selector", ["b.normal.build", "b.normal.\n        build", "b.normal. /* output */ build"]
+)
+async def test_different_field_targets_keep_the_ranked_body_under_budget(
+    unknown: bool, same: bool, selector: str
+) -> None:
     outer = _unit(
         "Bundle::Build",
         "func (b *Bundle) Build(s string) string {\n"
         '    if s == "" { return b.fallback.build(s) }\n'
-        "    return b.normal.build(s)\n}",
+        f"    return {selector}(s)\n}}",
         12,
     )
     normal = _unit(
@@ -260,16 +266,20 @@ async def test_different_field_targets_keep_the_ranked_body_under_budget(unknown
         "fallback.go",
     )
     field = "other" if unknown else "normal"
+    fallback_type = "printer" if same else "fallbackPrinter"
     shape = _unit(
         "Bundle",
-        f"type Bundle struct {{\n    fallback *fallbackPrinter\n    {field} *printer\n}}",
+        f"type Bundle struct {{\n    fallback *{fallback_type}\n    {field} *printer\n}}",
         60,
     )
     rows = [_OPTIONS, _ALSO, outer, normal, *_fill(), fallback, shape]
     st = _state()
     _pin(st, _OPTIONS, _ALSO)
     order = await _order(st, rows, _BUILD)
-    assert not st.body_group
+    if same and not unknown:
+        assert st.body_group == (outer.unit_id, normal.unit_id)
+    else:
+        assert not st.body_group
     assert normal.unit_id in [u.unit_id for u in order[:5]]
     cap = budget_units(order[:5], 0)[1]
     await _serve_page(

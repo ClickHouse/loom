@@ -141,15 +141,13 @@ def _private(units: dict[str, CodeUnit], root: CodeUnit, decl: tuple[str, str]) 
         return None
     # A matching spelling alone cannot tie two declarations to each other.
     # Check the type at each selector in the call, including promoted fields.
+    # A selector can continue on the next line or after a comment.
+    body = " ".join(body.split()).replace(" .", ".").replace(". ", ".").replace(" (", "(")
     calls = re.finditer(rf"(?<![\w.]){receiver}((?:\.\w+)*)\.(\w+)\(", body)
     forwards = re.fullmatch(r"\s*return [\w.]+\([^()]*\)\s*}", body)
     target = None
     for m in calls:
-        if (
-            not m[2][0].islower()
-            or (not forwards and m[2].casefold() != name.casefold())
-            or body[: m.start()].rstrip().endswith(".")
-        ):
+        if not m[2][0].islower() or (not forwards and m[2].casefold() != name.casefold()):
             continue
         # Each branch starts from the same receiver. A fallback can call a
         # different implementation with the same method name.
