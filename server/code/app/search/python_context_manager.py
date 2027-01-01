@@ -288,6 +288,17 @@ def _competing_import(query: str, module: str, owner: str) -> bool:
     return False
 
 
+def _owner_rebound(query: str, module: str, owner: str) -> bool:
+    """A setup can replace a class or a method before the block runs."""
+    return bool(
+        re.search(
+            rf"\b{owner}\b\s*(?:\.\s*\w+\s*)?(?::[^;={{}}\n]{{0,160}})?[+*/|&^%@-]?=(?!=)"
+            rf"|\b(?:as|del|class|def)\s+{owner}\b",
+            query,
+        )
+    ) or _competing_import(query, module, owner)
+
+
 def select_context_manager(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit], resolved: str
 ) -> tuple[tuple[int, ...], str] | None:
@@ -308,12 +319,7 @@ def select_context_manager(
         or (
             pos and (ranked[0].kind != "class_skeleton" or ranked[0].symbol != f"{module}::{owner}")
         )
-        or re.search(
-            rf"\b{owner}\b\s*(?:\.\s*\w+\s*)?(?::[^;={{}}\n]{{0,160}})?[+*/|&^%@-]?=(?!=)"
-            rf"|\b(?:as|del|class|def)\s+{owner}\b",
-            query,
-        )
-        or _competing_import(query, module, owner)
+        or _owner_rebound(query, module, owner)
         or not (parsed := decorator_call(query, match))
         or not (alias := re.match(r"\s+as\s+(\w+)\s*:", query[parsed[1] :]))
     ):

@@ -285,7 +285,12 @@ async def _past_named(ch: WorldCH) -> Any:
 async def _past_heads(ch: WorldCH, *, listed: bool) -> Any:
     """The statement that reads the heads the history lacks, a list's (`listed`) or a
     search's."""
-    asked = past_store.Listed(None, None, datetime.now(UTC)) if listed else None
+    served = list_served_statuses()
+    asked = (
+        past_store.Listed(None, None, datetime.now(UTC), served, stated_dates_only=False)
+        if listed
+        else None
+    )
     return await past_store.heads_behind(
         _past_scope(),
         time.time_ns(),

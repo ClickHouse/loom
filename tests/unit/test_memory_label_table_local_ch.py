@@ -652,7 +652,7 @@ async def test_a_list_at_another_time_sends_no_statement_for_another_writers_row
                 after=None,
                 limit=1,
                 stated_dates_only=False,
-                rule=reads_at.ReadRule(("active",), ("active",), expiry_applies=False),
+                served=("active",),
                 lists=lambda answer: answer.found,
             )
         pages.append((list(page.answers), len(kept.sent)))
@@ -937,7 +937,7 @@ async def test_a_labelled_rewrite_reads_alike_by_key_in_a_list_and_in_the_change
         after=None,
         limit=10,
         stated_dates_only=False,
-        rule=reads_at.ReadRule(("active",), ("active",), expiry_applies=False),
+        served=("active",),
         lists=lambda answer: answer.found,
     )
     query = _query(between, later)

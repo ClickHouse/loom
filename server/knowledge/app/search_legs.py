@@ -174,7 +174,9 @@ async def collect(
     leg, each pool there only then, so the passes over mirrored copies run them only then
     too. The legs fuse by `fusion`, the search's (`read_fusion`). Each leg of a fused
     search reads `fused_rows` of the page, and the counts of an assistant answer beside it
-    rank against the page itself (`HybridSearchQuery.page_k`)."""
+    rank against the page itself (`HybridSearchQuery.page_k`). The rows the request's
+    audience withheld for their label are counted beside the vector leg, or beside the leg
+    ranked by words or by date where none runs (`HybridSearchQuery.counts_labels`)."""
     top_k = query.top_k
     if query.recent:
         # Ordered by date, not by BM25: the leg reads no corpus statistics.
@@ -211,7 +213,8 @@ async def collect(
     )
     semantic, lexical, keyed, literal, rewritten = await asyncio.gather(
         search.hybrid_search(wide),
-        search.lexical_search(wide),
+        # The vector leg counts the rows the audience withheld for their label.
+        search.lexical_search(replace(wide, counts_labels=False)),
         search.keys_search(wide),
         search.literal_scan(wide),
         search.rewrite_search(wide),
