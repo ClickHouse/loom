@@ -336,7 +336,7 @@ alone to a host that asked for an audience. Rules 879 and 883 of
   `_cut_live`, `read_echo`).
 - `server/knowledge/app/coverage_tally.py` (`AnswerCut`, `carrying`, `carried`,
   `rank_withheld`, `apart`), `server/knowledge/app/search.py` (`_count_cut`,
-  `answer_counted`, `_asker_labelled`) and `server/memory/app/search/audience_count.py`
+  `audience_counted`, `_asker_labelled`) and `server/memory/app/search/audience_count.py`
   (`_carried_reads`, `_asker_labelled`): the counts of the cut and of the rows labelled
   with it; `server/auth/namespace_labels.py` (`judged_for_asker`, `counts_share_scopes`,
   `shared_scope`): the label scopes those counts judge for the asker and share.

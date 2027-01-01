@@ -5986,37 +5986,43 @@ namespaces it reads and of those the audience cut: the first pass of an `all_min
 `memory.search` reads them with the fact leg of its main vector search, and the vector leg
 of the documents leg ranks them in one scan beside its page, each over those rows alone
 (`label_scope.withheld_scope`: the withheld set ids under the removals the request leaves
-out, and no row of a target itself). Those ranked at or above the page's last row are
-counted under `withheld.label`, in a count apart from that of the namespaces the audience
-cut, so either stands when the other fails. A read for an audience serves no row of one
-user, and no count covers those rows, so beside these reads the memory search asks in one
-statement whether such a row lies in a namespace it reads or one the audience cut, and
-leaves the leg partial when one does (`embeddings.holds_user_rows`). The statement reads
-the rows of each namespace's scope and those of the sets the audience withheld there, under
-the removals the request leaves out, so it never marks for a row its caller could not
-read: a row of a set the caller does not read, or one carrying a removal the request leaves
-out, marks nothing. A row of one user that carries a removal the caller holds and the
-audience does not is left out too and goes uncounted, so the leg can read whole while the
-caller could read such a row there. `memory.record.query` and `memory.record.history` count
-the rows of the withheld sets too, with one statement beside their read that repeats its
+out, and no row of a target itself). A documents search by words alone or by date runs no
+vector leg, so its leg ranks them over the same rows in one statement beside its page, by
+their score or their date (`search.audience_counted`); a fused search leaves them to its
+vector leg. Those ranked at or above the page's last row are counted under
+`withheld.label`: the rank key alone decides, so a row tied with the last row on its
+distance, score or date counts whatever order breaks the tie on the page, as in the counts
+of an answer's cut. The count is apart from that of the namespaces the audience cut, so
+either stands when the other fails. A read for an audience serves no row of one user, and
+no count covers those rows, so beside these reads the memory search asks in one statement
+whether such a row lies in a namespace it reads or one the audience cut, and leaves the
+leg partial when one does (`embeddings.holds_user_rows`). The statement reads the rows of
+each namespace's scope and those of the sets the audience withheld there, under the
+removals the request leaves out, so it never marks for a row its caller could not read: a
+row of a set the caller does not read, or one carrying a removal the request leaves out,
+marks nothing. A row of one user that carries a removal the caller holds and the audience
+does not is left out too and goes uncounted, so the leg can read whole while the caller
+could read such a row there. `memory.record.query` and `memory.record.history` count the
+rows of the withheld sets too, with one statement beside their read that repeats its
 conditions over those rows and over the records of one user, which a read for an audience
 never serves (`record_query.build_audience_cost`, `history_audience_cost`): the query
-counts the records updated no earlier than the last row of a full page, or every one of its
-first `limit` when the page is shorter, and the history every version of the record. A
+counts the records updated no earlier than the last row of a full page, or every one of
+its first `limit` when the page is shorter, and the history every version of the record. A
 record of one user among them leaves the leg partial, as does a request whose scope leaves
 out rows by their removals: it judges a record by its writer's memory row too, which no
-count reads, so no count is sent. The count reads only sets the caller's own entries admit,
-so it never counts a row its caller could not read. Each read that takes the scope notes
-the shadow on the count open around it (`reach.note_label_withheld`), and the leg reads
-partial for the audience until a count of that shadow ran
+count reads, so no count is sent. The count reads only sets the caller's own entries
+admit, so it never counts a row its caller could not read. Each read that takes the scope
+notes the shadow on the count open around it (`reach.note_label_withheld`), and the leg
+reads partial for the audience until a count of that shadow ran
 (`coverage_tally.labels_counted`). A list, a context pack section other than its knowledge
-section, a keyword-only search, a search of one memory namespace, and a count that fails,
-runs past its wait or finds no free pool slot leave the leg partial, never a zero. A
-withheld set that carries items, whose lists were checked for no one, a shadow with more
-withheld sets than `SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows no count reads
-(`LabelScope.uncounted`), so every leg whose read takes the scope reads partial. A facet
-count counts none of the withheld rows, and the summary of a narrowed read states no
-`label` count, as it states no `audience` count.
+section, a search of one memory namespace, and a count that fails, runs past its wait or
+finds no free pool slot leave the leg partial, never a zero; a search's count loads the
+label scope first, so where no set is withheld it sends nothing and asks the pool for no
+slot. A withheld set that carries items, whose lists were checked for no one, a shadow
+with more withheld sets than `SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows no
+count reads (`LabelScope.uncounted`), so every leg whose read takes the scope reads
+partial. A facet count counts none of the withheld rows, and the summary of a narrowed
+read states no `label` count, as it states no `audience` count.
 
 A person entry is held by whom the request reads as, never through a grant
 (`label_scope.entry_admitted`). `user:<p>` and every bot's form of it are held by P read as
