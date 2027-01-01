@@ -4,20 +4,43 @@ from __future__ import annotations
 
 import ast
 import re
+from itertools import islice
 
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
-from server.code.app.search.python_bindings import binding_counts, namespace_access
+from server.code.app.search.python_bindings import (
+    binding_counts,
+    namespace_access,
+    writes_attribute,
+)
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.py_layouts import is_vendored
+from server.code.domain.extract.py_member_reads import call_bindings
 from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.symbol_body import python_function, retained_source_lines
 from server.code.domain.units import CodeUnit
 
 _DECORATOR = re.compile(r"(?<![\w.])@(\w+)\.(\w+)\b(?!\s*(?:\(|\.\w))")
 _CALL = re.compile(r"\s*(\w+)\.(\w+)\s*\(")
+
+
+def _factory_call(query: str, start: int) -> tuple[str, str] | None:
+    match = _CALL.match(query, start)
+    if not match:
+        return None
+    # A nested argument or a quoted parenthesis can close before the call.
+    for close in islice(re.finditer(r"\)", query[match.end() :]), 16):
+        end = match.end() + close.end()
+        try:
+            value = ast.parse(query[match.start(1) : end], mode="eval").body
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        if not isinstance(value, ast.Call) or re.match(r"\s*(?:\.\w|[\[({+*/%&|^-])", query[end:]):
+            return None
+        return match[1], match[2]
+    return None
 
 
 def _request(query: str) -> tuple[str, str, str] | None:
@@ -45,13 +68,10 @@ def _request(query: str) -> tuple[str, str, str] | None:
     matches = list(assigns.finditer(query))
     if not matches or matches[0].start() >= target.start() or len(matches) > 2:
         return None
-    calls = [_CALL.match(query, m.end()) for m in matches]
-    if not all(calls):
+    calls = [_factory_call(query, m.end()) for m in matches]
+    if len(set(calls)) != 1 or not calls[0]:
         return None
-    names = {c.groups() for c in calls if c}
-    if len(names) != 1:
-        return None
-    package, name = names.pop()
+    package, name = calls[0]
     return package, name, target[2]
 
 
@@ -66,6 +86,53 @@ def _production(unit: CodeUnit) -> bool:
     )
 
 
+def _listed_export(text: str, owner: str, name: str) -> bool:
+    # A file header can end just after the opening parenthesis. Only use a
+    # continuation made up entirely of names, followed by an import from the owner.
+    names, close, rest = text.partition("\n)")
+    return bool(
+        close
+        and all(re.fullmatch(r"[ \t]+\w+,\s*", line) for line in names.splitlines())
+        and name in re.findall(r"\w+", names)
+        and re.search(rf"(?m)^from {re.escape(owner)} import ", rest)
+        and not re.search(rf"\b{re.escape(name)}\b", rest)
+    )
+
+
+def _imports(
+    ranked: list[CodeUnit], path: str, target: str, name: str, *, required: bool = False
+) -> bool:
+    module = module_scope(target)
+    owner = module.removeprefix("src.")
+    allowed = {module, owner}
+    if target.rpartition("/")[0] == path.rpartition("/")[0]:
+        allowed.add("." + module.rpartition(".")[2])
+    found = False
+    for unit in ranked:
+        if unit.path != path or unit.symbol or name not in unit.body:
+            continue
+        if len(unit.body) > MAX_BODY_CHARS or unit.elided:
+            return False
+        if not re.search(rf"\b{re.escape(name)}\b", unit.body):
+            continue
+        try:
+            tree = ast.parse(unit.body)
+        except (SyntaxError, ValueError, RecursionError):
+            if required and unit.start_line > 1 and _listed_export(unit.body, owner, name):
+                found = True
+                continue
+            return False
+        if not binding_counts(ast.walk(tree))[name] and not any(
+            isinstance(item, ast.alias) and item.name in {name, "*"} for item in ast.walk(tree)
+        ):
+            continue
+        binding = call_bindings(path, unit.body).imports.get(name)
+        if not binding or binding[0] not in allowed or binding[1] != name:
+            return False
+        found = True
+    return found or not required
+
+
 def _package(ranked: list[CodeUnit], package: str, name: str) -> bool:
     root = ranked[0]
     folder = root.path.rpartition("/")[0]
@@ -75,21 +142,9 @@ def _package(ranked: list[CodeUnit], package: str, name: str) -> bool:
         or root.symbol.count("::") != 1
     ):
         return False
-    if folder.rpartition("/")[2] == package:
-        return True
-    # A public package can list the function alongside imports from its
-    # implementation module. A similarly named package alone is insufficient.
     parent, sep, _ = folder.rpartition("/")
     entry = f"{parent}{sep}{package}/__init__.py"
-    owner = module_scope(root.path).removeprefix("src.")
-    for unit in ranked:
-        if unit.path != entry or not 0 < len(unit.body) <= MAX_BODY_CHARS or unit.symbol:
-            continue
-        if re.search(rf"(?m)^\s*{re.escape(name)},\s*$", unit.body) and re.search(
-            rf"(?m)^from {re.escape(owner)} import ", unit.body
-        ):
-            return True
-    return False
+    return _imports(ranked, entry, root.path, name, required=folder.rpartition("/")[2] != package)
 
 
 def _function(unit: CodeUnit, hidden: list[CodeUnit]) -> ast.FunctionDef | None:
@@ -199,6 +254,44 @@ def _one(ranked: list[CodeUnit], folder: str, qualified: str) -> int | None:
     return None
 
 
+def _available(method: CodeUnit, ranked: list[CodeUnit], hidden: list[CodeUnit]) -> bool:
+    """A constructor or dispatch hook can hide the declared method."""
+    scope, _, member = method.symbol.rpartition("::")
+    if member.startswith("_") and "__" in member and not member.endswith("__"):
+        return False
+    hooks = {"__new__", "__getattribute__", "__setattr__"}
+    constructor = False
+    for row in (*ranked, *hidden):
+        if row.path != method.path:
+            continue
+        symbol = unnumbered(row.symbol)
+        parent, _, name = symbol.rpartition("::")
+        if symbol == scope:
+            # A keyword in a nested initializer can share the method name.
+            # A class binding appears at the method's own indentation.
+            ident = re.escape(member)
+            if (
+                row.kind != "class_skeleton"
+                or row.elided
+                or len(row.body) > MAX_BODY_CHARS
+                or not row.start_line < method.start_line <= method.end_line <= row.end_line
+                or hooks.intersection(re.findall(r"\w+", row.body))
+                or len(indents := re.findall(rf"(?m)^([ \t]+)def\s+{ident}\b", row.body)) != 1
+                or re.search(rf"(?m)^{indents[0]}{ident}\s*[:=]", row.body)
+            ):
+                return False
+        if parent != scope:
+            continue
+        if name in hooks:
+            return False
+        if name == "__init__":
+            init = _function(row, hidden)
+            if constructor or not init or writes_attribute(ast.walk(init), {member}):
+                return False
+            constructor = True
+    return True
+
+
 def select_decorator(ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]) -> tuple[int, ...]:
     """Rank existing method bodies. A return path supplies evidence of the receiver type."""
     if not ranked or not (request := _request(query)):
@@ -215,6 +308,8 @@ def select_decorator(ranked: list[CodeUnit], query: str, hidden: list[CodeUnit])
     helper = _one(ranked, folder, made)
     if helper is not None:
         source = ranked[helper]
+        if not helper or not _imports(ranked, root.path, source.path, made):
+            return ()
         if not (fn := _function(source, hidden)) or not (made := _creates(fn)):
             return ()
     # Apply the filename prior to the proposed source. A wrapper that
@@ -225,6 +320,7 @@ def select_decorator(ranked: list[CodeUnit], query: str, hidden: list[CodeUnit])
     if (
         index is None
         or ranked[index].path != source.path
+        or not _available(ranked[index], ranked, hidden)
         or not (fn := _function(ranked[index], hidden))
     ):
         return ()
@@ -233,6 +329,8 @@ def select_decorator(ranked: list[CodeUnit], query: str, hidden: list[CodeUnit])
         return ()
     if len(calls) == 1:
         compose = _one(ranked, folder, calls.pop())
+        if compose is not None and compose in {0, helper}:
+            return ()
         if (
             compose is not None
             and ranked[compose].path == source.path
@@ -240,6 +338,8 @@ def select_decorator(ranked: list[CodeUnit], query: str, hidden: list[CodeUnit])
         ):
             cls = _creates(fn)
             call = _one(ranked, folder, f"{cls}::__call__") if cls else None
+            if call == index:
+                return ()
             if (
                 call is not None
                 and ranked[call].path == source.path
