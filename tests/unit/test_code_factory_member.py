@@ -86,6 +86,25 @@ async def test_a_decorator_can_store_a_callback_in_a_composite() -> None:
     assert await _place(rows, hidden) == [rows[0], *rows[5:], *rows[1:5]]
 
 
+@pytest.mark.parametrize("tail_first", [True, False])
+async def test_a_split_optional_call_does_not_cost_the_decorator_its_slot(
+    tail_first: bool,
+) -> None:
+    rows, hidden = _rows()
+    name = "Check::__call__"
+    head = _row(name, 52, "    def __call__(self, value):\n        for fn in self.fns:\n")
+    tail = _row(name, 54, continuation_prefix("#") + "def __call__(\n            fn(value)\n")
+    rows[7] = tail if tail_first else head
+    hidden.append(head if tail_first else tail)
+    assert await _place(rows, hidden) == [rows[0], rows[5], *rows[1:5], *rows[6:]]
+
+
+async def test_pinned_results_can_leave_space_for_only_the_decorator() -> None:
+    rows, hidden = _rows()
+    query = _QUERY.replace("receive", "describe, convert and remove")
+    assert await _place(rows, hidden, query) == [*rows[:2], rows[5], *rows[3:5], rows[2], *rows[6:]]
+
+
 async def test_a_decorator_can_store_just_the_function() -> None:
     rows, hidden = _rows()
     rows[5].body = rows[5].body.replace("compose(self._check, callback)", "callback")

@@ -141,6 +141,12 @@ async def place_related(
     selected = _select(ranked, query, duplicates)
     if not selected and "@" in query and ranked[0].path.endswith(".py"):
         selected = await select_decorator(ranked, query, duplicates, verify_factory)
+        # Split helpers or pinned results can leave room for only the decorator.
+        if len(selected) > 1:
+            order = _place(st, ranked, query, duplicates, selected)
+            if order is not ranked:
+                return order
+            selected = selected[:1]
     if not selected:
         return ranked
     if allow_callback and ranked[0].path.endswith(".go"):
