@@ -38037,7 +38037,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_granule_scans.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1395. **`knowledge.inspect` counts only the marks and mark events its caller's labels
+1424. **`knowledge.inspect` counts only the marks and mark events its caller's labels
       serve, and serves its postings block only to a caller whose labels keep every row
       of the namespace and of its derived shadow** (no migration, no setting, no stored
       form, no wire field; `document_marks.repo_open_count`, `daily_events`,
