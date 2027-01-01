@@ -278,14 +278,8 @@ _SOURCE_SUBJECT = (
     r"(?:\b(?:which|what)|(?:^|,\s*|\b(?:and|or|also|please)\s+)(?:list|identify|name|show))"
     r"\s+(?:(?:other|class|public|private|the)\s+){0,2}"
 )
-# "With references, ..." asks for evidence. In "if I call it with
-# references enabled, ..." the references are part of the input.
-_REQUESTED_LOCATIONS = re.compile(
-    r"(?:^(?:with|including|listing|showing|giving|citing)|"
-    r"(?:^|,\s*|\b(?:and|also|please|then)\s+)(?:include|list|show|give|cite|provide))\s+"
-    r"(?:(?:the|its|their|exact|relevant|source|code|full|file|direct|supporting)\s+){0,4}"
-    r"(?:references?|links?|citations?|locations?|line numbers?|call sites?|"
-    r"file ?(?:paths?|names?)|paths?)\b(?=\s*(?:[,;.!?]|$|(?:to|of|for|and|or|from|in)\b))",
+_RUNTIME_CONDITION = re.compile(
+    r"^(?:(?:if|when|once|after|before)\s|with\s+(?:[\w-]+\s+){1,4}(?:enabled|disabled|on|off)\b)",
     re.I,
 )
 
@@ -293,14 +287,12 @@ _REQUESTED_LOCATIONS = re.compile(
 def _source_lookup(text: str) -> bool:
     from server.code.app.search.preview import _OTHER_INTENT
 
-    # In "the waiting caller receives", keep the qualifier for the
-    # checks below. It can still name a test or a file.
+    # A caller can receive a result. A request for callers needs locations.
     subject = re.sub(
         r"\b(?:(?:returns?|returned|sends?|sent|passes|passed|yields?|propagates?) "
         r"(?:\w+ ){0,3}to (?:a |the )?caller|reach(?:es)? (?:a|the) caller|"
-        r"(?:a|the) ([\w-]+ )?"
-        r"caller(?= (?:gets?|receives?|sees?|observes?)))\b(?! of\b)",
-        r"\1it",
+        r"(?:a|the) caller(?= (?:gets?|receives?|sees?|observes?)))\b(?! of\b)",
+        "it",
         text,
         flags=re.I,
     )
@@ -343,6 +335,25 @@ def _source_lookup(text: str) -> bool:
     )
 
 
+def _runtime_request(prefix: str, text: str) -> str:
+    # An introductory phrase can request references. Expand the caller
+    # and handler cases only for a direct question or a runtime condition.
+    condition = _RUNTIME_CONDITION.match(prefix)
+    if prefix and not condition:
+        return text
+    if condition:
+        text = re.sub(
+            r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
+        )
+    # Keep the qualifier in "the waiting caller receives". It can name a test.
+    return re.sub(
+        r"\b((?:a|the) [\w-]+ )caller(?= (?:gets?|receives?|sees?|observes?)\b)",
+        r"\1recipient",
+        text,
+        flags=re.I,
+    )
+
+
 def asks_for_behavior_source(query: str) -> bool:
     """Inputs can mention a test or a path. Only the requests decide the reply."""
     from server.code.app.search.command_reference import asks_for_command_producer, command_request
@@ -360,17 +371,16 @@ def asks_for_behavior_source(query: str) -> bool:
         ask = _REQUEST.search(part)
         if not ask and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
             continue
-        prefix = part[: ask.start()] if ask else ""
-        if _REQUESTED_LOCATIONS.search(part):
-            return False
-        text = part[ask.start() :].lstrip(", ") if ask else part
-        # A scenario can ask which handler wins at runtime. A standalone
-        # request to identify the handler still gets locations.
-        if re.match(r"(?:if|when|once|after|before|given|with)\s", prefix, re.I):
-            text = re.sub(
-                r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
-            )
-        if _source_lookup(text):
+        text = (
+            _runtime_request(part[: ask.start()], part[ask.start() :].lstrip(", ")) if ask else part
+        )
+        if _source_lookup(text) or re.search(
+            r"(?:^|,\s*|\b(?:and|also|please|then)\s+)"
+            r"(?:include|including|provide|show|give|list|cite)\s+(?:[\w-]+\s+){0,3}"
+            r"(?:links?|citations?|call sites?)\b",
+            part,
+            re.I,
+        ):
             return False
         if ask and " " in text and (text.endswith("?") or ask.start() == 0):
             behavior |= asks_about_behavior(text) or bool(
