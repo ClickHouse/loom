@@ -56,7 +56,7 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   its own: the filtered-rows, whole-org, latency at the 3x
                                   peak and victim, cost and spend sections, and the growth
                                   points; the cost section prices each component at M's cost
-                                  rates
+                                  rates. Its load runs and resumes as H1's
     drop   --results F            the services a run kept for the rung's suites
                                   (`--keep-services`) stopped and deleted, and the hours
                                   they were kept added to F's spend
@@ -151,8 +151,11 @@ RIG_QUERIES = 400
 # 2% of a full shard to the one the ladder fills.
 NEIGHBOUR_DOCUMENTS = 10**6
 # A run's record of itself, which no gate reads, so the judge leaves it out: H1's runs on
-# the real corpus and on the generator each record their own corpus and load.
-RUN_RECORD = frozenset({"rung", "corpus", "shards", "loaded", "drawn", "kept", "deal"})
+# the real corpus and on the generator each record their own corpus and load, and a hosted
+# run its start until its spend is logged.
+RUN_RECORD = frozenset(
+    {"rung", "corpus", "shards", "loaded", "drawn", "kept", "deal", "started_at"}
+)
 TARGET_RECALLS = (0.95, 0.90)
 # The figures a size's records give, by name, with the records each reads: the IVF path's
 # rows scanned for each target recall, and the codes' recall at each top N.
@@ -931,7 +934,7 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "continue a run on its stack: written documents, saved rows and the statements"
-            " section are kept; at H1, its load from each writer bucket's record"
+            " section are kept; at a hosted rung, its load from each writer bucket's record"
         ),
     )
     s.add_argument("--queries", type=int, default=RIG_QUERIES)
@@ -981,12 +984,12 @@ def parser() -> argparse.ArgumentParser:
         type=int,
         # One core for the run's own process and one for the rest of the host.
         default=max(1, (os.cpu_count() or 3) - 2),
-        help="H1: loader processes, each writing its writer buckets' documents",
+        help="a hosted rung's loader processes, each writing its writer buckets' documents",
     )
     h.add_argument(
         "--deal-dir",
-        help="H1: the folder of the corpus's files by writer bucket and their records, "
-        "beside --out by default",
+        help="a hosted rung's folder of the load's deal by writer bucket, the buckets' "
+        "records and the load's figures, beside --out by default",
     )
     h.add_argument("--latency-queries", type=int, default=40)
     h.add_argument("--burst-concurrency", type=int, default=64)

@@ -2817,33 +2817,51 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   rung `H2`'s 10^9 documents, so it comes after every other refusal. The load writes
   `--in-flight` batches at once, each batch's namespaces at once, and embeds the next
   batches while those write, in `--embed-concurrency` calls a batch.
-- The load runs over `--loaders` processes, the host's cores less two by default. Before
-  anything is written, each namespace gets enough writer buckets that none holds more than
-  one loader's share of the corpus, up to the 16 a namespace on one shard takes: at 10^8
-  documents over 30 loaders, 9 for the first namespace and 3 for each other. One pass over
-  `--texts` then writes each document to a file of its namespace and bucket in `--deal-dir`,
-  beside `--out` by default; the generator's documents are dealt by index, with no file. The
-  buckets go to the loaders largest first, each to the loader with the fewest documents so
-  far. Each loader writes its buckets' documents in the corpus's order as described above,
-  embeds its own batches as text stored in the ladder's org, so the org's `content`
-  embedding route carries them, and keeps a record for each bucket of the documents it sent
-  and those that landed. A checkpoint of the first namespace is a barrier: each loader that
-  holds documents of it stops at its share of the mark once its writes drained, and lets go
-  of the bucket whose writer trains the slice; the run takes that bucket, measures the
-  point, lets it go again, and then lets the loaders go on. The results record the deal (the
-  corpus's digest or the generator's spec, the documents, queries, seed and services, each
-  namespace's buckets and each bucket's documents) and the loaders' CPU seconds a document
-  written (`cpu_s_a_document`). A fresh run refuses a `--deal-dir` that holds a deal.
+- The load runs over `--loaders` processes, the host's cores less two by default, at either
+  hosted rung. Before anything is written, each namespace takes the writer-bucket count that
+  deals the corpus most evenly over the loaders, up to the 16 a namespace on one shard
+  takes, and at rung `H2` each neighbour org's namespace takes the same count: at 10^8
+  documents over 30 loaders, 9 for the first namespace and 3 for each other. Up to 34
+  loaders the busiest holds at most 4% more than an even share; past that the first
+  namespace's 16 buckets each hold more than a loader's share, and at 64 loaders the busiest
+  holds 20% more. One pass over `--texts` then writes each document's index and the byte
+  offset of its line, 16 bytes a document, to a file of its namespace and bucket in
+  `--deal-dir`, beside `--out` by default, and hashes the bytes it read; the generator's
+  documents are dealt by index. The buckets go to the loaders largest first, each to the
+  loader with the fewest documents so far. Each loader reads each document's line at its
+  offset, writes its buckets' documents in the corpus's order as described above, embeds its
+  own batches as text stored in the ladder's org, so the org's `content` embedding route
+  carries them, and keeps a record for each bucket of the documents it sent and those that
+  landed, flushed to the disk at each change. At rung `H2` a loader takes no more of a
+  namespace's documents once its batches hold its share of a full shard's rows, as its share
+  of the namespace's documents, and copies each of the load's first `--neighbour-documents`
+  into each neighbour org. A checkpoint of the first namespace is a barrier: each loader
+  that holds documents of it stops at its share of the mark once its writes drained, and
+  lets go of the bucket whose writer trains the slice; the run takes that bucket, measures
+  the point, lets it go again, and then lets the loaders go on. The results record the deal
+  (the digest and length of the bytes of `--texts` it read, or the generator's spec, the
+  documents, queries, seed and services, each namespace's buckets and each bucket's
+  documents) and the loaders' CPU seconds a document they wrote afresh (`cpu_s_a_document`).
+  Once every loader is done, the load's figures are saved in the deal folder
+  (`loaded.json`). A fresh run refuses a `--deal-dir` that holds an earlier run's files:
+  remove it or name another.
+- A loader exits once the run's process is gone. Stop a run by killing its process group
+  (`kill -- -<pgid>`), and wait out the writers' lease (`content_writer_lease_ttl_seconds`)
+  before `--resume`, or a loader finds its bucket still held.
 - `--resume` continues a load that stopped with its services standing, as when the run was
   killed or kept them (`--keep-services`), on the same services, `--texts` and `--deal-dir`,
-  with the same seed, documents and queries; `run` refuses a file of another digest or any
-  other change. Before any loader starts, each bucket's documents with a live version are
-  counted, and a bucket with fewer than its record says landed, or more than it says were
-  sent, is refused. Each loader counts the documents that landed, writes again those sent
-  and not known to have landed, sending only the vectors that did not land, and then writes
-  the rest. A checkpoint that the records' rows passed is not measured again. The resumed
-  run keeps the results and points of the run it resumes, and adds the hours that run kept
-  its services to the spend.
+  with the same seed, documents and queries; `run` refuses a file whose bytes the deal read
+  changed, or any other change, and takes lines added past them. Before any loader starts,
+  each bucket's documents with a live version are counted, and a bucket with fewer than its
+  record says landed, or more than it says were sent, is refused. Each loader counts the
+  documents that landed, writes again those sent and not known to have landed, sending only
+  the vectors that did not land, and then writes the rest. A checkpoint that the records'
+  rows passed is not measured again. A load that ended before the resume is read back from
+  `loaded.json`, with no loader started, and a leg that writes into the store and saved its
+  section once it ended (`visibility`, `statements`, `erasure`) is not run again. The
+  resumed run keeps the results and points of the run it resumes, and adds to the spend the
+  hours that run kept its services or, when it was killed before it logged its spend, the
+  hours since it started, at `--hourly-usd`.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
   rows by default), and once more when the whole corpus is in, the load's writes drain, the
   slice is trained on the rows it holds, as the rig trains its lists at each size, and its
@@ -2969,16 +2987,15 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
 
 #### Rung H2
 
-Rung `H2` loads 10^9 documents of real text onto one warehouse of the ladder's own, each
-of the ladder's eight namespaces on a shard of its own, so the first namespace's slice
-reaches a full shard's 10^9 rows and a whole-org search reaches every shard. A namespace
-takes no more documents once it holds a full shard's rows: dealt 3 documents in 10, the
-first namespace would reach about 2.6 full shards. The documents left out are not
-embedded, and the results count them. The cap counts the ladder's own rows, and the
-neighbour orgs' copies of a namespace (below) are on its shard beside them: at the default
-`--neighbour-documents`, the eight neighbours' copies of the first namespace add about 2%
-of a full shard to its shard. It spends as rung `H1` does and takes the same arguments but
-`--loaders`, `--deal-dir` and `--resume`, since it loads in one process, with
+Rung `H2` loads 10^9 documents of real text onto one warehouse of the ladder's own, each of
+the ladder's eight namespaces on a shard of its own, so the first namespace's slice reaches
+a full shard's 10^9 rows and a whole-org search reaches every shard. A namespace takes no
+more documents once it holds a full shard's rows: dealt 3 documents in 10, the first
+namespace would reach about 2.6 full shards. The documents left out are not embedded, and
+the results count them. The cap counts the ladder's own rows, and the neighbour orgs' copies
+of a namespace (below) are on its shard beside them: at the default `--neighbour-documents`,
+the eight neighbours' copies of the first namespace add about 2% of a full shard to its
+shard. It loads, resumes and spends as rung `H1` does and takes the same arguments, with
 `--corpus real` only and, for the latency leg, the rate of the 3x peak (`--peak-rate`,
 searches a second), which it refuses below the model's `peak_rate`, at least one held-out
 query for each neighbour org (`--queries`) and, for the lexical leg, a BEIR set's directory

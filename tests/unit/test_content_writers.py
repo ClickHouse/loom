@@ -5328,6 +5328,22 @@ async def test_the_lowest_bucket_on_a_shard_starts_a_training_check_at_most_ever
     assert not trainer.held()
 
 
+async def test_a_check_started_now_runs_at_once_within_the_interval(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_training_check_seconds", 3600)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    await cw._batch(b, [], [_vector(100)])
+    assert b.training is not None
+    await b.training
+    # A batch now would leave its check for the interval's end; this one runs at once.
+    cw.check_training_now(b, "shard")  # type: ignore[arg-type]
+    assert b.training is not None
+    await asyncio.wait_for(b.training, 5)
+    assert len(fakes.trainings) == 2
+
+
 async def test_a_batch_that_lands_while_a_check_runs_is_checked_after_it(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:

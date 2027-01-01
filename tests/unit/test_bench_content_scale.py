@@ -41,6 +41,7 @@ import threading
 from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -53,6 +54,7 @@ from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
+from bench import content_scale_loaders as loaders
 from bench import content_scale_rig as rig
 from bench import content_scale_run as run
 from server.core import ch, content_directory, pg
@@ -533,6 +535,9 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     rung_l = _written(tmp_path, "l.json", passing_results())
 
     resumed: list[tuple[dict[str, Any], list[Any]]] = []
+    texts = _texts(tmp_path)
+    size = Path(texts).stat().st_size
+    dealt = {"texts_sha256": loaders.prefix_digest(Path(texts), size), "texts_bytes": size}
 
     async def rung(args: Any, save: Any, keep: Any, *, earlier: Any, points: Any) -> Any:
         assert gates.Model.read(args.model).narrowest_draws == 40
@@ -540,13 +545,13 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
             resumed.append((earlier, points))
             return earlier
         assert (earlier, points) == ({}, [])
-        deal = hosted.deal_record(args)
+        deal = {**loaders.deal_record(args), **dealt}
         save({"rung": "H1", "loaded": {"documents": 10}})
         assert json.loads(out.read_text())["loaded"] == {"documents": 10}
         keep([(fits.Point(fits.SELF_HOSTED, 1e5, records), {"rows": 99})])
         spend = [{"what": "rung H1", "hours": 1.0, "dollars": 9.0}]
         results = {"rung": "H1", "deal": deal, "spend": spend}
-        hosted.deal_folder(args).mkdir()
+        loaders.deal_folder(args).mkdir()
         save(results)
         return results
 
@@ -554,7 +559,7 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     argv = [
         *("run", "--rung", "H1", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
         *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),
-        *("--texts", _texts(tmp_path), "--model", str(model), "--rung-l", rung_l),
+        *("--texts", texts, "--model", str(model), "--rung-l", rung_l),
     ]
 
     assert cli.main(argv) == 0

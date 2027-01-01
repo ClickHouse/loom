@@ -75,11 +75,11 @@ from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_lexical as lexical
 from bench import content_scale_load as load
+from bench import content_scale_loaders as loaders
 from bench import content_scale_rig as rig
 from bench import content_scale_run as run
 from bench import content_scale_slices as slices
 from server.core import ch, content_directory, rmt_carry
-from server.embedding import content as content_embedding
 from server.erasure.store import content_passes
 from server.knowledge.app import content_search
 from server.knowledge.app import content_writer as cw
@@ -420,11 +420,12 @@ async def _no_mark(n: int) -> None:
 async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_load(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, generated: bool
 ) -> None:
-    """2,000 documents loaded over four loader processes (`hosted.load_over_processes`)
+    """2,000 documents loaded over four loader processes (`loaders.load_over_processes`)
     leave each namespace the live heads, postings and vectors the one-process load leaves,
     and the legs the same counts; the checkpoint between trains the first namespace's slice
     on every row the loaders wrote before it; each bucket's record and live heads hold its
-    documents; and a resume whose record lost a bucket's last documents writes nothing."""
+    documents; a resume of the load that ended reads it back, and one whose record lost a
+    bucket's last documents writes nothing."""
     monkeypatch.setattr(load, "ORG", unique_org("ladder-loaders"))
     # The loaders' checks a moment apart, each ending within the wait; the checkpoint
     # trains lists of 8 rows with the send bound waited out short.
@@ -450,6 +451,7 @@ async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_loa
 
     args = SimpleNamespace(
         rung="H1",
+        leg=None,
         corpus="generator" if generated else "real",
         rig=str(rig_out),
         texts=str(texts),
@@ -485,11 +487,14 @@ async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_loa
             trained = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
             marked.append((n, run.rows[fixed], trained.rows))
 
-        loaded = await hosted.load_over_processes(run, total, [single.rows[fixed] // 2], at_mark)
+        half = [single.rows[fixed] // 2]
+        loaded = await loaders.load_over_processes(run, total, half, at_mark)
 
     assert (loaded["documents"], loaded["refused"], loaded["vectors_dropped"]) == (total, 0, 0)
     assert loaded["loaders"] == 4 and loaded["cpu_s_a_document"] > 0
-    assert run.entries[fixed].writer_buckets == 2  # its 600 documents, each loader's 500
+    # Its 600 documents over 6 buckets and each other's 200 over 2: 20 buckets of 100, 5 a
+    # loader.
+    assert run.entries[fixed].writer_buckets == 6
     assert (run.rows, run.wide_rows, run.group_rows) == (
         single.rows,
         single.wide_rows,
@@ -507,45 +512,59 @@ async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_loa
     sizes = {(ns, b): n for ns, b, n in run.results["deal"]["sizes"]}
     assert sum(sizes.values()) == total
     for (ns, b), n in sizes.items():
-        record = hosted.read_record(folder, (ns, b))
+        record = loaders.read_record(folder, (ns, b))
         assert (record.written, record.sent) == (n, n)
         assert await load.live_heads(run.entries[ns], b) == n
 
     # A record that lost a bucket's last five documents: they are written again, finding
     # each landed, so nothing is sent and no version added.
-    key = max(sizes, key=lambda k: sizes[k])
-    before = hosted.read_record(folder, key)
-    job = hosted.Job(
-        0,
-        (key,),
-        dict(run.entries),
-        total,
-        str(folder),
-        (),
-        50,
-        4,
-        120.0,
-        spec=spec if generated else None,
-    )
-    embedder = None if generated else content_embedding.content_embedder(model)
-    last = list(hosted._counted(job, embedder, hosted._bucket_documents(job, key)))[-5:]
-    lost = hosted.Record(before.written - 5, before.rows - sum(c for _, _, c in last), before.sent)
-    hosted.record_path(folder, key).write_text(json.dumps(asdict(lost)))
     args.resume = True
-    again = hosted.Run(
-        args,
-        run.entries,
-        hosted.layouts(total),
-        await source(),
-        results=run.results,
-        exhaustive_rows=0,
+    source_again = await source()
+
+    def resumed() -> hosted.Run:
+        return hosted.Run(
+            args,
+            run.entries,
+            hosted.layouts(total),
+            source_again,
+            results=run.results,
+            exhaustive_rows=0,
+        )
+
+    # The load ended: a resume reads it back, with no loader started.
+    read_back = resumed()
+    assert await loaders.load_over_processes(read_back, total, [], _no_mark) == loaded
+    assert (read_back.rows, read_back.group_rows) == (single.rows, single.group_rows)
+
+    # A record that lost a bucket's last five documents, its figures not saved: they are
+    # written again, finding each landed, so nothing is sent and no version added.
+    (folder / loaders.LOADED).unlink()
+    key = max(sizes, key=lambda k: sizes[k])
+    before = loaders.read_record(folder, key)
+    job = loaders.Job(
+        number=0,
+        buckets=(key,),
+        entries=dict(run.entries),
+        total=total,
+        folder=str(folder),
+        batch=50,
+        in_flight=4,
+        training_wait=120.0,
+        spec=spec if generated else None,
+        texts=str(texts),
+        model=model,
     )
+    with loaders.reading(job) as reader:
+        last = list(reader.counted(loaders.dealt_pairs(folder, key)))[-5:]
+    lost = loaders.Record(before.written - 5, before.rows - sum(c for _, _, c in last), before.sent)
+    loaders.record_path(folder, key).write_text(json.dumps(asdict(lost)))
+    again = resumed()
 
     async with load.writing():
-        reloaded = await hosted.load_over_processes(again, total, [], _no_mark)
+        reloaded = await loaders.load_over_processes(again, total, [], _no_mark)
 
     assert reloaded["documents"] == total and again.rows == single.rows
-    assert hosted.read_record(folder, key) == before
+    assert loaders.read_record(folder, key) == before
     assert await _table_rows(shard, run.entries) == rows
 
 
@@ -928,7 +947,6 @@ async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(
         rung="H2",
         latency_queries=2,
         in_flight=2,
-        neighbour_documents=total // 2,
         neighbour_concurrency=1,
         peak_rate=4.0,
         peak_seconds=1.0,
@@ -941,6 +959,7 @@ async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(
         source,
         neighbours=neighbours,
         exhaustive_rows=settings.content_exhaustive_rows,
+        copy_below=total // 2,
     )
 
     loaded = await hosted.load_corpus(run, [1], lambda n: hosted.org_point(run, n))
@@ -1027,7 +1046,7 @@ async def test_h1s_own_legs_write_the_sections_their_gates_read(
     entries = await hosted.placed(shards.pooled[:1])
     spec = corpus.Spec(seed=7, dims=load.width(entries[hosted.FIXED]), topics=8, words=30)
     total = 8 * len(load.DEAL)
-    args = SimpleNamespace(rung="H1", in_flight=2, neighbour_documents=0, batch=8)
+    args = SimpleNamespace(rung="H1", in_flight=2, batch=8)
     source = hosted.generator_source(spec, total, 4, total // 2)
     exhaustive = settings.content_exhaustive_rows
     h1 = hosted.Run(args, entries, hosted.layouts(total), source, exhaustive_rows=exhaustive)

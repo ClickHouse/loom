@@ -192,6 +192,13 @@ def document_vectors(spec: Spec, index: int) -> np.ndarray:
     return _drawn(spec, index)[2]
 
 
+def document_shape(spec: Spec, index: int) -> tuple[int, int]:
+    """Document `index`'s topic and chunk count, as `document` draws them, with no chunk
+    vector drawn."""
+    head = _head(spec, index)
+    return head.topic, head.chunks
+
+
 def document(spec: Spec, index: int) -> Document:
     """Document `index` of the corpus: the same whatever batch it is drawn in."""
     rng, t, vectors = _drawn(spec, index)

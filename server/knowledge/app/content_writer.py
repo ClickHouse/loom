@@ -1035,6 +1035,12 @@ async def take_vectors(
     return await _vectors_on(b, vectors)
 
 
+async def hold(org: str, namespace: str, bucket: int) -> Bucket:
+    """Writer bucket `bucket` of `namespace` taken and started on this process before
+    anything is written to it. Raises as `write` does."""
+    return await _ready(org, namespace, bucket, ())
+
+
 async def _ready(org: str, namespace: str, bucket: int, doc_keys: Sequence[bytes]) -> Bucket:
     """The bucket's writer on this process, started, for changes to `doc_keys` (`write`
     says what it raises)."""
@@ -1217,6 +1223,13 @@ async def _plan(
     await _code(b, shard, built, again, vector_lists.group_of(written, heads))
     erasure = bool(todo) and all(e.erasure for e in todo)
     return results, landed, _Plan(shard, built, version, erasure, kept, documents, wrote)
+
+
+def check_training_now(b: Bucket, shard: ch.ContentShardClient) -> None:
+    """Start a training check of `b`'s slice as a batch starts one, without waiting out
+    `content_training_check_seconds` since the last (`_check_training`)."""
+    b.training_checked = float("-inf")
+    _check_training(b, shard)
 
 
 def _check_training(b: Bucket, shard: ch.ContentShardClient) -> None:

@@ -201,20 +201,20 @@ async def refuse_shared(*, fresh: bool = False) -> None:
 async def register(stack: Stack, count: int = 1, *, resume: bool = False) -> list[int]:
     """The stack's warehouse and `count` shards registered, with the content migrations
     applied, on a directory that holds no org yet: one shard is the stack's database, more
-    are its database with a suffix each. With `resume`, the one shard an earlier run
-    registered on a directory that holds the ladder's orgs alone: rung L and rung H1
-    resume on their one shard."""
+    are its database with a suffix each. With `resume`, the shards an earlier run
+    registered, a shard of each of those databases, on a directory that holds the ladder's
+    orgs alone."""
+    databases = [stack.database] if count == 1 else [f"{stack.database}_{i}" for i in range(count)]
     if resume:
         await refuse_shared()
-        found = [
-            s.shard
-            for s in (await content_directory.registry()).shards.values()
-            if s.warehouse == WAREHOUSE and s.database == stack.database
-        ]
-        if count != 1 or len(found) != 1:
-            raise SharedStack(f"no one shard of database {stack.database!r} to resume on")
+        shards = (await content_directory.registry()).shards.values()
+        found = []
+        for database in databases:
+            of = [s.shard for s in shards if s.warehouse == WAREHOUSE and s.database == database]
+            if len(of) != 1:
+                raise SharedStack(f"no one shard of database {database!r} to resume on")
+            found += of
         return found
-    databases = [stack.database] if count == 1 else [f"{stack.database}_{i}" for i in range(count)]
     await refuse_shared(fresh=True)
     async with content_directory.writing() as w:
         await content_directory.register_warehouse(w, WAREHOUSE, stack.writer, stack.search)
@@ -377,8 +377,8 @@ async def _write(
 
 async def holding(entry: content_directory.Entry, bucket: int) -> cw.Bucket:
     """`bucket`'s writer on this process, started: taken when another process let it go,
-    as a loader process of rung H1 does at each checkpoint and at its end."""
-    return await past_start(lambda: cw._ready(entry.org, entry.namespace, bucket, ()))
+    as a hosted rung's loader process does at each checkpoint and at its end."""
+    return await past_start(lambda: cw.hold(entry.org, entry.namespace, bucket))
 
 
 def embedded(
