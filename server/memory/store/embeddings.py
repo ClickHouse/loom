@@ -589,12 +589,11 @@ async def stub_heads(
 
 async def conflict_marks(
     keys: list[IdentityKey], *, model: str, ch: _CHClient | None = None
-) -> dict[IdentityKey, tuple[str, datetime | None]]:
-    """The content hash and conflict resolver mark of each identity key's own live
-    row of `model`, the row a stub of the key replaces (absent when there is none), at
-    most `_HEAD_READ_BATCH` keys per statement."""
+) -> dict[tuple[IdentityKey, str, tuple[str, ...]], datetime | None]:
+    """Live private resolver marks by identity, content hash and ordered recall cues.
+    Read at most `_HEAD_READ_BATCH` keys per statement for the stub's model."""
     ch = ch or _default_client()
-    marks: dict[IdentityKey, tuple[str, datetime | None]] = {}
+    marks: dict[tuple[IdentityKey, str, tuple[str, ...]], datetime | None] = {}
     for start in range(0, len(keys), _HEAD_READ_BATCH):
         # Sequential: the stub written from this replaces the row it reads, so a replica
         # that lacks a row written moments ago would hand the stub an older row's mark.
@@ -607,11 +606,16 @@ async def conflict_marks(
                 "scope",
                 "embedding_model",
                 "content_sha256",
+                "applies_when",
                 "conflict_checked_at",
             ),
         )
         marks |= {
-            identity_key(r): (hash_text(r["content_sha256"]), r["conflict_checked_at"])
+            (
+                identity_key(r),
+                hash_text(r["content_sha256"]),
+                tuple(r["applies_when"]),
+            ): r["conflict_checked_at"]
             for r in rows
             if r["scope"] == _STUB_SCOPE and r["embedding_model"] == model
         }

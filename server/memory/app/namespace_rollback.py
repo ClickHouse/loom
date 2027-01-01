@@ -706,9 +706,8 @@ async def apply_rollback(
         for h, head in found:
             protected = leaves(head) or (holds_fact(h) and other(head))
             (kept if protected else reinstated).append((h, head))
-        # The stub replaces its key's live vector row, and the fill keeps the stub's
-        # resolver mark: a reinstated text that row holds keeps the row's mark, owed or
-        # judged. Another text's mark does not apply to it.
+        # The embedding worker keeps the stub's resolver mark. Carry it only for
+        # the same answer and ordered cues, since both determine the vector.
         marks = await store.conflict_marks(
             [store.identity_key(h) for h, _ in reinstated if not h.tombstoned_at],
             model=embedder.model_name,
@@ -719,13 +718,14 @@ async def apply_rollback(
             new_version = int(row["version"])
             # A version the authority holds redacted serves no search document.
             embedded = is_embedded(h.memory_type, h.sensitivity) and h.redacted_at is None
-            held, mark = marks.get(store.identity_key(h), ("", None))
             stub = (
                 _stub(
                     h,
                     version=new_version,
                     tombstoned_at=h.tombstoned_at,
-                    conflict_checked_at=mark if held == h.content_sha256 else None,
+                    conflict_checked_at=marks.get(
+                        (store.identity_key(h), h.content_sha256, tuple(h.applies_when))
+                    ),
                 )
                 if embedded
                 else None
