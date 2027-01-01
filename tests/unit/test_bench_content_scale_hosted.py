@@ -3323,6 +3323,46 @@ async def test_a_cached_key_is_dropped_on_a_replica_that_holds_it(monkeypatch) -
         await hosted.cache_keys([_Cache(["x` KEY y"], [True])])
 
 
+async def test_the_erasure_leg_with_nothing_to_supersede_fails_before_it_writes(
+    monkeypatch,
+) -> None:
+    run = _run()
+    run.ended = [(0, None), (1, "a"), (2, None), (3, "b")]
+    wrote: list[str] = []
+
+    class Writer(_Replicas):
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if "currentDatabase()" in sql:
+                return [{"db": "ladder"}]
+            return await super().query_all(sql, params)
+
+    async def clients(found, ns=hosted.FIXED):
+        assert ns == hosted.DIRECTORY
+        return _Replicas(["s"]), Writer(["w"])
+
+    async def live_versions(entry, indices):
+        assert list(indices) == [1, 3]
+        return {}  # neither landed
+
+    async def masking_from_now(writer, shard):
+        wrote.append("marks")
+
+    async def end_versions(entry, uris):
+        wrote.append("ended")
+        return len(uris)
+
+    monkeypatch.setattr(hosted, "_clients", clients)
+    monkeypatch.setattr(load, "live_versions", live_versions)
+    monkeypatch.setattr(hosted, "masking_from_now", masking_from_now)
+    monkeypatch.setattr(load, "end_versions", end_versions)
+
+    with pytest.raises(RuntimeError, match="no live version to supersede"):
+        await hosted.erasure_leg(run)
+
+    # Neither a watermark moved nor a version ended.
+    assert wrote == []
+
+
 async def test_the_erasure_legs_masking_run_starts_where_an_hourly_run_would_have_left_it(
     monkeypatch,
 ) -> None:

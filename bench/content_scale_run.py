@@ -976,14 +976,15 @@ async def statement_counts(
     class by a reader of every group of `layout`; content.get: a get by address of each of
     `gets`, documents of the one-namespace class that reader reads; content.write:
     `STATEMENT_CALLS` new documents from `start` on, with their vectors' batch, in the
-    INGEST namespace in a group no reader is granted."""
-    most = dict.fromkeys(STATEMENT_OPS, 0)
+    INGEST namespace in a group no reader is granted. An op with no call is left out of
+    the section, and its gate reports it as not measured."""
+    most: dict[str, int] = {}
 
     async def call(op: str, run: Callable[[], Awaitable[Any]]) -> None:
         tag = f"{op} content-ladder:{secrets.token_hex(8)}"
         with ch.query_tag(tag):
             await run()
-        most[op] = max(most[op], await counted(tag))
+        most[op] = max(most.get(op, 0), await counted(tag))
 
     everyone = range(layout.groups)
     for cls, namespaces in SCOPES.items():

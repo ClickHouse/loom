@@ -525,19 +525,28 @@ async def end_versions(entry: content_directory.Entry, uris: Collection[str]) ->
     return ended
 
 
-async def live_versions(entry: content_directory.Entry, indices: Iterable[int]) -> dict[int, int]:
-    """The live content version of each of `indices`' documents in `entry`'s namespace that
-    has one, from its shard's heads (`shard_writes.heads_of`, which splits its keys)."""
-    keys = {doc_address(corpus.uri_of(d)): d for d in indices}
+async def _live_heads(
+    entry: content_directory.Entry, keys: Iterable[bytes]
+) -> AsyncIterator[tuple[ch.ContentShardClient, dict[bytes, int]]]:
+    """Each shard `keys` fall on in `entry`'s namespace, with the live content version of
+    each of its keys that has one (`shard_writes.heads_of`, which splits its keys)."""
     by_shard: dict[int, list[bytes]] = {}
     for k in keys:
         bucket = content_directory.doc_bucket(k, entry.writer_buckets)
         by_shard.setdefault(entry.shard_of_bucket(bucket), []).append(k)
-    out: dict[int, int] = {}
     for shard_id, part in by_shard.items():
         shard = await content_directory.writer_client(shard_id)
         heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, part)
-        out |= {keys[bytes(h.doc_key)]: h.content_version for h in heads if h.state == "live"}
+        yield shard, {bytes(h.doc_key): h.content_version for h in heads if h.state == "live"}
+
+
+async def live_versions(entry: content_directory.Entry, indices: Iterable[int]) -> dict[int, int]:
+    """The live content version of each of `indices`' documents in `entry`'s namespace that
+    has one."""
+    keys = {doc_address(corpus.uri_of(d)): d for d in indices}
+    out: dict[int, int] = {}
+    async for _, live in _live_heads(entry, keys):
+        out |= {keys[k]: v for k, v in live.items()}
     return out
 
 
@@ -547,15 +556,8 @@ async def written_before(
     """The documents of `indices` an earlier run wrote: each one's live content version and
     the chunks whose vectors landed."""
     keys = {doc_address(corpus.uri_of(d)): d for d in indices}
-    by_shard: dict[int, list[bytes]] = {}
-    for k in keys:
-        bucket = content_directory.doc_bucket(k, entry.writer_buckets)
-        by_shard.setdefault(entry.shard_of_bucket(bucket), []).append(k)
     out: dict[int, tuple[int, set[int]]] = {}
-    for shard_id, part in by_shard.items():
-        shard = await content_directory.writer_client(shard_id)
-        heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, part)
-        live = {bytes(h.doc_key): h.content_version for h in heads if h.state == "live"}
+    async for shard, live in _live_heads(entry, keys):
         if not live:
             continue
         rows = await shard.query_all(

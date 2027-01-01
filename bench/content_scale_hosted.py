@@ -1797,9 +1797,9 @@ def share(queries: Sequence[corpus.Query], i: int) -> list[corpus.Query]:
     return list(queries[i - 1 :: max(gates.NEIGHBOUR_COUNTS)])
 
 
-def configure(configured: Mapping[str, Any]) -> None:
-    """A child process's settings set to those of the process that started it."""
-    for name, value in configured.items():
+def apply_settings(values: Mapping[str, Any]) -> None:
+    """A child process's settings set to `values`, those of the process that started it."""
+    for name, value in values.items():
         setattr(settings, name, value)
 
 
@@ -1819,7 +1819,7 @@ def neighbour_process(
     process that started it (`configured`): `concurrency` searches at once, each query
     drawn at random from `queries` by a generator seeded from `seed`, until `stop` is set,
     `ready` set once it searches; the searches that failed left in `failed`."""
-    configure(configured)
+    apply_settings(configured)
     failed.value = asyncio.run(_neighbour(org, queries, caller, concurrency, seed, stop, ready))
 
 
@@ -2382,7 +2382,7 @@ def drain_process(*, configured: Mapping[str, Any], stop: Flag, ready: Flag) -> 
     """The embedding drain in a process of its own, under the settings of the process that
     started it (`configured`), a pass every `content_embed_drain_interval_seconds` as its
     worker runs, until `stop` is set; `ready` set once it drains."""
-    configure(configured)
+    apply_settings(configured)
     asyncio.run(_drain(stop, ready))
 
 
@@ -2455,7 +2455,7 @@ def holder_process(
     `namespace`, which takes the lease of the document's bucket under
     `load.LOADER_ADDRESS`, where no listener answers; then sets `ready` and waits to be
     killed."""
-    configure(configured)
+    apply_settings(configured)
     asyncio.run(_holder(org, namespace, spec, index, group, ready))
 
 
@@ -2869,9 +2869,10 @@ async def cache_keys(clients: Sequence[ch.CHClient]) -> tuple[int, bool | None]:
 async def masking_from_now(writer: ch.ContentShardClient, shard: int) -> None:
     """Each active namespace of `shard` with its masking watermark at the recount's settle
     time ago, where a masking run that had just run would leave it: the leg's timed run then
-    stages the versions written since, as an hourly run stages its hour, not every version
-    of the load. Each mark keeps the nonce a run would (`content_masking.starts_from`), so
-    the run does not go back to where a training of the load began."""
+    stages the versions whose head rows were inserted since, as an hourly run stages its
+    hour, not every version of the load. Each mark keeps the nonce a run would
+    (`content_masking.starts_from`), so the run does not go back to where a training of the
+    load began."""
     found = await content_masking.placements(writer, shard)
     marks = await content_passes.marks(writer, [content_passes.MASKING, content_passes.TRAINING])
     settle = timedelta(seconds=settings.knowledge_content_recount_settle_s)
@@ -2914,12 +2915,12 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
         ]
 
     superseding = await asyncio.to_thread(drawn)
+    if not superseding:
+        raise RuntimeError("the erasure leg found no live version to supersede")
     await masking_from_now(writer, shard)
     ended = await load.end_versions(entry, {corpus.uri_of(d) for d, _ in run.ended[::2]})
-    if not ended or not superseding:
-        raise RuntimeError(
-            f"the erasure leg deleted {ended} versions and found {len(superseding)} to supersede"
-        )
+    if not ended:
+        raise RuntimeError("the erasure leg deleted no version")
     for part in itertools.batched(superseding, run.args.batch):
         await load.write_batch(entry, part, run.layouts[DIRECTORY], upserts=True)
     old = [live[d.index] for d in superseding]
