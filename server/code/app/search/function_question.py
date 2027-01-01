@@ -1,4 +1,4 @@
-"""Recognize a behavior question with one named function in a set of results."""
+"""Recognize behavior questions and match named functions in a set of results."""
 
 from __future__ import annotations
 
@@ -244,6 +244,91 @@ def _implementation_request(text: str) -> bool:
     # outside the prefix used for general ranking.
     tokens = code_tokens(text)
     return len(tokens) < _MAX_TOKENS and asks_for_implementation(text, intent=frozenset(tokens))
+
+
+_QUOTED_INPUT = re.compile(r"""`[^`\n]*`|"(?:\\.|[^"\\\n])*"|(?<!\w)'[^'\n]*'(?!\w)""")
+_REQUEST = re.compile(
+    r"\b(?:how|what|which|where|who|why|when(?=\s+(?:do|does|will|would|are|is)\b))\b"
+    r"|(?:^|,\s*)(?:is|are|does|do|can|will|would)\b"
+    r"|^(?:(?:please|also|then)\s+)*(?:find|locate|list|show|name|identify|give|"
+    r"cite|include|provide|write|add)\b",
+    re.I,
+)
+_OBSERVATION = re.compile(
+    r"\b(?:(?:will|would)(?!\s+you\b)|after|before|happens?|results?|outputs?|values?|"
+    r"states?|objects?|fields?|actions?|order|branch(?:es)?|bytes?|strings?|errors?|exceptions?|"
+    r"return(?:s|ed)?|rais(?:e[sd]?|ing)|throws?|thrown|prints?|emits?|reach(?:es)?|"
+    r"runs?|remains?|changes?|yields?|receives?|see|get|observe|accepts?|rejects?|"
+    r"share[ds]?|contains?|produces?|generates?|reports?|comes? back|"
+    r"how (?:long|far|often|many|much|soon)|(?:which|what) (?:[\w-]+ ){1,4}(?:do|does)|"
+    r"what (?:is|are) (?:[\w-]+ ){1,6}(?:on|in) (?:the|that|this|my|its))\b",
+    re.I,
+)
+# A path can be a result, and a method can be selected at runtime.
+_OUTPUT_SUBJECT = re.compile(
+    r"\b(?:what|which) (?:"
+    r"(?:paths?|(?:file|path)names?)(?= (?:do|does|will|would) (?:[\w.()]+ ){1,6}"
+    r"(?:use|return|generate|produce))|"
+    r"(?:methods?|functions?|handlers?)(?= (?:is in|are in|(?:on (?:the )?\w+ )?runs?|"
+    r"(?:do|does|will|would) (?:[\w.()]+ ){1,6}(?:return|list|report|choose|select))))\b",
+    re.I,
+)
+
+
+def _source_lookup(text: str) -> bool:
+    from server.code.app.search.preview import _OTHER_INTENT
+
+    # A caller can receive a result. A request for callers needs locations.
+    subject = re.sub(r"\b(?:to|a|the) caller\b(?! of\b)", "it", text, flags=re.I)
+    if (
+        _OTHER_INTENT.search(subject)
+        or re.fullmatch(r"what is an? [\w-]+\??", subject, re.I)
+        or not _implementation_request(subject)
+        or re.search(
+            r"\b(?:definitions?|declarations?|line numbers?|responsible for|"
+            r"called|invoked|referenced|used)\b",
+            subject,
+            re.I,
+        )
+    ):
+        return True
+    # In "what happens if a worker calls it?", the call supplies the input.
+    target = re.sub(
+        r"\b(?:if|unless|after|before|once)\b[^?;]*?"
+        r"(?=\b(?:and|or|then|what|which|where|who|show|find|list|locate)\b|[?;]|$)",
+        " ",
+        _OUTPUT_SUBJECT.sub("result", subject),
+        flags=re.I,
+    )
+    return bool(
+        _LOOKUP.search(target)
+        or _LOCATION.search(target)
+        or _OTHER_SUBJECT.search(target)
+        or _asks_for_its_callers(target)
+    )
+
+
+def asks_for_behavior_source(query: str) -> bool:
+    """Inputs can mention a test or a path. Only the requests decide the reply."""
+    if "```" in query or "~~~" in query:
+        return False
+    prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
+    behavior = False
+    for part in re.split(r"(?<=[.?!;])\s+|\n+", prose):
+        if not (ask := _REQUEST.search(part)):
+            # A second request can be as short as "Any examples?".
+            if re.search(r"(?:\?|\bplease[.!]?)$", part, re.I) and _source_lookup(part):
+                return False
+            continue
+        text = part[ask.start() :].lstrip(", ")
+        if _source_lookup(text):
+            return False
+        if " " in text and (text.endswith("?") or ask.start() == 0):
+            behavior |= asks_about_behavior(text) or bool(
+                (_RESULT_QUESTION.match(text) or re.match(r"(?:how|is|are)\b", text, re.I))
+                and _OBSERVATION.search(text)
+            )
+    return behavior
 
 
 def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:

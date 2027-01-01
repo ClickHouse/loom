@@ -2145,7 +2145,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.search": (
         "Find implementations and source with the full behavior question as `query`, "
         "`bodies: 'auto'` and `token_budget: 2400`. "
-        "Omit `bodies` for matching lines. Use `paths` for file names only in one index. "
+        "Omit `bodies` for matching lines on lookups. `paths` lists files for one index. "
         "For a definition use "
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
         "Pass `next_cursor` as `cursor` to continue. "
