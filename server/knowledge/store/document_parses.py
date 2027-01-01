@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, NamedTuple, NotRequired, TypedDict, cast
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import decision_reads, sequential_reads
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
@@ -508,10 +508,13 @@ async def repos_of_namespaces(
     under every name the request's label scope reads (`label_scope.key_sql`) and, for a
     scope that leaves rows out, only those of the documents its condition admits: no
     repository, nor the cut, depends on a document the caller cannot read. That read of
-    the documents is bounded by the addresses of the records scoped to a repository."""
+    the documents is bounded by the addresses of the records scoped to a repository.
+    Both reads take the rows of a hidden document in the granules they read, so the
+    request's store figures are decided by the scope and the org before the statement
+    (`request_work.decided_scope`), whatever it finds."""
     if not namespaces:
         return []
-    scope = await label_scope.scope(org, namespaces)
+    scope = await request_work.decided_scope(org, namespaces)
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
     scoped = (
         f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
@@ -612,8 +615,10 @@ async def _scoped(
 ) -> tuple[str, str]:
     """The namespace's documents the request reads (`label_scope.namespaces_sql`), and the
     same namespaces by name for the parse records beside them, under `alias`
-    (`label_scope.key_sql`), each bound in `params`."""
-    scope = await label_scope.scope(org, [namespace])
+    (`label_scope.key_sql`), each bound in `params`. The reads that take them scan the
+    namespace by its names, so the request's store figures are held back by its scope
+    (`request_work.decided_scope`) before either is built."""
+    scope = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(scope, params)
     return names, label_scope.key_sql(scope, params, alias=alias)
 

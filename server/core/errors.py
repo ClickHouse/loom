@@ -826,10 +826,7 @@ class ScopeTooLargeError(ValidationError):
     `facets` or `facet_counts` (`field` `facets`) over namespaces whose live sources are
     more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
     (`field` `datasets`) over a namespace whose live sources are more than one read takes,
-    which its `sources` and `kinds` do not narrow. A `knowledge.source.held` list whose
-    page, read for a caller whose labels hide documents of the namespace, would read more
-    than `knowledge_source_held_max_rows_to_read` rows (`reason` `held_list_too_large`): an
-    operator raises the setting."""
+    which its `sources` and `kinds` do not narrow."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -3068,12 +3065,17 @@ class BackendUnavailableError(LoomServerError):
     near its deadline: the message names the erasure, whose receipt erasure.status reads,
     and the release after it did not run. It answers `reason: "removal_unfinished"` when
     another of its steps did not finish: whether the caller reads one of the person's own
-    namespaces could not be read, its erasure failed or refused before it answered (with the
-    refusal's own wait, or 1 s), or the release of one of those namespaces, the second
-    revocation of their grants or read of their namespaces, or the revocation after the
-    releases did not finish; the message names the namespace to release and the revocation a
-    platform admin runs where either is needed. Send the removal again, for each spelling
-    the message names when it names them; each step repeats harmlessly.
+    namespaces could not be read or an erasure failed before it answered (the erasure of
+    those namespaces on a refusal too; a `user_id` erasure's refusal goes out as it is),
+    each with the cause's own wait or 1 s, or the release of one of those namespaces, the
+    second revocation of their grants or read of their namespaces, or the revocation after
+    the releases did not finish; the message names the namespace to release and the
+    revocation a platform admin runs where either is needed, and the 503 of an erasure
+    keeps the cause's `operation` and `outcome_unknown`. Send the removal again, for each
+    spelling the message names when it names them; each step repeats harmlessly. Once its
+    steps started, the body carries `erasure_ids` and `released`, what completed before it
+    stopped. A dry run whose check of the caller's reads could not be read answers it with
+    no reason, `retryable`, since it changed nothing.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
@@ -3228,6 +3230,16 @@ class ErasureUnfinished(BackendUnavailableError):
         self.whole_namespace = whole_namespace
 
 
+class NamespaceRestoring(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE` with `reason: "namespace_restoring"` and a 30 s wait: a
+    content namespace is being restored. Retry once the restore ends."""
+
+    def __init__(
+        self, message: str = "this namespace is being restored: retry once the restore ends"
+    ) -> None:
+        super().__init__(message, reason="namespace_restoring", retry_after_s=30)
+
+
 class GovernanceOutboxUnavailable(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE` with `reason: "governance_outbox_unavailable"`: a removal's
     governance record could not be written before the removal, so nothing was removed.
@@ -3240,6 +3252,15 @@ class GovernanceOutboxUnavailable(BackendUnavailableError):
             reason="governance_outbox_unavailable",
             retryable=True,
         )
+
+
+class MoveHoldsWriters(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE` with `reason: "move_holds_writers"` and a 30 s wait: a move
+    of a content namespace holds the writers a write needs, from its step 4 to its flip.
+    Retry once the move hands them back."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason="move_holds_writers", retry_after_s=30)
 
 
 class BackendTimeoutError(LoomServerError):

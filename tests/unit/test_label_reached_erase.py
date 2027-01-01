@@ -45,7 +45,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import DocIdentity
-from server.memory.app import labels
+from server.memory.app import derived_erasure, labels, projection_failures
 from server.memory.app.labels import Reached
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import label_sets
@@ -296,8 +296,9 @@ async def test_a_plan_that_reaches_a_row_waits_for_every_build_to_run_the_step(
     stored: dict[str, Any], caller: dict[str, Any], monkeypatch: pytest.MonkeyPatch, ready: bool
 ) -> None:
     async def fleet_at_cached(migration: int) -> bool:
-        # The build that takes a shadow's reached episodes; it runs the step too.
-        assert migration == label_scope.EPISODE_LABEL_MIGRATION
+        # The build that takes a shadow's reached turns; it runs the step and takes the
+        # shadow's episodes too.
+        assert migration == label_scope.LABEL_REACH_TURNS_MIGRATION
         return ready
 
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
@@ -313,13 +314,19 @@ async def test_a_plan_that_reaches_a_row_waits_for_every_build_to_run_the_step(
     assert json.loads(await label_reach.plan_detail("acme", ["r"])) == {"label_reach": "org"}
 
 
-def test_the_step_waits_for_the_build_that_takes_a_shadows_episodes() -> None:
-    """The plan's gate names the migration that labels a shadow's episodes, a later one
+def test_the_step_waits_for_the_build_that_takes_a_shadows_turns() -> None:
+    """The plan's gate names the migration of the build that takes the turns a capture
+    stored apart, a later one than the build that labels a shadow's episodes, itself later
     than the build that first ran the step."""
     migrations = Path(__file__).parents[2] / "schemas" / "migrations"
-    (named,) = migrations.glob(f"{label_scope.EPISODE_LABEL_MIGRATION}_*.sql")
-    assert named.name.endswith("_document_mark_labels.sql")
-    assert label_scope.EPISODE_LABEL_MIGRATION > label_scope.DERIVED_LABEL_MIGRATION
+    (named,) = migrations.glob(f"{label_scope.LABEL_REACH_TURNS_MIGRATION}_*.sql")
+    assert named.name.endswith("_label_reach_turns_gate.sql")
+    (episodes,) = migrations.glob("*_document_mark_labels.sql")
+    assert (
+        label_scope.LABEL_REACH_TURNS_MIGRATION
+        > int(episodes.name.split("_", 1)[0])
+        > label_scope.DERIVED_LABEL_MIGRATION
+    )
 
 
 class _Keys:
@@ -374,8 +381,20 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "stored": {},
         "orphans": [],
         "episodes_deleted": [],
+        "turns": {},
+        "targets": [],
+        "held_turns": {},
     }
     seen["keys"] = _Keys({}, seen["order"])
+
+    async def reached_turns(org: str, ns: str, *_: Any, target: Any) -> dict[str, Any]:
+        seen["order"].append(f"turns:{ns}")
+        seen["targets"].append((ns, target))
+        return dict(seen["turns"])
+
+    async def held_link_turns(org: str, ns: str) -> dict[str, frozenset[str] | None]:
+        seen["order"].append(f"held:{ns}")
+        return dict(seen["held_turns"])
 
     async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
         seen["before"] = before
@@ -445,6 +464,8 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(steps_labels, "stored_versions", stored_versions)
     monkeypatch.setattr(steps_labels, "reached_episodes", reached_episodes)
     monkeypatch.setattr(steps_labels, "delete_episodes", delete_episodes)
+    monkeypatch.setattr(steps_labels, "reached_turns", reached_turns)
+    monkeypatch.setattr(projection_failures, "held_link_turns", held_link_turns)
     monkeypatch.setattr(hold_waits, "run_page", run_page)
     monkeypatch.setattr(hold_waits, "record_waits", record_waits)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
@@ -470,11 +491,16 @@ async def test_an_org_plan_erases_every_reached_row_with_its_documents(
     erased: dict[str, Any],
 ) -> None:
     n, detail = await _step("org")
-    per_ns = {p["ns"] for _t, _w, p in erased["deletes"]}
+    rows = [(t, w, p) for t, w, p in erased["deletes"] if t != steps_labels.CHANGE_REQUESTS]
+    per_ns = {p["ns"] for _t, _w, p in rows}
     assert per_ns == {"c~derived", "d"}
-    assert len(erased["deletes"]) == 2 * len(steps_labels.REACH_TABLES)
-    assert {t for t, _w, _p in erased["deletes"]} == set(steps_labels.REACH_TABLES)
+    assert len(rows) == 2 * len(steps_labels.REACH_TABLES)
+    assert {t for t, _w, _p in rows} == set(steps_labels.REACH_TABLES)
     assert not any("admitted" in w for _t, w, _p in erased["deletes"])
+    # The asks of the shadow's target that carry a set, and the target's that carry none.
+    asks = [(w, p["ns"]) for t, w, p in erased["deletes"] if t == steps_labels.CHANGE_REQUESTS]
+    assert [(("label_set_id != 0" in w), ns) for w, ns in asks] == [(True, "c"), (False, "d")]
+    assert "label_set_id = 0" in asks[1][0]
     assert erased["docs"] == [("c~derived", ["doc-1", "doc-held"])]
     # A document whose latest version stays loses its reached version alone.
     assert erased["versions"] == [("c~derived", {"doc-old": (1,)})]
@@ -492,7 +518,7 @@ async def test_an_org_plan_erases_every_reached_row_with_its_documents(
     assert sorted(erased["purged"]) == sorted(erased["chunks_purged"]) == ["c~derived", "d"]
     assert erased["outside"] == [("c~derived", None, {"doc-held": (4,)}), ("d", None, {})]
     # doc-1 and doc-old's version; a held document stays, so it is not counted erased.
-    assert n == 2 * len(steps_labels.REACH_TABLES) + 2
+    assert n == 2 * (len(steps_labels.REACH_TABLES) + 1) + 2
     assert detail == {"label_reach": "org", "label_outside": 0}
     # The incarnation `namespace_incarnations.bump` wrote: no entry at or above it.
     assert erased["before"] == label_reach.incarnation_at(1767225600)
@@ -503,7 +529,10 @@ async def test_a_scoped_plan_erases_only_what_it_admits_and_counts_the_rest(
     erased: dict[str, Any], plan: dict[str, list[int]]
 ) -> None:
     _n, detail = await _step(plan)
-    assert {p["ns"] for _t, _w, p in erased["deletes"]} == {"c~derived"}
+    assert {(t == steps_labels.CHANGE_REQUESTS, p["ns"]) for t, _w, p in erased["deletes"]} == {
+        (False, "c~derived"),
+        (True, "c"),
+    }
     assert all(p["admitted"] == [7] for _t, _w, p in erased["deletes"])
     # `d` is outside the plan, or in it with no set the requester reads: nothing of it is
     # read or erased, and all of it is counted.
@@ -817,6 +846,7 @@ async def test_on_the_real_tables_a_document_goes_whole_or_by_its_taken_versions
     ch = clickhouse_local.KeptCH(
         tmp_path,
         clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("memory_change_requests"),
         # Less its vector codec, which refuses the empty vector: the view reads the width.
         re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", clickhouse_local.ddl("chunks")),
         clickhouse_local.ddl("chunk_terms"),
@@ -917,6 +947,7 @@ async def test_on_the_real_tables_a_reached_episode_goes_whole_once_no_version_c
         clickhouse_local.ddl("documents"),
         clickhouse_local.ddl("document_marks"),
         clickhouse_local.ddl("document_open_marks"),
+        clickhouse_local.ddl("memory_change_requests"),
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at, "
         f"label_set_id) VALUES {rows}",
         # Each version stored: an insert's block would otherwise keep a key's newest alone.
@@ -1366,11 +1397,11 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a taken version of a document whose latest version stays leaves its
-    chunks, postings, vector copies or parse behind, or when the delete takes a row of the
-    latest version or a copy of another namespace at the same address and version.
-    `moved_on`'s version 1 (revision 1) carries a removal of the erased name; its version
-    2 (revision 2) stays. Each version is ingested in its own month, so each stays in its
-    own partition."""
+    chunks, postings, vector copies, parse or label head behind, or when the delete takes
+    a row of the latest version or a copy of another namespace at the same address and
+    version. `moved_on`'s version 1 (revision 1) carries a removal of the erased name; its
+    version 2 (revision 2) stays. Each version is ingested in its own month, so each stays
+    in its own partition."""
     from server.erasure.store import steps_memory
     from server.knowledge.app import speaker_documents
     from server.knowledge.store import document_purge
@@ -1381,6 +1412,8 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
     local = clickhouse_local.KeptCH(
         tmp_path,
         clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_label_heads"),
+        clickhouse_local.view("document_label_heads_mv"),
         clickhouse_local.ddl_less_vector_codec("chunks"),
         clickhouse_local.ddl("chunk_terms"),
         clickhouse_local.view("chunk_terms_mv"),
@@ -1472,6 +1505,7 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
         ]
         for table, version in (
             ("documents", "version"),
+            ("document_label_heads", "version"),
             ("chunks", "doc_version"),
             ("chunk_ivf", "doc_version"),
             ("document_parses", "doc_version"),
@@ -1479,6 +1513,7 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
     }
     assert left == {
         "documents": [("d", 2)],
+        "document_label_heads": [("d", 2)],
         "chunks": [("d", 2)],
         "chunk_ivf": [("d", 2), ("e", 1)],
         "document_parses": [("d", 2)],
@@ -1515,10 +1550,107 @@ async def test_the_postgres_heads_go_before_the_clickhouse_rows_and_the_document
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(steps_pg, "delete_pg_reached", delete_pg_reached)
-    await _step({"c~derived": [7]})
+    await _step("org")
     order = erased["order"]
-    assert order[0] == "pg:c~derived" and order[-2:] == ["documents", "episodes:c~derived"]
-    assert set(order[1:-2]) == set(steps_labels.REACH_TABLES)
+    # The turns a capture stored apart are judged once the heads of every namespace went,
+    # and go before the rows that name them, so a rerun finds them again through those
+    # rows; the links held for retry are read before the links.
+    assert order[:4] == ["pg:c~derived", "pg:d", "held:c~derived", "turns:c~derived"]
+    # Every namespace's rows, then the documents.
+    assert order[-2:] == ["documents", "episodes:c~derived"]
+    # Each namespace's change request asks go with its rows.
+    rows = [*steps_labels.REACH_TABLES, steps_labels.CHANGE_REQUESTS]
+    assert sorted(order[4:-2]) == sorted(rows * 2)
+
+
+async def test_a_shadows_turns_are_taken_and_counted_with_its_rows(
+    erased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turns the shadow's reached rows name go through the person erasure's delete of
+    turns stored apart, chunks first, but the reached chunks, which the step takes after
+    them, and count among the rows erased; a target holds no such turn and is not read for
+    one."""
+    erased["turns"] = {
+        "e1": steps_labels.NamedTurn({("s1", "p1")}, set()),
+        "e2": steps_labels.NamedTurn({("s1", "p1")}, set()),
+    }
+    erased["held_turns"] = {"e2": None}  # a held link of the target's own rows names it
+    taken: list[tuple[str, Any, Any, bool]] = []
+
+    async def shadow_turns(
+        org: str, ns: str, named: Any, *, reached: Any, apply: bool
+    ) -> dict[str, int]:
+        taken.append((ns, named, reached, apply))
+        return {"loom.memory_chunks": 1, "loom.memory_evidence": 1}
+
+    monkeypatch.setattr(derived_erasure, "shadow_turns", shadow_turns)
+    n, _detail = await _step("org")
+    reached = steps_labels.reached_where("c~derived", (7, 8), (), None)
+    assert taken == [("c~derived", {"e1": {("s1", "p1")}}, reached, True)]
+    assert "turns:d" not in erased["order"] and "held:d" not in erased["order"]
+    # The plan does not reach the shadow's target.
+    assert erased["targets"] == [("c~derived", None)]
+    # Each namespace's rows and its asks, the two documents, and the turns' two rows.
+    assert n == 2 * (len(steps_labels.REACH_TABLES) + 1) + 2 + 2
+
+
+async def test_a_shadows_turns_are_read_before_any_row_goes_with_its_targets_reach(
+    erased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step reads a shadow's turns with the target's reach and the set ids the plan
+    admits there before it deletes a row of either, whichever order the reach lists them
+    in; then the shadow's rows go, right after its turns, then the target's, and the
+    documents only once every namespace's rows went."""
+
+    async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
+        return {"c": Reached((), ("r#5:everyone",)), "c~derived": Reached((7,), ())}
+
+    monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
+    await _step({"c": [0], "c~derived": [7]})
+    order = erased["order"]
+    rows = [i for i, step in enumerate(order) if step in steps_labels.REACH_TABLES]
+    assert order.index("turns:c~derived") < rows[0] and rows[-1] < order.index("documents")
+    assert erased["targets"] == [("c~derived", ((), ("r#5:everyone",), [0]))]
+    tables = len(steps_labels.REACH_TABLES)
+    # An ask is bound to its target's name, whichever namespace's reach takes it.
+    namespaces = [p["ns"] for t, _w, p in erased["deletes"] if t != steps_labels.CHANGE_REQUESTS]
+    assert namespaces == ["c~derived"] * tables + ["c"] * tables
+
+
+async def test_each_shadows_rows_go_right_after_its_turns_in_a_plan_of_two_shadows(
+    erased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two derived shadows and their targets reached, the step reads a shadow's turns,
+    then deletes the rows of that shadow and of its target, before it reads the next
+    shadow's turns: no other namespace's deletes fall between a shadow's turns and its
+    rows."""
+
+    async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
+        return {
+            "b": Reached((), ("r#5:everyone",)),
+            "b~derived": Reached((7,), ()),
+            "a": Reached((), ("r#5:everyone",)),
+            "a~derived": Reached((7,), ()),
+        }
+
+    monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
+    await _step("org")
+    deletes = iter(p["ns"] for t, _w, p in erased["deletes"] if t != steps_labels.CHANGE_REQUESTS)
+    seen = [
+        step if step.startswith("turns:") else f"rows:{next(deletes)}"
+        for step in erased["order"]
+        if step.startswith("turns:") or step in steps_labels.REACH_TABLES
+    ]
+    tables = len(steps_labels.REACH_TABLES)
+    assert seen == [
+        "turns:a~derived",
+        *["rows:a~derived"] * tables,
+        *["rows:a"] * tables,
+        "turns:b~derived",
+        *["rows:b~derived"] * tables,
+        *["rows:b"] * tables,
+    ]
+    assert [ns for ns, _target in erased["targets"]] == ["a~derived", "b~derived"]
 
 
 def _sort_keys() -> dict[str, list[str]]:
@@ -2147,6 +2279,7 @@ async def test_on_the_real_tables_originals_and_the_outside_count_follow_what_is
     )
     ch = clickhouse_local.SentCH(
         clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("memory_change_requests"),
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
         f"ingested_at, label_set_id, blob_path, artifact_sha256) VALUES {rows}",
     )
@@ -2187,6 +2320,7 @@ async def test_on_the_real_tables_the_outside_count_reads_each_table_as_merged(
     ch = clickhouse_local.SentCH(
         clickhouse_local.ddl("documents"),
         clickhouse_local.ddl("skills"),
+        clickhouse_local.ddl("memory_change_requests"),
         # Each version its own unmerged part: sets 7 and 8 reached, 7 admitted, 9 not.
         _document_version("relabelled", 1, 1, 8),  # replaced by version 2 of its month
         _document_version("relabelled", 2, 1, 9),
@@ -2211,13 +2345,15 @@ async def test_on_the_real_tables_the_outside_count_reads_each_table_as_merged(
 async def test_on_the_real_tables_the_census_counts_the_admitted_reached_rows_left() -> None:
     """One statement over every reach table: a reached row the plan admits counts, a
     tombstone too, as the step deletes it; a reached row the plan leaves, a row of another
-    set and a row of another namespace do not."""
+    set and a row of another namespace do not. The change requests' asks, which it reads in
+    a statement of its own, hold none here."""
     cols = "org, namespace, agent, user_id, session_id, memory_id, memory_key, memory_type, value"
     ch = clickhouse_local.LocalCH(
         *(
             clickhouse_local.ddl_less_vector_codec(t.removeprefix("loom."))
             for t in steps_labels.REACH_TABLES
         ),
+        clickhouse_local.ddl("memory_change_requests"),
         f"INSERT INTO loom.memory ({cols}, version, label_set_id, reach_removed, tombstoned_at) "
         "VALUES "
         "('o', 'c~derived', 'a', '-', '-', generateUUIDv4(), 'late', 'semantic', 'v', 1, 7, [], "
@@ -2272,6 +2408,27 @@ def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(steps_labels, "reached_documents", documents)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     monkeypatch.setattr(label_reach.pg_steps, "count_pg_reached", count_pg_reached)
+
+    async def reached_turns(
+        org: str, ns: str, sets: Any, entries: Any, admitted: Any, *, target: Any
+    ) -> Any:
+        seen["turns_read"].append((ns, admitted, target))
+        return dict(seen["turns"])
+
+    async def held_link_turns(org: str, ns: str) -> dict[str, frozenset[str] | None]:
+        return {}
+
+    async def shadow_turns(
+        org: str, ns: str, named: Any, *, reached: Any, apply: bool
+    ) -> dict[str, int]:
+        assert not apply
+        seen["reached"].append(reached)
+        return {"loom.memory_evidence": len(named)} if named else {}
+
+    seen |= {"turns": {}, "turns_read": [], "reached": []}
+    monkeypatch.setattr(steps_labels, "reached_turns", reached_turns)
+    monkeypatch.setattr(projection_failures, "held_link_turns", held_link_turns)
+    monkeypatch.setattr(derived_erasure, "shadow_turns", shadow_turns)
     return seen
 
 
@@ -2323,6 +2480,25 @@ async def test_the_census_counts_by_the_plan_and_nothing_without_one(
     assert census["counted"] == [("c~derived", [7])]
     census["counted"].clear()
     assert await _residue(None) == {} and census["counted"] == []
+
+
+async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
+    census: dict[str, Any],
+) -> None:
+    """A turn a capture stored apart beside a reached row stored after the step read is
+    counted as the step would take it, beside the rows of its table; a target holds no
+    such turn and is not read for one."""
+    census["rows"] = {"c~derived": {"loom.memory": 1}}
+    census["turns"] = {
+        "e1": steps_labels.NamedTurn({("s1", "p1")}, set()),
+        "e2": steps_labels.NamedTurn({("s1", "p1")}, set()),
+    }
+    counts = await _residue({"c~derived": [7], "d": [0]})
+    prefix = label_reach.REACHED_RESIDUE
+    assert (counts[f"{prefix}loom.memory"], counts[f"{prefix}loom.memory_evidence"]) == (1, 2)
+    assert census["turns_read"] == [("c~derived", [7], None)]
+    # The reached chunks are counted with their table, not again with the turns.
+    assert census["reached"] == [steps_labels.reached_where("c~derived", (7, 8), (), [7])]
 
 
 def test_a_reached_residue_runs_the_step_again() -> None:

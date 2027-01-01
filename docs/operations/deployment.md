@@ -161,8 +161,8 @@ The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 | `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`. |
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
-  `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`,
-  `run.revision_runs`, `run.compare_revisions`) as
+  `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`'s read of
+  document passages, `run.revision_runs`, `run.compare_revisions`) as
   `LOOM_CH_READER_USER`, which `compose.yaml` and the local stack set to `loom_reader`
   (set it in `.env` for `dev/docker-compose.cloud.yml`), so none of them can write,
   change schema or grant. It has SELECT on `loom.*` only (it cannot read
@@ -345,7 +345,13 @@ back.
   the `kid` in their header until `loom signing-key retire <kid>`. No env change or
   restart is needed ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
   Replacing `LOOM_JWT_SECRET` itself re-keys the tokens it signed (kid `default`), which
-  stop verifying: mint new ones. No stored value is under it, so nothing else changes.
+  stop verifying: mint new ones. It also re-keys every keyed hash an audit row holds (a
+  document's address, a requester, an alias, a suite's and a crawl's hashes), so a check
+  by document matches no removal row written before the replacement. The audit row of a
+  source removal, a retention change or an exclusion rule names the removal entries its
+  counts were decided under by such hashes: one written before the replacement that
+  names one answers its counts null with `counts_withheld: true` to every caller with a
+  token. No sealed value is under it.
   The order: put the new root in `LOOM_JWT_SECRET` in `.env`; in a container with that env
   run `loom signing-key record-root && loom deployment publish --yes`; and recreate the
   containers.

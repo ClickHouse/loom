@@ -7329,13 +7329,14 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
     control_plane_url, ch_client, mint_test_token
 ) -> None:
     """A run label is a client's own value, and receipts under it can sit in a namespace
-    the caller cannot read. Fails when any field of the caller's answer differs with
-    and without such receipts, or when naming that namespace answers anything but the
-    refusal it gave before they existed."""
+    the caller cannot read, of memories stored there. Fails when any field of the caller's
+    answer differs with and without such receipts, or when naming that namespace answers
+    anything but the refusal it gave before they existed."""
     org = unique_org("reliance-leak")
     tag = uuid.uuid4().hex[:6]
     home, secret = f"home-{tag}", f"secret-{tag}"
     ann = mint_test_token(org=org, namespaces=[home], roles=["writer"], subject=f"ann-{tag}")
+    bob = mint_test_token(org=org, namespaces=[secret], roles=["writer"], subject=f"bob-{tag}")
     mine = {"org": org, "namespace": home}
 
     def ok(op: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -7346,6 +7347,20 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
     run = ok("run.begin", {**mine, "agent": "a", "goal": "answer"})["run_id"]
     now = datetime.now(UTC).replace(microsecond=0)
     nonce = _canary()
+    # An item is listed only while a memory is stored at its key.
+    for token, namespace, key in (
+        (ann, home, "own-key"),
+        (bob, secret, "own-key"),
+        (bob, secret, f"secret-key-{nonce}"),
+    ):
+        memory = {"org": org, "namespace": namespace, "agent": "a", "memory_key": key}
+        r = _post(
+            control_plane_url,
+            token,
+            "memory.set",
+            {**memory, "value": f"the note {key}", "labels": []},
+        )
+        assert r.status_code == 200, r.text[:300]
 
     def receipt(namespace: str, key: str) -> list[Any]:
         reader = [f"sa:other-{nonce}", f"jti-{nonce}", f"user-{nonce}", f"session-{nonce}"]
@@ -7375,6 +7390,17 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
         parameters={"org": org, "ns": secret, "run": run},
     ).result_rows
     assert stored == [(2,)]
+    wait_until(
+        lambda: (
+            ch_client.query(
+                "SELECT uniqExact(memory_key) FROM loom.memory WHERE org = {org:String}"
+                " AND namespace = {ns:String}",
+                parameters={"org": org, "ns": secret},
+            ).result_rows
+            == [(2,)]
+        ),
+        description="the memories of the unreadable namespace are stored",
+    )
 
     assert _without_timing(ok("run.reliance", reliance)) == before
     refused = _post(control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]})
@@ -7974,6 +8000,13 @@ def test_two_principals_under_one_label_each_see_only_their_runs_window(
         return r.json()
 
     runs: dict[str, str] = {}
+    # An item is listed only while a memory is stored at its key.
+    for key in ("read-in-anns-window", "read-in-bobs-window"):
+        ok(
+            "ann",
+            "memory.set",
+            {"namespace": team, "agent": "a", "memory_key": key, "value": key, "labels": []},
+        )
 
     def team_read(who: str, key: str, at: datetime) -> None:
         """A read of the team's `key` by `who` at `at`, filed under each run's id."""
@@ -10259,11 +10292,12 @@ def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
     control_plane_url, mint_test_token
 ) -> None:
     """`sync.revocation`, the purge a revoked credential started, of a connected source,
-    whose sync block is its owner's with standing: the namespace's admin is shown it with
-    its holds, a viewer of the namespace who does not own the source is shown none of it,
-    and a viewer of another namespace is refused the source with nothing of the purge.
-    Once the source is stopped and no longer listed, the list's `revoked_sources` answers
-    its purge to the admin alone."""
+    whose sync block is its owner's with standing: the namespace's admin is shown its state
+    and times, with no counts and `hold_ids` null, since a caller with a principal is
+    answered neither; a viewer of the namespace who does not own the source is shown none
+    of it, and a viewer of another namespace is refused the source with nothing of the
+    purge. Once the source is stopped and no longer listed, the list's `revoked_sources`
+    answers its purge to the admin alone."""
     from server.knowledge.app import connected_accounts, revocation_purge
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources
@@ -10308,9 +10342,13 @@ def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
         assert inspected.status_code == 200, inspected.text[:300]
         return [entry["sync"].get("revocation"), inspected.json()["sync"].get("revocation")]
 
-    # Positive control: the namespace's admin is shown the purge and its holds.
+    # Positive control: the namespace's admin is shown the purge's state and times. Its
+    # counts and holds go only to a request with no principal (`context.reads_every_copy`),
+    # so a namespace admin's token is answered no count key and `hold_ids` null.
     for shown in revocations(admin):
-        assert (shown["state"], shown["hold_ids"]) == ("pending", []), shown
+        assert (shown["state"], shown["hold_ids"]) == ("pending", None), shown
+        assert shown["learned_at"] and shown["due_by"], shown
+        assert not {"removed", "purged", "deferred"} & shown.keys(), shown
     assert revocations(reader) == [None, None]
     for op, body in (("knowledge.source.list", at), ("knowledge.source.inspect", named)):
         r = _post(control_plane_url, outsider, op, body)
@@ -14349,6 +14387,8 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
             subject=user,
             read_scope="own_user",
             read_user_id=user,
+            # Longer than the waits below add up to.
+            ttl_seconds=1800,
         )
         for user in texts
     }
@@ -14387,10 +14427,11 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
         return methods(answer) == ["hnsw"] and keys[:1] == ["ledger-u-b"]
 
     # The server reads the method row once its cached state of the org expires.
-    wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
+    # A search past its time on a busy machine answers from the scan, so the wait is long.
+    wait_until(found_through_the_graph, max_wait=240, interval=2.0, description="u-b's row")
     # Another web process answers u-a from the state of the org it cached before the
     # build: each answer on the way to the graph read is checked as the last one is.
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 240
     while True:
         mine = search("u-a")
         assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
@@ -14441,6 +14482,8 @@ def test_a_chunk_graph_serves_no_other_users_row(
             subject=user,
             read_scope="own_user",
             read_user_id=user,
+            # Longer than the waits below add up to.
+            ttl_seconds=1800,
         )
         for user in lines
     }
@@ -14472,9 +14515,10 @@ def test_a_chunk_graph_serves_no_other_users_row(
         lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY_CHUNKS)
     )
     # The server reads the method row and the chunk build once its cached state expires.
-    wait_until(lambda: theirs_found(True), max_wait=90, interval=2.0, description="u-b's chunk")
-    # As for a memory graph: each answer on the way to u-a's graph read is checked.
-    deadline = time.monotonic() + 90
+    # The waits are as long as a memory graph's, and each answer on the way to u-a's graph
+    # read is checked.
+    wait_until(lambda: theirs_found(True), max_wait=240, interval=2.0, description="u-b's chunk")
+    deadline = time.monotonic() + 240
     while True:
         mine, read = search("u-a")
         assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
@@ -27097,7 +27141,7 @@ def _beside(row: _Row, value: str) -> str:
         ask("memory.unpin", memory_key=row.key)
     wait_until(
         lambda: row.key in json.dumps(ask("memory.search", query=_HELD[row.holder])),
-        max_wait=15,
+        max_wait=60,
         description="the embedding of the row",
     )
     ask("memory.set", memory_key=key, value=value, entities=[row.holder], wait_for_verdict=True)
@@ -30045,17 +30089,30 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     monkeypatch.setattr(search_store, "candidates", candidates)
 
     async def search(org: str, **kw: Any) -> Any:
-        sent.clear()
-        return await content_search.search(
-            org,
-            ["docs"],
-            "payment migration",
-            principals(),
-            limit=5,
-            lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
-            glossary=True,
-            **kw,
-        )
+        """Repeats the search for up to 60 s until it sent the shard a statement and no part
+        of it ran out of time, which a busy machine's can. Each try is checked for the other
+        org's definitions."""
+        deadline = time.monotonic() + 60
+        while True:
+            asked.clear()
+            sent.clear()
+            answer = await content_search.search(
+                org,
+                ["docs"],
+                "payment migration",
+                principals(),
+                limit=5,
+                lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
+                glossary=True,
+                **kw,
+            )
+            assert set(asked) <= {(org, "docs")}, asked
+            assert org == b or not any("x_names" in p for p in sent), sent
+            assert org == b or answer.glossary.status != "expanded"
+            late = not sent or any(c.reason == "deadline" for c in answer.coverage)
+            if not late or time.monotonic() > deadline:
+                return answer
+            await asyncio.sleep(1)
 
     theirs = await search(a)
     assert asked == [(a, "docs")] and theirs.glossary.status == "no_match"
@@ -30063,12 +30120,12 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     assert sent and all("x_terms" in p and "x_names" not in p for p in sent)
     own = await search(b)
     assert own.glossary.status == "expanded"
-    assert [p["x_sought"] for p in sent] == [[[term_id("phoenix")]]]
+    # A shard slow to answer can be sent the statement twice.
+    assert sent and all(p["x_sought"] == [[term_id("phoenix")]] for p in sent)
     # A compared namespace the token cannot read: refused before anything is read.
     viewer = AuthInfo(
         subject="ana", org=a, namespaces=["docs"], roles=[Role.VIEWER], is_service_account=False
     )
-    asked.clear()
     held = current_auth_var.set(viewer)
     try:
         with pytest.raises(AuthInsufficientError):

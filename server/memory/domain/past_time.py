@@ -21,7 +21,7 @@ Pure: no I/O, and no store type. A caller passes rows of any type with the colum
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, NamedTuple, Protocol
@@ -175,36 +175,36 @@ def _counts(row: HeldVersion, record_ns: int) -> bool:
 
 
 class Turn(NamedTuple):
-    """A place where a key's version under one name changes (`store.past_time.KeyBounds`):
-    when the version there counts from (`counts_from`), the version, whether the request
-    may read it and it is no delete, and whether it is a delete."""
+    """A place where a key's version under one name changes, among the versions the
+    request may read (`store.past_time.KeyBounds`): when the version there counts from
+    (`counts_from`), the version, and whether it is a delete. A version the request may
+    not read is no place, as it is none in a namespace without it."""
 
     at: int
     version: int
-    found: bool
     deleted: bool
 
 
 def _found_at(turns: Sequence[Turn], at: int) -> bool:
-    """Whether a name's version at `at` is one the request may read that is no delete:
-    that of its last turn at or before `at`, and False before its first."""
+    """Whether a name's version at `at` among those the request may read is there and is no
+    delete: that of its last turn at or before `at`, and False before its first."""
     last = None
     for turn in turns:
         if turn.at > at:
             break
         last = turn
-    return last is not None and last.found
+    return last is not None and not last.deleted
 
 
 def key_delete(turns: Mapping[str, Sequence[Turn]]) -> int | None:
     """The newest delete that ended the key, from the turns of each name it is held under,
     each in order; None for none. A delete under one name ended the key when no other
-    name's version there was one the request may read that is no delete: a read with no
-    time field, which leaves out a delete and a version the request may not read, then
-    found no version. A delete stamped while another name held such a version ended its
-    own name's versions alone: a person's delete of their kept version leaves them the
-    shared version, and the tombstone a keyed write leaves on the version it moved away
-    from leaves the key to the row it wrote."""
+    name's version there, among those the request may read, was one that is no delete: a
+    read with no time field, which leaves out a delete, then found no version in a
+    namespace without the versions the request may not read. A delete stamped while
+    another name held such a version ended its own name's versions alone: a person's
+    delete of their kept version leaves them the shared version, and the tombstone a keyed
+    write leaves on the version it moved away from leaves the key to the row it wrote."""
     ended: int | None = None
     for name, own in turns.items():
         others = [held for other, held in turns.items() if other != name]
@@ -221,10 +221,10 @@ def _removed(row: HeldVersion, anonymized_through: int | None) -> bool:
 
 
 def _status_dated(row: HeldVersion, newest_first: Sequence[HeldVersion], truncated: bool) -> bool:
-    """False for a version stamped one above the version below it with no `invalid_at`:
-    it was stamped from the version it marks, not from the clock (a judged conflict
-    mark), so when its status took effect is not recorded. False too when the caller's
-    bound left the version below it unread: it may be such a mark."""
+    """False for a version stamped one above the version below it in `newest_first` with
+    no `invalid_at`: it was stamped from the version it marks, not from the clock (a
+    judged conflict mark), so when its status took effect is not recorded. False too
+    when the caller's bound left the version below it unread: it may be such a mark."""
     if row.invalid_at is not None:
         return True
     below = next((r.version for r in newest_first if r.version < row.version), None)
@@ -247,6 +247,7 @@ def decide[R: HeldVersion](
     settled: bool = True,
     exact_version: int | None = None,
     truncated: bool = False,
+    readable: Callable[[R], bool] | None = None,
 ) -> Decision[R]:
     """What the key whose held versions are `rows` (any order) answers at K about V.
 
@@ -257,12 +258,17 @@ def decide[R: HeldVersion](
     version at or below it is redacted. `first_write` is the key's first write, when the
     caller knows it. `settled` is false while a write may still land at or below K.
     `exact_version` asks for that one revision whatever came after it. `truncated`
-    says `rows` holds only the newest versions up to the caller's bound."""
+    says `rows` holds only the newest versions up to the caller's bound. `readable` says
+    whether the caller may read a row, every one when None: a status is dated by the
+    version below among those alone (`_status_dated`), and the start of a version is
+    lifted to the end of a bounded correction's span only when the version below it among
+    those is the correction, so one the caller may not read changes neither."""
     newest_first = sorted(rows, key=lambda r: r.version, reverse=True)
+    dated_by = newest_first if readable is None else [r for r in newest_first if readable(r)]
 
     def answer(verdict: Verdict, row: R, last_delete: R | None = None) -> Decision[R]:
         start, basis = world_start(row)
-        dated = _status_dated(row, newest_first, truncated)
+        dated = _status_dated(row, dated_by, truncated)
         return Decision(verdict, row, start, basis, status_dated=dated, last_delete=last_delete)
 
     def state(row: R, last_delete: R | None) -> Decision[R]:
@@ -321,7 +327,7 @@ def decide[R: HeldVersion](
             if end is not None and (start is None or start <= asked) and asked < end:
                 return state(row, last_delete)
             continue
-        below = live[i + 1] if i + 1 < len(live) else None
+        below = next((r for r in live[i + 1 :] if readable is None or readable(r)), None)
         if below is not None and is_correction(below.source_trace) and below.valid_to is not None:
             # The copy `memory.amend` writes two stamps above a correction holds from the
             # span's end at the earliest, whatever start the build that wrote it gave it.

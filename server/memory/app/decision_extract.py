@@ -122,12 +122,13 @@ import httpx
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from server.auth import namespace_labels
 from server.auth.authz import row_in_scope
 from server.auth.context import current_auth
 from server.code.app.prose_candidates import CodeDiscovery, discover_candidates
 from server.code.domain.extract.lang_markdown import is_markdown_path
 from server.code.domain.index.repos import derived_once
-from server.core import audit_label
+from server.core import audit_label, label_scope
 from server.core.background import TaskSet, bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc
@@ -1111,67 +1112,72 @@ async def extract_source(
     """Mine `source` into decision records at `t`, as `extract_document` describes. Its
     loader checked the model and the target and built the source; this reads the
     extractor's rows on it, the windows and the support checks, then writes, records the
-    edges and retires."""
-    report = ExtractReport(source.source_uri, dry_run)
-    report.windows = len(source.windows)
-    # One scan of the extractor's rows on this source and their records, for the prompts
-    # and the retire step; rows this run writes are skipped by the retire step.
-    lineage = _Lineage()
-    deleted: list[_Deleted] = []
-    stated: dict[str, Mapping[str, str]] = {}
-    try:
-        own, report.error = await _read_own(org, t, source, lineage, dry_run=dry_run)
-        if not report.error:
-            deleted = await _deleted_by_person(org, t, source, lineage)
-            stated = await _stated_texts(org, t, source, own, lineage.edges)
-    except _REPORTED_ERRORS as e:
-        # Before any model call: a run that cannot see its own rows reads nothing.
-        report.error = f"could not read the extractor's rows: {_refusal(e)}"
-    if report.error:
-        return report
-    known = _known_decisions(own)
-    statements = {
-        row.memory_key: dx.stored_statement(dict(stated.get(row.memory_key, record)))
-        for row, record in own
-    }
-    state, answered = await _candidates(
-        org, t, source, max_per_section, report, known, statements, deleted, read_deadline
-    )
-    state.edges, state.authors, state.stated = lineage.edges, lineage.authors, stated
-    state.cited = {k for k, e in lineage.cited.items() if e.state != "deleted"}
-    if not dry_run and source.profile != "pr_description":
-        state.classify = functools.partial(_lineage_call, report)
-    state.own_keys = {row.memory_key for row, _record in own if row.status != "rejected"}
-    state.reviews = lineage.reviews
-    if source.windows and not answered and not report.error:
-        report.error = (
-            "no window was read: every model call failed, came back unreadable, or "
-            "answered nothing and failed when read again"
+    edges and retires. The run has no caller: each of its writes judges its peers as no
+    principal (`label_scope.peers_judged_as`), beside only the rows every reader of the
+    namespace reads, and reads its own rows, held to their hash, as it would outside."""
+    with label_scope.peers_judged_as(namespace_labels.unattended_loader()):
+        report = ExtractReport(source.source_uri, dry_run)
+        report.windows = len(source.windows)
+        # One scan of the extractor's rows on this source and their records, for the prompts
+        # and the retire step; rows this run writes are skipped by the retire step.
+        lineage = _Lineage()
+        deleted: list[_Deleted] = []
+        stated: dict[str, Mapping[str, str]] = {}
+        try:
+            own, report.error = await _read_own(org, t, source, lineage, dry_run=dry_run)
+            if not report.error:
+                deleted = await _deleted_by_person(org, t, source, lineage)
+                stated = await _stated_texts(org, t, source, own, lineage.edges)
+        except _REPORTED_ERRORS as e:
+            # Before any model call: a run that cannot see its own rows reads nothing.
+            report.error = f"could not read the extractor's rows: {_refusal(e)}"
+        if report.error:
+            return report
+        known = _known_decisions(own)
+        statements = {
+            row.memory_key: dx.stored_statement(dict(stated.get(row.memory_key, record)))
+            for row, record in own
+        }
+        state, answered = await _candidates(
+            org, t, source, max_per_section, report, known, statements, deleted, read_deadline
         )
-    if report.error:
-        # Held, out of time, its keys unread or nothing read: such a run must not write or
-        # retire anything.
+        state.edges, state.authors, state.stated = lineage.edges, lineage.authors, stated
+        state.cited = {k for k, e in lineage.cited.items() if e.state != "deleted"}
+        if not dry_run and source.profile != "pr_description":
+            state.classify = functools.partial(_lineage_call, report)
+        state.own_keys = {row.memory_key for row, _record in own if row.status != "rejected"}
+        state.reviews = lineage.reviews
+        if source.windows and not answered and not report.error:
+            report.error = (
+                "no window was read: every model call failed, came back unreadable, or "
+                "answered nothing and failed when read again"
+            )
+        if report.error:
+            # Held, out of time, its keys unread or nothing read: such a run must not write or
+            # retire anything.
+            return report
+        try:
+            t = replace(t, window_tags=await _window_tags(org, t, source, state, own))
+        except _REPORTED_ERRORS as e:
+            # Before any write: a decision would carry a window it does not have.
+            report.error = f"could not read the windows its decisions rest on: {_refusal(e)}"
+            return report
+        state.located, state.rolling = source.located, t.window_end is not None
+        if not dry_run:
+            await _link_state(org, t, state, report, source.compare_again)
+        # An empty TaskSet is falsy: the caller's is told apart from none by `is None`.
+        units = TaskSet() if writes is None else writes
+        written = await _write_kept(org, t, source, state, dry_run, report, may_write, units)
+        if not dry_run:
+            await _record_edges(org, t, source, state, report, may_write)
+        if written is not None:
+            await _retire(
+                report, own, state, written, t.row_tag, may_write, units, label=source.label
+            )
+        if not dry_run:
+            await _assert_links(org, t, state, report)
+            report.asked_left = _asked_left(source, state, report)
         return report
-    try:
-        t = replace(t, window_tags=await _window_tags(org, t, source, state, own))
-    except _REPORTED_ERRORS as e:
-        # Before any write: a decision would carry a window it does not have.
-        report.error = f"could not read the windows its decisions rest on: {_refusal(e)}"
-        return report
-    state.located, state.rolling = source.located, t.window_end is not None
-    if not dry_run:
-        await _link_state(org, t, state, report, source.compare_again)
-    # An empty TaskSet is falsy: the caller's is told apart from none by `is None`.
-    units = TaskSet() if writes is None else writes
-    written = await _write_kept(org, t, source, state, dry_run, report, may_write, units)
-    if not dry_run:
-        await _record_edges(org, t, source, state, report, may_write)
-    if written is not None:
-        await _retire(report, own, state, written, t.row_tag, may_write, units, label=source.label)
-    if not dry_run:
-        await _assert_links(org, t, state, report)
-        report.asked_left = _asked_left(source, state, report)
-    return report
 
 
 async def _window_tags(
@@ -4183,18 +4189,31 @@ async def _frozen_restatement(
     """A frozen decision row (pinned or attested) under another key that reads as this
     decision: of the candidate's decision `hits` at or above the namespace's conflict
     threshold, a cosine as their similarity is, the most similar one with a frozen row
-    among the first `hits.top_k` keys."""
+    among the first `hits.top_k` keys. The rows are the candidate's peers, judged as the
+    run judges them (`label_scope.judging_peers`): under `label_scope.peers_judged_as`
+    only those every reader of the namespace reads, so a frozen row that carries a removal
+    entry whose rule lapsed keeps no candidate unwritten, and a key whose rows are all
+    such rows takes none of the `top_k` places."""
     from server.memory.app.conflicts import resolve_conflict_floor
     from server.memory.app.search.scoring import one_per_key
 
     threshold, _ = await resolve_conflict_floor(org, namespace, "decision")
     close = [h for h in await hits.rows() if h.memory_key != key and h.similarity >= threshold]
     close.sort(key=lambda h: h.similarity, reverse=True)
+    taken = 0
     # _rows_of_key reads every row of a key: read each key once, at its most similar hit
-    for hit in one_per_key(close, namespace, hits.top_k):
+    for hit in one_per_key(close, namespace):
+        if taken >= hits.top_k:
+            break
         # Every identity's row of the key, read exactly: a frozen one may sit beside a
         # newer one that is not.
-        for row in await _rows_of_key(org, namespace, hit.memory_key):
+        rows = await _rows_of_key(org, namespace, hit.memory_key)
+        with label_scope.judging_peers():
+            kept = await label_scope.kept_rows(org, namespace, rows)
+        if rows and not kept:
+            continue
+        taken += 1
+        for row in kept:
             if row.memory_type == "decision" and _confirmed(row):
                 return row
     return None

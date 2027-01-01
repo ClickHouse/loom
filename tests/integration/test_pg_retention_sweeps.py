@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import os
 import shutil
@@ -27,8 +28,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
-from server.core import election_fence, leases, pg
+from server.core import election_fence, idempotency, leases, pg
 from server.core.schema import pg_migrate
+from server.knowledge.store import pg_jobs
 from server.knowledge.workers import pg_retention_sweep as knowledge_worker
 from server.memory.workers import pg_retention_sweep as memory_worker
 from server.observability import pg_pipeline
@@ -75,6 +77,20 @@ async def _pass(worker: Any, cursor: str = "") -> tuple[Any, pass_context.PassCo
         return await worker.run_pass(), ctx
     finally:
         pass_context.clear()
+
+
+def _first_batches_together(monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> None:
+    """Hold the first batch of the sweep `module.name` until two passes are at theirs, so
+    neither sweeps the whole table before the other starts."""
+    real, both, seen = getattr(module, name), asyncio.Barrier(2), itertools.count()
+
+    async def swept(*args: Any) -> Any:
+        if next(seen) < 2:
+            async with asyncio.timeout(60):
+                await both.wait()
+        return await real(*args)
+
+    monkeypatch.setattr(module, name, swept)
 
 
 async def _until_idle(worker: Any, cursor: str = "") -> tuple[dict[str, int], str]:
@@ -402,6 +418,8 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
             "'live' || g, 's://a', 'done', now(), now(), now() - interval '1 day', '-', 1, '{}' "
             "FROM generate_series(1, 50) g"
         )
+        _first_batches_together(monkeypatch, idempotency, "sweep_expired")
+        _first_batches_together(monkeypatch, pg_jobs, "expire")
         # Two copies of each pass at once, as a lease handover can run them: a deadlock
         # or a lock wait past the statement timeout fails a pass.
         runs = await asyncio.gather(
@@ -410,6 +428,7 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
             _pass(knowledge_worker),
             _pass(knowledge_worker),
         )
+        assert all(r.rescans_failed == 0 for r, _ in runs)
         deleted = sum(r.deleted["expired_keys"] for r, _ in runs[:2])
         jobs = sum(r.deleted["expired_jobs"] for r, _ in runs[2:])
         # Each copy deleted rows, so neither swept the whole table alone.

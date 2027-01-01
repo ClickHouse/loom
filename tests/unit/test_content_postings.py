@@ -59,10 +59,16 @@ TEXTS = [
 ]
 
 
-def _rows(chunks: list[Chunk], *, group_index: int = 0) -> list[postings.Posting]:
-    return postings.postings(
+def _both(
+    chunks: list[Chunk], *, group_index: int = 0
+) -> tuple[list[postings.Posting], list[postings.Posting]]:
+    return postings.posting_rows(
         org_id=1, ns_id=2, doc_key=KEY, content_version=3, group_index=group_index, chunks=chunks
     )
+
+
+def _rows(chunks: list[Chunk], *, group_index: int = 0) -> list[postings.Posting]:
+    return _both(chunks, group_index=group_index)[0]
 
 
 def _terms(rows: list[postings.Posting]) -> list[postings.Posting]:
@@ -194,6 +200,72 @@ def test_a_postings_level_comes_from_its_own_chunk_alone() -> None:
     alone = _rows([Chunk(0, "alpha alpha beta")])
     beside = _rows([Chunk(0, "alpha alpha beta"), Chunk(1, " ".join(["gamma"] * 500))])
     assert [r for r in beside if r.chunk == 0] == alone
+
+
+def _pairs(chunks: list[Chunk], *, group_index: int = 0) -> list[postings.Posting]:
+    return _both(chunks, group_index=group_index)[1]
+
+
+def _paired(rows: list[postings.Posting]) -> dict[int, tuple[int, int, int]]:
+    return {r.term: (r.term_count, r.level, r.chunk_length) for r in rows}
+
+
+def test_a_chunks_pairs_are_its_adjacent_terms_once_short_words_are_dropped() -> None:
+    """'of' is no term, so it is dropped before pairing: 'season america' is a pair and no
+    pair holds 'of'. Each pair counts once, at the chunk's length in every word."""
+    rows = _pairs([Chunk(0, "The season of America ended")])
+    assert _paired(rows) == {
+        postings.term_id(p): (1, postings.level(1, 5), 5)
+        for p in ("the season", "season america", "america ended")
+    }
+    # No corpus row, and no pair's id is a word's: a word holds no space.
+    assert postings.CORPUS_TERM not in _paired(rows)
+    assert not {r.term for r in rows} & {r.term for r in _rows([Chunk(0, "the season of it")])}
+
+
+def test_a_pair_spans_the_contexts_last_term_and_the_texts_first() -> None:
+    rows = _pairs([Chunk(0, "numbers rose", "Quarterly report, q3")])
+    assert _paired(rows) == {
+        postings.term_id(p): (1, postings.level(1, 5), 5)
+        for p in ("quarterly report", "report numbers", "numbers rose")
+    }
+
+
+def test_a_held_empty_or_one_term_chunk_has_no_pairs() -> None:
+    held = ChunkMark(HELD, "ab" * 32, 1)
+    chunks = [
+        Chunk(0, "alpha beta", mark=held),
+        Chunk(1, "", "context words"),
+        Chunk(2, "alpha"),
+        Chunk(3, "alpha of it", "an"),
+    ]
+    assert _pairs(chunks) == []
+    # The one-term chunks have postings all the same.
+    assert {r.chunk for r in _rows(chunks)} == {2, 3}
+
+
+def test_a_repeated_pair_is_one_row_with_its_count_capped_as_a_terms() -> None:
+    rows = _pairs([Chunk(0, "alpha beta alpha beta")])
+    assert _paired(rows) == {
+        postings.term_id("alpha beta"): (2, postings.level(2, 4), 4),
+        postings.term_id("beta alpha"): (1, postings.level(1, 4), 4),
+    }
+    long = " ".join(["alpha beta"] * 70_000)
+    capped = {r.term: r.term_count for r in _pairs([Chunk(0, long)])}
+    assert capped[postings.term_id("alpha beta")] == (1 << 16) - 1
+    assert {r.term_count for r in _terms(_rows([Chunk(0, long)]))} == {(1 << 16) - 1}
+
+
+def test_a_pair_carries_its_versions_group_and_its_chunks_hidden_mark() -> None:
+    mark = ChunkMark("screen", "0123456789abcdef" * 4, 1)
+    rows = _pairs([Chunk(0, "alpha beta"), Chunk(1, "gamma delta", mark=mark)], group_index=9)
+    assert {(r.chunk, r.group_index, r.hidden, r.hidden_passage) for r in rows} == {
+        (0, 9, 0, 0),
+        (1, 9, 1, 0x0123456789ABCDEF),
+    }
+    assert {(r.org_id, r.ns_id, r.doc_key8, r.content_version) for r in rows} == {
+        (1, 2, 0x0001020304050607, 3)
+    }
 
 
 def _counts(rows: list[postings.TermCount]) -> dict[tuple[int, int], tuple[int, int]]:

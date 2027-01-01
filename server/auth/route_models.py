@@ -31,7 +31,7 @@ class _Answer(BaseModel):
 
 class PrivateNotes(_Answer):
     available: bool
-    # `no_person`, `no_reach`, `no_sign_in` or `rollout`; '' when available.
+    # `no_person`, `no_reach`, `no_sign_in`, `rollout` or `absorb`; '' when available.
     why: str
     # What is missing and the step; '' when available.
     fix: str

@@ -292,10 +292,10 @@ admin of the report's namespace may not read, so a hit of another namespace, a h
 mirrored copy and a hit whose key the namespace no longer holds are left out. Nothing
 counts them: the answer is the one a report with fewer hits gives. Both checks run on
 every such read of a report with hits. Under the Postgres memory authority the memory
-check starts once ClickHouse holds every revision the namespace committed
-(`published_reads`). A check that fails fails the read, never serving the hits
-unchecked. A hit's key is an identifier, as `target_key` is, and the read serves no text
-of the item. The list's rows carry no search.
+check starts once ClickHouse holds every revision the namespace committed that the
+reader's label scope admits (`published_reads`). A check that fails fails the read, never
+serving the hits unchecked. A hit's key is an identifier, as `target_key` is, and the
+read serves no text of the item. The list's rows carry no search.
 
 A mirrored copy's access list can change with each revision its source publishes, and no
 copy keeps the list of an earlier revision, so reading the copy now does not prove the
@@ -605,14 +605,15 @@ read. A mirrored copy answers so too: it is removed where its source is held, an
 admin of the namespace removes it, so the dashboard offers no request on one. A link is
 resolved under the caller's label scope, the request's store figures held back first
 (`sources.document_address` with `scope`): a form whose newest row carries a removal
-entry the caller does not hold holds nothing, so a message link whose thread the caller
-cannot read names its channel-day, as when no thread is stored, and the request is filed
-about the day, with the same reads, or answers 404. A document whose turn map names no
-author, and a memory that is not a decision from a meeting or a chat, are refused 422
-with `reason` `not_discussion`. `remove_what` is `item` (keep the meeting, thread or page
-out of Loom) or `my_words` (remove the requester's words from it), and `note` holds up to
-2,000 characters for the admins. A token that names no person cannot file one while auth
-is required.
+entry the caller does not hold holds nothing, and so does one whose document a labelled
+write moved into the derived shadow under a set the caller does not read, so a message
+link whose thread the caller cannot read names its channel-day, as when no thread is
+stored, and the request is filed about the day, with the same reads, or answers 404. A
+document whose turn map names no author, and a memory that is not a decision from a
+meeting or a chat, are refused 422 with `reason` `not_discussion`. `remove_what` is
+`item` (keep the meeting, thread or page out of Loom) or `my_words` (remove the
+requester's words from it), and `note` holds up to 2,000 characters for the admins. A
+token that names no person cannot file one while auth is required.
 
 The report's id hashes the org, the namespace, the requester, the target and
 `remove_what`, and not the note: the same person asking the same thing about the same

@@ -4,7 +4,7 @@ writer leases, and the drop of what it copied to its target. A namespace erasure
 deletion's key step abort an unflipped move (`content_erasure.stop_move`); a move run aborts
 one whose target a restore replaced, and finishes one an erasure aborted, before it starts
 another (`content_move`). An org deletion passes the time it has left: an abort whose lease
-takes may run longer (`content_writer.operation_take_bound_s`), or a drop whose wait for the
+takes may run longer (`content_writer.operation_wait_bound_s`), or a drop whose wait for the
 move's last announced write is longer, is left to a later call (StillSending). Postgres mode
 only: ClickHouse-only and Loom Lite have no content shards.
 """
@@ -42,9 +42,9 @@ async def abort(entry: Entry, *, left_s: Callable[[], float] | None = None) -> N
     deletion past its stop wait too: a move run is not a writer that wait counts, and one
     that stopped unheard may still have a write to the target under way that it never
     announced, such as its flip's `placement` row. StillSending, with nothing taken, when
-    the time `left_s` gives is shorter than the takes may run for a run that stopped, or try
-    for one that still holds a lease (`content_writer.operation_take_bound_s`)."""
-    wait_s = content_writer.operation_take_bound_s()
+    the time `left_s` gives is shorter than the takes may run
+    (`content_writer.operation_wait_bound_s`)."""
+    wait_s = content_writer.operation_wait_bound_s()
     if left_s is not None and left_s() < wait_s:
         raise StillSending(f"the abort's lease takes may wait {wait_s:.0f}s for the move's run")
     org, namespace = entry.org, entry.namespace

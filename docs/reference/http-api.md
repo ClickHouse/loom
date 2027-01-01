@@ -89,10 +89,11 @@ without it). From `auth_delegation_renew_notice_days` before that end it also ge
 ([bots that read as a person](../architecture/delegation.md#renewal)).
 `private_notes` says whether the caller can keep a note private, with `private: true` on
 `memory.set` or `memory.pin` ([private notes](../architecture/security.md#private-notes)):
-`available`, and when that is false `why` (`no_person`, `no_reach`, `no_sign_in`, or
-`rollout` while a server of an earlier release may still answer) and `fix`, what is missing
-and the step to take. It is null when a read it needs fails, and a server that predates it
-does not return it.
+`available`, and when that is false `why` (`no_person`, `no_reach`, `no_sign_in`,
+`rollout` while a server of an earlier release may still answer, or `absorb` while an
+[absorb](../architecture/deployment-moves.md#absorbing-an-installation) begun here brings
+the org of a caller with no own namespace yet) and `fix`, what is missing and the step to
+take. It is null when a read it needs fails; a server that predates it does not return it.
 `sender_constrained` is true for a token bound to a proof key (its `cnf.jkt` claim), which
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
@@ -587,6 +588,9 @@ Loom omits the database details from `Server-Timing` if the request:
   outside a private check;
 - clears a row's namespace on a miss, as `memory.get_by_id` does;
 - calls `audit.list` with filters that allow `memory.sensitive_read`;
+- calls `memory.change_requests`, `memory.change_request_decide`, `memory.suggest_change`
+  or `namespace.worklist` when it counts the `change_request` kind, which read asks the
+  caller may not be shown;
 - calls `memory.list` with `instruction_state`, `memory.instructions_sync` or
   `memory.instructions_plan`;
 - calls `memory.delete_version` on a key that moved on after the caller's read, whose
@@ -605,6 +609,11 @@ Loom omits the database details from `Server-Timing` if the request:
 - reads the document `knowledge.get` serves at an address (as `knowledge.get`,
   `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` and
   `knowledge.citations.check` do) under a label scope that can leave out a row there;
+- derives a namespace's items under stewardship, in an org that may hold a labelled row or
+  under a label scope that can leave out a row (`stewardship.list`, the `stewardship`
+  section of `curator.status`, the review kind of `namespace.worklist` and the steward
+  columns of a stale or `mine` `knowledge.list`), whether or not it finds an item
+  ([stewardship](../architecture/stewardship.md#how-a-state-is-derived));
 - reads documents or their heads at addresses and judges their labels after the read (as
   `stewardship.assign`, `stewardship.review`, `knowledge.schema_checks.run`, the suites,
   `knowledge.source.held`, `knowledge.dataset_get`, `knowledge.query`,

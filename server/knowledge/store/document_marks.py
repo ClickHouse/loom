@@ -30,7 +30,12 @@ from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain import marks
 from server.knowledge.domain.marks import BodyMarks, EpisodeKey, Mark, Part
-from server.knowledge.store.documents import excluded_sql, prefixes_sql
+from server.knowledge.store.documents import (
+    excluded_sql,
+    judged_and,
+    outranked_and,
+    prefixes_sql,
+)
 
 EPISODES = "loom.document_marks"
 OPEN = "loom.document_open_marks"
@@ -747,6 +752,63 @@ async def repo_namespaces_page(
     return [str(r["namespace"]) for r in rows]
 
 
+async def served_mark_namespaces(
+    org: str, namespaces: Sequence[str], repo_id: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """Those of `namespaces`, in order, under which `repo_id` holds an open mark, or a
+    decision mark of one of its documents, that the request's label scope serves, as a
+    stale list's page keeps one (`stale_page`): a mark of a document the condition
+    admits, and under a shadow's name only one whose episode it admits
+    (`served_open_rows`). A `repo` list judges its readable candidates by it before they
+    count toward its cap: the names its pages read (`repo_namespaces_page`, without a
+    label condition), each a namespace's own name or its derived shadow's, which stands
+    for its target, under the scope of their targets. Each name is judged by the marks
+    stored under it alone. A target's own name is kept unless the scope leaves out rows
+    stored there (`LabelScope.leaves_out`: a row carrying a removal the caller does not
+    hold, or any removal where the removals could not be read, and every row under a
+    read of shadows alone), and then judged. A shadow's name is judged where the scope
+    reads a set of it (`label_scope.reads_shadows`), and dropped unread where it reads
+    none or its target's own name is kept unread here. Where nothing is judged no
+    judgement statement is sent, though the scopes' builds read the label state as any
+    build does. Its caller holds the request's store figures back before its first page
+    of candidates and runs this judgement apart from the request, as private work
+    (`marks_read._served_marks`)."""
+    if not namespaces:
+        return []
+    targets = list(dict.fromkeys(naming.target_of(ns) for ns in namespaces))
+    scope = await label_scope.scope(org, targets)
+    kept = {ns for ns in namespaces if not naming.is_shadow(ns) and not scope.leaves_out(ns)}
+    readable = set(label_scope.reads_shadows(scope, targets))
+    judged = [
+        ns
+        for ns in namespaces
+        if naming.target_of(ns) not in kept and (ns in readable or not naming.is_shadow(ns))
+    ]
+    if not judged:
+        return [ns for ns in namespaces if ns in kept]
+    if (judged_targets := list(dict.fromkeys(map(naming.target_of, judged)))) != targets:
+        scope = await label_scope.scope(org, judged_targets)
+    params: dict[str, Any] = {"org": org, "names": judged, "n": len(judged)}
+    marked = _repo_term(params, repo_id)
+    shadows = [ns for ns in judged if naming.is_shadow(ns)]
+    marked += served_open_rows(scope, shadows, params, prefix="so")
+    admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
+    open_set = (
+        f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}"
+        f" AND tombstoned_at IS NULL{marked}"
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT namespace {open_set}"
+        " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+        f" FINAL WHERE org = {{org:String}} AND {admitted}"
+        f" AND (namespace, source_uri) IN (SELECT namespace, source_uri {open_set}))"
+        " LIMIT {n:UInt32}",
+        params,
+    )
+    found = {str(r["namespace"]) for r in rows}
+    return [ns for ns in namespaces if ns in kept or ns in found]
+
+
 async def event_namespaces_page(
     org: str,
     repo_id: str,
@@ -781,10 +843,13 @@ async def namespace_open_counts(
 ) -> dict[str, int]:
     """namespace -> its open marks a person can act on (no tombstone, not of returned
     parts alone), for those of `namespaces` that hold one: one grouped read over
-    prefixes of the open table's key."""
+    prefixes of the open table's key. The read scans the namespaces by name, so it holds
+    the request's store figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
     wanted = sorted(set(namespaces))
     if not wanted:
         return {}
+    await request_work.withhold_store_parts_in(org)
     rows = await (ch or _default_client()).query_all(
         f"SELECT namespace, count() AS marks FROM {OPEN} FINAL WHERE org = {{org:String}}"
         " AND namespace IN {nss:Array(String)} AND tombstoned_at IS NULL"
@@ -966,8 +1031,24 @@ async def stale_page(
     open rows): no page, cursor, `since` or count depends on a document or mark the
     caller cannot read. `documents_term` keeps only such documents already; with none,
     the label condition is read over the documents that hold an open mark the page keeps,
-    past `after`, whose addresses bound its read of `loom.documents`."""
-    scope = await label_scope.scope(org, namespaces)
+    past `after`, whose addresses bound its read of `loom.documents`. Those reads take
+    every open row and document of the names in their granules, a hidden one's too, so
+    the request's store figures are decided by the scope and the org before the statement
+    (`request_work.decided_scope`), whatever it finds.
+
+    A labelled write that moved a document into the derived shadow left a tombstone under
+    the namespace, whose open marks stay open until the delete's effects close them. Where
+    such a tombstone may be (`documents.judges_deleted_heads`), the page keeps a deleted
+    document only where its address is judged by it across the namespace and the shadow,
+    whatever the scope reads, so the tombstone takes no place on the page for any caller.
+    The judgement reads the rows of both names at the shadow's addresses that hold a mark
+    the page keeps. With no `documents_term`, a scope that leaves rows out judges in its
+    read of the documents (`documents.judged_and`); the plain filter, which admits marks
+    without reading their documents, leaves out the namespace's marked addresses whose
+    deleted row the judgement would not keep (`documents.outranked_and`), so a marked
+    address with no document row keeps its place. A `documents_term` judges with
+    `include_superseded`, and keeps no deleted document without."""
+    scope = await request_work.decided_scope(org, namespaces)
     params: dict[str, Any] = {
         "org": org,
         "c_last": int(after[0]),
@@ -976,21 +1057,30 @@ async def stale_page(
         "c_uri": after[3],
         "lim": int(limit),
     }
-    marked = _repo_term(params, repo_id) + _cause_term(params, cause)
-    marked += prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    prefixes = prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    marked = _repo_term(params, repo_id) + _cause_term(params, cause) + prefixes
     shadows = label_scope.reads_shadows(scope, scope.targets or ())
     marked += served_open_rows(scope, shadows, params, prefix="so")
     where = marked + excluded_sql(params, documents_term)
     names = label_scope.key_sql(scope, params)
-    if not scope.plain and documents_term is None:
-        admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
-        where += (
-            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
-            f" FINAL WHERE org = {{org:String}} AND {admitted} AND (namespace, source_uri) IN"
-            f" (SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
+    if documents_term is None:
+        kept = (
+            f"SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
             f" AND {names} AND tombstoned_at IS NULL{marked}"
-            f" GROUP BY namespace, source_uri HAVING {_PAST_CURSOR}))"
+            f" GROUP BY namespace, source_uri HAVING {_PAST_CURSOR}"
         )
+        # The judgement reads the shadow's rows only at the addresses of kept marks.
+        at_marks = f"{prefixes} AND source_uri IN (SELECT source_uri FROM ({kept}))"
+        if scope.plain:
+            where += await outranked_and(params, org, namespaces, scope, prefixes=at_marks)
+        else:
+            judged = await judged_and(params, org, namespaces, scope, prefixes=at_marks)
+            admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
+            where += (
+                " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM"
+                f" loom.documents FINAL WHERE org = {{org:String}} AND {admitted}"
+                f" AND (namespace, source_uri) IN ({kept}){judged})"
+            )
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, min(ifNull(oldest_alarm_at, opened_at)) AS since,
@@ -1092,7 +1182,10 @@ async def open_count(
     ch: _CHClient | None = None,
 ) -> int:
     """How many open marks of the namespace alarm (some open part is not back to the
-    text), counted up to `cap`, on the documents `exclude` keeps (`excluded_sql`)."""
+    text), counted up to `cap`, on the documents `exclude` keeps (`excluded_sql`). The
+    count scans the namespace by name, so it holds the request's store figures back where
+    the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     params: dict[str, Any] = {"org": org, "ns": namespace, "cap": int(cap)}
     where = _ALARMING + excluded_sql(params, exclude)
     rows = await (ch or _default_client()).query_all(
@@ -1113,7 +1206,10 @@ async def open_oldest(
     """The open marks of the namespace that alarm, the oldest alarm first, at most
     `limit`, on the documents `exclude` keeps (`excluded_sql`), which the statement
     leaves out before its LIMIT: `source_uri`, `section_key`, `section_path`, `mark_id`,
-    `worst_state` and `since`."""
+    `worst_state` and `since`. The read scans the namespace by name, so it holds the
+    request's store figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": int(limit)}
     where = _ALARMING + excluded_sql(params, exclude)
     return await (ch or _default_client()).query_all(
@@ -1132,7 +1228,10 @@ async def open_oldest(
 async def namespace_states(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """ "<cause>.<worst state>" -> the open marks of the namespace."""
+    """ "<cause>.<worst state>" -> the open marks of the namespace. The count scans the
+    namespace by name, so it holds the request's store figures back where the org may hold
+    a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     rows = await (ch or _default_client()).query_all(
         "SELECT toString(cause) AS cause, toString(worst_state) AS state, count() AS marks"
         f" FROM {OPEN} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
@@ -1145,9 +1244,12 @@ async def namespace_states(
 async def repo_open_count(
     org: str, namespaces: Sequence[str], repo_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """How many code marks of `namespaces` are open in `repo_id`. No namespace, no read."""
+    """How many code marks of `namespaces` are open in `repo_id`. No namespace, no read.
+    The count scans the namespaces by name, so it holds the request's store figures back
+    where the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
     if not namespaces:
         return 0
+    await request_work.withhold_store_parts_in(org)
     rows = await (ch or _default_client()).query_all(
         f"SELECT count() AS open FROM {OPEN} FINAL WHERE org = {{org:String}}"
         " AND namespace IN {ns:Array(String)} AND tombstoned_at IS NULL AND cause = 'code'"
@@ -1219,9 +1321,13 @@ async def precision_counts(
     state at close, change kind, definition kind, close, closer and format_only: 30 days of
     one repository's events, one key range. And the open code marks of `namespaces` in the
     repository whose oldest alarm was raised before `since`, or, when every part is
-    returned (no alarm), that were opened before `since`. No namespace, no read."""
+    returned (no alarm), that were opened before `since`. No namespace, no read. The count
+    of open marks scans the namespaces by name, so the read holds the request's store
+    figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
     if not namespaces:
         return [], 0
+    await request_work.withhold_store_parts_in(org)
     client = ch or _default_client()
     params = {"org": org, "repo": repo_id, "ns": sorted(set(namespaces)), "since": _naive(since)}
     rows, old = await gather_or_cancel(

@@ -249,7 +249,11 @@ async def _admit_proposals(org: str, namespace: str) -> bool:
     # guards read the caller's own kept captures there (`own`, or a set a limit clamps).
     scope = await label_scope.scope(org, [namespace])
     namespaces = label_scope.read_names(scope, table="loom.memory")
-    return await pg_validation.admit_review_rows(org, namespaces)
+    # Of a name whose rows the scope may leave out, only the revisions it admits hold the
+    # queue, so neither its 503 nor its wait depends on a row the caller does not read. The
+    # shadow is listed so that another writer's proposal there holds the queue too: a shadow
+    # a read does not list waits for the caller's own revisions alone.
+    return await pg_validation.admit_review_rows(org, namespaces, scope=scope)
 
 
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:

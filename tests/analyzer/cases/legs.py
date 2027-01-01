@@ -876,8 +876,35 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             world=world,
             ch=ch,
         )
+        # the heads of the page's keys the list names none of, those a hidden deciding
+        # version leaves out among them; narrowed, between two keys under a window
+        await past_time.heads_behind(
+            listed,
+            record_ns,
+            scope=scope,
+            after=ids[0] if c["narrowed"] else None,
+            up_to=ids[1] if c["narrowed"] else None,
+            since_s=1_700_000_000,
+            margin_s=60,
+            listed=past_time.Listed(
+                world, 30 if c["narrowed"] else None, datetime(2023, 11, 14, tzinfo=UTC)
+            ),
+            ch=ch,
+        )
+    # a search's heads the history holds no readable row of
+    await past_time.heads_behind(
+        listed,
+        record_ns,
+        scope=scope,
+        after=None,
+        up_to=None,
+        since_s=1_700_000_000,
+        margin_s=60,
+        ch=ch,
+    )
     # the first page again under a tag filter that names a people tag, which names no key
-    # that is `high` in any version
+    # that is `high` in any version, and the heads of the keys it leaves out for a hidden
+    # deciding version, which leave such a key out too
     people = past_time.HeadFilters(
         served=("active", "conflicted"),
         tag_filter=TagFilter(("kind:lesson", "decision:owner:k1"), "folded_any"),
@@ -891,6 +918,17 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         since_s=1_700_000_000,
         margin_s=60,
         world=None,
+        ch=ch,
+    )
+    await past_time.heads_behind(
+        past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=people),
+        record_ns,
+        scope=scope,
+        after=None,
+        up_to=None,
+        since_s=1_700_000_000,
+        margin_s=60,
+        listed=past_time.Listed(None, None, datetime(2023, 11, 14, tzinfo=UTC)),
         ch=ch,
     )
 
@@ -1844,6 +1882,8 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
         await change_requests.open_page(ORG, NS, after=first, ch=ch)
     await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+    # the labelled asks a decision move records the labels of
+    await change_requests.labelled_asks(ORG, NS, [_REF_MID], ch=ch)
     await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
 
 
@@ -1868,6 +1908,7 @@ _CHANGE_ROWS = rows_by_substring(
                 "asked": 1,
                 "agents": 1,
                 "last_asked": datetime(2026, 1, 1),
+                "labels": [],
             }
         ],
     }

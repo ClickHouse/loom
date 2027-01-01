@@ -445,6 +445,21 @@ def deletes(answer: Mapping[str, Any]) -> bool:
     return bool(found or partial)
 
 
+def found_nothing(change: Mapping[str, Any]) -> bool:
+    """Whether a pending change counted no document when it was confirmed. In an org with
+    labelled documents a change that may delete waits its hour whatever it found, and
+    deletes what it reaches then, so it is printed by when it takes effect, never as 0
+    documents to delete (the dashboard's `foundNothing`)."""
+    documents = change.get("documents")
+    by_type = change.get("by_type")
+    counts = by_type.values() if isinstance(by_type, Mapping) else ()
+    return (
+        type(documents) is int
+        and documents == 0
+        and not any(type(n) is int and n > 0 for n in counts)
+    )
+
+
 def add_preview_lines(
     answer: Mapping[str, Any],
     rule: Mapping[str, Any],
@@ -539,6 +554,16 @@ def add_answer_lines(
     changes = [c for c in answer.get("pending_changes") or [] if isinstance(c, Mapping)]
     if changes:
         change = changes[0]
+        cancel = rules_command(
+            "cancel", namespace, name, args, "--cancel-pending", str(change.get("id") or "")
+        )
+        deletes_at = utc_minute(change.get("deletes_at"))
+        if found_nothing(change):
+            return [
+                f"Added rule {rule_id}. It takes effect at {deletes_at}, and deletes what it "
+                f"matches then (pending change {_line(change.get('id'))}).",
+                f"To stop it: {cancel}",
+            ]
         # Counts the server withholds: the caller's labels may hide an item it matches.
         documents = change.get("documents")
         noun = (
@@ -546,10 +571,6 @@ def add_answer_lines(
             if documents is None and change.get("by_type") is None
             else _plural(int(documents or 0), *_item_nouns(kind))
         )
-        cancel = rules_command(
-            "cancel", namespace, name, args, "--cancel-pending", str(change.get("id") or "")
-        )
-        deletes_at = utc_minute(change.get("deletes_at"))
         return [
             f"Added rule {rule_id}. {noun} will be deleted at {deletes_at} "
             f"(pending change {_line(change.get('id'))}).",

@@ -463,11 +463,6 @@ async def test_org_delete_waits_for_the_cells_registry_to_be_required(
 async def test_the_routers_refusals_reach_the_caller_by_code() -> None:
     with pytest.raises(OrgNameRetiredError):
         tenancy._raise_router_refusal("acme", 409, {"code": "ORG_NAME_RETIRED", "error": "x"}, None)
-    for sent, reason in ({"reason": "state"}, "state"), ({}, "version"):
-        answer = {"code": "PRECONDITION_FAILED", "error": "x", **sent}
-        with pytest.raises(PreconditionFailedError) as refused:
-            tenancy._raise_router_refusal("acme", 409, answer, None)
-        assert refused.value.extra["reason"] == reason
 
 
 def test_the_router_routes_of_a_deletion_check_their_bodies() -> None:
@@ -710,6 +705,16 @@ async def test_with_no_router_a_deleting_org_is_never_active_again_and_its_name_
         await local_orgs.create(
             "acme", "Acme", "admin", "admin", nonce="", claim_hash=b"\0" * 32, claim_ttl_s=60
         )
+
+
+async def test_with_no_router_the_close_of_an_org_not_deleting_names_its_state(
+    deleting: _Table,
+) -> None:
+    before = dict(deleting.row)
+    with pytest.raises(PreconditionFailedError, match="is active, not deleting") as refused:
+        await local_orgs.mark_deleted("acme")
+    assert refused.value.extra["reason"] == "state"
+    assert deleting.row == before
 
 
 async def test_with_no_router_org_delete_runs_through_the_handler(

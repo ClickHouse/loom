@@ -38,7 +38,6 @@ from server.core.errors import (
     LegalHoldError,
     NotFoundError,
     OverloadedError,
-    ScopeTooLargeError,
     ValidationError,
 )
 from server.core.secrets_at_rest import open_sealed, seal_handle, unseal
@@ -91,13 +90,6 @@ _PAGES_MAX: Final = 5
 # whose address the caller may not read.
 _POSITION: Final = "knowledge.held.cursor"
 _CURSOR_FIELDS: Final = {"at": is_text}
-# What 422 SCOPE_TOO_LARGE says to a list whose label-aware read of a page passed its rows
-# budget (`held_items.HeldScanTooLarge`).
-_LIST_TOO_LARGE: Final = (
-    "This source's held list reads the labels of more of the namespace's documents than one "
-    "read may take, so nothing was listed. An operator can raise "
-    "knowledge_source_held_max_rows_to_read."
-)
 # What 503 HOLDS_UNREADABLE says at a purge's second read of the legal holds: the decision
 # is stored and the head rewritten by then, so a delete's "nothing was deleted" does not
 # hold there.
@@ -201,9 +193,7 @@ async def _list(src: KnowledgeSource, cursor: str) -> KnowledgeSourceHeldOutput:
     no page, end no run of pages and place no cursor. That statement reads past them, so
     the request's store figures are held back before the first page's read by the
     caller's scope and the org (`documents.judged_scope`): its statement count, rows and
-    bytes read. Its time and the ledger row's share wait and peak are not held back. A
-    page whose read passes its rows budget refuses the whole list (422 SCOPE_TOO_LARGE,
-    `held_list_too_large`) rather than answer the pages read before it."""
+    bytes read. Its time and the ledger row's share wait and peak are not held back."""
     home = _home(src)
     if not home:
         return KnowledgeSourceHeldOutput()
@@ -213,10 +203,7 @@ async def _list(src: KnowledgeSource, cursor: str) -> KnowledgeSourceHeldOutput:
     plan = await _plan(src)
     found: list[_Listed] = []
     for _ in range(_PAGES_MAX):
-        try:
-            rows = await held_items.listed(src.org, home, src.name, after, limit=_PAGE, scope=scope)
-        except held_items.HeldScanTooLarge:
-            raise ScopeTooLargeError(_LIST_TOO_LARGE, reason="held_list_too_large") from None
+        rows = await held_items.listed(src.org, home, src.name, after, limit=_PAGE, scope=scope)
         found += await _listable(src, plan, home, rows)
         if len(found) > HELD_LIST_MAX:
             last, _, _ = found[HELD_LIST_MAX - 1]
@@ -353,8 +340,10 @@ async def _admitted_item(
 ) -> tuple[dict[str, Any], Proofs | None]:
     """The source's held row `item_id` names, with its `version`, once the caller may
     read its document; an unknown id, one of a copy a read withholds, one of a document
-    whose newest row, a deleted one included, the caller's label scope leaves out
-    (`documents.label_hidden`) and one of a copy the caller may not read answer alike.
+    whose newest row, a deleted one included, the caller's label scope leaves out or whose
+    tombstone a row the scope leaves out in the derived shadow outranks
+    (`documents.label_hidden` with `deleted_heads`) and one of a copy the caller may not
+    read answer alike.
     The row is read by its id whatever the caller may read of its document, so the
     request's store figures are held back first by the caller's scope and the org
     (`documents.judged_scope`): neither `Server-Timing` nor the ledger row carries a
@@ -377,7 +366,7 @@ async def _admitted_item(
         raise missing
     uri = str(row["source_uri"])
     if await copy_freshness.hidden(src.org, home, uri) or await documents_repo.label_hidden(
-        src.org, home, [uri], scope=scope
+        src.org, home, [uri], scope=scope, deleted_heads=True
     ):
         raise missing
     plan = await _plan(src)

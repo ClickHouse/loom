@@ -440,7 +440,7 @@ class Store:
         self, place: Place, query: str, as_of: Instant = None, known_as_of: Instant = None
     ) -> dict[str, Any]:
         """One `memory.ask` on the fake model: the context the model was given is
-        `results` and `memory_keys`."""
+        `results`."""
         when = self.instants(as_of, known_as_of)
         out = await self.ok("memory.ask", **self.scope(place), query=query, **when)
         covered(out)
@@ -462,7 +462,7 @@ class Store:
             for query in queries:
                 out = await self.ask(place, query, as_of, known_as_of)
                 mine = self.hits_of(place, key, out["results"])
-                assert (key in out["memory_keys"]) == bool(mine), out
+                assert set(out["memory_keys"]) <= {hit["memory_key"] for hit in out["results"]}, out
                 for item in mine:
                     where = f"memory.ask {query!r} at {as_of}, {known_as_of}: {item}"
                     assert held["verdict"] == "value", f"{where}; by key: {held['verdict']}"
@@ -470,7 +470,8 @@ class Store:
                     assert int(item["version"]) == int(held["version"]), where
             if as_of is None and held["verdict"] == "value" and held.get("since") != "deleted":
                 out = await self.ask(place, str(held["value"]), None, known_as_of)
-                assert key in out["memory_keys"] and out["source"] == "synthesized", out
+                assert self.hits_of(place, key, out["results"]), out
+                assert out["source"] == "synthesized", out
 
     # ------------------------------------------------------------------ the other surfaces
 

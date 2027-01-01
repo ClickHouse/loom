@@ -34,7 +34,7 @@ import numpy as np
 from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import ch_params, ch_stream, label_scope
+from server.core import ch_params, ch_stream, label_scope, request_work
 from server.core.background import bounded_gather
 from server.core.ch import (
     CHClient,
@@ -71,7 +71,6 @@ from server.knowledge.store.chunks import (
     REVISION_PICK,
     ChunkFlags,
     RevisionMove,
-    column_file,
     moves_parts,
     moves_revision_params,
     revision_params,
@@ -405,8 +404,8 @@ async def vectors_by_input(
                 raise
             return {}  # the namespace is too large for a probe: its inputs are embedded
     else:
-        tables = ExternalData(**column_file("listed", "source_uri", source_uris))
-        tables.add_file(**column_file("wanted", "sha", input_shas))
+        tables = ExternalData(**ch_params.column_file("listed", "source_uri", source_uris))
+        tables.add_file(**ch_params.column_file("wanted", "sha", input_shas))
         rows = await ch.query_all(listed_sql, params=params, external_data=tables)
     return {str(r["sha"]): [float(x) for x in r["vector"]] for r in rows}
 
@@ -1113,7 +1112,9 @@ async def candidates(
     the reader may not see out of the shortlist; the keyed read of the hits is the
     authority. It names no shadow: the search reads a shadow's rows by its own method,
     beside (`search._shadow_scan`). Each row holds the namespace, key and distance.
-    The read has `seconds`, in ClickHouse and in this process."""
+    The read has `seconds`, in ClickHouse and in this process. It scans the namespaces by
+    their names, so it holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {
         "org": org,
         "model": model,
@@ -1122,6 +1123,7 @@ async def candidates(
         "c": count,
     }
     scope = label_scope.without_shadows(await label_scope.scope(org, namespaces))
+    await request_work.withhold_store_parts_under(org, scope)
     if cids is not None:
         params["cids"] = [int(c) for c in cids]
     settings = vector_search_settings(

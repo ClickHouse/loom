@@ -406,9 +406,9 @@ def _paged_trace(
     return reads
 
 
-@pytest.mark.parametrize("hidden", [1, 9_600], ids=["one-hidden", "a-page-of-hidden"])
+@pytest.mark.parametrize("paged", [False, True], ids=["one-hidden", "a-page-of-hidden"])
 def test_an_outcome_of_a_runs_keys_cuts_them_after_it_leaves_out_hidden_ones(
-    env, monkeypatch, hidden
+    env, monkeypatch, paged
 ) -> None:
     """Fails when memory.outcome_run cuts the run's trace keys, to `max_keys` or to a read
     bound, before it leaves out the hidden ones: hidden keys that sort first take the
@@ -424,6 +424,9 @@ def test_an_outcome_of_a_runs_keys_cuts_them_after_it_leaves_out_hidden_ones(
 
     monkeypatch.setattr(memory_repo, "rows_read", rows_read)
     fake, events = env
+    # A page of hidden keys but 400: the first page serves 400 keys, short of the cut of
+    # 500, so the next page is read.
+    hidden = key_holders.TRACE_KEYS_PAGE - 400 if paged else 1
     secret = [f"a{i:05d}" for i in range(hidden)]
     shown = [f"b{i:04d}" for i in range(600)]
     reads = _paged_trace(fake, monkeypatch, secret + shown)
@@ -543,10 +546,12 @@ def test_an_outcome_of_a_runs_keys_gives_no_place_in_the_cut_to_a_hit_that_names
 @pytest.fixture(autouse=True)
 def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """The shadow's live label sets, read past the scope's copy when a hit is judged by its
-    name (`namespace_labels.live_set_ids`), and its rows of any other set
-    (`shadow_holds_other_sets`): none, as no test here stores a set."""
+    name (`namespace_labels.live_set_ids`), its rows of any other set
+    (`shadow_holds_other_sets`), and the namespace's live shared copies at the keys judged
+    (`shared.live_keys`): none, as no test here stores a set or a copy."""
     from server.auth import namespace_labels
     from server.memory import store
+    from server.memory.store import shared
 
     async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
         return frozenset()
@@ -554,5 +559,9 @@ def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_other_sets(*_a: object, **_kw: object) -> bool:
         return False
 
+    async def no_copies(*_a: object, **_kw: object) -> set[str]:
+        return set()
+
     monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
     monkeypatch.setattr(store, "shadow_holds_other_sets", no_other_sets)
+    monkeypatch.setattr(shared, "live_keys", no_copies)

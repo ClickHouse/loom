@@ -91,6 +91,7 @@ def _store(monkeypatch: pytest.MonkeyPatch, *rows: str, sets: tuple[int, ...] = 
 
     stored = ", ".join(f"('o', '{_SHADOW}', {s})" for s in sets)
     ch = LocalCH(
+        ddl("shared"),
         *rows,
         ddl("label_sets"),
         *(
@@ -297,3 +298,37 @@ def test_a_runs_outcome_credits_only_the_rows_its_hits_came_from(local, monkeypa
     )
     assert [(e["memory_id"], e["event_type"]) for e in events] == [(OWN, "harm")]
     assert (out.applied, out.keys_matched) == (1, 1)
+
+
+def _shared_row(key: str, *, demoted: bool = False) -> str:
+    """A shared copy of `n` promoted under `key` from the row at `k2`, which no memory row
+    holds; demoted, its row is a tombstone."""
+    gone = "now()" if demoted else "NULL"
+    return (
+        "INSERT INTO loom.shared (org, namespace, memory_key, value, memory_type,"
+        " promoted_from, promotion_event, reversible_until, tombstoned_at, version) VALUES"
+        f" ('o', 'n', '{key}', '\"v\"', 'fact', ['k2'], generateUUIDv4(), now(), {gone}, 1)"
+    )
+
+
+@pytest.mark.parametrize("narrowed", [False, True], ids=["namespace-reader", "own-rows-reader"])
+def test_a_hit_that_names_no_row_is_served_while_a_shared_copy_stands_at_its_key(
+    monkeypatch: pytest.MonkeyPatch, narrowed: bool
+) -> None:
+    """Fails when a hit that names no row, at a key where no memory row is stored and the
+    namespace holds a live shared copy (one promoted under another key), is left out for
+    a reader whose labels hide no row and whose read scope reads shared copies: the copy
+    carries no label, and every such reader reads it. A demoted copy stands for nothing,
+    nor does a key that holds none, and a reader narrowed to its own rows reads no shared
+    copy, so it is served none of them."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.memory.app import key_holders
+    from server.memory.domain.search_types import TraceHit
+
+    _reader(monkeypatch, (7, 9))
+    _store(monkeypatch, *_MEMORY, _shared_row("k3"), _shared_row("k4", demoted=True))
+    scope = ReadFilters("own_user", "u1", None) if narrowed else WHOLE_NAMESPACE
+    monkeypatch.setattr(key_holders, "request_scope", lambda: scope)
+    hits = {TraceHit(k) for k in ("k2", "k3", "k4", "k5")}
+    served = asyncio.run(key_holders.trace_hits_read("o", "n", hits))
+    assert sorted(h.memory_key for h in served) == (["k2"] if narrowed else ["k2", "k3"])

@@ -203,6 +203,53 @@ def session_backfill_fits(ch: Client) -> None:
         )
 
 
+# The source_uri of loom.document_label_heads's marker row, ('', '', LABEL_HEADS_COPIED),
+# which `loom document-label-heads-fill` writes once it copied every row of loom.documents.
+# No read of a document's label head names org ''.
+LABEL_HEADS_COPIED = "copied"
+# The most loom.documents rows the document_label_heads_copy migration takes on at boot:
+# half of the 19.6 million rows clickhouse-local, held to two CPUs, copied in 22.6 to
+# 24.1 s over three runs: by the slowest, about 12 s, a twentieth of its statement's
+# max_execution_time, and 450 MB, half of a rerun's 885 MB. A busy server several times
+# slower still copies them inside it.
+LABEL_HEADS_COPY_MAX_ROWS = 10_000_000  # not a setting: a measured bound
+# Minutes `loom document-label-heads-fill` takes per 100M rows of loom.documents:
+# clickhouse-local, held to two CPUs, took 3.4 for rows spread over 36 months, one
+# namespace of 14 million a month at a time. Each such month reads its namespace's rows of
+# loom.document_label_heads again, so more months take longer. Small namespaces share a
+# statement, thousands of them each: 960,000 rows in 20,000 namespaces took 7 statements
+# and 3 s, where one a namespace and month would have taken about 3 hours.
+LABEL_HEADS_FILL_MIN_PER_100M = 10  # not a setting: a measured rate
+
+
+def label_heads_copy_fits(ch: Client) -> None:
+    """Refuse the document_label_heads_copy migration where its copy, which its
+    max_execution_time cuts off, could not finish inside it: more rows in loom.documents
+    than LABEL_HEADS_COPY_MAX_ROWS and no marker from `loom document-label-heads-fill`.
+    Part metadata counts every row, a deleted one included, so the check errs toward
+    refusing."""
+    if _present(ch, ["document_label_heads"]):
+        marked = ch.query(
+            "SELECT count() FROM loom.document_label_heads "
+            "WHERE org = '' AND namespace = '' AND source_uri = {c:String}",
+            parameters={"c": LABEL_HEADS_COPIED},
+        ).result_rows[0][0]
+        if marked:
+            return
+    rows = ch.query(
+        "SELECT sum(rows) FROM system.parts WHERE active AND database = {db:String} "
+        "AND table = 'documents'",
+        parameters={"db": physical(SCHEMA)},
+    ).result_rows[0][0]
+    if int(rows or 0) > LABEL_HEADS_COPY_MAX_ROWS:
+        raise RuntimeError(
+            f"document label heads: {int(rows):,} document rows are too many to copy at boot. "
+            "The previous build keeps serving. With this build's CLI against this database, "
+            "run loom document-label-heads-fill (resumable; about "
+            f"{LABEL_HEADS_FILL_MIN_PER_100M} min per 100M rows), then migrate again."
+        )
+
+
 # The document index's state table, whose `copy/documents` rows say which coded copies
 # are complete (`methods.COPY_SLOT`); under the Postgres authority its rows are
 # Postgres's.
@@ -419,6 +466,7 @@ PRECHECKS: dict[str, Callable[[Client], None]] = {
     "access_lists_in_mirrors.sql": no_ordinary_access_lists,
     "store_names_reserved.sql": no_store_names,
     "session_term_backfill.sql": session_backfill_fits,
+    "document_label_heads_copy.sql": label_heads_copy_fits,
     "label_state.sql": no_shadow_names,
 }
 

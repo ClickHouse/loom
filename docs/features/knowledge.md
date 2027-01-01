@@ -2641,7 +2641,9 @@ answered a preview with no count (`counts_withheld: true`), since the change del
 those documents too. For that admin, a change that may delete, as its values alone tell
 (a retention where none was, a shorter one, one over more item types, or following the
 store), always takes the confirm and waits its hour, and the answers carry the pending
-change and the store check without their counts:
+change and the store check without their counts. In an org that may hold a labelled
+document, every admin's change that may delete waits its hour, whatever it finds, since
+every reader of the namespace sees a pending change:
 
 ```bash
 loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
@@ -4135,8 +4137,9 @@ The dry run answers what the rule matches among the stored items, with up to 20 
 the items it cannot be decided on and why, and the hash. An admin whose labels may hide a
 stored item of the namespace is answered no count or sample (`counts_withheld: true`).
 Every rule that admin adds takes the confirm, and each one except a `document` rule opens
-a pending change. The answer then leaves out the change's count, the rules' tallies and,
-for a removal, how many items come back. A rule that matches stored items deletes them
+a pending change, as it does for every admin in an org that may hold a labelled
+document. The answer then leaves out the change's count, the rules' tallies and, for a
+removal, how many items come back. A rule that matches stored items deletes them
 for good, with the decisions mined only from them, one hour after the confirm
 (`--confirm` with the source's name and `--preview-sha256`); until then the
 pending change's cancel (`loom sources rules cancel --cancel-pending <id>`, or the
@@ -4150,7 +4153,11 @@ matches in `matches`, and those it would only shorten in `partial`.
 Rules apply to Zoom, Drive, Notion, Linear and Slack sources added with a shared
 credential, and a `document` rule to a mirrored or observed source too. `knowledge.source.list` and `inspect` answer every reader
 `rule_counts` and `excluded_items` (items kept out of the store's current listing, by
-rule kind), and a namespace admin `rules` with their values and notes. A rule is deleted
+rule kind), and a namespace admin `rules` with their values and notes. A reader whose
+labels may hide a document of the namespace, or whose labels could not be read, reads
+`excluded_items` as `{}`, the rules' tallies, the pending changes' counts and the store
+check's counts and times as null, and the retention counts as 0, with
+`counts_withheld: true`. A rule is deleted
 with the namespace and never by a user erasure, since it is what keeps a person's
 meetings out; a user erasure blanks the user where they asked for a removal and writes
 `<erased>` where they added, confirmed or removed a rule. The design is in
@@ -7614,7 +7621,8 @@ Google. `knowledge.source.inspect` answers the progress in `time_precision_count
 (`turn`, `marker`, `section`, and `pending` for a transcript not reached yet) and each
 listed document's `time_precision` and `item_time`; `loom knowledge source inspect`
 prints them, and the source's details in the dashboard show a **Turn times** line. A
-mirrored source answers no counts.
+mirrored source answers no counts, and a caller whose labels may hide a document of the
+namespace reads `{}` with `counts_withheld: true`, since the counts take every document.
 
 A credential whose token answer holds any scope that is not `<resource>:read…`, or
 names no scope, is refused: `add` and `rotate` answer `CREDENTIAL_REFUSED`, `check`
@@ -10935,12 +10943,8 @@ sources held --namespace <ns> --name <source>`. Over HTTP only; MCP does not ser
   such values change neither the items nor the cursor. Under the Postgres memory
   authority a document is judged by its row in ClickHouse until its newer head is
   published: one the newer head hides still fills the list's pages, though none of its
-  values is listed, and one the newer head makes readable lists none of its values. Where
-  labels hide documents of the namespace from the admin, each page's read also reads the
-  labels of the documents at the held addresses, at most
-  `knowledge_source_held_max_rows_to_read` rows (5,000,000 by default); past it the list
-  answers 422 `SCOPE_TOO_LARGE` with `reason` `held_list_too_large` and lists nothing. On
-  a mirrored source the list holds what the admin may read when it is sent, and a list
+  values is listed, and one the newer head makes readable lists none of its values. On a
+  mirrored source the list holds what the admin may read when it is sent, and a list
   that held a document's values, sent again with the same idempotency key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
   head with the value where each placeholder stood. The new revision is cut and embedded
@@ -11047,7 +11051,7 @@ namespace admin, who alone may list the values, in a request no audience narrows
 other caller gets null with no note in `degraded`, and its list sends no count and
 loads no label scope for it. `held_now` is null for a mirrored source, and on a namespace
 source it counts no value of a document the admin's labels hide, judged as the list's
-pages are, under the same rows budget: past it `held_now` is null and `degraded` names
+pages are; a count that could not be read leaves it null, and `degraded` names
 `held_counts_unread`. Where labels can hide a document of the namespace, the call's
 `Server-Timing` carries no `ch` or `pg` part, and neither does that of an admin's
 `knowledge.source.list`. A value that cannot be opened, because the secret it was sealed
@@ -12787,6 +12791,18 @@ conflict before it embeds spends no embedding call. In `knowledge.bulk_add` a co
 entry answers `conflict`, with its `current`, in `outcomes`, and the other entries are
 written.
 
+Under the Postgres authority, after a ClickHouse restore, a newer version that no read
+serves can sit above the revision a read answers until an operator's reconcile publishes
+it. A guarded `knowledge.add` or `knowledge.upsert` that names the revision a read serves,
+a guarded `knowledge.update_metadata` that names it and would store a new row, a
+`knowledge.bulk_add` entry that names it, and a guarded `knowledge.delete` that names it
+or, below a newer version the caller would be served, finds no document served, then
+answer `conflict` naming the revision a read serves (0 for none), with a `note` saying
+that reading again and sending the call again change nothing until then. A guarded
+`knowledge.update_metadata` that asks `reindex` alone is refused 409 with
+`detail.reason: "head_unpublished"`, as the same call without `expected_revision` is
+([storage authority](../architecture/storage-authority.md#knowledge-documents)).
+
 A guarded write whose title, text, description, tags, metadata and original equal the live
 document's, character for character, answers `outcome: "unchanged"` with the live revision
 and stores and embeds nothing, whatever revision it names: a client whose answer was lost
@@ -13119,17 +13135,24 @@ labelled or not, or when the newest deleted document there is one whose
 [label](../architecture/labels.md#reading-labelled-rows) leaves the caller out: such an
 address lists as one that holds nothing. Another person's own kept version of a shared
 document, live or deleted, counts only for that person, so the shared document's deletion
-is listed to every other reader. It combines with no filter, order or delimiter but
-`uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). Each row carries
-`deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source removal
-deleted it, answered to the namespace's writers ('' for other callers and for a
-sync's own delete); `deleted_source`; `moved_to`, for a moved document the namespace it
-went to when the caller reads it; `decisions_retired`, the decisions the cascade
-retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
-the ones a restore now brings back, with `decisions_restorable_until` and
-`decisions_restorable_ids` (at most 50), each over the decisions the caller can read as
-`decisions_of` counts them, and none for a document deleted in its namespace's derived
-shadow, from which no decision is mined; and `deleted_reason`, the first that holds:
+is listed to every other reader. `deleted_only` combines with no filter, order or
+delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). A page
+reads on past the documents removed for privacy until it holds `limit` rows or the list
+ends, and its `next_cursor` stands at the last row it shows, so neither a short page nor
+the cursor tells of one left out. The page holds its store figures back: neither
+`Server-Timing` nor the ledger row counts its statements or the bytes they read. Only its
+time grows with the reads past those documents, and with it `latency_ms` and
+`cost.summary`. A page that finds no row after its last one within 50,000 rows read
+refuses with 503. Each row carries `deleted_at`; `deleted_by`, the person whose delete,
+move, exclusion or source removal deleted it, answered to the namespace's writers ('' for
+other callers and for a sync's own delete); `deleted_source`; `moved_to`, for a moved
+document the namespace it went to when the caller reads it; `decisions_retired`, the
+decisions the cascade retired for it; of those and the ones it has not retired yet,
+`decisions_restorable`, the ones a restore now brings back, with
+`decisions_restorable_until` and `decisions_restorable_ids` (at most 50), each over the
+decisions the caller can read as `decisions_of` counts them, and none for a document
+deleted in its namespace's derived shadow, from which no decision is mined; and
+`deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
