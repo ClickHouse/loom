@@ -289,11 +289,9 @@ _EVIDENCE = re.compile(
 )
 
 
-def _source_lookup(text: str) -> bool:
-    from server.code.app.search.preview import _OTHER_INTENT
-
+def result_subject(text: str) -> str:
     # A caller can receive a result. A request for callers needs locations.
-    subject = re.sub(
+    return re.sub(
         r"\b(?:(?:returns?|returned|sends?|sent|passes|passed|yields?|propagates?) "
         r"(?:\w+ ){0,3}to (?:a |the )?caller|reach(?:es)? (?:a|the) caller|"
         r"(?:a|the) caller(?= (?:gets?|receives?|sees?|observes?)))\b(?! of\b)",
@@ -301,6 +299,12 @@ def _source_lookup(text: str) -> bool:
         text,
         flags=re.I,
     )
+
+
+def _source_lookup(text: str) -> bool:
+    from server.code.app.search.preview import _OTHER_INTENT
+
+    subject = result_subject(text)
     if (
         _OTHER_INTENT.search(subject)
         or re.fullmatch(r"what is an? [\w-]+\??", subject, re.I)
