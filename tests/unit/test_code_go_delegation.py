@@ -9,7 +9,12 @@ import pytest
 from server.code.app.search import search
 from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.state import CodeSearchResult, _SearchState
-from server.code.domain.units import CodeUnit, estimate_json_tokens
+from server.code.domain.units import (
+    CodeUnit,
+    budget_units,
+    estimate_json_tokens,
+    estimate_unit_tokens,
+)
 from server.settings import settings
 from server.transport.lean_results import mcp_op_result
 from tests.unit.code_search_world import ChunkRepo, Embedder, chunk_row
@@ -56,6 +61,45 @@ class _Queue(ChunkRepo):
 
     async def vector_search_chunks(self, *args: Any, **kw: Any) -> list[dict[str, Any]]:
         return [dict(row) for row in self.chunks]
+
+
+async def test_a_tight_page_keeps_both_the_wrapper_and_its_implementation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    chunks = [
+        {
+            **row,
+            "content": row["content"].replace("{ q.writer", "{ q.stats.RecordReset(); q.writer"),
+        }
+        for row in _Queue.chunks
+    ]
+    monkeypatch.setattr(_Queue, "chunks", chunks)
+
+    async def find(budget: int) -> CodeSearchResult:
+        return await search(
+            cast(Any, _Queue()),
+            "acme",
+            "code-q",
+            query=_QUERY,
+            top_k=5,
+            bodies="auto",
+            token_budget=budget,
+            embedding_model="q",
+            embedder=Embedder(),
+            rerank_endpoint="none",
+        )
+
+    full = await find(0)
+    cards, _ = budget_units(full.units, 0, bodies="none")
+    expected = [full.units[0], *cards[1:-1], full.units[-1]]
+    cap = sum(map(estimate_unit_tokens, expected))
+    assert not budget_units(full.units, cap)[0][-1].body
+    limited = await find(cap)
+    assert limited.units[0] == full.units[0]
+    assert limited.units[-1] == full.units[-1]
+    assert limited.tokens_returned <= cap
+    assert limited.pool == full.pool
 
 
 async def test_a_quoted_path_argument_cannot_change_the_go_cursor_pool(

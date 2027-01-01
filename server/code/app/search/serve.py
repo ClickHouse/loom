@@ -82,6 +82,22 @@ async def _serve_unfused(
         )
 
 
+def _body_order(
+    st: _SearchState, ranked: list[CodeUnit], top_k: int, question: str
+) -> tuple[int, ...]:
+    """A partial group cannot displace an earlier result on a shorter page."""
+    if group := st.body_group:
+        page = ranked[:top_k]
+        positions = tuple(i for i, u in enumerate(page) if u.unit_id in group)
+        if not all(group) or tuple(page[i].unit_id for i in positions) != group:
+            return ()
+        return positions
+    from server.code.app.search.function_question import called_body
+
+    match = called_body(question, ranked, page_size=top_k)
+    return () if match is None else (match,)
+
+
 async def _serve_page(
     repo: CodeRepo,
     org: str,
@@ -118,7 +134,6 @@ async def _serve_page(
             section_tokens = int(history_section.get("tokens", 0))
             result.history = history_section
     with code_span("search.bodies", route=result.route):
-        from server.code.app.search.function_question import called_body
         from server.code.app.search_fanout import FANOUT_MEMBER
 
         prefer = (
@@ -144,7 +159,7 @@ async def _serve_page(
             bodies=bodies,
             token_budget=token_budget,
             section_tokens=section_tokens,
-            preferred_body=called_body(question, ranked, page_size=top_k) if prefer else None,
+            preferred_bodies=_body_order(st, ranked, top_k, question) if prefer else (),
         )
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)

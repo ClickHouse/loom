@@ -517,7 +517,7 @@ def budget_units(
     token_budget: int,
     *,
     bodies: str = "auto",
-    preferred_body: int | None = None,
+    preferred_bodies: tuple[int, ...] = (),
 ) -> tuple[list[CodeUnit], int]:
     """Two-pass budget fill; zero means unlimited. Returns (units, tokens_used).
 
@@ -554,15 +554,17 @@ def budget_units(
         used += cost
 
     # A short definition can cost less than its card. Account for all
-    # such savings before deciding whether the named call fits.
-    if preferred_body is not None:
+    # such savings before deciding whether the whole group fits.
+    if preferred_bodies:
         proposed = used
         selected = {}
         for index, unit, reserved in candidates:
-            if choice := _body_within(unit, token_budget if index == preferred_body else reserved):
+            if choice := _body_within(
+                unit, token_budget if index in preferred_bodies else reserved
+            ):
                 selected[index], cost = choice
                 proposed += cost - reserved
-        if preferred_body in selected and proposed <= token_budget:
+        if proposed <= token_budget and all(i in selected for i in preferred_bodies):
             for index, unit in selected.items():
                 out[index] = unit
             used = proposed

@@ -464,6 +464,7 @@ async def place_called(
                 st.result.budget.drop("called helpers")
         return ranked
     if order is not ranked:
+        st.body_group = tuple(u.unit_id for u in order[index : index + 1 + len(added)])
         st.work.update(called_helpers=len(added), called_helper_start=index)
         st.result.score_explanation_extra = f"called_helpers={len(added)}"
     return order

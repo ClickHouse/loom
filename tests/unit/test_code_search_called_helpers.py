@@ -16,6 +16,7 @@ from server.code.app.search.state import CodeSearchResult
 from server.code.app.search_fanout import FANOUT_MEMBER
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.search_scope import build_scope
+from server.code.domain.units import budget_units, estimate_unit_tokens
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
@@ -224,6 +225,33 @@ async def test_short_return_chain_keeps_the_first_result_and_follows_the_named_f
     ]
     assert [u.score for u in result.pool] == sorted((u.score for u in result.pool), reverse=True)
     assert len(repo.reads) == 3
+
+
+async def test_a_complete_chain_fits_when_the_first_hit_stays_a_pointer() -> None:
+    repo = _Packets()
+    repo.leaders = list(repo.rows)
+    repo.leaders[0] = {
+        **repo.leaders[0],
+        "content": "def send(bucket, key):\n    return bucket.transport.send(key)\n",
+        "end_line": 2,
+    }
+    repo.defs[-1]["content"] = (
+        "function enabled() {\n  return flags.header && flags.transport === 'binary';\n}\n"
+    )
+    full = await _find(repo, bodies="auto", token_budget=0)
+    cards, _ = budget_units(full.units, 0, bodies="none")
+    expected = [cards[0], *full.units[1:]]
+    cap = sum(map(estimate_unit_tokens, expected))
+    assert budget_units(full.units, cap)[0] != expected
+    limited = await _find(repo, bodies="auto", token_budget=cap)
+    assert limited.units == expected
+    assert limited.tokens_returned == cap
+    assert limited.pool == full.pool
+    # A shorter page should not make room for only part of the chain.
+    short_cap = cap - estimate_unit_tokens(expected[-1])
+    short = await _find(repo, top_k=4, bodies="auto", token_budget=short_cap)
+    assert short.units == budget_units(full.units[:4], short_cap)[0]
+    assert short.pool == full.pool
 
 
 def _worker() -> _Packets:

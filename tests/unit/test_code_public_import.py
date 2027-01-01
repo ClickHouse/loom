@@ -687,6 +687,7 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     if case in ("match", "two_calls", "roomy"):
         expected[2], expected[5] = expected[5], expected[2]
         assert ranked[2].symbol == OWNER and ranked[2].body == BODY
+        assert st.body_group == (ranked[2].unit_id,)
         assert st.result.score_explanation_extra == "public_import"
     elif case not in (
         "bad_hash",

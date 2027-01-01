@@ -150,7 +150,7 @@ def test_a_short_body_returns_its_space_before_an_outline_can_take_it() -> None:
     assert chosen == 2
     expected = [*rows[:3], cards[3]]
     assert budget_units(rows, cap)[0] == expected
-    assert budget_units(rows, cap, preferred_body=chosen)[0] == expected
+    assert budget_units(rows, cap, preferred_bodies=(chosen,))[0] == expected
 
 
 def test_the_named_body_can_depend_on_space_from_a_later_short_body() -> None:
@@ -164,7 +164,7 @@ def test_the_named_body_can_depend_on_space_from_a_later_short_body() -> None:
     expected = [cards[0], *rows[1:]]
     cap = sum(map(estimate_unit_tokens, expected))
     assert budget_units(rows, cap)[0] != expected
-    assert budget_units(rows, cap, preferred_body=1) == (expected, cap)
+    assert budget_units(rows, cap, preferred_bodies=(1,)) == (expected, cap)
 
 
 def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> None:
@@ -181,7 +181,7 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
     assert chosen == 1
     cards, _ = budget_units(rows, 0, bodies="none")
     budget = sum(map(estimate_unit_tokens, [cards[0], rows[1], cards[2], rows[3]]))
-    out, cost = budget_units(rows, budget, preferred_body=chosen)
+    out, cost = budget_units(rows, budget, preferred_bodies=(chosen,))
     assert out == [cards[0], rows[1], cards[2], rows[3]]
     assert cost == budget
 
@@ -352,7 +352,7 @@ def test_a_preferred_body_that_cannot_fit_keeps_the_original_page() -> None:
     cards, _ = budget_units(rows, 0, bodies="none")
     for budget in (0, estimate_unit_tokens(cards[0]), 1_000):
         for mode in ("auto", "none"):
-            assert budget_units(rows, budget, bodies=mode, preferred_body=1) == budget_units(
+            assert budget_units(rows, budget, bodies=mode, preferred_bodies=(1,)) == budget_units(
                 rows, budget, bodies=mode
             )
 
@@ -492,3 +492,16 @@ async def test_whitespace_in_prose_keeps_body_selection_consistent_with_the_memo
     for q in (query, "     " + query, query.replace(" ", "   "), query.replace(" ", "\n")):
         page, _, _ = await _find(q, token_budget=cap)
         assert [u.body for u in page] == ["", full[1].body]
+
+
+def test_a_pair_only_takes_priority_when_both_bodies_fit() -> None:
+    rows = [_body(f"ops::{name}") for name in ("build", "reader", "writer", "other")]
+    cards, _ = budget_units(rows, 0, bodies="none")
+    expected = [cards[0], rows[1], rows[2], cards[3]]
+    cap = sum(map(estimate_unit_tokens, expected))
+    assert budget_units(rows, cap)[0] != expected
+    assert budget_units(rows, cap, preferred_bodies=(1, 2)) == (expected, cap)
+    for budget in (0, 1, cap // 2, cap - 1, cap + 1000):
+        assert budget_units(rows, budget, preferred_bodies=(1, 2)) == budget_units(rows, budget)
+    assert budget_units(rows[:2], cap, preferred_bodies=(1, 2)) == budget_units(rows[:2], cap)
+    assert budget_units(rows, cap, bodies="none", preferred_bodies=(1, 2))[0] == cards
