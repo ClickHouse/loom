@@ -4064,7 +4064,9 @@ person. Who reads such a decision is the current list of the item it governs fro
   (the key's other name, which a move's tombstone records, as does a row the purge read
   under that name) counts for no caller. Nor does a `deleted` edge a decision move's own
   clean-up writes (cause `moved`): the decision lives on in another namespace, or held no
-  row here already. A scope that leaves no row of the namespace out
+  row here already. A move copies no `deleted` edge, and its clean-up writes no `moved`
+  row over one that records a decision purged for good, so that deletion counts in the
+  namespace that purged it alone. A scope that leaves no row of the namespace out
   (`LabelScope.leaves_out`) counts every other edge, those of a decision with no row under
   either name and a label not known included. In an org that may hold a labelled row its
   statement also reads the decision rows of the namespace and of the shadow sets the scope

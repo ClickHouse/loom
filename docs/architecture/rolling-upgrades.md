@@ -36066,6 +36066,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_people.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1362. **A decision move copies no `deleted` edge, and its clean-up leaves a deletion the
+      cascade's counts take** (no migration, no setting, no stored form, no wire field;
+      `decision_moves._EDGES`, `decision_sources.set_edge_state`). A key keeps one
+      address-less `deleted` row per document namespace, which records an earlier decision
+      at the key purged for good in the namespace that holds it. N's move copies every edge
+      of the key but those rows; N-1 copies them too, so the namespace it writes to counts
+      the copy as a deletion of its own, for a caller whose scope leaves no row of it out
+      when the purge recorded no label and for every caller in an org that holds no
+      labelled row. N's clean-up at the source (cause `moved`) writes no address-less row
+      where that row holds a deletion the counts take, and deletes the moved decision's
+      edges there all the same; N-1 writes its `moved` row over it, and the deletion then
+      counts for no caller. While both serve, a move's rows follow the build that ran it,
+      and the rows a move of N-1 wrote stay as written on N. Both builds read the rows the
+      other writes alike: the counts and a move's read of its landed copy
+      (`decision_moves.copied_keys`) are unchanged. A rollback needs no step.
+      `tests/unit/test_decision_move_edges.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
