@@ -14,8 +14,10 @@ moved since the read leaves the key,
 an edge the whole decision's release turns live unmarks its versions under the lease, or
 under the one a privacy keep holds through its act, before the version gate the whole
 decision is judged as before, a decision a person keeps by its row in the derived shadow
-takes the plan's steps that leave the row, and a plan that takes the version the row
-beside the head states takes that row."""
+takes the plan's steps that leave the row, under the decision's lease, a plan that takes
+the version the row beside the head states takes that row, and a privacy plan holds its
+purge and edges until nothing is left under the key's other name, whether or not a row
+there was read."""
 
 from __future__ import annotations
 
@@ -153,6 +155,9 @@ class _World:
         self.refusal: HTTPException | None = None
         self.links_open = True
         self.links_failing = False
+        # The purges under the key's other name, and whether each finds rows left there.
+        self.other_purges: list[Any] = []
+        self.other_left = False
         world = self
 
         class Links:
@@ -199,6 +204,10 @@ class _World:
         async def purge_versions(org: str, key: Any, plan: Any) -> None:
             self.calls.append(("purge_versions", plan.purged))
 
+        async def purge_other_name(org: str, keys: Any, **kw: Any) -> list[Any]:
+            self.other_purges.append(list(keys))
+            return [] if self.other_left else list(keys)
+
         async def unmark(org: str, ns: str, key: str, edges: Any) -> bool:
             self.calls.append(("unmark", [e.source_uri for e in edges]))
             return True
@@ -244,6 +253,7 @@ class _World:
         monkeypatch.setattr(acts.decision_current, "unmark_source_gone", unmark)
         monkeypatch.setattr(acts.decision_purge, "settle_versions", settle_versions)
         monkeypatch.setattr(acts.decision_purge, "purge_versions", purge_versions)
+        monkeypatch.setattr(acts.decision_purge, "purge_other_name", purge_other_name)
         monkeypatch.setattr(acts.store, "set_edge_state", set_edge_state)
         monkeypatch.setattr(acts.store, "drop_edges", drop_edges)
         monkeypatch.setattr(acts.decision_lineage_links, "ready", links_ready)
@@ -300,6 +310,8 @@ async def test_a_removal_that_leaves_a_version_purges_the_rest_and_writes_the_ed
     assert dropped == ["m.md"] and kw == {"wait": True, "any_state": True}
     # The erase without the removed document first, then the set as the plan left it.
     assert world.named("links") == [(sorted(removed), True), ([], False)]
+    # Nothing was read under the other name, which is purged all the same.
+    assert world.other_purges == [[MKEY]]
     assert batch.counts == Counter(versions_purged=1)
     (subject,) = batch.subjects
     assert (subject["action"], subject["cause"], subject["versions_purged"]) == (
@@ -1007,7 +1019,7 @@ async def test_a_decision_kept_by_its_row_stored_apart_loses_what_a_removal_gave
     the row, under the lease the keep holds: the settle, which moves no row, then v1's
     purge, after the kept edge. Fails when the keep writes its edges alone, which leaves
     v1's record and words served."""
-    head = _row(SHADOW, pinned=True)
+    head = _row(SHADOW, pinned=True, tags=["decision", "decision:owner:pk-dana"])
     world = _World(monkeypatch, head, STATED)
     plans: list[Any] = []
 
@@ -1032,7 +1044,8 @@ async def test_a_decision_kept_by_its_row_stored_apart_loses_what_a_removal_gave
     ]
     ((written, kw),) = world.named("edge_write")
     assert written == ["a.md"] and (kw["state"], kw["kept_by"]) == ("kept", "pinned")
-    # Under the namespace's name, the row left as it is, and no tag taken off it.
+    # Under the namespace's name, the row left as it is, and no tag taken off it, not even
+    # the owner tag the version left does not hold.
     assert plans == [(MKEY, False, (), head)]
     assert world.named("settle_versions") == [(("v1",), "v2")]
     assert world.named("purge_versions") == [("v1",)]
@@ -1048,6 +1061,44 @@ async def test_a_decision_kept_by_its_row_stored_apart_loses_what_a_removal_gave
     await dc._decide_batch(batch, [row], {KEY: EXTRACTOR_WRITER}, set(), res)
     assert world.named("settle_versions") == [(("v1",), "v2")]
     assert world.named("purge_versions") == [] and res.left == 1
+
+
+@pytest.mark.parametrize("case", ["gate closed", "lease busy", "lease taken"])
+async def test_a_decision_kept_by_its_row_stored_apart_settles_under_its_own_lease(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The keep of a decision stored apart with no lineage link gates open holds no lease
+    through its act, so its settle takes the decision's review lease, never waited for. A
+    busy lease leaves the key, its kept edge written, for a later pass; before the version
+    gate opens no plan runs, and the keep alone settles the key. Fails when the settle
+    runs without the lease, waits for it, or runs before every live server keeps one
+    record per mined decision."""
+    head = _row(SHADOW, pinned=True)
+    world = _World(monkeypatch, head, STATED)
+    world.links_open = False
+    world.busy = case == "lease busy"
+    await _open_gates(monkeypatch)
+    if case == "gate closed":
+
+        async def closed() -> bool:
+            return False
+
+        monkeypatch.setattr(dc.decision_gates, "versions_ready", closed)
+    batch = _batch(head, EDGES, gone={"a.md": "retention"})
+    row = dc.Candidate(memory_key=KEY, memory_id=MID, edges=(), fresh=False)
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {KEY: EXTRACTOR_WRITER}, set(), res)
+    ((written, kw),) = world.named("edge_write")
+    assert written == ["a.md"] and (kw["state"], kw["kept_by"]) == ("kept", "pinned")
+    settled, purged = world.named("settle_versions"), world.named("purge_versions")
+    if case == "lease taken":
+        assert world.named("lease") == [0] and res.left == 0
+        assert settled == [(("v1",), "v2")] and purged == [("v1",)]
+    elif case == "lease busy":
+        assert settled == [] and purged == [] and res.left == 1
+    else:
+        assert world.named("lease") == [] and res.left == 0
+        assert settled == [] and purged == []
 
 
 # The row beside the namespace's: no one behind it, stating the version the plan takes;
@@ -1120,3 +1171,68 @@ async def test_a_plan_that_takes_the_version_the_row_beside_states_takes_that_ro
     world.calls.clear()
     assert await acts.retire_for_privacy(batch, [(KEY, whole)]) == {KEY}
     assert world.named("tombstone") == [(NS, "decision_cascade:privacy:retention")]
+
+
+# The row beside the namespace's when the first pass starts: served, stating the version
+# the plan takes, or the cascade's tombstone an earlier pass left.
+COPIES: dict[str, Any] = {
+    "served copy": _row(SHADOW),
+    "cascade tombstone": _row(
+        SHADOW, tombstoned_at=T0, source_trace=acts.cascade_privacy_trace("retention")
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(COPIES))
+async def test_the_other_name_s_history_holds_the_plan_until_its_purge_confirms(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A privacy removal took m.md, the one source of v2, and the shadow holds a row of
+    the key with no one behind it. The first pass's purge there deletes the row and leaves
+    its memory versions, whose delete it skips (a writer's mutation running), so v2's text
+    stays in the shadow's history; the next pass reads no row there. Each pass purges the
+    other name again and holds the plan's purge and edges until its residue check reads
+    clean. Fails when a pass that reads no row there settles the key, leaving v2's text in
+    the shadow's history for good."""
+    head = _row(NS)
+    world = _World(monkeypatch, head, STATED)
+    world.other_left = True
+    tombstones: list[Any] = []
+
+    async def tombstone(row: Any, trace: str, *, keep_runs: bool = False) -> int:
+        tombstones.append((row.namespace, trace))
+        return int(row.version) + 1
+
+    monkeypatch.setattr(acts, "_tombstone", tombstone)
+    whole = Verdict("delete", "retention")
+
+    async def one_pass(beside: Any) -> Any:
+        batch = _batch(head, EDGES, gone={"m.md": "retention"})
+        if beside is not None:
+            batch.beside, batch.beside_authors = {KEY: beside}, {KEY: EXTRACTOR_WRITER}
+        removed = dc._privately_removed(batch, KEY, whole)
+        got = await acts.act_versions(batch, KEY, whole, "", T0, removed=removed)
+        return got, batch
+
+    got, batch = await one_pass(COPIES[case])
+    assert got is None and batch.purge_waits == {KEY}
+    assert world.other_purges == [[MKEY]]
+    assert tombstones == (
+        [(SHADOW, "decision_cascade:privacy:retention")] if case == "served copy" else []
+    )
+    assert world.named("purge_versions") == [] and world.named("drop_edges") == []
+
+    # The row there is gone; its history is not.
+    got, batch = await one_pass(None)
+    assert got is None and batch.purge_waits == {KEY}
+    assert world.other_purges == [[MKEY], [MKEY]]
+    assert world.named("purge_versions") == [] and world.named("drop_edges") == []
+
+    # Its history's delete landed: the residue check reads clean, and the plan completes.
+    world.other_left = False
+    got, batch = await one_pass(None)
+    assert got == Verdict("none") and batch.purge_waits == set()
+    assert world.other_purges == [[MKEY], [MKEY], [MKEY]]
+    assert world.named("purge_versions") == [("v2",)]
+    assert [uris for uris, _kw in world.named("drop_edges")] == [["m.md"]]
+    assert len(tombstones) == (1 if case == "served copy" else 0)

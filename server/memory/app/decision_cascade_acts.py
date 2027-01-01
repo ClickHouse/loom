@@ -677,22 +677,22 @@ async def act_versions(
     then its lineage link set sent as the plan left it. `removed`: the item addresses of
     the sources a privacy removal reached (None when none reached the key), whose links
     the set erases before the plan's first write, so the key settles only once no link
-    row names a removed item. The row beside the head under the key's other name goes
-    before the plan's settle when the plan takes the version it states, unless a person
-    or a process stands behind it (`_take_beside`). `frozen` is why a person or a process
-    stands behind the head (`verdict_of`). `behind`: the mutation tables are behind
-    (`decision_purge.mutations_behind`), so the purge of a plan that purges a version
-    waits for a later pass, and only the steps before it run. Answers the verdict left to
-    run: `verdict` when no version is read, a delete (a retire with no privacy cause) when
-    no version stays or the row cannot state the one left (`_after_refusal`), the versions
-    its remaining sources could have stated again kept for the delete to note
-    (`_gone_whole`), `none` once applied or while a lock holds the row against a removal
-    with no privacy cause (the row's live edge at the gone document brings the key back
-    at the namespace's next sweep); None leaves the key for the next pass (a busy lease,
-    a head or edge moved since the read, an own edge that names no version pinned before
-    a settle that makes another version active (`_pinned`), an erase not sent, a purge
-    left for a later pass, which `batch.purge_waits` names, a write contended or
-    failed)."""
+    row names a removed item. Before the plan's settle, what a privacy plan takes goes
+    under the key's other name too, the row beside the head there that states it first,
+    unless a person or a process stands behind that row (`_take_beside`). `frozen` is why
+    a person or a process stands behind the head (`verdict_of`). `behind`: the mutation
+    tables are behind (`decision_purge.mutations_behind`), so the purge of a plan that
+    purges a version waits for a later pass, and only the steps before it run. Answers
+    the verdict left to run: `verdict` when no version is read, a delete (a retire with
+    no privacy cause) when no version stays or the row cannot state the one left
+    (`_after_refusal`), the versions its remaining sources could have stated again kept
+    for the delete to note (`_gone_whole`), `none` once applied or while a lock holds the
+    row against a removal with no privacy cause (the row's live edge at the gone document
+    brings the key back at the namespace's next sweep); None leaves the key for the next
+    pass (a busy lease, a head or edge moved since the read, an own edge that names no
+    version pinned before a settle that makes another version active (`_pinned`), an
+    erase not sent, a purge left for a later pass, which `batch.purge_waits` names, a
+    write contended or failed)."""
     head = batch.heads[memory_key]
     try:
         async with decision_lineage_links.holding(
@@ -766,27 +766,32 @@ async def _take_beside(
     *,
     behind: bool,
 ) -> bool:
-    """The row beside the key's head (`Batch.beside`) once `plan` takes the version it
-    states, purged or stripped for its remaining sources to state again (its content hash
-    is that of the version's statement, as the version reader states it), unless a person
-    or a process stands behind it (`_keeps_beside`): tombstoned with the cascade's trace
-    for the plan's privacy cause, so it leaves every read with the head's settle, then
-    purged under the key's other name alone (`decision_purge.purge_other_name`), unless
-    the mutation tables are behind (`behind`). A cascade tombstone under a privacy cause
-    there, an earlier pass's, is purged the same way. Answers whether its purge waits, for
-    a later pass, which the plan's purge then waits for too (`_apply`'s `hold`), so the
-    key is selected again until nothing is left under either name."""
-    beside = batch.beside.get(memory_key)
-    if beside is None or _keeps_beside(batch, memory_key, plan.cause):
+    """What `plan` leaves under the key's other name, unless a person or a process stands
+    behind the served row beside the key's head there (`_keeps_beside`). A privacy plan
+    that purges or strips a version takes that row when it states one of those versions
+    (its content hash is that of the version's statement, as the version reader states
+    it): tombstoned with the cascade's trace for the plan's cause, so it leaves every
+    read with the head's settle. Such a plan, or a cascade tombstone under a privacy
+    cause there (an earlier pass's), then purges the key under the other name alone
+    (`decision_purge.purge_other_name`) on every pass until its residue check reads
+    clean, whether or not a row there was read: a purge deletes the row at once and may
+    leave its history's delete for a later call, and a name with nothing left reads
+    clean at once. A served row there that states a version the plan keeps stays, and no
+    purge runs there. Answers whether that purge waits (the mutation tables behind,
+    `behind`, or rows left there), for which the plan's purge and edges wait too
+    (`_apply`'s `hold`), so the key is selected again until nothing is left there."""
+    if _keeps_beside(batch, memory_key, plan.cause):
         return False
-    if decision_lineage.served(beside):
+    beside = batch.beside.get(memory_key)
+    takes = plan.cause in PRIVACY_CAUSES and bool(plan.purged or plan.rederived)
+    if beside is not None and decision_lineage.served(beside):
         goes = {*plan.purged, *(s.record_id for s in plan.rederived)}
         stated = {sha256_value(v.statement) for v in versions if v.version_id in goes}
-        if plan.cause not in PRIVACY_CAUSES or row_content_sha256(beside) not in stated:
+        if not takes or row_content_sha256(beside) not in stated:
             return False
         await _tombstone(beside, cascade_privacy_trace(plan.cause))
         batch.taken.add(memory_key)
-    elif not is_cascade_privacy(beside.source_trace or ""):
+    elif not takes and (beside is None or not is_cascade_privacy(beside.source_trace or "")):
         return False
     if behind:
         return True

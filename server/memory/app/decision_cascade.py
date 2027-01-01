@@ -654,11 +654,12 @@ async def _read_batch(
     org: str, namespace: str, rows: Sequence[Candidate], pass_id: str, counts: Counter[str]
 ) -> _Read:
     """Everything a batch decides on: the keys' edges as stored, their heads where the
-    decisions are stored and the served rows beside them under the keys' other name
-    (`_where_stored`), the documents they cite where the last write is (any owner,
-    `facts`), the removal records of the gone ones, each gone edge's cause, the authors of
-    the served heads and of the rows beside them (`decision_lineage.content_authors_of`),
-    and for each revive candidate whether another writer holds the key."""
+    decisions are stored and the rows beside them under the keys' other name, served or
+    the cascade's tombstone under a privacy cause (`_where_stored`), the documents they
+    cite where the last write is (any owner, `facts`), the removal records of the gone
+    ones, each gone edge's cause, the authors of the served heads and of the served rows
+    beside them (`decision_lineage.content_authors_of`), and for each revive candidate
+    whether another writer holds the key."""
     keys = [(namespace, EXTRACTOR_AGENT, "-", "-", r.memory_key) for r in rows]
     with own_write_reads():
         stored = await store.edges_of_decisions(org, keys)

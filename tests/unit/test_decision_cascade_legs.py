@@ -2,15 +2,16 @@
 (`server.memory.app.decision_cascade_acts`), over fakes of the edge store, the tombstone
 write and the purge: a retire tombstones exactly with no content refusal and writes own
 edges only; a contended edge write leaves the key, and a retire or drop that an erasure
-scrub overtook leaves the stamp for the purge; a keep under a privacy cause empties
-the quotes and marks the earlier edges; a judge records the version judged; a drop names
-own edges only and leaves a PR's edge after another hand's delete; a PR's address reads
-live; a privacy delete's first phase stamps and tombstones with no audit row,
-its second purges by the record's deadline and leaves an unconfirmed key; a tombstoned
-head that holds a procedure loses its run ledger inside the cascade's journal path; a
-pass over a mirror purges a pinned decision the rolling leg stamped and hands none on; a
-decision a labelled write stored in the derived shadow is judged by its row there, whole,
-and a row there beside the namespace's is judged apart from it; the public counts (the kill switch: tests/unit/test_decision_cascade_backfill.py)."""
+scrub overtook leaves the stamp for the purge; a keep under a privacy cause empties the
+quotes and marks the earlier edges; a judge records the version judged; a drop names own
+edges only and leaves a PR's edge after another hand's delete; a PR's address reads live;
+a privacy delete's first phase stamps and tombstones with no audit row, its second purges
+by the record's deadline and leaves an unconfirmed key; a tombstoned head that holds a
+procedure loses its run ledger inside the cascade's journal path; a pass over a mirror
+purges a pinned decision the rolling leg stamped and hands none on; a decision a labelled
+write stored in the derived shadow is judged by its row there, whole, and a row there
+beside the namespace's is judged apart from it; the public counts (the kill switch:
+tests/unit/test_decision_cascade_backfill.py)."""
 
 from __future__ import annotations
 

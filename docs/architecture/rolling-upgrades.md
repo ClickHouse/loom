@@ -36020,13 +36020,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `kept` for a row a person stands behind, and the row stays served. A key with any
       other row under the namespace's name, standing or tombstoned, keeps that row as its
       head, judged by its own reason. A person behind the shadow's served row keeps that row
-      alone: a delete then tombstones the head alone and purges the namespace's name alone,
-      and otherwise tombstones both rows and purges both names. A version plan that takes
-      the version the shadow's row states, no one standing behind it, tombstones that row
-      and purges it under the shadow's name alone before the plan's own purge, and a cascade
-      tombstone there under a privacy cause stays beside the head until that purge confirms.
-      A decision whose row in the shadow a person keeps under a privacy cause takes the
-      plan's steps that leave the row: its records under the namespace's name restamped and
+      alone, unless a provider's terms took a source: a delete then tombstones the head
+      alone and purges the namespace's name alone, which writes every edge of the key
+      `deleted`; under a provider's terms, or with no one behind that row, it tombstones
+      both rows and purges both names. A version plan that takes the version the shadow's
+      row states, no one standing behind it, tombstones that row, and a privacy plan that
+      purges or strips a version, unless a person stands behind a served row there, purges
+      the key under the shadow's name alone on every pass until nothing of it is left there,
+      whether or not a row there was read, its own purge and edges waiting meanwhile. A
+      decision whose row in the shadow a person keeps under a privacy cause takes the plan's
+      steps that leave the row: its records under the namespace's name restamped and
       settled, and the versions a removed source supported purged. N's re-derivation expiry,
       whose whole purge takes both names, leaves a served row under the shadow's name that a
       person stands behind, unless the cause is a provider's terms, so the rows N-1 queued
@@ -36038,22 +36041,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       So a decision N-1 purges keeps its head, history, vectors and the other copies under
       the shadow's name, and no later pass on N finds the key again, since its edges read
       `deleted`; the same holds for every decision purged before the upgrade. A key whose
-      row in the shadow N tombstoned for a plan, its purge there still waiting, may be
-      settled by N-1's plan, which leaves that tombstone's rows in the shadow. N-1 deletes
-      no row in the shadow, so a row N kept there stays whichever build judges its key next,
-      and either build leaves served a row in the shadow whose documents left with no
-      privacy cause. N's count, for a caller whose scope leaves no row of the namespace out
-      in an org that may hold a labelled row, takes an edge whose decision has no row under
-      either name only while the label its purge recorded, as rule 1358 says, names no other
-      namespace; N-1 counts every such edge, so while both serve, a decision whose rows N's
-      purge took from the shadow counts on N-1 until its edges are written `deleted`. N's
-      speaker erasure census counts a purged decision's rows and heads under both names;
-      N-1's under the namespace's name alone. A rollback needs no step: N-1 leaves the
-      shadow's rows of the decisions it purges from then on.
+      rows in the shadow N's plan purges, that purge still waiting, may be settled by N-1's
+      plan, which leaves what is left there in the shadow. N-1 deletes no row in the shadow,
+      so a row N kept there stays whichever build judges its key next, and either build
+      leaves served a row in the shadow whose documents left with no privacy cause. N's
+      count, for a caller whose scope leaves no row of the namespace out in an org that may
+      hold a labelled row, takes an edge whose decision has no row under either name only
+      while the label its purge recorded, as rule 1358 says, names no other namespace; N-1
+      counts every such edge, so while both serve, a decision whose rows N's purge took from
+      the shadow counts on N-1 until its edges are written `deleted`. N's speaker erasure
+      census counts a purged decision's rows and heads under both names; N-1's under the
+      namespace's name alone. A rollback needs no step: N-1 leaves the shadow's rows of the
+      decisions it purges from then on.
       `tests/unit/test_decision_purge.py`
       (`test_a_decision_stored_in_the_shadow_loses_its_rows_there_before_its_edges_go`,
       `test_a_key_whose_rows_under_the_other_name_are_left_keeps_its_edges`,
-      `test_a_purge_of_one_name_leaves_the_rows_under_the_other`),
+      `test_a_purge_of_one_name_leaves_the_rows_under_the_other`,
+      `test_a_purge_under_the_other_name_alone_leaves_the_namespace_s_name_as_it_is`),
       `tests/unit/test_decision_cascade_legs.py`
       (`test_a_head_is_read_where_its_decision_is_stored`,
       `test_a_decision_stored_in_the_shadow_is_judged_by_its_row_there`,
@@ -36064,7 +36068,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `test_a_decision_stored_in_the_shadow_that_a_removal_reached_in_part_is_judged_whole`),
       `tests/unit/test_decision_cascade_versions.py`
       (`test_a_decision_kept_by_its_row_stored_apart_loses_what_a_removal_gave_its_versions`,
-      `test_a_plan_that_takes_the_version_the_row_beside_states_takes_that_row`),
+      `test_a_decision_kept_by_its_row_stored_apart_settles_under_its_own_lease`,
+      `test_a_plan_that_takes_the_version_the_row_beside_states_takes_that_row`,
+      `test_the_other_name_s_history_holds_the_plan_until_its_purge_confirms`),
       `tests/unit/test_decision_candidates_sql.py`
       (`test_a_decision_stored_apart_settles_once_its_gone_document_is_judged`),
       `tests/unit/test_decision_rederive.py`
