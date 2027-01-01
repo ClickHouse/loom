@@ -4963,23 +4963,25 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   every lineage named, so a grant confirmed since, or an outcome that changed, asks for a
   new dry run (`preview_changed`).
 
-The counts go only to an admin whose labels hide no copy in a namespace the consolidation
-counts: one that holds every lapsed removal entry of the survivor's namespace, each
+The counts go only to an admin served every copy they count: the survivor's, each
 retiring registration's and those of the upstream's other registrations kept without a
-reason. Any other admin's dry run answers `counts_withheld: true`, with each count null,
-no item named, an `outcome` that `extend` or `keep_reason` leaves to the counts null, and
-no `preview_sha256`; its confirm answers `VALIDATION_FAILED` (422,
-`reason: labels_leave_rows_out`), and the dialog says an admin whose labels hide no copy
-there confirms it. When your labels cannot be read, the dry run shows no counts and the
+reason. While one of those registrations is read per item, each item's list decides who
+reads its copies, so no admin is shown the counts and a confirm answers
+`VALIDATION_FAILED` (422, `reason: read_per_item`): remove such a duplicate with
+`knowledge.source.remove`, or record why it stays with its `duplicate_reason`. Only a
+request with no caller, as on a single-user server, consolidates it. Otherwise the counts
+go only to an admin whose labels hide no copy in a namespace the consolidation counts:
+one that holds every lapsed removal entry of each of those namespaces. Any other admin's
+dry run answers `counts_withheld: true`, with each count null, no item named, an
+`outcome` that `extend` or `keep_reason` leaves to the counts null, and no
+`preview_sha256`; its confirm answers `VALIDATION_FAILED` (422,
+`reason: labels_leave_rows_out`). The dialog then says why and offers no confirm. When your labels cannot be read, the dry run shows no counts and the
 dialog says to retry; a confirm then answers `BACKEND_UNAVAILABLE` (503), which a retry
 clears. When the org holds more label removal entries than `LOOM_LABEL_REMOVALS_MAX`, no
 admin is shown the counts: the dialog names the setting, and a confirm answers
-`BACKEND_UNAVAILABLE` (503) until the org holds fewer entries or an operator raises it.
-`labelled_rows` for a registration read per item is counted only where the org may
-hold no labelled row, since those rows sit in any namespace under labels each item's list
-decides; where it is null and the registration holds items only it holds, the dialog warns
-that rows labelled with them may be served to nobody and listed for deletion. An offered
-grant counts a source's items only where your labels hide no copy in its namespace.
+`BACKEND_UNAVAILABLE` (503) until the org holds fewer entries or an operator raises it. An
+offered grant counts a source's items only where your labels hide no copy in its
+namespace.
 
 A registration that holds items the survivor does not is retired with them unless the
 call sends `extend: true`, which adds the entries of its item list the survivor's lacks
@@ -4996,12 +4998,13 @@ each step is idempotent, so one sent again after a failure repeats none a previo
 finished. It answers `done` per registration, and lists
 no one losing reach: that is the dry run's to say.
 
-Where both copies are read per item, the confirm moves each labelled or kept row's entry
-for an item both hold to the survivor's copy, whose list then decides who reads the row.
+Where both copies are read per item, a confirm with no caller moves each labelled or kept
+row's entry for an item both hold to the survivor's copy, whose list then decides who
+reads the row.
 A label entry names a per-item copy, so a per-item registration whose survivor is read
 collection-wide cannot carry its rows over: while a labelled or kept row carries its copy
-of an item the survivor holds, the dry run and the confirm answer `PRECONDITION_FAILED`
-(409, `reason: labels_not_repointable`). Pick a survivor read per item, or keep the
+of an item the survivor holds, the dry run and the confirm of a request with no caller
+answer `PRECONDITION_FAILED` (409, `reason: labels_not_repointable`). Pick a survivor read per item, or keep the
 registration with a reason. A row that another write moved while the confirm re-pointed
 its label answers `OVERLOADED` (503, `reason: labels_moving`) before the registration is
 retired: send the same confirm again.

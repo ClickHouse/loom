@@ -494,8 +494,7 @@ export interface ConsolidateOffer {
 }
 
 /** One retiring registration in a consolidation's answer. Its counts are null when the
- *  answer's `counts_withheld` is true; `labelled_rows` is also null for one read per item
- *  in an org that may hold a labelled row. */
+ *  answer's `counts_withheld` is true. */
 export interface ConsolidateRetiring {
   namespace: string;
   name: string;
@@ -528,9 +527,10 @@ export interface ConsolidateAnswer {
   offers: ConsolidateOffer[];
   /** '' when `counts_withheld`: such a caller's confirm is refused. */
   preview_sha256: string;
-  /** Your labels may hide a copy in a namespace the consolidation counts, or Loom could
-   *  not judge them: no count is answered, and only an admin whose labels hide no copy
-   *  there confirms it. */
+  /** A registration the consolidation counts is read per item, whose copies each item's
+   *  list admits, your labels may hide a copy in a namespace it counts, or Loom could not
+   *  judge them: no count is answered. No admin confirms one that counts copies read per
+   *  item; otherwise only an admin whose labels hide no copy there confirms it. */
   counts_withheld: boolean;
   /** `<provider>: <effect>` notes of what the answer left out: a dry run that could not
    *  check a namespace for the caller lists none of its sources under an offer and notes

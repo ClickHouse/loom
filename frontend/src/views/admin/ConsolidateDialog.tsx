@@ -28,7 +28,7 @@ const OPENS_UNVERIFIED =
 const NAMED = 20;
 // What a dry run whose counts are withheld says, in place of the confirm.
 const WITHHELD =
-  "Your labels may hide copies these registrations count, so Loom shows no counts and you can't consolidate them. An org admin whose labels hide no copy here can.";
+  "Loom shows no counts, so you can't consolidate these registrations: a registration of this upstream may be read per item, whose copies each item's list admits, or your labels may hide copies they count. Remove a duplicate read per item, or record why it stays; otherwise an org admin whose labels hide no copy here can consolidate them.";
 // What a dry run notes when it could not read the caller's labels, and what the dialog says.
 const LABELS_UNREAD_NOTE = "knowledge.source.consolidate: label_scope_unread";
 const LABELS_UNREAD =
@@ -70,22 +70,15 @@ function decisionsLine(r: ConsolidateRetiring): string {
   return `${fmtInt(r.decisions)} decisions mined from its copies; ${fmtInt(r.decisions_kept)} that people confirmed, pinned or recorded an outcome for stay.`;
 }
 
-/** The rows a retirement leaves served to nobody: counted, or, where they are not counted
- *  for the caller, a warning while it holds items only it holds. */
 function labelledLine(r: ConsolidateRetiring): string | null {
-  if (r.outcome !== "retire") return null;
-  if (r.labelled_rows === null) {
-    return (r.only_here ?? 0) > 0
-      ? "Rows labelled with an item only it holds may be served to nobody after it retires, and listed for deletion."
-      : null;
-  }
-  if (!r.labelled_rows) return null;
+  if (!r.labelled_rows || r.outcome !== "retire") return null;
   const n = `${fmtInt(r.labelled_rows)}${r.labelled_rows_truncated ? "+" : ""}`;
   return `${n} labelled or kept rows carry an item only it holds: after it retires they are served to nobody and listed for deletion.`;
 }
 
 /** Why a dry run answered no count: the caller's labels could not be read, the org holds
- *  more removal entries than the server reads, or the caller's labels may hide a copy. */
+ *  more removal entries than the server reads, or a registration is read per item or the
+ *  caller's labels may hide a copy. */
 function withheldLine(degraded: string[]): string {
   if (degraded.some((note) => note.startsWith(LABELS_UNREAD_NOTE))) return LABELS_UNREAD;
   if (degraded.some((note) => note.startsWith(PAST_BOUND_NOTE))) return PAST_BOUND;
@@ -134,9 +127,10 @@ function grantMessage(o: ConsolidateOffer): string {
  * a dry run could not check a namespace, whose sources no offer lists), what each retiring
  * registration holds and what the confirm does with it. Items only a retiring registration
  * holds are extended into the survivor's, kept with a reason, or left to go with it. The
- * confirm sends the dry run's hash after a prompt; a dry run whose counts are withheld from
- * an admin whose labels may hide a copy says so and offers no confirm. Only the newest
- * call's answer is shown. `onClose` says whether it ran.
+ * confirm sends the dry run's hash after a prompt; a dry run whose counts are withheld, as
+ * they are where a registration is read per item or the admin's labels may hide a copy,
+ * says so and offers no confirm. Only the newest call's answer is shown. `onClose` says
+ * whether it ran.
  */
 export function ConsolidateDialog({
   org,

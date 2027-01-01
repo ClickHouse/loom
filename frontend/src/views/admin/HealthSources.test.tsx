@@ -1735,7 +1735,7 @@ describe("Health → Sources → Duplicates", () => {
     expect(within(dialog).queryByText(unverified)).toBeNull();
   });
 
-  it("shows no count and offers no confirm when the admin's labels may hide a copy", async () => {
+  it("shows no count and offers no confirm when a copy read per item or the admin's labels may be hidden", async () => {
     const dialog = await openConsolidate(
       dryRun({
         counts_withheld: true,
@@ -1759,20 +1759,10 @@ describe("Health → Sources → Duplicates", () => {
         "col-team/wiki: counts withheld; retired, or kept as you chose for items only it holds.",
       ),
     ).toBeTruthy();
-    expect(within(dialog).getByText(/Your labels may hide copies these registrations count/)).toBeTruthy();
+    expect(within(dialog).getByText(/may be read per item, whose copies each item's list admits/)).toBeTruthy();
+    expect(within(dialog).getByText(/or your labels may hide copies they count/)).toBeTruthy();
     expect(within(dialog).getByText(/Also opens col-eng\/notes\./)).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
-  });
-
-  it("warns of rows a retirement may leave unserved when they are not counted", async () => {
-    const dialog = await openConsolidate(
-      dryRun({ retiring: [retiringRow({ only_here: 1, labelled_rows: null, labelled_rows_truncated: null })] }),
-    );
-    expect(
-      await within(dialog).findByText(
-        "Rows labelled with an item only it holds may be served to nobody after it retires, and listed for deletion.",
-      ),
-    ).toBeTruthy();
   });
 
   it("says to retry when the dry run could not read the admin's labels", async () => {
@@ -1790,8 +1780,7 @@ describe("Health → Sources → Duplicates", () => {
         "Loom couldn't read your labels, so it shows no counts and you can't consolidate yet. Reopen this dialog to retry.",
       ),
     ).toBeTruthy();
-    expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
-    expect(within(dialog).queryByText(/may be served to nobody/)).toBeNull();
+    expect(within(dialog).queryByText(/your labels may hide copies/)).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 
@@ -1810,7 +1799,7 @@ describe("Health → Sources → Duplicates", () => {
         "The organization holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so Loom shows no counts and no one can consolidate these registrations until it holds fewer entries, or an operator raises LOOM_LABEL_REMOVALS_MAX above them.",
       ),
     ).toBeTruthy();
-    expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
+    expect(within(dialog).queryByText(/your labels may hide copies/)).toBeNull();
     expect(within(dialog).queryByText(/Reopen this dialog to retry/)).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
