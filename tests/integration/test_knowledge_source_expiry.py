@@ -504,9 +504,9 @@ async def test_the_admin_status_answers_the_newest_counts_and_the_28_day_reading
     assert now - timedelta(days=28) <= first <= now - timedelta(days=27)
     # The newest stored pass is the fixture's of this moment, unless the server's own
     # worker finished one since.
-    assert set(entry["counts"]) == set(KEYS)
+    assert set(entry["counts"]) == {*KEYS, *NARROWED}
     if entry.get("reporting_from") == label:
-        assert entry["counts"] == dict(zip(KEYS, fixture[0], strict=True))
+        assert entry["counts"] == dict(zip(KEYS, fixture[0], strict=True)) | NARROWED
     # Over the twin's rows alone the reading is exact: four counted passes, the row
     # without counts and the 29-day row left out.
     exact = await status_store.counts_reading(twin)
