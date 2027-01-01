@@ -12,14 +12,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.store.inspect import FORMAT_SQL
 
 
 async def _live(params: dict[str, Any], org: str, namespace: str) -> str:
-    """The namespace's live documents the request reads, as a FROM and WHERE."""
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    """The namespace's live documents the request reads, as a FROM and WHERE. Each read
+    that takes it scans the namespace by its names, so the request's store figures are
+    held back by its scope (`request_work.decided_scope`) before it is built."""
+    label = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(label, params)
     return (
         f"FROM loom.documents FINAL WHERE org = {{org:String}} AND {names}"
         " AND superseded_at IS NULL"

@@ -122,11 +122,13 @@ async def _stale_since(
     limit: int,
     include_superseded: bool,
     filtered: bool,
+    addressed: bool = False,
 ) -> Answer:
     """A stale_since page as `knowledge.list` reads it (`document_reads._ordinary_rows`):
     its addresses and cursor (`list_living.stale_since_page`), then its rows at those
     addresses in page order. Each row's address and whether it is deleted, and whether a
-    cursor follows. `filtered` sets a document filter that keeps every document here."""
+    cursor follows. `filtered` sets a document filter and `addressed` an address filter
+    (`uri_prefix` and `uri_contains`), each keeping every document here."""
     monkeypatch.setattr(document_marks, "_default_client", lambda: ch)
     input = KnowledgeListInput(
         org=ORG,
@@ -136,6 +138,8 @@ async def _stale_since(
         limit=limit,
         include_superseded=include_superseded,
         tags_none=["draft"] if filtered else [],
+        uri_prefix=["m", "z"] if addressed else [],
+        uri_contains=".md" if addressed else "",
     )
     selection = list_living.Selection(stale=True)
     addresses, cursor = await list_living.stale_since_page(
@@ -150,7 +154,11 @@ async def _stale_since(
 
 
 @needs_clickhouse
-@pytest.mark.parametrize("filtered", [False, True], ids=["no filter", "document filter"])
+@pytest.mark.parametrize(
+    "filters",
+    [(False, False), (True, False), (True, True)],
+    ids=["no filter", "document filter", "document and address filter"],
+)
 @pytest.mark.parametrize("deleted", [False, True], ids=["live only", "include_superseded"])
 @pytest.mark.parametrize("scope", [NO_SET, OTHER_SET], ids=["no set", "another set"])
 async def test_a_moved_address_pages_as_one_that_never_held_a_document(
@@ -158,17 +166,24 @@ async def test_a_moved_address_pages_as_one_that_never_held_a_document(
     monkeypatch: pytest.MonkeyPatch,
     scope: LabelScope,
     deleted: bool,
-    filtered: bool,
+    filters: tuple[bool, bool],
 ) -> None:
     """A caller who does not read set 7: fails when the page, a page of one or its rows
     differ between the world where a labelled write moved m.md into the shadow, leaving
     its open mark under the namespace, and the world where m.md never held a document:
     the tombstone listed as a deleted document, or its address taking a place on the
-    page, so a short page with a cursor follows where the other world serves z.md."""
+    page, so a short page with a cursor follows where the other world serves z.md. The
+    address filter also bounds the document filter's judgement, which still finds the
+    moved row."""
     _scope_is(monkeypatch, scope)
     moved = await _world(tmp_path_factory.mktemp("moved"), *STAYS, *MOVED_ROWS)
     empty = await _world(tmp_path_factory.mktemp("empty"), *STAYS)
-    kw: dict[str, Any] = {"include_superseded": deleted, "filtered": filtered}
+    filtered, addressed = filters
+    kw: dict[str, Any] = {
+        "include_superseded": deleted,
+        "filtered": filtered,
+        "addressed": addressed,
+    }
     assert await _stale_since(empty, monkeypatch, limit=1, **kw) == ([(NS, "z.md", False)], False)
     for limit in (1, 10):
         assert await _stale_since(moved, monkeypatch, limit=limit, **kw) == await _stale_since(

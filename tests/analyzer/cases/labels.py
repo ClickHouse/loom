@@ -532,6 +532,7 @@ async def _superseded_lists(ch: RecordingCH, c: dict[str, Any]) -> None:
             property_equals=None,
             exclude_replaced=False,
             exclude=None,
+            uri_prefixes=["doc://"],
         )
         for term in (None, filtered):
             await document_marks.stale_page(

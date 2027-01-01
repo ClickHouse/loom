@@ -1747,18 +1747,68 @@ A `repo` list, and the repository totals of `knowledge.inspect`, find their name
 org's open marks of every namespace, with no label condition and whatever namespace the caller
 reads (`marks_read.repo_namespaces`, `document_marks.repo_namespaces_page`, and the mark events
 `event_namespaces` reads), so each holds the request's figures back on every call, before its
-first page. A `repo` list counts a candidate the caller reads toward the cap of 200 only when it
-holds a mark in the repository that its label scope serves, under its name or a shadow of it the
-scope reads, as the stale page keeps one (`document_marks.served_mark_namespaces`): a namespace
-whose marks there are all on documents hidden from the caller is not listed, cuts no other and is
-not noted as `repo_namespaces_capped`. A candidate is a namespace's own name, so only one whose
-own rows the scope leaves out (`LabelScope.leaves_out`) is judged, at most 201 candidates a
-statement; a scope that leaves out no candidate's rows sends no judgement statement for it. Each
-slice's scope is built apart from the request (`namespace_labels.judged_apart`), in memos of its
-own: its label-state reads (the namespaces' incarnations, by key) are sent for each slice, twice
-for a slice judged only in part, and the candidates' scopes note nothing on the request or on the
-run's record. Inspect's repository totals take every candidate the caller reads, with no such
-judgement.
+first page. A `repo` list's candidates are the names those pages hold: a namespace's own name, and
+its derived shadow's, which stands for its target and is gated by the target's name. It counts a
+namespace the caller reads toward the cap of 200 only when one of its names holds a mark in the
+repository that its label scope serves under that name, as the stale page keeps one
+(`document_marks.served_mark_namespaces`), and takes its place at the first such name: a
+namespace whose marks there are all on documents hidden from the caller is not listed, cuts no
+other and is not noted as `repo_namespaces_capped`, a hidden mark under its own name does not move
+it, and one whose only marks there sit in its shadow is listed for one the caller is served. A
+target's own name is judged only where the scope leaves out rows stored under it
+(`LabelScope.leaves_out`), and a shadow's name only where the scope reads a set of it and its
+target's own name is not kept unread, at most 201 names a statement; where no name is judged no
+judgement statement is sent. Each slice's scope is built apart from the request
+(`namespace_labels.judged_apart`), in memos of its own: its label-state reads (the namespaces'
+incarnations, by key) are sent for each slice, twice for a slice judged only in part, and the
+candidates' scopes note nothing on the request or on the run's record. Inspect's repository totals
+take every candidate the caller reads, with no such judgement.
+
+Each other table that stores a shadow's rows beside its target's sorts them the same way,
+under a key that starts with `(org, namespace)`: the documents with their chunks, copies,
+parses, marks and links, the conversation turns and their vectors, the records and their
+fields, and the evidence turns. So each scan of those tables by namespace name, with no key
+or id to find, decides the same way before its first statement, or before it builds the
+condition a statement takes: under the scope it loads (`request_work.decided_scope`,
+`decided_terms`), under a scope it narrows first (`request_work.withhold_store_parts_under`),
+or by the org where it binds the names with no scope (`request_work.withhold_store_parts_in`).
+A scope over the targets alone (`label_scope.without_shadows`) reads no label set, so it
+holds by the org check. The reads of threads and sessions
+([conversation turns](#a-conversation-turn-drawn-from-per-item-reads)), a record query and
+its history, the review queue's key pages, the curator's sections and the list, folder,
+stale-page and repository reads above decide as their own paragraphs of this page say. In
+knowledge: the condition the filtered reads share (`documents.documents_term`), the counts
+(`own_document_counts`, `shared_document_exists`, `shared_document_count`,
+`current_document_counts`, `_current_where`), the duplicate checks of `knowledge.add` and
+`knowledge.dedup_list` (`chunks.find_doc_by_content_sha256`, `count_matching_chunk_hashes`,
+`find_doc_duplicate_clusters`, `find_chunk_duplicate_clusters`), each leg of
+`knowledge.search` (`search._common_where`, `vector_copy.candidates`), `knowledge.inspect`
+(`inspect._docs`, `_live_chunks`, `_retired_chunks`), `knowledge.grep`
+(`document_grep.grep_keys`), the tuning and near-duplicate reads (`tune._live`,
+`near_duplicates._compared`, `section_counts`, `other_model_documents`), the past-time
+reads (`past_time.retired_in_second`, `holds_imported`), the link reads
+(`documents.live_uris_by_link`, `source_documents.uris_by_link`,
+`document_links.gone_sources`, `item_links.witness_candidates`, `link_checks._filled`),
+the parse, mark and stratum reads (`document_parses._scoped`, the other reads of
+`document_marks` by namespace, `decision_strata._names`), a source's copies
+(`sources.source_documents`, `count_documents`, `count_items`, `sample_source_uris`,
+`documents.shared_items`, `held_items`, `item_addresses`, `uris_at_address_sha256`,
+`discussion_turns.precision_counts`) and the protection reads (`documents.protected_in`,
+`holds_protected`). In conversations: the reads of an import's turns in
+`conversation.undo_import` and the evidence recall (`evidence_recall.recall_page`). In
+records: the counts and probes (`record_query.active_record_tally`, `shared_record_count`,
+`records.any_decision_record`, `decision_orphans`), the assessed fields
+(`records.assessed_fields`) and the precedents' record classes
+(`ask_precedents.record_classes`). These scans of `loom.memory` decide the same way: the
+namespace tuning reads (`namespace_tune._label`, `row_identities`), `namespace.taxonomy`'s
+counts, `namespace.summary`'s type counts, which it reads before its served sum decides
+(`served.read_sum`), a run's derivations (`runs.written_keys`, `observation_count`) and the
+precedents' evidence (`ask_precedents.evidence_for`).
+`loom.skills`, `loom.session_briefs` with its revisions and `loom.knowledge_reports` hold
+no labelled row and no shadow's row: no write path stores one there
+(`declassify.NOT_REWRITTEN`), each row is written under the namespace its request names,
+and a request cannot name a shadow (`naming.SHADOW_REFUSED`). No hidden row sorts beside a
+target's rows there, so their scans keep their figures.
 
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
@@ -1767,11 +1817,12 @@ decide under the scope they load (`request_work.scope_and_withhold`), and their 
 count only the rows the condition admits. The audit's scan-ceiling check counts every vector
 row of the namespace, as the write's flag does, so under a scope that leaves rows of the
 namespace out it does not run and is named in `skipped` as `label_scoped`. In
-`curator.status`, the setup checks' read of the namespace's documents and the `stale`
-section's read of code links (`code_links.stale_of_served`) read labelled rows by the names
-and hold nothing on their own; the queue's counts and the rows `opinions` lists hold by the
-scope, as the curator store's reads do. The scope and the org decide the store figures
-once, before the first read, whichever sections a call asks for
+`curator.status`, the setup checks' read of the namespace's documents
+(`documents.shared_document_exists`) decides on its own, as the document scans above do; the
+`stale` section's read of code links (`code_links.stale_of_served`) reads labelled rows by
+the names and holds nothing on its own; the queue's counts and the rows `opinions` lists
+hold by the scope, as the curator store's reads do. The scope and the org decide the store
+figures once, before the first read, whichever sections a call asks for
 (`curator_status.handle_curator_status`).
 `curator.opinions_request` reads the chosen proposals under the scope with `FINAL` across
 the namespace and decides the same way before its first read
@@ -3186,9 +3237,8 @@ with its reason: a write that decides over every row (`memory.apply_everywhere`'
 groups); the reads of a namespace's records under a scope that leaves out a removal
 (`memory.record.query`, at present and at a past time, and `memory.record.conflicts`),
 which judge a record by its writer's row and so hide it only once ClickHouse holds that
-row; `profile.structured`, whose status compares a digest of the user's facts taken with
-no label condition; and a pass with no caller (the curator's worklist counts, a rollback's
-pass after its answer). A search reads its namespaces' gap from Postgres instead
+row; and a pass with no caller (the curator's worklist counts, a rollback's pass after its
+answer). A search reads its namespaces' gap from Postgres instead
 ([search](storage-authority.md#search)), and its overlay's cap and wait count every owed
 delivery of the gap.
 
@@ -4539,6 +4589,15 @@ carry its head's label:
   label field a `resolves_source` table holds, which the counts read as a row's columns
   under that name. A worker that derives from summaries (the reflection distiller, the
   period digest) takes only a summary whose every source is a plain row with no removals.
+  The reflection distiller passes over a failed session whose key holds, in the namespace
+  itself, the session's own reflection, whatever removal entries it carries, which its
+  write would rewrite, or a reflection of another session of the same agent and user, or an
+  accepted fact of any identity, with no removals. Before the model call for any other
+  session it picks, it asks the write's fact guard, judged as no principal, and skips the
+  session when the guard finds an accepted fact. Any other row there, such as a proposal
+  that carries a removal entry, an accepted fact whose removal lapsed, or a row in the
+  shadow, does not stop it
+  ([reflections](../features/memory/procedures-and-learnings.md#reflections)).
   The entity graph of a namespace comes from rows of the namespace itself, never of its
   shadow, so a reader whose scope leaves out none of those rows reads every source of the
   graph, and the graph is withheld from any other reader, as below.
@@ -4567,7 +4626,14 @@ carry its head's label:
   labelled write's embedding is, and it writes no audit or request ledger row.
 - A worker that writes `loom.memory` rows through a memory op (the profile fold, the
   structured profile) leaves out a row that carries removals, since the op stores none of
-  them.
+  them. Both read their sources without such a row or a labelled one
+  (`profile_sources.CURRENT_FACTS`), and the structured profile's digest and count, its
+  tags and the status `profile.structured` answers, take in the same facts. Every reader
+  of the namespace reads each of them, so the status is the same whatever its caller is
+  served, and the profile row's tags count no fact hidden from a reader of the row. The
+  digest's scan reads the namespace's facts by its name, those a removal hides too, so
+  `profile.structured` holds its store figures back in an org that may hold a labelled row
+  (`request_work.withhold_store_parts_in`).
 
 Reads of a `carries_removals` table take the label condition, as reads of a labelled table
 do. A thread title or an entity summary whose removals hide it from the reader is not
@@ -5712,10 +5778,11 @@ namespace stay open until the delete's effects close them, which a failed wave l
 the reconcile worker. In an org that may hold a labelled row the page judges those
 addresses the same way, over the shadow's addresses that hold a mark the page keeps,
 whatever the scope reads. A scope that leaves rows out judges in its read of the documents
-at the marked addresses (`documents.judged_and`). The plain filter reads no document row:
-it leaves out the namespace's marked addresses whose deleted row the judgement would not
-keep (`documents.outranked_and`), so a marked address with no document row keeps its
-place. Such a tombstone takes no place on the page and moves no cursor for any caller. A
+at the marked addresses (`documents.judged_and`). The plain filter admits marks without
+reading their documents: it leaves out the namespace's marked addresses whose deleted row
+the judgement would not keep (`documents.outranked_and`), reading the rows of both names
+only at the shadow's addresses of those marks, so a marked address with no document row
+keeps its place. Such a tombstone takes no place on the page and moves no cursor for any caller. A
 document filter on the page judges the same with `include_superseded`
 (`documents.documents_term`), bounded by the list's address filter, and keeps no deleted
 document without. A reader of the set is served the moved document where the shadow holds
@@ -6055,7 +6122,8 @@ and leaves the keys not served out of `recalled_keys`, its `recalled` count, the
 metadata and those lists, with the version beside each `memories_used` key left out; a row
 whose stored recalled keys are all hidden answers with no `recalled_keys` in its metadata,
 as one that stored none does. `run.reliance` judges the keys of the run's stored report and
-the memory items of its receipts by the same rule (below). `run.list` leaves
+the memory items of its receipts by the same rule, and the documents and skills of its
+receipts by the rule a read of each takes (below). `run.list` leaves
 `recalled_keys` out of each row's metadata: nothing reads them from `run.list`, and up to
 500 keys a run would add up to 100,000 keys to the page's read. It judges the report lists
 and the `memories_written` its rows store by the same rule, those the request's `fields`
@@ -6133,56 +6201,93 @@ its row stores (`memories_used` with the version beside each, `misled`, `likely_
 the same rule. A receipt records the key and the revision an answer carried, whoever read
 it, and names no row the reader can be shown to read, so each key is judged as a hit that
 names none, in its item's namespace: the run's own and each other namespace the call names,
-each under its own scope. A key not served answers as one the receipts and the report never
-named: its item, its report entry with the version beside it, its `misled` and `likely_used`
-marks and its `not_recorded` item are left out, and a request id whose every receipt under
-the call's `keys` and without them is of such a key answers `found: false`, as one that
-holds no receipt. With `keys`, only the report's entries of those keys are judged, as only
-their items are listed. The request takes each namespace's label scope first, on the
-request, then waits for Postgres once for every namespace and its shadow, for the
-revisions the caller's label scope admits, that scope loaded once over every namespace the
-call names, within what is left of `run.reliance`'s judged latency budget, for every run
-it finds and every request id. It judges a namespace's keys only where that scope and the
-namespace's own both read every row (`label_scope.keeps_every_row`): the two are loaded
-apart and can differ, as when an entry lapses between the loads, and a namespace the
-wait's scope may narrow was waited for only for the revisions it admits, so a tombstone it
-skipped would leave a row live. The receipt read takes a memory item only in a namespace
-so judged, and none once the wait failed (`receipted_items`' `memory_in`), so a memory
-item of any other namespace holds no place in the read's bound or the answer's cut. With
-such a namespace it takes up to 5,000 items (`STORED_KEYS_JUDGED_MAX`), and with none the
-501 the answer's cut needs; the cut of 500 items follows the judgment, so the items listed
-and `truncated` follow the keys the caller is served alone. The judgment makes one read of
-each namespace with keys, the namespaces side by side, eight at a time, within what is left
-of the budget, at least 100 ms. The receipt reads and the judgment are private work, since
-the bytes they read include those of the items left out. When the wait fails, the judgment
-runs past its time, its key read answers more rows than its keys' ceiling, or the receipts
-and the report name more than 5,000 keys, no memory item and no report key is listed,
-`degraded` names `stored_keys_unread` and the answer's coverage names the gap
-`access_unchecked` of kind memory, so it is never complete; the other items are still
-listed. A receipt read that answers more than 5,000 items is read again without memory
-items, so the other items listed and `truncated` do not follow how many memory items there
-were. Whether the memory items answer unread follows the wait, the count of items and keys,
-the rows stored at those keys and the namespace's rows, never which of them are hidden. The
-bounds count, before the judgment, the items and keys of every namespace whose scope hides
-no row: the item bound counts the documents, skills and catch-up positions the read takes
-beside the memory items, and both count two kinds of key the judgment then leaves out, a key
-no row holds now and a per-item decision's key whose live row is in the mirror. By varying
-`namespaces` and `keys` near 5,000 items or keys, such a caller can roughly count a run's
-keys of those two kinds, and a run past a bound answers its memory items unread. That
-residual is accepted, as `run.list`'s is. A caller whose scope may hide a row is handed no
-memory item there, and the bound gives it no such note. The receipt read is not
-caller-shaped: it runs as the server's ClickHouse user under none of the caller-shaped row
-and memory ceilings, which count the rows and memory of the whole statement, the receipts of
-the keys left out included, so no 422 follows those receipts. Its time is bounded by the
-caller-shaped time ceiling, or by the read deadline where that is shorter, and by nothing
-when both are 0; a read stopped at that bound answers 504, as one past the read deadline
-does. Its memory grows up to 256 MiB, where its grouping spills to disk, and past it for one
-item's recorded pairs, which do not split. The receipts of hidden keys still add to the
-read's time, so to whether it ends inside the bound and to the call's latency, to whether
-the spill runs out of temporary disk, and, through one item's pairs, to its memory: no 422
-follows them, but a failure past the bound can. With `include_content` the read of the
-listed documents' passages, which takes their receipts alone, stays under the caller-shaped
-ceilings, and each listed revision's text is read through its history's own label check.
+each under its own scope. The documents and skills the receipts name are judged in their
+namespace, whatever the scope. A document is listed while the scope admits a head of it, a
+deleted one included: of the newest row under the namespace and under each derived shadow
+the scope reads, the newest the scope admits (`source_claims.served_heads`, the head a read
+of its passages at a past time takes). A document whose newest row the label condition
+leaves out, such as one that carries a removal entry the caller does not hold, answers as
+missing, as every document read answers it (`documents.label_hidden`), and so does one no
+row holds now, since nothing tells whether the rows removed were labelled. A deleted
+document stays listed, though `knowledge.get` of the present serves no deleted head: the run
+read it. A document served is left out while the read of the namespace withholds its address under
+the same scope (`copy_freshness.served`): a copy of a source whose connection nobody verified
+within the bound, a document of a native source past its deletion bound, and a document of a
+source past the deadline of an acknowledgement or a declaration it lacks. The bound is
+applied to the documents served alone, so its reads and notes follow no document the scope
+hides. Where the withhold state cannot be read, the addresses it decides are left out and
+`degraded` names `copy_stamps_unread` or `source_withhold_unread`. A skill is listed by the rule of a read of its revisions
+(`skills.stored_names`, as `skills.revisions_as_served` reads them): while an act is stored
+for it, the scope hides none of its acts (`skills.acts_of`) and, for a caller below writer,
+a revision is served now. A skill whose every revision was deleted stays listed to a writer,
+as a deleted document does. No skill of a namespace is listed while an erasure that may be
+removing its rows is unfinished, or finished since 60 seconds before the oldest act of a
+skill kept (`past_reads.fenced`); the acts of a skill left out do not move that start. A
+catch-up position names the scope its reader asked for and no stored row, and code carries
+no label, so it is listed as recorded. The judgment notes no row it reads
+(`audit_label.unnoted`): a receipt names an item and the answer serves none of its rows, so
+the request's ledger row keeps its arguments whatever the list holds; with
+`include_content`, the read of a document's passages notes the heads it serves
+(`past_time.passages_as_served`). An item or a key not served answers as one the receipts
+and the report never named: its item, its report entry with the version beside it, its
+`misled` and `likely_used` marks and its `not_recorded` item are left out, and a request id
+whose every receipt under the call's `keys` and without them is of such an item answers
+`found: false`, as one that holds no receipt. With `keys`, only the report's entries of
+those keys are judged, as only their items are listed. The request takes each namespace's
+label scope first, on the request, then waits for Postgres once for every namespace and its
+shadow, for the revisions the caller's label scope admits, that scope loaded once over every
+namespace the call names, within what is left of `run.reliance`'s judged latency budget, for
+every run it finds and every request id. It judges a namespace's memory keys only where that
+scope and the namespace's own both read every row (`label_scope.keeps_every_row`): the two
+are loaded apart and can differ, as when an entry lapses between the loads, and a namespace
+the wait's scope may narrow was waited for only for the revisions it admits, so a tombstone
+it skipped would leave a row live. The receipt read takes a memory item only in a namespace
+so judged (`receipted_items`' `memory_in`), so a memory item of any other namespace holds no
+place in the read's bound or the answer's cut, and once the wait failed it takes no memory
+item, document or skill (its `kinds`). It takes up to 5,000 items
+(`STORED_KEYS_JUDGED_MAX`); the cut of 500 items follows the judgment, so the items listed
+and `truncated` follow the items the caller is served alone. The judgment makes one read of
+each kind of item in each namespace with keys of that kind, side by side, eight at a time,
+within what is left of the budget, at least 100 ms. A memory read is the judgment of
+`run.get`; a document read is one ClickHouse statement for each name the scope reads, the
+namespace and each derived shadow, and under the Postgres authority also a read of
+Postgres's heads, a read of the purge records of a head still owed above ClickHouse's row
+(`document_removals.purges`), and one confirming read, with sequential consistency, of the
+heads owed, purged or published with no ClickHouse row at their version; a skill read is one
+statement for each slice of the names a parameter holds (`query_all_sliced`) and one of the
+erasure ledger, which runs whatever the acts held, after the caller's writer check on the
+request's gate. The receipt reads and the judgment are private work, since the bytes they
+read include those of the items left out, and whether the read of a kind runs follows the
+receipts alone. When the wait fails, the judgment runs past its time, its key read answers
+more rows than its keys' ceiling, or the receipts and the report name more than 5,000 keys,
+no memory item, document, skill or report key is listed, `degraded` names
+`stored_keys_unread` and the answer's coverage names the gap `access_unchecked` of the
+receipts, so it is never complete; the catch-up positions are still listed. A receipt read
+that answers more than 5,000 items is read again without memory items, documents and skills,
+so the catch-up positions listed and `truncated` do not follow how many of those there were.
+Whether those items answer unread follows the wait, the count of items and keys, the rows
+stored at those keys and the namespace's rows, never which of them are hidden. The bounds
+count, before the judgment, the items and keys the read takes: the memory items of every
+namespace whose scope hides no row, and the documents, skills and catch-up positions of
+every namespace, hidden ones included; both count two kinds of memory key the judgment then
+leaves out, a key no row holds now and a per-item decision's key whose live row is in the
+mirror. By varying `namespaces` and `keys` near 5,000 items or keys, a caller can roughly
+count a run's keys of those two kinds and its documents and skills hidden from it, and a run
+past a bound answers those items unread. That residual is accepted, as `run.list`'s is. A
+caller whose scope may hide a row is handed no memory item there, so no memory item of it
+counts. The receipt read is not caller-shaped: it runs as the server's ClickHouse user under
+none of the caller-shaped row and memory ceilings, which count the rows and memory of the
+whole statement, the receipts of the items left out included, so no 422 follows those
+receipts. Its time is bounded by the caller-shaped time ceiling, or by the read deadline
+where that is shorter, and by nothing when both are 0; a read stopped at that bound answers
+504, as one past the read deadline does. Its memory grows up to 256 MiB, where its grouping
+spills to disk, and past it for one item's recorded pairs, which do not split. The receipts
+of hidden items still add to the read's time, so to whether it ends inside the bound and to
+the call's latency, to whether the spill runs out of temporary disk, and, through one item's
+pairs, to its memory: no 422 follows them, but a failure past the bound can. With
+`include_content` the read of the listed documents' passages, which takes their receipts
+alone, stays under the caller-shaped ceilings, and each listed revision's text is read
+through its history's own label check.
 
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes

@@ -336,8 +336,12 @@ async def stale_since_page(
 def stale_shaped() -> AbstractContextManager[None]:
     """The block a stale list's page or filter statement runs in: under the caller-shaped
     ceilings (`ch.caller_shaped`), since each reads every open mark of the namespaces'
-    readable shadows with its episode, hidden ones included, so an open set too large
-    fails the list, saying how to narrow it, rather than answering otherwise."""
+    readable shadows with its episode, and in an org that may hold a labelled row the
+    page's judgement of a deleted document reads the document rows of the namespaces and
+    their shadows at the addresses it judges (`documents.judged_and`,
+    `documents.outranked_and`), whatever their label, hidden ones included and counted
+    toward `max_rows_to_read`, so an open set too large fails the list, saying how to
+    narrow it, rather than answering otherwise."""
     return caller_shaped(narrow=STALE_NARROW)
 
 
