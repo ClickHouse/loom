@@ -39112,6 +39112,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1451. **A chat source's bot thread rule keeps the channels whose names start with a kept
+      prefix** (`561_bot_thread_channel_prefixes.sql`;
+      `source_controls.BOT_THREAD_PREFIXES_MIGRATION`): the migration adds
+      `bot_threads_keep_channel_prefixes` to `loom.knowledge_source_controls`, empty by
+      default, which N-1 reads past, since its statements name their columns. N stores a
+      rule with prefixes only once `machines.fleet_at` says every live process runs the
+      migration: before that a `knowledge.source.update` whose `bot_threads` sends
+      `keep_channel_prefixes` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) on
+      N, and N-1 refuses the key with 422, as it refuses any key `bot_threads` does not
+      take. A rule without prefixes is stored as before on either build. N's sync applies
+      the prefixes only while `instances.fleet_at_cached` holds for the migration, and
+      applies the rest of the rule as N-1 does otherwise, so while N-1 serves the two
+      builds leave out the same threads and never take turns removing and writing one.
+      N's release of a hold judges a deferred bot thread by the same rule, reading the
+      channel's name from the source's sync state. The digest of the rule's lists
+      (`slack_bot_threads_lists`) leaves the prefixes out, so both builds compute the same
+      digest and keep each other's left-out threads; N reads a left-out thread again when
+      its channel's name now matches. N-1 shows `bot_threads` without
+      `keep_channel_prefixes` on `knowledge.source.list` and `inspect`, and its audit row
+      of a rule change carries no prefix count. After a rollback, N-1 leaves out the
+      bot-only threads of the channels the prefixes kept and removes a stored copy of one
+      when it next reads the thread (cause `excluded_author`, rule id `bot_thread`). N-1
+      carries no column of the table, so each controls row it writes (an update of the
+      source's controls, or a retention or store check change applied) leaves the prefixes
+      empty, as rule 838 says for the rest of the rule. Once N serves again, prefixes still
+      stored apply again, and N reads each thread N-1 left out at its next listing and
+      writes it; an admin sets again the prefixes an N-1 write emptied. A rollback leaves
+      the column.
+      `tests/unit/test_chat_bot_threads.py` checks the gate on the write, the sync and the
+      release; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

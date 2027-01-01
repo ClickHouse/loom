@@ -6537,8 +6537,13 @@ still passes the gate, and removes it when the re-read shows the reaction.
 **Threads no person wrote in.** With the source's bot thread rule on
 (`Controls.bot_threads`, set with `knowledge.source.update` and `bot_threads`), a thread
 the gate admits is not written when every turn of its render has author kind `bot`, unless
-the rule keeps its channel or one of its messages is by an author it keeps, named as
-`exclude_authors` names one (`_bot_only`). The render is the copy's: without the messages
+the rule keeps its channel, by its id or because the channel's name starts with one of the
+rule's prefixes, or one of its messages is by an author it keeps, named as
+`exclude_authors` names one (`_bot_only`). The name is the one the turn's channel lookup
+stored in the channel's entry before any leg reads the channel (`_Turn.channel_name`), so
+the rule follows a rename from the next turn; a channel whose entry holds no name (an
+archive import's channel the source does not read) matches no prefix, never through the
+channel id a title falls back to. The render is the copy's: without the messages
 past the retention cut-off, unless a legal hold covers the thread, and without those of
 the excluded authors. A reply round checks the opt-out reaction first. The turn counts
 each such thread in `skipped` and in `bot_threads_left_out`. A stored copy of one is
@@ -6549,7 +6554,8 @@ the rule changes. A thread left out with no copy is kept in the sync state at it
 revision (`slack_bot_threads_left_out`, a map keyed by document, so under the Postgres
 authority a turn writes only the entries it changed), under a digest of the rule's lists,
 `exclude_authors` and the retention days (`slack_bot_threads_lists`). A later listing at
-that revision, by leg 1 or by the daily walk, leaves it out again unread; a reply moves
+that revision, by leg 1 or by the daily walk, leaves it out again unread, unless the rule
+keeps the thread's channel by then (a rename to a kept prefix, which changes no list); a reply moves
 the revision, so the thread is read and written once a person replies, and a listing at
 another revision or of a stored copy drops the entry. So does a listing of a thread a
 legal hold covers that started before the retention cut-off, since the hold keeps the
@@ -6564,7 +6570,10 @@ whose follow listing failed) are kept as they were. The map holds at most
 `knowledge_source_max_documents` entries, the threads that started first dropped first and
 counted in `bot_threads_forgotten`. The turn applies the rule only once every live process
 runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released hold keeps
-(`keep`) the copies it deferred under the rule.
+(`keep`) the copies it deferred under the rule. It applies the prefixes only once every
+live process runs migration 561 (`BOT_THREAD_PREFIXES_MIGRATION`), and a released hold
+judges a deferred copy by the same rule, reading the channel's name from the source's
+sync state (`keep` when that state cannot be read).
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,
@@ -6730,7 +6739,8 @@ Each planned document meets, in order:
   rules (`rule`), the authors it excludes (`answer_app_post`, each message, so a
   thread such an author started keeps the replies others wrote) and its bot thread rule
   (`bot_thread`, a thread whose every message left is a bot's, unless the rule keeps its
-  channel or one of its authors);
+  channel, by its id or by the name the source's sync holds for it, or one of its
+  authors);
 - the namespace's keep-out entries (`excluded: person`, by the message);
 - the source's refuse policy on the text the write would store, without the boilerplate
   the source's profile strips (`secret_refused`); a detector failure holds the text, as a

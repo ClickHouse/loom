@@ -108,6 +108,7 @@ from server.knowledge.domain.revalidation import LastPass
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
 from server.knowledge.domain.slack import (
     BOT_THREAD_KEEPS_MAX,
+    BOT_THREAD_PREFIX_RE,
     EXCLUDE_AUTHOR_RE,
     EXCLUDE_AUTHORS_MAX,
 )
@@ -546,7 +547,8 @@ _EXCLUDE_AUTHORS_VIEW = (
 )
 _BOT_THREADS_VIEW = (
     "Namespace admins only, for a chat source: whether it leaves out the threads no person "
-    "wrote in, and the channels and authors whose such threads it keeps; null for others."
+    "wrote in, and the channels, channel name prefixes and authors whose such threads it "
+    "keeps; null for others."
 )
 
 
@@ -573,6 +575,25 @@ class KnowledgeSourceBotThreads(ClosedModel):
         description="Bot and member ids, as `exclude_authors` names them, whose threads are "
         "kept in any channel; none by default.",
     )
+    keep_channel_prefixes: list[Annotated[str, Field(pattern=BOT_THREAD_PREFIX_RE.pattern)]] = (
+        Field(
+            default_factory=list,
+            max_length=BOT_THREAD_KEEPS_MAX,
+            description="Channel name prefixes, such as `incident-` (1-80 characters, no "
+            "space or `#`, taken in lowercase), whose channels' bot-only threads are kept "
+            "while the channel's current name starts with one, a name the sync has not read "
+            "matching none; none by default.",
+        )
+    )
+
+    @field_validator("keep_channel_prefixes", mode="before")
+    @classmethod
+    def _lowercase_prefixes(cls, v: Any) -> Any:
+        """Each prefix as the rule stores and matches it: in lowercase, without
+        surrounding spaces."""
+        if isinstance(v, list):
+            return [p.strip().lower() if isinstance(p, str) else p for p in v]
+        return v
 
 
 class KnowledgeSourceSetRetentionOutput(BaseModel):
@@ -4944,9 +4965,9 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         None,
         description="Namespace admins only, for a chat source, sent with no other change but "
         "`secret_policy`, `secret_allow_patterns` and `exclude_authors`: whether the source "
-        "leaves out the threads no person wrote in, and the channels and authors whose such "
-        "threads it keeps. It replaces the stored rule, which is off by default, from the "
-        "next pass; null leaves it as stored.",
+        "leaves out the threads no person wrote in, and the channels, channel name prefixes "
+        "and authors whose such threads it keeps. It replaces the stored rule, which is off "
+        "by default, from the next pass; null leaves it as stored.",
     )
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
