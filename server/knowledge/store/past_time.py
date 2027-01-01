@@ -412,11 +412,13 @@ async def retired_in_second(
     judge and counts for none. The condition is in the statement, so the statement sent
     is the same whatever rows it finds. The chunks are read by the retired ingestions'
     range of the table's key, the first chunk of each. The documents in `besides` are
-    left out: the caller counted them."""
+    left out: the caller counted them. With no `source_uri` the count scans the namespace
+    by its names, so the read holds the request's store figures back by its scope
+    (`request_work.decided_terms`), as it does at one address."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     rest = " AND source_uri NOT IN {besides:Array(String)}" if besides else ""
     params: dict[str, Any] = {"org": org, "uri": source_uri, "besides": besides or [], "k_s": k_s}
-    admitted, names = await label_scope.terms(params, org=org, targets=[namespace])
+    admitted, names = await request_work.decided_terms(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(
         f"""
         SELECT uniqExact(source_uri) AS n FROM loom.chunks
@@ -478,9 +480,12 @@ async def holds_imported(org: str, namespace: str, *, ch: _CHClient | None = Non
     row of class `imported` the label condition admits, the class whose replaced versions
     the retired-version purge deletes under every name; a row the request may not read
     adds no gap. No `FINAL`: a row of that class a later write replaced counts until a
-    merge drops it, which only adds a gap."""
+    merge drops it, which only adds a gap. The read scans the namespace by its names, so
+    it holds the request's store figures back by its scope
+    (`request_work.decided_scope`)."""
     params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(label, params)
     row = await (ch or _default_client()).query_one(
         "SELECT 1 AS held FROM loom.documents WHERE org = {org:String} AND "
         f"{names} AND source_class = 'imported' LIMIT 1",

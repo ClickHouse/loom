@@ -1257,10 +1257,11 @@ class ClickHouseSettings(BaseModel):
     # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
     # document vector index's graphs before a search reads them. A content search kills a
     # hedge's losing statement on every replica of its content warehouse's cluster of this
-    # name, and an org deletion reads every replica's cache of a dedicated warehouse it
-    # drops there, waiting on a service that does not know the name rather than read one
-    # replica. A server without it answers for itself; '' reads only the connected server.
-    # A ClickHouse of more than one replica sets it to the cluster that holds
+    # name, the compaction pass counts the writer replicas that answer there, and an org
+    # deletion reads every replica's cache of a dedicated warehouse it drops there, waiting
+    # on a service that does not know the name rather than read one replica. A server
+    # without it answers for itself; '' reads only the connected server. A ClickHouse of
+    # more than one replica sets it to the cluster that holds
     # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
     # server each read reaches, and a cluster with a replica that does not answer leaves
     # every graph cold. A failed knowledge write waits for its unanswered sends on every

@@ -787,7 +787,10 @@ SEARCH = "search.internal:8443"
 
 
 def _warehouse_row(
-    services: list[str], replicas: tuple[int, int] = (1, 1), cloud_service: str = ""
+    services: list[str],
+    replicas: tuple[int, int] = (1, 1),
+    cloud_service: str = "",
+    writer_replicas: int = 1,
 ) -> dict[str, Any]:
     least, most = replicas
     return {
@@ -796,6 +799,7 @@ def _warehouse_row(
         "search_replicas_min": least,
         "search_replicas_max": most,
         "cloud_service": cloud_service,
+        "writer_replicas": writer_replicas,
     }
 
 
@@ -849,6 +853,43 @@ async def test_register_warehouse_refuses(
             content_directory.Writing(conn), name, writer, search, search_replicas=replicas
         )
     assert conn.inserted == []
+
+
+class _Replicas(_Conn):
+    """A connection whose one warehouse row is `w1`'s, recording the writer replicas set."""
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        if sql.startswith("UPDATE loom.content_warehouses SET writer_replicas = $2"):
+            self.inserted.append(args)
+            return args[0] if args[0] == "w1" else None
+        return await super().fetchval(sql, *args)
+
+
+async def test_a_warehouse_records_how_many_replicas_its_writer_service_runs() -> None:
+    """Fails when the count is not written, the registry's generation is not bumped so
+    processes keep the old count, or the registry does not read it back."""
+    conn = _Replicas()
+    w = content_directory.Writing(conn)
+    await content_directory.set_writer_replicas(w, "w1", 2)
+    assert conn.inserted == [("w1", 2)] and w.notices
+    read = content_directory._warehouse(_warehouse_row([WRITER, SEARCH], writer_replicas=2))
+    assert read == Warehouse("w1", WRITER, SEARCH, writer_replicas=2)
+    # A warehouse is registered with one, which waits for no replica.
+    assert Warehouse("w1", WRITER, SEARCH).writer_replicas == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "replicas", "refusal"),
+    [("w1", 0, "at least 1"), ("w2", 2, "not registered")],
+)
+async def test_the_writer_replicas_refuse_fewer_than_one_and_an_unregistered_warehouse(
+    name: str, replicas: int, refusal: str
+) -> None:
+    conn = _Replicas()
+    w = content_directory.Writing(conn)
+    with pytest.raises(ShardRefused, match=refusal):
+        await content_directory.set_writer_replicas(w, name, replicas)
+    assert not w.notices
 
 
 @pytest.mark.parametrize("services", [[], [WRITER], [WRITER, SEARCH, "other.internal:8443"]])
@@ -1316,6 +1357,7 @@ CALLER_ROLES = {
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "compact_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "_bounds"): "writer",
+    ("server/erasure/app/content_compaction.py", "rewrite_shard"): "writer",
     ("server/erasure/app/content_retired_purge.py", "purge_shard"): "writer",
     ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
     ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",

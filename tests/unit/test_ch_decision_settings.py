@@ -3528,6 +3528,33 @@ async def _record_writers(client: _SettingsRecorder) -> None:
         )
 
 
+async def _past_time_hidden_heads(client: _SettingsRecorder) -> None:
+    """The heads a past-time list counts for the keys its naming statement leaves out for
+    a hidden version that decides at the time asked (`past_time.heads_behind` with
+    `listed`), read for a request whose label scope leaves rows out: the statement finds
+    those keys in the rows the label condition refuses, so a granule the condition cache
+    skipped before a label set was removed would hide a key the page counts."""
+
+    async def narrowing(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"team": ("ops#0:default_label",)})
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(label_scope, "_loader", narrowing)
+        await past_time_store.heads_behind(
+            past_time_store.ScopeQuery("acme", "team", "*", "*", "*"),
+            1,
+            scope=WHOLE_NAMESPACE,
+            after=None,
+            up_to=None,
+            since_s=0,
+            margin_s=60,
+            listed=past_time_store.Listed(None, None, now),
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert len(client.sent) == 1
+
+
 async def _record_history_start(client: _SettingsRecorder) -> None:
     """Where the record history starts, for a past-time record query whose label scope
     leaves out a removal: it leaves out the records whose writer's memory row carries one,
@@ -6292,6 +6319,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "connected source cover": _source_cover,
+    # The heads a past-time list counts for keys left out for a hidden deciding version.
+    "past-time list's hidden heads": _past_time_hidden_heads,
     # The read of a failed text write's row at its version, which decides whether its
     # chunks are dropped: on one server, and on every replica of a replicated cluster.
     "text write settle": lambda c: _text_write_settle(c, None),
