@@ -4,10 +4,13 @@ Both profile builders read the same rows: the user's current facts, nothing
 superseded, rejected, in status `proposed` (not a fact yet), a duplicate, past its
 stated end or TTL, nothing about someone else, nothing undecided (a decision recorded
 as proposed, or a coding capture's idea nobody decided, `memory_stage`), no refuted or
-set-aside row (`record_kinds`), no stored request to forget, and never a `high` row
-(readable by key only, never folded into a profile). A fact's value is served without
-the hedge it was stored with while nobody had decided it (`memory_stage.decided_value`).
-The free-text fold also keeps to facts the extractor keyed on the user (`user_…`).
+set-aside row (`record_kinds`), no stored request to forget, never a `high` row
+(readable by key only, never folded into a profile), and no row that carries a label
+set or a removal entry (`labels.derivable`): a profile is stored with neither, so every
+reader of the namespace reads it, and reads every row it is built from. A fact's value
+is served without the hedge it was stored with while nobody had decided it
+(`memory_stage.decided_value`). The free-text fold also keeps to facts the extractor
+keyed on the user (`user_…`).
 
 A structured profile carries its tags (`profile_tags`): the hash of the schema
 it was built under, the digest of the rows it was built from (`SOURCES_DIGEST`,
@@ -47,6 +50,9 @@ CURRENT_FACTS = (
     AND NOT arrayExists(t -> startsWith(t, 'attribute:'), tags)
     AND NOT has(tags, 'about:other')
     AND NOT has(tags, 'forget')
+    -- a row with a label set or a removal entry feeds no derivation: a reader of the
+    -- namespace may not read it, and every reader reads the profile
+    AND label_set_id = 0 AND empty(reach_removed)
     -- an undecided memory (a decision recorded as proposed, an idea a coding session
     -- floated) was put forward, not chosen: no standing fact yet
 """
@@ -189,8 +195,9 @@ async def sources_digest(
 ) -> tuple[str, int]:
     """The user's sources digest and count now; ('', 0) when there are none. It is
     compared with the digest a profile was built at, so it reads what the worker builds
-    from (`users_behind`, `user_facts`): the namespace's own rows, whichever labelled rows
-    the caller may read beside them. It serves no source."""
+    from (`users_behind`, `user_facts`): the namespace's own facts with no label set and
+    no removal entry (`CURRENT_FACTS`), which every reader of the namespace reads, so the
+    answer is the same whatever its caller is served. It serves no source."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,

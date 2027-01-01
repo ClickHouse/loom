@@ -23,7 +23,7 @@ from datetime import datetime
 from itertools import batched
 from typing import Any, Final, Literal, NamedTuple
 
-from server.core import ch_params, governance_journal, label_scope
+from server.core import ch_params, governance_journal, label_scope, request_work
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
@@ -1666,13 +1666,16 @@ async def witness_candidates(
     `loom.documents` under the request's label scope over `f.namespaces`, less the
     copies `exclude` leaves out (`copy_freshness.Withheld.sql`). Over mirrors, `f` names
     the sources whose copies the read keeps, the stored keys that may admit the reader and
-    the observed sources whose copies store none."""
+    the observed sources whose copies store none. The read scans the namespaces by their
+    names, so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`)."""
     if not f.namespaces:
         return []
     params: dict[str, Any] = {"org": org, "w_ns": after[0], "w_uri": after[1], "n": n}
+    label = await request_work.decided_scope(org, f.namespaces)
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=f.namespaces, prefix="wl"),
+        label_scope.namespaces_sql(label, params, prefix="wl"),
         "superseded_at IS NULL",
         after_named_sql(("namespace", "source_uri"), ("w_ns", "w_uri"), ("String", "String")),
         *_candidate_terms(f, params),

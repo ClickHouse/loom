@@ -65,10 +65,11 @@ settings:
   # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
   # document vector index's graphs before a search reads them. A content search kills a
   # hedge's losing statement on every replica of its content warehouse's cluster of this
-  # name, and an org deletion reads every replica's cache of a dedicated warehouse it
-  # drops there, waiting on a service that does not know the name rather than read one
-  # replica. A server without it answers for itself; '' reads only the connected server.
-  # A ClickHouse of more than one replica sets it to the cluster that holds
+  # name, the compaction pass counts the writer replicas that answer there, and an org
+  # deletion reads every replica's cache of a dedicated warehouse it drops there,
+  # waiting on a service that does not know the name rather than read one replica. A
+  # server without it answers for itself; '' reads only the connected server. A
+  # ClickHouse of more than one replica sets it to the cluster that holds
   # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
   # server each read reaches, and a cluster with a replica that does not answer leaves
   # every graph cold. A failed knowledge write waits for its unanswered sends on every
@@ -187,17 +188,20 @@ settings:
 
   # --- caller-shaped read ceilings ---
   # Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or
-  # globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs,
-  # run.compare_revisions). A ceiling only lowers the statement's own value, so no
-  # request can widen it; 0 = none. The shipped loom_reader profile
-  # (nlp_user_settings.xml) caps these three at their defaults, with a floor no
+  # globs, memory.aggregate, memory.record.query, run.reliance's read of document
+  # passages, run.revision_runs, run.compare_revisions). A ceiling only lowers the
+  # statement's own value, so no request can widen it; 0 = none. The shipped loom_reader
+  # profile (nlp_user_settings.xml) caps these three at their defaults, with a floor no
   # statement can go under (time: 0.05 s, code.grep's statement floor), so none can be
   # set to 0 even in the SQL. Raising a setting above its cap needs the profile raised
   # too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is
   # then clamped to ch_timeout_read_s, which the profile's cap matches).
 
   # Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so
-  # the loom_reader profile's cap applies. [restart]
+  # a read run as the reader user takes the loom_reader profile's cap. It also bounds
+  # run.reliance's receipt read, which runs as ch_user under no other ceiling of this
+  # group and no profile cap: at 0 that read has only ch_timeout_read_s, and no bound
+  # when that is 0 too. [restart]
   # ch_caller_shaped_max_execution_s: 30.0
 
   # Bytes of memory one caller-shaped read may use; 0 = no ceiling, so the loom_reader
@@ -1347,7 +1351,8 @@ settings:
   # self_signup: "off"
 
   # Default org for self-signed tokens, and the only org a sign-up without an org
-  # admin's invitation link makes accounts in. [restart]
+  # admin's invitation link makes accounts in. A blank value takes the default; `*` and
+  # `-` are refused: neither names an org. [restart]
   # self_signup_org: "dev"
 
   # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
@@ -4701,8 +4706,10 @@ settings:
   # Batch log rows a content shard's restore reads at once while it replays a namespace
   # (docs/architecture/content-shards.md#restore), shared by its writer buckets as
   # content_restore_page_bytes is: each bucket holds the rows it read until their
-  # batches are decided. One row is one batch, whose size no setting bounds. Read at
-  # each namespace; the default is an estimate. [live]
+  # batches are decided. One row is one batch, whose size no setting bounds. Each
+  # namespace the restore brings back at once
+  # (knowledge_content_recount_now_concurrency) reads its own. Read at each namespace;
+  # the default is an estimate. [live]
   # content_restore_page_rows: 100
 
   # Logged payload bytes a content shard's restore reads at once while it replays a
@@ -4710,8 +4717,8 @@ settings:
   # it inserts what the shard lacks of them; a read or a page passes this by at most one
   # batch. Beside these it holds one parsed batch a writer bucket waiting for its turn
   # and the heads of the batches whose outcome no record names; a parsed batch takes
-  # several times its payload. Read at each namespace; the default is an estimate.
-  # [live]
+  # several times its payload. Each namespace the restore brings back at once holds its
+  # own. Read at each namespace; the default is an estimate. [live]
   # content_restore_page_bytes: 67108864
 
   # Queue rows a content shard's restore reads at once, with their heads, vectors and
@@ -5327,6 +5334,15 @@ settings:
   # larger ranges read fewer heads
   # (docs/architecture/content-shards.md#the-daily-recount). [live]
   # knowledge_content_recount_range_postings: 50000000
+
+  # Statements a content restore runs at once across its namespaces, and term ranges a
+  # split's or a cutover's recount reads at once. In a restore, a namespace's steps hold
+  # one slot, and during its term_df recount each of its term ranges holds one instead.
+  # At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. The
+  # restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones
+  # its recount takes about 5 hours and slows the shard's other writes
+  # (docs/architecture/content-shards.md#restore). [restart]
+  # knowledge_content_recount_now_concurrency: 8
 
   # Seconds one recount pass may run. A step's statements get half of what is left after
   # the settle wait, and a term read in slices is read within one step: at about 2M

@@ -313,6 +313,7 @@ def test_a_final_requires_lite_before_it_publishes_images_or_packages() -> None:
         assert "needs.lite.outputs.smoke_result == 'success'" in jobs[name]["if"]
     assert "needs.pypi-lite.result == 'success'" in jobs["pypi"]["if"]
     assert "needs.pypi-lite.result == 'success'" in jobs["npm-lite"]["if"]
+    assert "needs.pypi-lite.result == 'success'" in jobs["homebrew"]["if"]
 
     def needs(job: dict) -> list[str]:
         value = job.get("needs", [])
@@ -328,6 +329,7 @@ def test_a_final_requires_lite_before_it_publishes_images_or_packages() -> None:
         "pypi-lite",
         "npm-lite",
         "pypi",
+        "homebrew",
     }
 
 

@@ -291,9 +291,12 @@ def serves_original(row: DocumentRow | None) -> bool:
 
 async def _current_where(org: str, namespace: str, params: dict[str, Any]) -> str:
     """The condition of the documents `current_document_tally` counts, under the request's
-    label scope, its values bound into `params`."""
+    label scope, its values bound into `params`. The count scans the namespace by its
+    names, so the read holds the request's store figures back by its scope
+    (`request_work.decided_scope`)."""
     params["org"] = org
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(label, params)
     return f"org = {{org:String}} AND {names} AND superseded_at IS NULL"
 
 
@@ -335,10 +338,13 @@ async def own_document_counts(
     """Current documents of the namespace itself, without its shadow's, that the request
     reads, and how many of them carry no removal entry. A document that carries none
     passes every term of any request's condition, so the second count is the same for
-    every reader of the namespace."""
+    every reader of the namespace. The count scans the namespace by its name, so the read
+    holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     label = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
     names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         "SELECT count() AS n, countIf(empty(reach_removed)) AS bare "
@@ -351,10 +357,12 @@ async def own_document_counts(
 
 async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
     """Whether the namespace holds a current document written for no one user
-    (`user_id` is '-')."""
+    (`user_id` is '-'). The read scans the namespace by its names, so it holds the
+    request's store figures back by its scope (`request_work.decided_scope`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         "SELECT 1 AS found FROM loom.documents FINAL "
         f"WHERE org = {{org:String}} AND {names} "
@@ -366,10 +374,12 @@ async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | No
 
 async def shared_document_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """How many current documents the namespace holds written for no one user (`user_id`
-    is '-')."""
+    is '-'). The count scans the namespace by its names, so it holds the request's store
+    figures back by its scope (`request_work.decided_scope`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         "SELECT count() AS n FROM loom.documents FINAL "
         f"WHERE org = {{org:String}} AND {names} "
@@ -382,13 +392,16 @@ async def shared_document_count(org: str, namespace: str, *, ch: _CHClient | Non
 async def current_document_counts(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """Live documents directly in each requested namespace, including empty ones."""
+    """Live documents directly in each requested namespace, including empty ones. The
+    count scans the namespaces by their names, so it holds the request's store figures
+    back by its scope (`request_work.decided_scope`)."""
     if not namespaces:
         return {}
     ch = ch or _default_client()
     # One group per target and one per its shadow.
     params: dict[str, Any] = {"org": org, "lim": 2 * len(namespaces)}
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    label = await request_work.decided_scope(org, namespaces)
+    names = label_scope.namespaces_sql(label, params)
     rows = await ch.query_all(
         "SELECT namespace, count() AS n FROM loom.documents FINAL "
         f"WHERE org = {{org:String}} AND {names} "
@@ -524,10 +537,13 @@ async def uris_at_address_sha256(
     (`removal_audit.address_sha256`) is among `address_sha256s`, in one statement: no table
     keys a document by its address hash, so it hashes every row of the namespace. It reads
     every row whatever the label condition hides: its caller (`document_state.stored_at`)
-    answers hashes alone, each judged by its address's head under the condition."""
+    answers hashes alone, each judged by its address's head under the condition. It reads
+    rows the caller may not be served, so the read holds the request's store figures back
+    where the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
     at = sorted(set(address_sha256s))
     if not at:
         return []
+    await request_work.withhold_store_parts_in(org)
     # `hex` answers upper case: the hashes are upper-cased once, not each row lowered.
     among, params = ch_params.one_of("hex(SHA256(source_uri))", [h.upper() for h in at], "at")
     rows = await (ch or _default_client()).query_all(
@@ -904,7 +920,9 @@ async def label_judged(
     row of the namespace out and, with `deleted_heads` (as in `label_hidden`), the org
     holds no labelled row either; so a derived shadow's sources always come with their
     rows. With `deleted_heads` a kept source comes with its row under the target, and a
-    source with only a shadow row there is left out or absent."""
+    source with only a shadow row there is left out or absent. The sources are read in
+    slices of one parameter's bound (`ch_params.chunks`), each name's statements once per
+    slice."""
     if scope is None:
         scope = await judged_scope(org, namespace)
     else:
@@ -914,24 +932,27 @@ async def label_judged(
     both = deleted_heads and await judges_deleted_heads(org, namespace)
     if not scope.leaves_out(namespace) and not both:
         return {}, set()
-    kept, hidden = await _by_label(
-        org, namespace, source_uris, scope, ch, own_write, deleted_heads=both
-    )
-    return {uri: rows[0] for uri, rows in kept.items()}, hidden
+    kept: dict[str, dict[str, Any]] = {}
+    hidden: set[str] = set()
+    for part in ch_params.chunks(list(dict.fromkeys(source_uris))):
+        rows, out = await _by_label(org, namespace, part, scope, ch, own_write, deleted_heads=both)
+        kept |= {uri: found[0] for uri, found in rows.items()}
+        hidden |= out
+    return kept, hidden
 
 
 async def judges_deleted_heads(org: str, *namespaces: str) -> bool:
     """Whether a read that answers from deleted heads of `namespaces` judges them under
     their derived shadows too (`label_hidden`'s `deleted_heads`, `known_uris`, the heads
-    `source_claims` serves with deleted ones, the lists that keep deleted documents,
-    `_judged_sql`, and the writes, deletes and inspect reads of an address, `moved_away`
-    and `moved_and`): whether an address there may hold a tombstone a labelled write left
-    when it stored the document in the derived shadow. A labelled write lands in the
-    shadow of a namespace a caller writes, never of a reserved name (a mirror, a code
-    store, a shadow), and only in an org that may hold a labelled row. Decided by the
-    names and the org's label state, never by a row, so `knowledge.bulk_add` decides by it
-    whether it reads the target's holds whatever its addresses hold
-    (`writes._Bulk.hides_heads`)."""
+    `source_claims` serves with deleted ones, the lists that keep deleted documents and
+    the stale list's page, `judged_and` and `outranked_and`, and the writes, deletes and
+    inspect reads of an address, `moved_away` and `moved_and`): whether an address there may
+    hold a tombstone a labelled write left when it stored the document in the derived
+    shadow. A labelled write lands in the shadow of a namespace a caller writes, never of a
+    reserved name (a mirror, a code store, a shadow), and only in an org that may hold a
+    labelled row. Decided by the names and the org's label state, never by a row, so
+    `knowledge.bulk_add` decides by it whether it reads the target's holds whatever its
+    addresses hold (`writes._Bulk.hides_heads`)."""
     return any(not is_reserved_name(n) for n in namespaces) and (
         await label_scope.may_hold_labelled_rows(org)
     )
@@ -1824,9 +1845,12 @@ async def protected_in(
     """The first live protected document of `namespaces`, in address order; None when none
     is. The candidates come from the namespaces' key ranges of one narrow column, then
     FINAL reads only their keys and keeps a document whose newest version is live and
-    still protected."""
+    still protected. It reads every row, whatever its caller is served, so the read holds
+    the request's store figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
     if not namespaces:
         return None
+    await request_work.withhold_store_parts_in(org)
     where = "org = {org:String} AND namespace IN {nss:Array(String)} AND protected_by != ''"
     row = await (ch or _default_client()).query_one(
         "SELECT namespace, source_uri, protected_by, protected_at FROM loom.documents FINAL"
@@ -1845,7 +1869,10 @@ async def protected_in(
 async def holds_protected(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
     """Whether a version of a document of the namespace was protected: one narrow column of
     its key range, without FINAL (a protection removed since reads as held, which only a
-    note answers)."""
+    note answers). It reads every row, whatever its caller is served, so the read holds
+    the request's store figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     row = await (ch or _default_client()).query_one(
         "SELECT 1 FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String}"
         " AND protected_by != '' LIMIT 1",
@@ -1954,7 +1981,10 @@ async def shared_items(
     """How many item addresses both copy sets hold a live copy of: one statement, which
     reads `other`'s rows only at the stored addresses `own`'s items would have there (the
     table key's `source_uri`), so a small set counted against a large one reads the small
-    one's share of it; the text of neither is read."""
+    one's share of it; the text of neither is read. Each set's rows are read by its
+    namespace's name, so the read holds the request's store figures back where the org may
+    hold a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS n FROM (SELECT DISTINCT source_uri FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {other_ns:String} "
@@ -1979,7 +2009,10 @@ async def shared_items(
 
 
 async def held_items(org: str, held: CopySet, *, ch: _CHClient | None = None) -> int:
-    """How many item addresses the copy set holds a live copy of; no text is read."""
+    """How many item addresses the copy set holds a live copy of; no text is read. The
+    count scans the set's namespace by its name, so it holds the request's store figures
+    back where the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     row = await (ch or _default_client()).query_one(
         "SELECT count(DISTINCT source_uri) AS n FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
@@ -2028,7 +2061,11 @@ async def item_addresses(
     split by whether `other` holds a live copy of the same item. An address is the stored
     address less `own`'s suffix, so `address + suffix` is where either set stores it. Each
     statement reads the table key: the page from its bound, then `other`'s copies at the
-    page's addresses, one statement per part that fits a form field; no text is read."""
+    page's addresses, one statement per part that fits a form field; no text is read. The
+    page scans the set's namespace by its name, so the read holds the request's store
+    figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     client = ch or _default_client()
     rows = await client.query_all(
         _STORED_PAGE,
@@ -2268,13 +2305,16 @@ async def live_uris_by_link(
     reads with sequential consistency. Under the Postgres authority it reads without, as
     that head read does, and a document's head newer than the row the statement found
     answers for the document's link (`_linked_at_heads`); a link only a head carries yet
-    is found once the replica that answers holds the commit that gave it."""
+    is found once the replica that answers holds the commit that gave it. The statement
+    scans the namespace by its name, so the read holds the request's store figures back by
+    its scope (`request_work.withhold_store_parts_under`)."""
     from server.core import pg
 
     if not links:
         return {}
     params: dict[str, Any] = {"org": org, "links": links, "n": LINK_CANDIDATES * len(links)}
     scope = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, scope)
     sql = label_scope.fill(_BY_LINK_SQL, scope, params)
     authority = pg.enabled()
     try:
@@ -2858,15 +2898,30 @@ async def documents_term(
     exclude_replaced: bool,
     exclude: Callable[[dict[str, Any]], str] | None,
     hidden: Collection[HiddenFilter] = (),
+    uri_prefixes: Sequence[str] = (),
+    uri_contains: str = "",
 ) -> Callable[[dict[str, Any]], str]:
     """A term over `namespace` and `source_uri` that keeps the documents of `namespaces`
     a list with these filters keeps (`list_filters_sql`, `property_equals_sql`,
-    `not_replaced_sql`, `hidden_sql`, `exclude`): the stale list's document filter, so a
-    filter means one thing in every list."""
-    scope = await label_scope.scope(org, namespaces)
+    `not_replaced_sql`, `hidden_sql`, `exclude`, and with `include_superseded` a deleted
+    one only where its address is judged by it, `judged_and`): the stale list's document
+    filter, so a filter means one thing in every list. `uri_prefixes` and `uri_contains`,
+    the list's address filter, which the read it is nested in applies, bound the
+    addresses the judgement reads. The statement that takes it scans the namespaces by
+    their names, so the request's store figures are held back by its scope
+    (`request_work.decided_scope`) before it is built."""
+    scope = await request_work.decided_scope(org, namespaces)
+    judged_params: dict[str, Any] = {}
+    judged = ""
+    if include_superseded:
+        prefixes = prefixes_sql(judged_params, uri_prefixes, contains=uri_contains)
+        judged = await judged_and(
+            judged_params, org, namespaces, scope, prefixes=prefixes, org_param="dt_org"
+        )
 
     def term(params: dict[str, Any]) -> str:
         params["dt_org"] = org
+        params.update(judged_params)
         names = label_scope.namespaces_sql(scope, params, prefix="dt")
         where = list_filters_sql(
             params,
@@ -2877,7 +2932,7 @@ async def documents_term(
         )
         where += property_equals_sql(params, org, label_scope.read_names(scope), property_equals)
         where += not_replaced_sql(params, org, scope, exclude_replaced)
-        where += hidden_sql(params, hidden) + excluded_sql(params, exclude)
+        where += hidden_sql(params, hidden) + excluded_sql(params, exclude) + judged
         return (
             "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL"
             f" WHERE org = {{dt_org:String}} AND {names}{where})"
@@ -2930,22 +2985,26 @@ async def list_with_chunk_counts(
     deleted document only where it is the row its address is judged by across its
     namespace and the derived shadow, as `list_deleted` judges one (`_judged_sql`), so a
     tombstone a live or newer row under the other name outranks is not listed, whatever
-    label that row carries. The term reads both names' rows whatever the request's label
-    scope hides, so the request holds its store figures back by the scope and the org
-    first (`request_work.withhold_store_parts_under`). It is sent where a labelled write
-    may have moved a document into a shadow (`judges_deleted_heads`): in an org that holds
-    no labelled row no shadow row can outrank a tombstone.
+    label that row carries. It is sent where a labelled write may have moved a document
+    into a shadow (`judges_deleted_heads`): in an org that holds no labelled row no shadow
+    row can outrank a tombstone.
 
     `order` names the time that is newest first: the write time (`ingested`) or
     `dated_at` (`recent`). The sort and the keyset are the order's three keys
     (`list_order.keys`), each descending: pass the last row's `list_order.position` as
     `cursor` to skip past it. `FINAL` keeps one row per `(namespace, source_uri)`, so
     the three name one row and no two rows share a position.
+
+    The statement reads every row of the names in the granules it takes, and with the
+    deleted documents' term both names' rows whatever the scope hides, and applies the
+    label condition after the merge, so the rows and bytes it reads grow with a document
+    the caller is not served: the request's store figures are decided by the scope and
+    the org before it (`request_work.decided_scope`), whatever it finds.
     """
     ch = ch or _default_client()
     sort_keys = list_order.keys(order)
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    scope = await label_scope.scope(org, namespaces)
+    scope = await request_work.decided_scope(org, namespaces)
     names = label_scope.namespaces_sql(scope, params)
     extra_where = list_filters_sql(
         params,
@@ -2961,9 +3020,8 @@ async def list_with_chunk_counts(
     extra_where += property_equals_sql(params, org, label_scope.read_names(scope), property_equals)
     extra_where += not_replaced_sql(params, org, scope, exclude_replaced)
     extra_where += excluded_sql(params, exclude)
-    if include_superseded and await judges_deleted_heads(org, *namespaces):
-        await request_work.withhold_store_parts_under(org, scope)
-        extra_where += _judged_sql(params, namespaces, prefixes, scope)
+    if include_superseded:
+        extra_where += await judged_and(params, org, namespaces, scope, prefixes=prefixes)
     page = await ch.query_all(
         f"""
         SELECT {_LIST_COLUMNS}
@@ -3083,6 +3141,47 @@ async def list_deleted(
     )
 
 
+async def deleted_heads_and(
+    org: str, namespace: str, scope: label_scope.LabelScope, params: dict[str, Any]
+) -> str:
+    """' AND …' for a read of `namespace`'s own rows with `FINAL` that answers from a
+    deleted head (a legal hold's page of documents and its counts per source), keeping a
+    row only where `label_hidden` with `deleted_heads` keeps its address. A live row is
+    kept. A deleted one is left out where the derived shadow's newest row at its address,
+    as `FINAL` resolves it, is one `scope` does not admit and no other person's kept
+    version the request does not read (`_unkept_sql`), and that row is live, or deleted
+    and judged over the namespace's row (`_judged_sql`: at its version or newer). So the
+    tombstone a labelled write left when it moved a document into the shadow under a set
+    the scope does not read is left out; a kept version the scope does not read takes no
+    part. The shadow's rows are read only at the addresses of the namespace's deleted rows,
+    and the namespace's rows at the addresses whose shadow row is deleted and hidden. The
+    rows' own removal entries are the read's to test (`label_scope.removals_and`). '' where
+    no shadow row can outrank a tombstone (`judges_deleted_heads`: a reserved name, an org
+    that holds no labelled row), so the statement is decided by the name and the org's
+    label state, never by a row. Its values are set in `params`, beside `org`, under names
+    that start with `jd` and `dh`."""
+    if not await judges_deleted_heads(org, namespace):
+        return ""
+    target, params["jd_shadow"] = key_names(namespace)
+    params["jd_target"] = target
+    deleted = (
+        "SELECT source_uri FROM loom.documents WHERE org = {org:String}"
+        " AND namespace = {jd_target:String} AND superseded_at IS NOT NULL"
+    )
+    admitted = label_scope.namespaces_sql(scope, params, prefix="dh")
+    hidden = (
+        "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String}"
+        f" AND namespace = {{jd_shadow:String}} AND source_uri IN ({deleted})"
+        f" AND NOT {admitted}{_unkept_sql(params, scope, target, 'dhk')}"
+    )
+    judged = _judged_sql(
+        params, [namespace], f" AND source_uri IN ({hidden} AND superseded_at IS NOT NULL)", scope
+    )
+    return f"""
+          AND (superseded_at IS NULL
+               OR (source_uri NOT IN ({hidden} AND superseded_at IS NULL){judged}))"""
+
+
 def _judged_sql(
     params: dict[str, Any],
     namespaces: Sequence[str],
@@ -3090,6 +3189,8 @@ def _judged_sql(
     label: label_scope.LabelScope,
     *,
     deleted_term: str = "",
+    org: str = "org",
+    negated: bool = False,
 ) -> str:
     """' AND …' keeping every live row, and a deleted row of one of `namespaces`' targets or
     of a target's derived shadow only when it is the row its address is judged by
@@ -3102,7 +3203,8 @@ def _judged_sql(
     target at any other one is its address's only row. The rows are read whatever label
     they carry: the read it is added to applies the request's label condition to the
     judged row. `prefixes` is the read's address filter (`prefixes_sql`), its values
-    already in `params`.
+    already in `params`, and `org` names the parameter of the org. `negated` keeps the
+    rows the term leaves out instead (`outranked_and`).
 
     With `deleted_term`, a term that holds for a row of the read that answers from a
     target's deleted document at its address (`moved_and`), it keeps every other row, and
@@ -3116,10 +3218,7 @@ def _judged_sql(
     params["jd_names"] = every_key_name(targets)
     params["jd_shadows"] = [shadow_of(t) for t in targets]
     unkept = "".join(_unkept_sql(params, label, t, f"jd{i}") for i, t in enumerate(targets))
-    in_shadow = (
-        "SELECT source_uri FROM loom.documents"
-        f" WHERE org = {{org:String}} AND namespace IN {{jd_shadows:Array(String)}}{prefixes}"
-    )
+    in_shadow = _in_shadow_sql(prefixes, org)
     columns = "superseded_at, label_set_id"
     judged = "jd_target, source_uri, max((version, namespace))"
     keep = f"""superseded_at IS NULL
@@ -3136,19 +3235,77 @@ def _judged_sql(
                           OR maxIf(version, namespace != jd_target)
                              >= maxIf(version, namespace = jd_target))"""
     return f"""
-          AND ({keep} (
+          AND {"NOT " if negated else ""}({keep} (
                    SELECT {judged}
                    FROM (
                        SELECT {target_sql()} AS jd_target, source_uri, namespace, version,
                               {columns}
                        FROM loom.documents
-                       WHERE org = {{org:String}} AND namespace IN {{jd_names:Array(String)}}
+                       WHERE org = {{{org}:String}} AND namespace IN {{jd_names:Array(String)}}
                          AND source_uri IN ({in_shadow})
                        ORDER BY namespace, source_uri, version DESC
                        LIMIT 1 BY namespace, source_uri)
                    WHERE 1{unkept}
                    GROUP BY jd_target, source_uri
                    HAVING {having}))"""
+
+
+def _in_shadow_sql(prefixes: str, org: str = "org") -> str:
+    """The addresses `_judged_sql` judges: those a target's derived shadow holds a row at,
+    of the ones `prefixes` keeps; `jd_shadows` names the shadows."""
+    return (
+        "SELECT source_uri FROM loom.documents"
+        f" WHERE org = {{{org}:String}} AND namespace IN {{jd_shadows:Array(String)}}{prefixes}"
+    )
+
+
+async def judged_and(
+    params: dict[str, Any],
+    org: str,
+    namespaces: Sequence[str],
+    scope: label_scope.LabelScope,
+    *,
+    prefixes: str = "",
+    org_param: str = "org",
+) -> str:
+    """`_judged_sql` for a read of `namespaces`' rows under `scope` that may take a deleted
+    one: the list by time and the folder with `include_superseded`, the stale list's
+    document filter with it, and the stale list's page under a scope that leaves rows out.
+    Sent where a labelled write may have moved a document into a shadow
+    (`judges_deleted_heads`); '' where no shadow row can outrank a tombstone. The deleted
+    list and `moved_and` send `_judged_sql` themselves. `prefixes` bounds the addresses it
+    judges, its values already in `params`; `org_param` names the parameter of the org."""
+    if not await judges_deleted_heads(org, *namespaces):
+        return ""
+    return _judged_sql(params, namespaces, prefixes, scope, org=org_param)
+
+
+async def outranked_and(
+    params: dict[str, Any],
+    org: str,
+    namespaces: Sequence[str],
+    scope: label_scope.LabelScope,
+    *,
+    prefixes: str,
+) -> str:
+    """' AND …' for a read keyed by `(namespace, source_uri)` under the plain filter of
+    `namespaces`, which admits its rows without reading their documents (the stale list's
+    page): it leaves out each address of a target whose deleted row `judged_and` would not
+    keep there, the tombstone a labelled write left when it moved the document into the
+    derived shadow. It reads the rows of the targets and their shadows, whatever their
+    label, only at the addresses the shadow holds a row at, of those `prefixes` keeps, its
+    values already in `params`, so any other address, one with no document row too, keeps
+    its place. '' where `judged_and` sends nothing."""
+    if not await judges_deleted_heads(org, *namespaces):
+        return ""
+    outranked = _judged_sql(params, namespaces, prefixes, scope, negated=True)
+    params["jo_targets"] = sorted({target_of(n) for n in namespaces})
+    return (
+        " AND (namespace, source_uri) NOT IN (SELECT namespace, source_uri FROM loom.documents"
+        " FINAL WHERE org = {org:String} AND namespace IN {jo_targets:Array(String)}"
+        f" AND source_uri IN ({_in_shadow_sql(prefixes)}) AND superseded_at IS NOT NULL"
+        f"{outranked})"
+    )
 
 
 # The term a document row that answers from a deleted document holds (`moved_and`).
@@ -3236,19 +3393,22 @@ async def directory_entries(
     `doc://kb/a.md` is under `doc://kb/` from the top. Its filter terms are
     `list_with_chunk_counts`'s, so both keep the same documents: with `include_superseded`,
     a deleted one only where its address is judged by it (`_judged_sql`), under the same
-    condition and with the request's store figures held back first, as there. Reads the
-    key columns and the filtered ones, never a document's text or listing columns.
+    condition. Reads the key columns and the filtered ones, never a document's text or
+    listing columns.
 
     `substring`, `position` and `length` count bytes: `plen` is the prefix's UTF-8
     length, a scheme and its slashes are ASCII, and a cut at '/' (ASCII, never inside a
-    multi-byte sequence) is on a character boundary."""
+    multi-byte sequence) is on a character boundary.
+
+    Like `list_with_chunk_counts`, it decides the request's store figures by the scope and
+    the org before its statement (`request_work.decided_scope`)."""
     params: dict[str, Any] = {
         "org": org,
         "plen": len(prefix.encode()),
         "scheme": list_order.SCHEME_START,
         "lim": int(limit),
     }
-    scope = await label_scope.scope(org, namespaces)
+    scope = await request_work.decided_scope(org, namespaces)
     names = label_scope.namespaces_sql(scope, params)
     prefixes = prefixes_sql(params, [prefix])
     where = prefixes
@@ -3262,9 +3422,8 @@ async def directory_entries(
     )
     where += not_replaced_sql(params, org, scope, exclude_replaced)
     where += excluded_sql(params, exclude)
-    if include_superseded and await judges_deleted_heads(org, *namespaces):
-        await request_work.withhold_store_parts_under(org, scope)
-        where += _judged_sql(params, namespaces, prefixes, scope)
+    if include_superseded:
+        where += await judged_and(params, org, namespaces, scope, prefixes=prefixes)
     # The group key is computed, so every document after `after` is aggregated before
     # the LIMIT: key columns only, about 90 bytes a document.
     rows = await (ch or _default_client()).query_all(
