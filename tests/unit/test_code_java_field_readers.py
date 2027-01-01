@@ -226,6 +226,19 @@ async def test_a_declared_receiver_takes_precedence_over_a_similar_name(
     repo.file_rows_for_paths.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "argument", ["Defaults.EMPTY", "0.5", "Kind.DEFAULT.value", "Config.FIELDS[0]"]
+)
+async def test_a_dot_in_an_argument_does_not_start_a_method(
+    monkeypatch: pytest.MonkeyPatch, argument: str
+) -> None:
+    repo, st, rows = _case(monkeypatch)
+    query = _QUERY.replace("'x'", argument)
+    await _order(repo, st, rows, query, 5)
+    assert not st.body_group
+    repo.file_rows_for_paths.assert_not_awaited()
+
+
 @pytest.mark.parametrize("suffix", [".resize(width())", " .resize(3)", "[index]"])
 async def test_a_shared_prefix_is_not_the_whole_configuration(
     monkeypatch: pytest.MonkeyPatch, suffix: str

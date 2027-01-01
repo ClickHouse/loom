@@ -72,9 +72,11 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
     paths = {u.path for u in page if u.kind == "other" and u.via == "both"}
     found = []
     for chain in _examples(query):
-        terminal = chain.rpartition(".")[2]
-        name = terminal.partition("(")[0]
-        kind = _literal(terminal, name)
+        terminal = re.search(r"\.(([a-z]\w*)\([^()]*\))\Z", chain)
+        if not terminal:
+            continue
+        name = terminal[2]
+        kind = _literal(terminal[1], name)
         if not kind or len(re.findall(rf"\b{re.escape(name)}\s*\(", query)) != 1:
             continue
         candidates = [
