@@ -420,9 +420,7 @@ def _input_helper(node: Any) -> str:
 
 
 def _steps(sources: dict[str, bytes], pair: _Comparison) -> list[Symbol]:
-    if any(
-        build_constrained(path, ()) or go_build_constraint(data) for path, data in sources.items()
-    ):
+    if any(go_build_constraint(data) for data in sources.values()):
         return []
     parsed = {path: parse_go(path, data) for path, data in sources.items()}
     if any(pf.tree is None or pf.tree.root_node.has_error for pf in parsed.values()):
@@ -475,8 +473,12 @@ def _steps(sources: dict[str, bytes], pair: _Comparison) -> list[Symbol]:
 def _prepare_parser() -> None:
     # Load the grammar while the child starts and Git reads the sources.
     # Only the caller that launched the child needs to load it.
-    if bounded_parse.start_if_cold():
-        lang_go._parser()
+    try:
+        if bounded_parse.start_if_cold():
+            lang_go._parser()
+    except PermissionError as exc:
+        # Only a refusal to read the repository should abort the search.
+        raise graph._Gap("unavailable") from exc
 
 
 async def place_go_registrations(
@@ -506,7 +508,7 @@ async def place_go_registrations(
     async def build(pin: IndexState) -> tuple[list[CodeUnit], frozenset[str]]:
         paths = sorted({u.path for u in pair.seeds})
         allow = graph._eligible(org, ns, "", "")
-        if not all(map(allow, paths)):
+        if not all(map(allow, paths)) or any(build_constrained(path, ()) for path in paths):
             return ranked, frozenset()
         files = await repo.file_rows_for_paths(org, ns, paths)
         read = script_bindings.verified_sources(org, ns, pin["git_head"]["value"], files, paths)

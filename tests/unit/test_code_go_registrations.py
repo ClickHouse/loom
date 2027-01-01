@@ -323,9 +323,10 @@ async def test_cold_setup_overlaps_verification_without_parsing_unverified_text(
     assert parse.call_count == len(_SOURCES)
 
 
+@pytest.mark.parametrize("failure", [OSError, PermissionError])
 @pytest.mark.parametrize("refused", [True, False])
 async def test_failed_start_keeps_hits_and_cannot_hide_a_source_refusal(
-    monkeypatch: pytest.MonkeyPatch, refused: bool
+    monkeypatch: pytest.MonkeyPatch, refused: bool, failure: type[OSError]
 ) -> None:
     repo, st, rows = _case(monkeypatch)
     loop = asyncio.get_running_loop()
@@ -333,12 +334,12 @@ async def test_failed_start_keeps_hits_and_cannot_hide_a_source_refusal(
 
     def fail() -> None:
         loop.call_soon_threadsafe(attempted.set)
-        raise OSError("parser unavailable")
+        raise failure("parser unavailable")
 
     async def verify(*args: Any) -> dict[str, bytes]:
         await asyncio.wait_for(attempted.wait(), timeout=5)
         if refused:
-            raise PermissionError
+            raise PermissionError("source refused")
         return _SOURCES
 
     monkeypatch.setattr(bounded_parse, "_idle", None)
@@ -347,7 +348,7 @@ async def test_failed_start_keeps_hits_and_cannot_hide_a_source_refusal(
     with degradations.scoped():
         order = place_go_registrations(repo, "acme", "code-packets", st, rows, _QUERY, [])
         if refused:
-            with pytest.raises(PermissionError):
+            with pytest.raises(PermissionError, match="source refused"):
                 await order
         else:
             assert await order is rows
@@ -569,7 +570,11 @@ func (r *Router) keep(item *slot) {{
 
 @pytest.mark.parametrize(
     ("fold", "plain"),
-    [("fold_linux.go", "plain_windows.go"), ("fold.go", "plain_arm64.go")],
+    [
+        ("fold_linux.go", "plain.go"),
+        ("fold_linux.go", "plain_windows.go"),
+        ("fold.go", "plain_arm64.go"),
+    ],
 )
 async def test_platform_specific_files_cannot_establish_a_common_build(
     monkeypatch: pytest.MonkeyPatch, fold: str, plain: str
@@ -580,7 +585,11 @@ async def test_platform_specific_files_cannot_establish_a_common_build(
         plain: _SOURCES["plain.go"],
     }
     repo, st, rows = _case(monkeypatch, sources)
+    start = Mock(side_effect=PermissionError("parser unavailable"))
+    monkeypatch.setattr(bounded_parse, "_idle", None)
+    monkeypatch.setattr(bounded_parse, "_start", start)
     order = await _order(repo, st, rows, _QUERY, 5)
     assert [u.unit_id for u in order] == [u.unit_id for u in rows]
     assert not st.body_group
+    start.assert_not_called()
     repo.definition_chunks.assert_not_awaited()
