@@ -369,6 +369,7 @@ from server.memory.store import (
     withheld_writer_keys,
 )
 from server.memory.store import blacklist as blacklist_store
+from server.memory.store import change_requests as change_request_store
 from server.memory.store import code_links as code_link_store
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
@@ -2786,7 +2787,8 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     """The decision purge's reads: the rows derived from a decision a provider's terms
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
     stops it there), what its mutations take, the ids it skips that a row at another key
-    holds, and its residue check, by id too."""
+    holds, its residue check, by id too, and a move's check of the change requests the
+    store it moves the keys to lacks."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2818,6 +2820,7 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         "acme", "team", ["note:a"], {"note:a": {"m1"}}, by_id=True, ch=c
     )
     await decision_purge_store.ids_at_other_keys("acme", "team", ["note:a"], {"m1"}, ch=c)
+    await change_request_store.not_held_in("acme", "team-items", "team", ["m1"], since=1, ch=c)
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:
@@ -2826,7 +2829,9 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     whether a kept decision's documents have a copy in the mirror or the collection, a key
     with no row at the source and no copy at the target, the keys whose copy landed,
     the copies a stopped move left, by their rows and their edges, the key's memory
-    versions, every keyed copy's count, and the records a copy reads at both ends."""
+    versions, every keyed copy's count, the count of the change requests a move carries
+    once its purge found the target lacks them, and the records a copy reads at both
+    ends."""
     m = decision_moves
     stores = {"from_store": "team-items", "to_store": "team"}
     record_id = "00000000-0000-4000-8000-00000000000b"
@@ -2848,6 +2853,10 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         [], 0, {str(head.memory_id)}
     )
     await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, to_key="k", scope="")
+    carried = await m._carry_asks(
+        "acme", {"k": [str(head.memory_id)]}, **stores, renamed={}, since=1
+    )
+    assert carried == {"k"}
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any

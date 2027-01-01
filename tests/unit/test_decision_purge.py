@@ -114,9 +114,10 @@ class _World:
         self.by_id_left: set[str] = set()
         self.by_id: list[bool] = []
         # The memory ids whose change requests the store a decision move carries the keys
-        # to lacks, and each read of them: the namespace, that store and the ids.
+        # to lacks, and each read of them: the namespace, that store, the ids and the
+        # move's stamp.
         self.asks_left: set[str] = set()
-        self.asks_read: list[tuple[str, str, list[str]]] = []
+        self.asks_read: list[tuple[str, str, list[str], int]] = []
 
 
 @pytest.fixture
@@ -269,9 +270,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         note("ids_elsewhere")
         return set(ids) & w.elsewhere
 
-    async def not_held_in(org: str, ns: str, held_in: str, ids: Any) -> set[str]:
+    async def not_held_in(org: str, ns: str, held_in: str, ids: Any, *, since: int) -> set[str]:
         note("asks")
-        w.asks_read.append((ns, held_in, sorted(ids)))
+        w.asks_read.append((ns, held_in, sorted(ids), since))
         return set(ids) & w.asks_left
 
     async def edges_of_decisions(org: str, keys: list) -> dict:
@@ -722,9 +723,9 @@ async def test_a_moves_purge_deletes_no_change_request_the_other_store_lacks(
     store it moves the decision to lacks a change request of the key's memory ids, such as
     an ask filed after the move's copy, which the delete by id would take; when it reads
     them outside the fence that holds a request's write back, or under Postgres, where a
-    request is a content send, before the wait that lets one in flight land; or when a purge
-    that carries nothing elsewhere reads them. Once that store holds them, the purge runs
-    and confirms."""
+    request is a content send, before the wait that lets one in flight land; when it counts
+    those written before the move's stamp, or when a purge that carries nothing elsewhere
+    reads them. Once that store holds them, the purge runs and confirms."""
 
     async def erase_purged(org: str, ns: str, keys: list[str], *_: Any, **__: Any) -> list[str]:
         return list(keys)
@@ -743,13 +744,14 @@ async def test_a_moves_purge_deletes_no_change_request_the_other_store_lacks(
         "vectors": "now",
         "leased": {"m-a"},
         "moved_to": "docs",
+        "asks_since": 100,
         "held_at": {"decision:a": 7},
     }
     keys = [_key("team", "decision:a")]
     with pytest.raises(app.AsksLeft) as left:
         await app.purge_keys(ORG, keys, **args)
     assert left.value.ids == {"decision:a": frozenset({"m-a"})}
-    assert world.asks_read == [("team", "docs", ["m-0", "m-a"])]
+    assert world.asks_read == [("team", "docs", ["m-0", "m-a"], 100)]
     deletes = ("embeddings", "rows", "after_graph", "reviews", "heads_delete", "mutations")
     assert not [step for step in world.log if step.startswith(deletes)]
     assert world.edge_writes == [] and world.released == [True]
@@ -760,7 +762,7 @@ async def test_a_moves_purge_deletes_no_change_request_the_other_store_lacks(
     world.asks_left, world.asks_read = set(), []
     world.log.clear()
     assert await app.purge_keys(ORG, keys, **args) == keys
-    assert world.asks_read == [("team", "docs", ["m-0", "m-a"])]
+    assert world.asks_read == [("team", "docs", ["m-0", "m-a"], 100)]
     fenced = [step for step in world.log if step.endswith("@fence")]
     assert fenced.index("asks@fence") < fenced.index("embeddings:now@fence")
     world.asks_read = []

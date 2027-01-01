@@ -37019,19 +37019,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       does not check this rule.
 
 1392. **A decision move's purge deletes no change request the other store lacks** (no
-      migration, no setting, no wire field). On N the purge of a move's source and the
-      removal of a stopped move's copy run their ClickHouse deletes only while the store
-      the decision stays in or lands in holds every ask and decision of its memory ids at a
-      version as new; one filed since the copy, at the source or on the copy, is copied
-      there first, each labelled ask's label recorded there. N-1's purge and removal take
-      every request of the ids, so while N-1 serves, an ask filed during a move an N-1
-      process runs, at the source after its copy or on its copy in the other store, still
-      goes with that purge or removal; a move N runs carries one whichever build filed it.
-      Both builds hold the decision's review lease through a move, so no N-1 and N move of
-      one decision overlap. The copied requests are rows of `loom.memory_change_requests`
-      as a move's first copy writes them, which N-1 reads as its own, and a rollback needs
-      no step. `tests/unit/test_decision_purge.py`, `tests/unit/test_decision_moves.py` and
-      `tests/unit/test_change_request_labels.py` check N's side; the mixed-version gate does
+      migration, no setting, no wire field). On N a move draws a version stamp before its
+      copy, and the purge of its source and the removal of a stopped move's copy run their
+      ClickHouse deletes only while the store the decision lands in or stays in holds every
+      ask and decision of its memory ids written since the stamp at a version as new; one
+      filed since the copy, at the source or on the copy, is copied there first, each
+      labelled ask's label recorded there. A request written before the stamp stays deleted
+      where a redaction deleted it. A later call, which holds no stamp, checks every request
+      and copies none, and leaves a key whose request the other store lacks `purging`. On N
+      `memory.suggest_change` reads the memory's head again once its write holds its place,
+      answers 404 when it is gone and draws the ask's version then. N-1's purge and removal
+      take every request of the ids, and N-1 files an ask with no second read and a version
+      drawn before it waits for its place. So while N-1 serves, an ask filed during a move
+      an N-1 process runs, at the source after its copy or on its copy in the other store,
+      still goes with that purge or removal; an ask N-1 files can still land in the store a
+      decision left once its purge ran, where its next reader closes it; and one N-1 files
+      whose wait for its place outlasts the time from an N move's stamp to its copy goes
+      with that move's purge. A move N runs carries every other request filed since its
+      copy, whichever build filed it. Both builds hold the decision's review lease through a
+      move, so no N-1 and N move of one decision overlap. The copied requests are rows of
+      `loom.memory_change_requests` as a move's first copy writes them, which N-1 reads as
+      its own, and a rollback needs no step. `tests/unit/test_decision_purge.py`,
+      `tests/unit/test_decision_moves.py`, `tests/unit/test_change_request_labels.py` and
+      `tests/unit/test_content_deliveries.py` check N's side; the mixed-version gate does
       not check this rule.
 
 ## What checks them

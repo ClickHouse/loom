@@ -106,7 +106,7 @@ from server.memory.domain.worklist import CHANGE_REQUEST, Caller, Entry
 from server.memory.store import change_requests as store
 from server.memory.store import history, reads, refusals
 from server.memory.store.pg_memory import ContendedBeforeCommitError
-from server.memory.store.rows import MemoryRow, key_in_namespace
+from server.memory.store.rows import MemoryRow, key_in_namespace, next_version
 from server.observability import audit, invocation
 from server.operations.base import Role
 
@@ -466,7 +466,9 @@ async def _history(org: str, namespace: str, memory_id: str, fingerprint: str) -
 async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
     """File an agent's request for a person. The memory is not changed. Its statements
     read asks the caller may not be served (`_history`, `open_total`), so the answer
-    leaves out what they cost (`request_work.withhold_store_parts`)."""
+    leaves out what they cost (`request_work.withhold_store_parts`). The head is read again
+    once the ask's write holds its place (`_head_stands`), so an ask whose memory a
+    decision move purged from the namespace meanwhile answers 404 and stores nothing."""
     request_work.withhold_store_parts()
     await require_fleet_cached(CHANGE_REQUESTS_MIGRATION)
     if input.memory_id:
@@ -494,39 +496,54 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
     actor, agent = writer_actor(), named(input.agent) or ""
     label = await _asker_label(input.org, head, actor)
     asker = requester(actor, input.session_id, input.run_id, request_id_var.get() or "")
-    await store.put(
-        [
-            store.ask_row(
-                RefusedChange(
-                    org=input.org,
-                    namespace=input.namespace,
-                    memory_id=str(head.memory_id),
-                    memory_key=head.memory_key,
-                    version=int(input.if_version or head.version),
-                    action=input.action,
-                    value=input.value,
-                ),
-                fingerprint=fp,
-                requester=asker,
-                identity={
-                    "agent": head.agent,
-                    "user_id": head.user_id,
-                    "session_id": head.session_id,
-                },
-                reason=input.reason,
-                # "" for a version no longer stored: nobody knows what the asker read.
-                base_sha256=row_content_sha256(base) if base is not None else "",
-                asked_by=actor,
-                asked_agent=agent,
-                asked_session=named(input.session_id) or "",
-                now=naive_utc_now(),
-                label=label,
-            )
-        ]
+    row = store.ask_row(
+        RefusedChange(
+            org=input.org,
+            namespace=input.namespace,
+            memory_id=str(head.memory_id),
+            memory_key=head.memory_key,
+            version=int(input.if_version or head.version),
+            action=input.action,
+            value=input.value,
+        ),
+        fingerprint=fp,
+        requester=asker,
+        identity={
+            "agent": head.agent,
+            "user_id": head.user_id,
+            "session_id": head.session_id,
+        },
+        reason=input.reason,
+        # "" for a version no longer stored: nobody knows what the asker read.
+        base_sha256=row_content_sha256(base) if base is not None else "",
+        asked_by=actor,
+        asked_agent=agent,
+        asked_session=named(input.session_id) or "",
+        now=naive_utc_now(),
+        label=label,
     )
+
+    async def admit() -> None:
+        await _head_stands(input.org, input.namespace, str(head.memory_id))
+        # A decision move carries the requests newer than a stamp it draws before its copy
+        # (`decision_moves._purge`): an ask that waited for its place past it is one.
+        row["version"] = next_version()
+
+    await store.put([row], admit=admit)
     _note(input.org, input.namespace, str(head.memory_id), [store.label_columns(label)])
     askers = {**past.askers, asker: agent}
     return SuggestChangeOutput(recorded=True, asked=len(askers), agents=len(set(askers.values())))
+
+
+async def _head_stands(org: str, namespace: str, memory_id: str) -> None:
+    """404 once the namespace holds no head of `memory_id` under either name of its key,
+    read with sequential consistency, as `_head` reads it. Run once the ask's write holds
+    its place: a decision move's purge deletes the head inside the fence whose stripe the
+    write takes under ClickHouse alone, and under Postgres before it waits for the content
+    sends whose row committed, so an ask admitted after either finds no head and lands in
+    no store the decision left, where nobody would see it."""
+    if not await reads.settling_heads_by_ids(org, namespace, [memory_id], strong=True):
+        raise NotFoundError("no live memory has that id or key in the namespace")
 
 
 async def _asker_label(org: str, head: MemoryRow, actor: str) -> LabelSet:

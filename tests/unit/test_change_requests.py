@@ -479,8 +479,10 @@ async def test_a_row_is_judged_in_the_memorys_session_and_in_the_askers(
     judged: list[Any] = []
 
     @asynccontextmanager
-    async def publication(_ch: Any, rows: Any, *, content: bool) -> AsyncIterator[None]:
-        assert content
+    async def publication(
+        _ch: Any, rows: Any, *, content: bool, admit: Any = None
+    ) -> AsyncIterator[None]:
+        assert content and admit is None
         judged.extend((r["user_id"], r["session_id"], json.loads(r["value"])) for r in rows)
         yield
 
@@ -553,7 +555,7 @@ async def test_the_limit_counts_a_change_filed_a_moment_ago(
         counts.append(sequential_reads_active())
         return list(waiting), {}
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         waiting.extend(_group(_MID, r["fingerprint"], r["asked_at"]) for r in rows)
 
     monkeypatch.setattr(app, "require_fleet_cached", passes)
@@ -979,7 +981,7 @@ async def test_a_change_is_asked_of_a_pin_stored_in_the_shadow_its_caller_reads(
     async def passes(*_: Any, **__: Any) -> None:
         return None
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
@@ -1178,7 +1180,7 @@ async def test_a_suggestion_names_a_memory_carrying_a_removal_only_to_its_reader
     async def open_changes(*_: Any) -> Any:
         return [], {}
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         return None
 
     _stored_heads(monkeypatch, lambda: [_head(reach_removed=(_REMOVAL,))])

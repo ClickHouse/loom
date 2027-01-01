@@ -29,7 +29,12 @@ import pytest
 
 from server.auth import namespace_labels
 from server.core import instances, label_scope, naming, request_work
-from server.core.errors import LabelTooWideError, OverloadedError, ValidationError
+from server.core.errors import (
+    LabelTooWideError,
+    NotFoundError,
+    OverloadedError,
+    ValidationError,
+)
 from server.erasure.store import predicates, steps_labels, steps_memory
 from server.erasure.store.census import _CENSUS
 from server.memory import store as mr
@@ -46,6 +51,7 @@ from server.memory.domain.protection import RefusedChange
 from server.memory.store import change_requests as change_store
 from server.memory.store import decision_moves as move_store
 from server.memory.store import reads as memory_reads
+from server.memory.store.rows import next_version
 from server.observability import invocation
 from server.transport.http import server_timing_header
 from tests.unit.claims_fake import memory_claims
@@ -111,7 +117,11 @@ def table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -
     ch = CountedCH(tmp_path, ddl("memory_change_requests"))
 
     @asynccontextmanager
-    async def published(_ch: Any, _rows: Any, *, content: bool) -> AsyncIterator[None]:
+    async def published(
+        _ch: Any, _rows: Any, *, content: bool, admit: Any = None
+    ) -> AsyncIterator[None]:
+        if admit is not None:
+            await admit()
         yield
 
     async def unblocked(**_: Any) -> None:
@@ -224,6 +234,41 @@ async def test_an_accepted_change_carries_the_label_of_what_its_asker_read(
         "label_recorded": 1,
     }
     assert recorded.labels[0].entries == (READ_S,)
+
+
+async def test_an_ask_whose_memory_left_before_its_write_held_its_place_stores_nothing(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision move's purge took the memory's head from the namespace after an ask read
+    it and before the ask's write held its place (`refusals.publication`, here as its block
+    starts). Fails when the ask lands there all the same, in a store the decision left,
+    whose next reader closes it unseen: it answers 404 and stores nothing. An ask whose
+    memory stands is stored at a version drawn once its write held its place, past a stamp
+    a decision move drew meanwhile."""
+    _scope(monkeypatch, reads_asked=False)
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch)
+    held: list[int] = []
+    purged = False
+
+    @asynccontextmanager
+    async def published(
+        _ch: Any, _rows: Any, *, content: bool, admit: Any = None
+    ) -> AsyncIterator[None]:
+        held.append(next_version())
+        if purged:
+            store.versions[:] = [v for v in store.versions if v["memory_id"] != memory_id]
+        if admit is not None:
+            await admit()
+        yield
+
+    monkeypatch.setattr(change_store.refusals, "publication", published)
+    assert (await _suggest(memory_id)).recorded
+    purged = True
+    with pytest.raises(NotFoundError):
+        await _suggest(memory_id, "Deploys freeze on Thursday.")
+    (ask,) = await _rows(table, "version")
+    assert ask["version"] > held[0]
 
 
 async def test_a_reader_the_askers_label_leaves_out_is_not_shown_the_change(
@@ -866,36 +911,49 @@ async def test_a_request_the_other_store_lacks_is_found_and_carried_with_its_lab
     moved: Moved,
 ) -> None:
     """Fails when the check a decision move's purge runs before its deletes
-    (`change_requests.not_held_in`) misses a request of the decision's memory id that the
-    store it moves to lacks, one filed after the copy or one asked again since at a newer
-    version, or names one that store holds at the same or a newer version, or one of
-    another memory id; or when the carry (`decision_moves._carry_asks`) does not write it
-    there at the key the move writes the decision at, its label recorded there first. Each
-    carry leaves the check finding none."""
+    (`change_requests.not_held_in`) misses a request of the decision's memory id written
+    since the move's stamp that the store it moves to lacks, one filed after the copy or
+    one asked again since at a newer version, or names one that store holds at the same or
+    a newer version, one of another memory id, or one written before the stamp, which the
+    copy brought there and a redaction deleted since; or when the carry
+    (`decision_moves._carry_asks`) does not write it there at the key the move writes the
+    decision at, its label recorded there first, or writes back one written before the
+    stamp. Each carry leaves the check finding none."""
     ch = moved.ch
     moved.held[naming.shadow_of(MIRROR)] = {R_SET}
-    copied, newer = _ask(MIRROR, "r1"), _ask(MIRROR, "r2")
+    stamp = 3
+    copied, newer, redacted = _ask(MIRROR, "r1"), _ask(MIRROR, "r2"), _ask(MIRROR, "r4")
     mid = copied["memory_id"]
     another = {**_ask(MIRROR, "r9"), "memory_id": "5e0c0d1a-7b2f-4c3e-8d4a-9f1b2c3d4e5f"}
     there = [{**copied, "namespace": COLLECTION}, {**newer, "namespace": COLLECTION, "version": 2}]
-    await ch.insert(domain.TABLE, [copied, newer, another, *there])
-    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid]) == set()
-    late = _ask(MIRROR, "r3", input_namespaces=["r#5"], label_set_id=R_SET)
+    await ch.insert(domain.TABLE, [copied, newer, redacted, another, *there])
+
+    async def lacking(since: int = stamp) -> set[str]:
+        return await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid], since=since)
+
+    assert await lacking() == set()
+    assert await lacking(since=0) == {mid}  # every request: the one a redaction deleted
+    late = _ask(MIRROR, "r3", input_namespaces=["r#5"], label_set_id=R_SET, version=5)
     await ch.insert(domain.TABLE, [late])
-    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid]) == {mid}
+    assert await lacking() == {mid}
     to = {OLD: "decision:moved"}
-    carry = decision_moves._carry_asks
-    assert await carry(ORG, {OLD: {mid}}, from_store=MIRROR, to_store=COLLECTION, renamed=to)
+
+    async def carry() -> set[str]:
+        return await decision_moves._carry_asks(
+            ORG, {OLD: {mid}}, from_store=MIRROR, to_store=COLLECTION, renamed=to, since=stamp
+        )
+
+    assert await carry() == {OLD}
     assert moved.labels() == [(COLLECTION, ("r#5",), R_SET)]
-    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid]) == set()
+    assert await lacking() == set()
     await ch.insert(domain.TABLE, [{**copied, "version": 5}])
-    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid]) == {mid}
-    assert await carry(ORG, {OLD: {mid}}, from_store=MIRROR, to_store=COLLECTION, renamed=to)
-    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid]) == set()
+    assert await lacking() == {mid}
+    assert await carry() == {OLD}
+    assert await lacking() == set()
     held = await ch.query_all(
         "SELECT requester, memory_key, version FROM loom.memory_change_requests FINAL"
         " WHERE namespace = {ns:String} ORDER BY requester",
         {"ns": COLLECTION},
     )
-    assert [(r["requester"], r["version"]) for r in held] == [("r1", 5), ("r2", 2), ("r3", 1)]
+    assert [(r["requester"], r["version"]) for r in held] == [("r1", 5), ("r2", 2), ("r3", 5)]
     assert {r["memory_key"] for r in held if r["requester"] in ("r1", "r3")} == {"decision:moved"}

@@ -165,16 +165,21 @@ _BY_KEY: Final = (
     ),
     _Copy("loom.decision_rederivations", f"{_OWN_KEY} AND state = '{REDERIVE_PENDING}'"),
 )
-# What agents asked to change on the decision and what was decided, by every memory id
-# the key held.
-_ASKS: Final = _Copy("loom.memory_change_requests", _OF_IDS)
 # The reference rows copied by every memory id the key held.
-_BY_IDS: Final = (
-    _Copy("loom.memory_code_links", _OF_IDS),
-    _Copy("loom.memory_event_refs", _OF_IDS),
-    _Copy("loom.memory_instruction_refs", _OF_IDS),
-    _ASKS,
-    _Copy("loom.memory_belief_sources", _OF_IDS),
+_BY_IDS: Final = tuple(
+    _Copy(table, _OF_IDS)
+    for table in (
+        "loom.memory_code_links",
+        "loom.memory_event_refs",
+        "loom.memory_instruction_refs",
+        "loom.memory_change_requests",
+        "loom.memory_belief_sources",
+    )
+)
+# The change requests of the ids written since a move's stamp, which its purge found the
+# other store lacks.
+_ASKS_SINCE: Final = _Copy(
+    "loom.memory_change_requests", f"{_OF_IDS} AND version > {{since:UInt64}}"
 )
 # Review records, a plain MergeTree: only those the target holds no copy of.
 _REVIEWS: Final = _Copy(
@@ -445,20 +450,23 @@ async def copy_change_requests(
     from_namespace: str,
     to_namespace: str,
     to_key: str,
+    since: int,
     ch: _CHClient | None = None,
 ) -> bool:
-    """The change requests of `memory_ids` again in `to_namespace` at `to_key`, as
-    `copy_rows` copies them: what a decision move carries once its purge found the other
-    store lacks one (`decision_purge.AsksLeft`). Whether the insert wrote at least the rows
-    its count read, True with none to copy."""
+    """The change requests of `memory_ids` at a version newer than `since` again in
+    `to_namespace` at `to_key`, as `copy_rows` copies them: what a decision move carries
+    once its purge found the other store lacks one written since the move's stamp
+    (`decision_purge.AsksLeft`). Whether the insert wrote at least the rows its count read,
+    True with none to copy."""
     params = {
         "org": org,
         "ns": from_namespace,
         "to": to_namespace,
         "to_key": to_key,
         "ids": sorted(set(memory_ids)),
+        "since": since,
     }
-    return await _whole(ch or _default_client(), _ASKS, params)
+    return await _whole(ch or _default_client(), _ASKS_SINCE, params)
 
 
 async def copy_edges(
