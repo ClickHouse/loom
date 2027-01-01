@@ -27,7 +27,7 @@ import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from server.core import background, ch, content_directory, org_quota, tenant_pool
 from server.core.errors import QuotaExceededError, RateLimitedError
@@ -190,14 +190,15 @@ def exceeded(org: str, refusal: Refusal, e: Entry) -> QuotaExceededError | RateL
     limit = limits(org)
     now = datetime.now(UTC)
     if refusal is Refusal.QUOTA_WRITTEN_BYTES:
-        left = 3600 - int((now.replace(tzinfo=None) - hour).total_seconds())
+        adding = cm.entry_bytes(e)
+        left = int((hour + timedelta(hours=1) - now.replace(tzinfo=None)).total_seconds())
         return RateLimitedError(
             f"this org may write {limit.written_bytes_per_hour} bytes of document text an "
-            f"hour, and {cm.entry_bytes(e)} more would pass it: retry once the hour turns",
+            f"hour, and {adding} more would pass it: retry once the hour turns",
             retry_after_s=max(left, 1),
             reason="written_bytes_per_hour",
             limit=limit.written_bytes_per_hour,
-            adding=cm.entry_bytes(e),
+            adding=adding,
             **({} if usage is None else {"usage": usage.written_bytes}),
         )
     unit = refusal.value.removeprefix("quota_exceeded:")

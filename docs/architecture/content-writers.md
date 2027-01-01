@@ -325,12 +325,13 @@ copies and never none, and a rerun reads the copy's head and moves again. A tomb
 refused with nothing of it sent (`HeadMoved`, `DocumentErased`, `LEGAL_HOLD`,
 `HOLDS_UNREADABLE`, or `ERASURE_RUNNING` for the source's namespace) takes the copy back,
 as main's move does, and the delete and its take-back run to their end however the caller
-ends meanwhile. A source erased meanwhile gets each version the move wrote erased
-(`Op.ERASE`), so the [masking pass](content-shards.md#the-masking-pass) deletes its rows,
-which hold the erased text; any other refusal takes the copy back (`Op.TAKE_BACK`) while it
-is still the document's head, its rows left on the shard unserved. The address then has no
-head, as on main, whose take-back deletes the Postgres head. `carry` writes a stored
-version's per-document rows alone.
+ends meanwhile. A source erased meanwhile, or whose namespace an erasure is dropping
+(`ERASURE_RUNNING`), gets each version the move wrote erased (`Op.ERASE`), so the
+[masking pass](content-shards.md#the-masking-pass) deletes its rows, which hold the erased
+text; any other refusal takes the copy back (`Op.TAKE_BACK`) while it is still the
+document's head, its rows left on the shard unserved. The address then has no head, as on
+main, whose take-back deletes the Postgres head. `carry` writes a stored version's
+per-document rows alone.
 
 A source's sync turn passes its `sync_entries` rows (`shard_sync.entry_rows`) with its
 document rows, as an entry of their own (`Op.SYNC`) beside the first row, which its batch

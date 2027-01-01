@@ -5,14 +5,14 @@ its document, sealed ones opened under its key, and its hidden passages as a rea
 them; a head change and a delete read back through the shard read and the content search,
 and a write over a head its writer did not read sends nothing; a restore is found by both
 legs again, its term counts equal to a recount; a move killed between its batches leaves
-two copies and its rerun one, and one whose tombstone is refused takes its copy back, an
-erased source's erased so the masking pass deletes its rows; an upload's original opens to
-bytes of its SHA-256; a write's per-document rows and a carry's read back at their version,
-sealed columns opened under its document key, and a carry onto an erased version is
-refused; a held tombstone and a dropped held source tag answer 423 by row beside the rows
-written, and unreadable holds 503; a shared copy's list and parts metadata read back as its
-row stored them; and a turn's sync entries land with its batch, a refused row's too, or
-alone, read through its head."""
+two copies and its rerun one, and one whose tombstone is refused takes its copy back,
+erasing it so the masking pass deletes its rows when the source was erased or its namespace
+is being erased; an upload's original opens to bytes of its SHA-256; a write's per-document
+rows and a carry's read back at their version, sealed columns opened under its document key,
+and a carry onto an erased version is refused; a held tombstone and a dropped held source
+tag answer 423 by row beside the rows written, and unreadable holds 503; a shared copy's
+list and parts metadata read back as its row stored them; and a turn's sync entries land
+with its batch, a refused row's too, or alone, read through its head."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import content_directory, pg
-from server.core.errors import HoldsUnreadableError, LegalHoldError
+from server.core.errors import ErasureRunningError, HoldsUnreadableError, LegalHoldError
 from server.core.pg_cursors import Row
 from server.erasure.app import content_masking
 from server.knowledge.app import (
@@ -430,6 +430,43 @@ async def test_a_move_whose_source_was_erased_erases_its_copy_whose_rows_the_mas
             source_over=version,
             text=_cut(TEXT),
         )
+    await _copy_erased_then_masked(target, monkeypatch)
+
+
+async def test_a_move_whose_sources_namespace_is_being_erased_erases_its_copy(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An erasure drops the source's namespace once the copy landed: the tombstone is
+    refused with ERASURE_RUNNING, and the copy, which holds that namespace's text, is erased
+    as an erased source's is, not taken back."""
+    source = await _namespace(shards, "kd-move-dropping")
+    target = await directory_cases.place(source.org, "archive", shards.pooled[0])
+    version = await _write(source)
+    delete_source = content_documents._delete_source
+
+    async def dropping(*args: Any) -> None:
+        async with content_directory.writing() as w:
+            await content_directory.set_state(w, source.org, source.namespace, "dropping")
+        content_directory.forget(source.org)  # as the state's notice makes a process do
+        await delete_source(*args)
+
+    monkeypatch.setattr(content_documents, "_delete_source", dropping)
+    with pytest.raises(ErasureRunningError):
+        await content_documents.move(
+            _row(target, TEXT),
+            _tombstone(source),
+            copy_over=0,
+            source_over=version,
+            text=_cut(TEXT),
+        )
+    await _copy_erased_then_masked(target, monkeypatch)
+
+
+async def _copy_erased_then_masked(
+    target: content_directory.Entry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The move's copy in `target` is erased, served nowhere, and its rows, which hold the
+    erased text, go at the next masking pass."""
     assert await _head(target) is None
     assert await _read(target) is None
     shard_id = target.shard_of(doc_address(URI))
@@ -437,8 +474,6 @@ async def test_a_move_whose_source_was_erased_erases_its_copy_whose_rows_the_mas
     [copy] = await shard_writes.heads_of(shard, target.org_id, target.ns_id, [doc_address(URI)])
     assert copy.state == "erased"
     assert await _segment_count(target, copy.content_version) == 1
-
-    # The masking pass deletes the erased copy's rows, which hold the erased text.
     monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
     await content_masking.mask_shard(shard_id, content_masking.Result())
     assert await _segment_count(target, copy.content_version) == 0

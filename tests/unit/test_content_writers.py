@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import logging
 import os
@@ -471,12 +472,35 @@ def test_the_payload_and_the_wire_keep_every_value() -> None:
         rows={"hold_waits": ({"hold": 1, "erasure": DIRECT},)},
     )
     assert cb.entry_from_wire(cb.entry_to_wire(entry)) == entry
-    # A forwarded write keeps the hidden passages its segments carry, which a read cuts by.
+    # A forwarded write keeps every field of its segments but the context, which it carries
+    # apart: the segment below sets each to a value other than its default.
     span = HiddenSpan(
         passage_sha256="a" * 64, reason="markup_comment", place="body", start=0, end=9
     )
-    hidden = replace(entry, segments=(replace(_segment(), spans=(span,)),))
-    assert cb.entry_from_wire(cb.entry_to_wire(hidden)) == hidden
+    segment = Segment(
+        chunk=1,
+        chunk_count=2,
+        window_start=4,
+        window_end=30,
+        text="numbers went up",
+        path=("Plan", "Numbers"),
+        speakers=("ann",),
+        blanks=((0, 3),),
+        hidden=1,
+        hidden_reason="markup_comment",
+        hidden_passage=7,
+        spans=(span,),
+        depth=2,
+        section_idx=3,
+        noise=True,
+    )
+    assert all(
+        getattr(segment, f.name) != f.default
+        for f in dataclasses.fields(Segment)
+        if f.name != "context"
+    )
+    full = replace(entry, segments=(segment,))
+    assert cb.entry_from_wire(cb.entry_to_wire(full)) == full
 
 
 def test_a_batch_that_did_not_land_is_withdrawn_only_for_versions_with_no_head() -> None:

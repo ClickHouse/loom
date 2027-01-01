@@ -251,7 +251,8 @@ def test_a_quota_refusal_names_no_usage_this_process_never_read(
     _limits(monkeypatch)
     refused = content_documents._error(DIRECTORY, _write("doc://a"), Refusal.QUOTA_DOCUMENTS)
     assert isinstance(refused, QuotaExceededError)
-    assert "usage" not in refused.extra and "holds" not in refused.message
+    assert "usage" not in refused.extra
+    assert refused.message.startswith("adding 1 more would pass this org's limit of 3 documents")
     assert (refused.extra["limit"], refused.extra["adding"]) == (3, 1)
     assert content_quotas._orgs.get("acme") is None
 

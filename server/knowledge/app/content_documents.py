@@ -43,7 +43,8 @@ _QUOTAS: Final = frozenset(
 _NONE: Final[Mapping[str, Any]] = MappingProxyType({})
 # A move's tombstone refused with nothing of it sent: the move takes its copy back, as
 # main's move does on the store's refusals (`writes.STORE_REFUSALS`). An erasure of the
-# source's namespace refuses it as an unfinished erasure refuses main's.
+# source's namespace refuses it as an unfinished erasure refuses main's, and erases the copy
+# as an erased source does (`_take_back`).
 MOVE_REFUSALS: Final = (
     HeadMoved,
     DocumentErased,
@@ -209,8 +210,9 @@ async def sync_turn(org: str, namespace: str, sync: Sequence[Mapping[str, Any]])
     if not sync:
         return
     entry = await _entry(org, namespace)
-    # Any bucket takes them, as a read takes each key's newest row over the namespace's
-    # shards: one a source keeps its turns in one.
+    # Any bucket may take them, since a read takes each key's newest row over all of the
+    # namespace's shards; keying the address by source keeps one source's map-only turns in
+    # one bucket.
     address = f"sync:{sync[0]['source_id']}"
     await content_writer.submit(entry, [Entry(address, Op.SYNC, sync=tuple(sync))])
 
@@ -409,16 +411,18 @@ async def _delete_source(
     try:
         _raise_any(await commit([tombstone], over={str(tombstone["source_uri"]): source_over}))
     except MOVE_REFUSALS as e:
-        await _take_back(copy, copy_over, erased=isinstance(e, DocumentErased))
+        await _take_back(
+            copy, copy_over, erased=isinstance(e, (DocumentErased, ErasureRunningError))
+        )
         raise
 
 
 async def _take_back(copy: Mapping[str, Any], copy_over: int, *, erased: bool) -> None:
     """Take back the versions `move` wrote of `copy` past `copy_over`, those of the copy's
-    revision and text. Its source `erased`, each is erased, so the masking pass deletes its
-    rows, which hold the erased text, as it deletes an erasure's. Otherwise the copy is
-    taken back while it is still the document's head, its rows left on the shard unserved,
-    and a later write of the address keeps its own."""
+    revision and text. `erased`, the source erased or its namespace being erased: each is
+    erased, so the masking pass deletes its rows, which hold the erased text, as it deletes
+    an erasure's. Otherwise the copy is taken back while it is still the document's head,
+    its rows left on the shard unserved, and a later write of the address keeps its own."""
     org, namespace, uri = str(copy["org"]), str(copy["namespace"]), str(copy["source_uri"])
     entry = await _entry(org, namespace)
     own = (await _stored(entry, [uri])).get(doc_address(uri), [])
@@ -434,6 +438,7 @@ async def _take_back(copy: Mapping[str, Any], copy_over: int, *, erased: bool) -
         ]
     else:
         head = cb.current(own)
+        current = None if head is None else head.content_version
         back = [
             Entry(
                 uri,
@@ -442,7 +447,7 @@ async def _take_back(copy: Mapping[str, Any], copy_over: int, *, erased: bool) -
                 content_version=h.content_version,
             )
             for h in written
-            if h is head and h.state == "live"
+            if h.content_version == current and h.state == "live"
         ]
     if back:
         await content_writer.submit(entry, back)

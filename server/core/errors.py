@@ -2100,7 +2100,7 @@ class QuotaExceededError(LoomServerError):
         self, unit: str, limit: int, usage: int | None, adding: int, measured_at: str
     ) -> None:
         if usage is None:
-            message = f"adding {adding} {unit} would pass this org's limit of {limit}"
+            message = f"adding {adding} more would pass this org's limit of {limit} {unit}"
             counted: dict[str, Any] = {}
         else:
             message = (

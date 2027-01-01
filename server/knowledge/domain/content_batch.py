@@ -885,22 +885,9 @@ def entry_to_wire(e: Entry) -> Any:
             "content_sha256": e.content_sha256,
             "head": dict(e.head),
             "sealed": dict(e.sealed),
+            # Every field of a segment but its context, which a write carries apart.
             "segments": [
-                {
-                    "chunk": s.chunk,
-                    "chunk_count": s.chunk_count,
-                    "window_start": s.window_start,
-                    "window_end": s.window_end,
-                    "text": s.text,
-                    "path": list(s.path),
-                    "speakers": list(s.speakers),
-                    "blanks": [list(b) for b in s.blanks],
-                    "hidden": s.hidden,
-                    "hidden_reason": s.hidden_reason,
-                    "hidden_passage": s.hidden_passage,
-                    "spans": [h.to_dict() for h in s.spans],
-                }
-                for s in e.segments
+                {k: v for k, v in asdict(s).items() if k != "context"} for s in e.segments
             ],
             "contexts": list(e.contexts),
             "group": None
