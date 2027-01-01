@@ -10,8 +10,9 @@ from server.code.app.search.java_context import (
     _Method,
     _method,
     _production,
-    _receiver,
+    matches_receiver,
 )
+from server.code.app.search.java_documentation import complete_chains, plain_receiver
 from server.code.app.search.java_members import _LITERAL
 from server.code.app.search.java_overloads import _quote
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
@@ -67,7 +68,26 @@ def _check(action: _Method, returned: str, peers: list[_Method]) -> tuple[str, _
     return (result, guards[0]) if len(guards) == 1 else None
 
 
-def _concrete(factory: _Method) -> str:
+def _candidates(pool: list[CodeUnit], text: str) -> list[_Method]:
+    """Only inspect calls from the question, explicit guards and final dispatchers."""
+    directory = pool[0].path.rpartition("/")[0]
+    names = set(re.findall(r"\.([a-z]\w*) *\(", text))
+    methods = []
+    for i, unit in enumerate(pool):
+        if unit.kind != "function" or unit.path.rpartition("/")[0] != directory:
+            continue
+        if (
+            unit.symbol.rpartition(".")[2] not in names
+            and "throw" not in unit.body
+            and "final" not in unit.body
+        ):
+            continue
+        if method := _method(i, unit):
+            methods.append(method)
+    return methods
+
+
+def _concrete(factory: _Method) -> tuple[str, str] | None:
     """Require the same new instance to be registered and returned."""
     match = re.fullmatch(
         r" *([A-Z]\w*(?:<[\w, ]+>)?) ([a-z]\w*) *= *new ([A-Z]\w*)(?:<[\w, ]*>)? *"
@@ -77,8 +97,8 @@ def _concrete(factory: _Method) -> str:
     if not match or not re.fullmatch(
         rf"public (?:final )?{re.escape(match[1])} {factory.name} *\( *\) *", factory.declaration
     ):
-        return ""
-    return match[3]
+        return None
+    return match[1].partition("<")[0], match[3]
 
 
 def _dispatch(
@@ -111,14 +131,16 @@ def _dispatch(
 
 
 def _configured(
-    text: str, receiver: str, action: _Method, returned: str, result: str, methods: list[_Method]
+    text: str, action: _Method, returned: str, result: str, methods: list[_Method]
 ) -> tuple[int, ...]:
     # A factory can return a base type. Follow its allocation only to
     # a concrete override taking both the caller and the result type.
+    if not complete_chains(text):
+        return ()
     choices = []
     for call in _CALL.finditer(text):
-        if call[1] != receiver or call[2] == action.name:
-            continue
+        if call[2] == action.name:
+            break
         next_call = re.match(r"\.([a-z]\w*) *\( *\)", text[call.end() :])
         if not next_call or not re.fullmatch(r' *"" *', call[3]):
             continue
@@ -138,18 +160,12 @@ def _configured(
             if (
                 factory.owner == builder[1]
                 and factory.name == next_call[1]
-                and (owner := _concrete(factory))
+                and (types := _concrete(factory))
             ):
-                choices.append((factory, owner))
+                choices.append((factory, *types))
     if len(choices) != 1:
         return ()
-    factory, owner = choices[0]
-    base = (
-        factory.declaration.partition("public ")[2]
-        .removeprefix("final ")
-        .partition("<")[0]
-        .split()[0]
-    )
+    factory, base, owner = choices[0]
     failures = [
         m
         for m in methods
@@ -202,23 +218,19 @@ def select_java_validation(
     if (
         not target
         or target[0] != root.path
-        or not _receiver(receiver, owner)
-        or any(token in text for token in ("=", "//", "/*", "->", "::"))
+        or not matches_receiver(text, receiver, owner)
+        or not plain_receiver(text, receiver)
+        or "=" in text
         or len(re.findall(rf"\b{name} *\(", text)) != len(asked)
         or any(a[0] != receiver for a in _CALL.findall(text))
         or any(not re.fullmatch(r' *""(?: *, *"")* *', args) for _, _, args in asked)
     ):
         return ()
-    directory = root.path.rpartition("/")[0]
     pool = [*ranked, *duplicates]
     counts = Counter(unnumbered(u.symbol) for u in pool)
-    methods = [
-        m
-        for i, u in enumerate(pool)
-        if u.path.rpartition("/")[0] == directory and (m := _method(i, u))
-    ]
+    methods = _candidates(pool, text)
     peers = [m for m in methods if m.owner == owner]
-    entries = [m for m in peers if m.name == name and ranked[m.index].symbol == target[1]]
+    entries = [m for m in peers if m.name == name and pool[m.index].symbol == target[1]]
     if len(entries) != 1:
         return ()
     action = entries[0]
@@ -231,7 +243,7 @@ def select_java_validation(
     result, guard = check
     if max(action.index, guard.index) >= min(_POOL_KEEP, len(ranked)):
         return ()
-    extra = _configured(text, receiver, action, signature[1], result, methods)
+    extra = _configured(text, action, signature[1], result, methods)
     if extra and max(extra) >= len(ranked):
         extra = ()
     selected = (action.index, guard.index, *extra)
