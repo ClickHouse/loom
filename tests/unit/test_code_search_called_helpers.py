@@ -1,0 +1,510 @@
+"""A question about one function can need the short definitions behind its calls."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, cast
+from unittest.mock import AsyncMock, patch
+from uuid import UUID
+
+import pytest
+
+from server.code.app.search import connectivity as graph
+from server.code.app.search import search
+from server.code.app.search.state import CodeSearchResult
+from server.code.app.search_fanout import FANOUT_MEMBER
+from server.code.domain.search_scope import build_scope
+from server.observability import degradations
+from server.settings import settings
+from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.code_search_world import ChunkRepo, Embedder, chunk_row
+
+_HEAD = "c" * 40
+_QUERY = "How does trimPrefix decide which bytes to keep when the message is framed?"
+_PATH = "lib/packet.ts"
+
+
+def _row(name: str, start: int, text: str, path: str = _PATH) -> dict[str, Any]:
+    return {
+        **chunk_row("chunk-" + name, path, name, start),
+        "symbol_ids": [name],
+        "content": text,
+        "end_line": start + len(text.splitlines()) - 1,
+    }
+
+
+class _Packets(ChunkRepo):
+    def __init__(self) -> None:
+        self.root = _row(
+            "lib.packet::trimPrefix",
+            1,
+            "export function trimPrefix(bytes: number[]) {\n  return bytes.slice(offset() + 1);\n}\n",
+        )
+        self.root["chunk_id"] = UUID(int=1)
+        self.defs = [
+            self.root,
+            _row(
+                "lib.packet::offset",
+                5,
+                "function offset() {\n  if (framed()) return 2;\n  return 0;\n}\n",
+            ),
+            _row("lib.packet::framed", 10, "function framed() {\n  return enabled() && !raw;\n}\n"),
+            _row("lib.packet::enabled", 15, "function enabled() {\n  return !!flags.header;\n}\n"),
+        ]
+        self.nested: list[dict[str, Any]] = []
+        self.calls = [(0, 1, 2), (1, 2, 6), (2, 3, 11)]
+        self.reads: list[str] = []
+        self.leaders = [self.root, *self.rows]
+
+    async def lexical_search_chunks(self, *a, **kw):
+        return [dict(r, lex_score=10 - i) for i, r in enumerate(self.leaders)]
+
+    async def vector_search_chunks(self, *a, **kw):
+        return [dict(r, distance=0.1 + i / 100) for i, r in enumerate(self.leaders)]
+
+    async def pr_corpus_stats(self, org, ns, tokens, **kw):
+        return [0] * len(tokens), 0
+
+    async def get_state(self, org, ns, key):
+        assert (org, ns, key) == ("acme", "code-packets", "git_head")
+        return _HEAD
+
+    async def live_paths_named(self, org, ns, name, *, limit):
+        assert (org, ns, name) == ("acme", "code-packets", "package.json")
+        return []
+
+    async def symbols_named(self, org, ns, names, **kw):
+        name = self.root["scope"].split("::")[-1]
+        return (
+            [
+                dict(
+                    name=name,
+                    qualified_name=self.root["scope"],
+                    path=self.root["path"],
+                    kind="function",
+                )
+            ]
+            if name in names
+            else []
+        )
+
+    async def definition_chunks(self, org, ns, model, definitions, **kw):
+        assert (org, ns, model) == ("acme", "code-packets", "fake-embed")
+        return [
+            r.copy()
+            for r in self.defs
+            if (r["path"], r["scope"]) in definitions and r not in self.nested
+        ]
+
+    async def state_with_clock(self, org, namespaces):
+        assert (org, namespaces) == ("acme", ["code-packets"])
+        return {"code-packets": {"git_head": {"value": _HEAD, "version": 1}}}, 1
+
+    async def edges_for_symbols(self, org, ns, ids, **kw):
+        assert (org, ns, kw["direction"]) == ("acme", "code-packets", "callees")
+        assert kw["with_revision"] and kw["edge_kinds"] == ["calls"]
+        self.reads.extend(ids)
+        return [
+            dict(
+                from_symbol_id=self.defs[a]["scope"],
+                from_qualified_name=self.defs[a]["scope"],
+                to_symbol_id=self.defs[b]["scope"],
+                to_qualified_name=self.defs[b]["scope"],
+                path=self.defs[a]["path"],
+                line=line,
+                edge_kind="calls",
+                confidence=1.0,
+                tier="treesitter",
+                indexed_commit=_HEAD,
+            )
+            for a, b, line in self.calls
+            if self.defs[a]["scope"] in ids
+        ][: kw["limit"]]
+
+    async def symbol_spans_by_ids(self, org, ns, ids, *, source_only):
+        assert (org, ns, source_only) == ("acme", "code-packets", True)
+        return [
+            dict(**r, symbol_id=r["scope"], qualified_name=r["scope"], extent_commit=_HEAD)
+            for r in self.defs
+            if r["scope"] in ids
+        ]
+
+    async def function_chunk_starts(self, org, ns, model, keys, *, revisions):
+        assert revisions == {path: _HEAD for path, _, _ in keys}
+        return {key: key[-1] for key in keys}
+
+    async def file_rows_for_paths(self, org, ns, paths):
+        return {p: dict(indexed_commit=_HEAD, index_error="", loc=100) for p in paths}
+
+
+@pytest.fixture(autouse=True)
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+
+
+async def _find(repo: _Packets, query: str = _QUERY, **opts: Any) -> CodeSearchResult:
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=loop.time())
+    with idle_time(loop, clock), patch.object(graph, "time", clock):
+        return await search(
+            cast(Any, repo),
+            "acme",
+            "code-packets",
+            query=query,
+            embedder=Embedder(),
+            **({"rerank_endpoint": "none", "llm_legs": "none", "deadline_ms": 0} | opts),
+        )
+
+
+async def test_short_return_chain_keeps_the_first_result_and_follows_the_named_function() -> None:
+    repo = _Packets()
+    repo.leaders = list(repo.rows)
+    result = await _find(repo)
+    assert [u.symbol for u in result.units] == [
+        repo.rows[0]["scope"],
+        *(r["scope"] for r in repo.defs),
+    ]
+    assert result.units == result.pool[:5]
+    assert len(result.pool) == len({u.unit_id for u in result.pool}) == 8
+    assert "flags.header" in result.units[-1].body
+    assert [u.via for u in result.units] == [
+        "both",
+        "definition",
+        "connectivity",
+        "connectivity",
+        "connectivity",
+    ]
+    assert [u.score for u in result.pool] == sorted((u.score for u in result.pool), reverse=True)
+    assert len(repo.reads) == 3
+
+
+def _worker() -> _Packets:
+    repo = _Packets()
+    path = "lib/queue.py"
+    nested = (
+        "        async def deliver():\n"
+        "            try:\n"
+        "                await self.prepare(item)()\n"
+        "            except RuntimeError as error:\n"
+        "                await self.report(error)\n"
+    )
+    repo.root = _row(
+        "lib.queue::Queue::send_later",
+        10,
+        "    def send_later(self, item):\n" + nested + "        schedule(deliver())\n",
+        path,
+    )
+    child = _row(repo.root["scope"] + "::deliver", 11, nested, path)
+    repo.defs = [
+        repo.root,
+        child,
+        _row(
+            "lib.queue::Queue::prepare",
+            18,
+            "    def prepare(self,item):\n        return item.send\n",
+            path,
+        ),
+        _row(
+            "lib.queue::Queue::report",
+            22,
+            "    async def report(self,error):\n        await self.notify(error)\n        log(error)\n",
+            path,
+        ),
+    ]
+    repo.nested = [child]
+    repo.calls = [(0, 1, 16), (1, 2, 13), (1, 3, 15)]
+    repo.leaders = [repo.root, *repo.rows]
+    return repo
+
+
+_WORKER = "What happens when Queue.send_later fails while trying to deliver a message?"
+
+
+async def test_nested_handler_needs_no_separate_callback_body() -> None:
+    repo = _worker()
+    result = await _find(repo, _WORKER)
+    assert result.retrieval_work["called_helpers"] == 1
+    assert [u.symbol for u in result.units[:2]] == [repo.root["scope"], repo.defs[-1]["scope"]]
+    assert "await self.notify" in result.units[1].body
+    assert repo.reads == [repo.root["scope"], repo.nested[0]["scope"]]
+
+
+@pytest.mark.parametrize("bind", ["deliver = other", "self = other"])
+async def test_a_reassigned_callback_or_receiver_keeps_the_original_results(bind: str) -> None:
+    repo = _worker()
+    repo.root["content"] = repo.root["content"].replace("schedule(", f"{bind}; schedule(")
+    result = await _find(repo, _WORKER)
+    assert "called_helpers" not in result.retrieval_work
+    assert not repo.reads
+
+
+def _callback() -> _Packets:
+    repo = _Packets()
+    repo.root = _row(
+        "lib.queue::Queue::process",
+        21,
+        "  process(job: Job) {\n"
+        "    this.prepare(job);\n"
+        "    return unwrap<\n"
+        "      Response\n"
+        "    >(() => job.run());\n"
+        "  }\n",
+        "lib/queue.ts",
+    )
+    repo.defs = [
+        repo.root,
+        _row(
+            "lib.queue::Queue::prepare",
+            30,
+            "  prepare(job: Job) {\n    log(job);\n  }\n",
+            "lib/queue.ts",
+        ),
+        _row(
+            "lib.tasks::unwrap",
+            5,
+            "export function unwrap<T>(job: () => T) {\n  return job();\n}\n",
+            "lib/tasks.ts",
+        ),
+    ]
+    repo.calls = [(0, 1, 22), (0, 2, 23)]
+    repo.leaders = [repo.root, *repo.rows]
+    return repo
+
+
+_CALLBACK = "What does Queue.process return if my callback throws an exception?"
+
+
+async def test_direct_return_with_type_arguments_can_reach_another_file() -> None:
+    repo = _callback()
+    result = await _find(repo, _CALLBACK)
+    assert result.units[1].symbol == "lib.tasks::unwrap"
+    assert result.units[1].path == "lib/tasks.ts" and "return job()" in result.units[1].body
+    assert repo.reads == [repo.root["scope"]]
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "low",
+        "caller",
+        "member",
+        "branch",
+        "cycle",
+        "large",
+        "missing",
+        "file",
+        "name",
+        "range",
+        "other",
+        "mixed",
+        "nested",
+        "header",
+        "duplicate",
+    ],
+)
+async def test_unconfirmed_call_sites_do_not_supply_source(mode: str) -> None:
+    repo = _worker() if mode == "nested" else _Packets()
+    if mode == "low":
+        original = repo.edges_for_symbols
+
+        async def low(*a, **kw):
+            rows = await original(*a, **kw)
+            return [dict(r, confidence=0.6) for r in rows]
+
+        repo.edges_for_symbols = low
+    elif mode == "caller":
+        repo.calls[0] = (0, 1, 1)
+    elif mode == "member":
+        repo.root["content"] = repo.root["content"].replace("offset()", "bytes.offset()")
+    elif mode == "branch":
+        repo.defs.append(
+            _row("lib.alt::offset", 3, "function offset() {\n return 0;\n}\n", "lib/alt.ts")
+        )
+        repo.calls.append((0, 4, 2))
+    elif mode == "cycle":
+        repo.calls[-1] = (2, 0, 11)
+    elif mode == "large":
+        repo.defs[-1]["content"] = repo.defs[-1]["content"].replace(
+            "!!flags.header", " " * 1550 + "true"
+        )
+    elif mode == "missing":
+        repo.nested = [repo.defs[-1]]
+    elif mode == "file":
+        repo.defs[1]["path"] = "tests/examples/packet.ts"
+    elif mode == "name":
+        repo.defs[-1]["content"] = repo.defs[-1]["content"].replace("enabled", "disabled")
+    elif mode == "range":
+        repo.defs[-1]["end_line"] += 2
+    elif mode == "other":
+        repo.defs[1]["kind"] = "class_skeleton"
+    elif mode == "mixed":
+        repo.defs[1]["symbol_ids"] += ["another"]
+    elif mode == "nested":
+        repo.defs[-1]["scope"] = "lib.queue::Other::report"
+    elif mode == "duplicate":
+        repo.defs[-1]["chunk_id"] = repo.defs[1]["chunk_id"]
+    elif mode == "header":
+        repo.root["content"] = repo.root["content"].replace("trimPrefix", "other")
+    result = await _find(repo, _WORKER if mode == "nested" else _QUERY)
+    assert "called_helpers" not in result.retrieval_work
+    assert not any(u.via == "connectivity" for u in result.pool)
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        {"path_prefix": "lib/"},
+        {"scope": build_scope(path_globs=["lib/**"])},
+        {"extra_terms": ["framing"]},
+        {"user_recent_dirs": ["lib"]},
+        {"exclude_unit_ids": ["skip"]},
+        {"focus_paths": ["lib/"]},
+        {"sort_by": "fan_in"},
+        {"report": "How do I trim the payload?"},
+        {"kind_prior": "structural"},
+        {"legs": "lexical"},
+        {"legs": "vector"},
+        {"query": "Where is trimPrefix defined?"},
+        {"query": "Which tests call trimPrefix on an empty payload?"},
+        {"query": "Who calls trimPrefix?"},
+    ],
+)
+async def test_other_requests_do_not_open_the_graph(opts: dict[str, Any]) -> None:
+    repo = _Packets()
+    await _find(repo, **opts)
+    assert not repo.reads
+
+
+async def test_research_reconstructs_one_pool_and_keeps_existing_provenance() -> None:
+    repo = _Packets()
+    repo.leaders.append(repo.defs[1])
+    first = await _find(repo, top_k=2, token_budget=350)
+    later = await _find(repo, top_k=5, page_offset=2)
+    assert first.pool == later.pool
+    assert [u.unit_id for u in first.units + later.units] == [u.unit_id for u in first.pool[:5]]
+    assert len({u.unit_id for u in first.pool}) == len(first.pool)
+    assert first.pool[1].symbol == repo.defs[1]["scope"]
+    assert first.pool[1].via == "both" and first.pool[1].lexical_rank > 1
+    assert first.tokens_returned <= 350
+
+
+@pytest.mark.parametrize(
+    "failure", ["moved", "read", "late", "stale", "revision", "cap", "compiler", "head"]
+)
+async def test_skipped_reads_keep_the_ranking_out_of_the_memo(failure: str) -> None:
+    repo = _Packets()
+    if failure == "moved":
+        initial = await repo.state_with_clock("acme", ["code-packets"])
+        other = await repo.state_with_clock("acme", ["code-packets"])
+        other[0]["code-packets"]["git_head"]["version"] += 1
+        repo.state_with_clock = AsyncMock(side_effect=[initial, other])
+    elif failure == "read":
+        repo.edges_for_symbols = AsyncMock(side_effect=ConnectionError())
+    elif failure == "late":
+        repo.edges_for_symbols = AsyncMock(side_effect=TimeoutError())
+    elif failure == "stale":
+        repo.file_rows_for_paths = AsyncMock(
+            return_value={_PATH: dict(indexed_commit="a" * 40, index_error="", loc=25)}
+        )
+    elif failure == "revision":
+        repo.function_chunk_starts = AsyncMock(return_value={})
+    elif failure == "cap":
+        repo.calls *= 13
+    elif failure == "head":
+        repo.state_with_clock = AsyncMock(return_value=({}, 0))
+    elif failure == "compiler":
+        original = repo.edges_for_symbols
+
+        async def compiler(*a, **kw):
+            return [dict(r, tier="scip") for r in await original(*a, **kw)]
+
+        repo.edges_for_symbols = compiler
+        repo.scip_stale_paths = AsyncMock(return_value={_PATH})
+    with degradations.scoped():
+        result = await _find(repo)
+        assert not degradations.keepable()
+    assert len(result.units) == 5 and not any(u.via == "connectivity" for u in result.pool)
+    assert result.units[0].symbol == repo.root["scope"]
+
+
+async def test_a_refusal_during_an_optional_read_reaches_the_caller() -> None:
+    repo = _Packets()
+    repo.edges_for_symbols = AsyncMock(side_effect=PermissionError())
+    with pytest.raises(PermissionError):
+        await _find(repo)
+
+
+async def test_fanout_members_do_not_use_a_local_graph() -> None:
+    repo = _Packets()
+    token = FANOUT_MEMBER.set(True)
+    try:
+        await _find(repo)
+    finally:
+        FANOUT_MEMBER.reset(token)
+    assert not repo.reads
+
+
+async def test_no_time_left_for_a_walk_preserves_the_page_without_a_memo_entry() -> None:
+    repo = _Packets()
+    with degradations.scoped(), patch.object(graph, "walk_budget_ms", return_value=0):
+        result = await _find(repo)
+        assert not degradations.keepable()
+    assert not repo.reads
+    assert result.units == result.pool == result.pool[:5]
+
+
+@pytest.mark.parametrize("elapsed,kept", [(0.26, True), (0.36, False)])
+async def test_a_named_call_has_room_to_verify_its_source_but_cannot_overrun(
+    elapsed: float, kept: bool
+) -> None:
+    repo = _Packets()
+    read = repo.edges_for_symbols
+
+    async def delayed(*args: Any, **kwargs: Any) -> Any:
+        if not repo.reads:
+            cast(ManualClock, graph.time).advance(elapsed)
+        return await read(*args, **kwargs)
+
+    repo.edges_for_symbols = delayed
+    with degradations.scoped():
+        out = await _find(repo)
+        assert any(u.via == "connectivity" for u in out.units) is kept
+        assert degradations.keepable() is kept
+
+
+def test_the_call_path_leaves_time_to_serve_the_page() -> None:
+    assert graph.walk_budget_ms(180, metric="called_helpers") == 130
+    assert graph.walk_budget_ms(45, metric="called_helpers") == 0
+    assert graph.walk_budget_ms(None, metric="called_helpers") == 350
+    assert graph.walk_budget_ms(None, metric="connectivity") == 150
+
+
+@pytest.mark.parametrize(
+    "statement", ["return offset < range;", "return bytes.offset();", "if (offset()) return bytes;"]
+)
+async def test_a_comparison_member_or_guard_alone_cannot_start_a_walk(statement: str) -> None:
+    repo = _Packets()
+    repo.root["content"] = repo.root["content"].replace(
+        "return bytes.slice(offset() + 1);", statement
+    )
+    await _find(repo)
+    assert not repo.reads
+
+
+async def test_a_callback_that_binds_self_cannot_identify_the_owning_class() -> None:
+    repo = _worker()
+    repo.root["content"] = repo.root["content"].replace(
+        "def deliver():", "def deliver(self=other):"
+    )
+    await _find(repo, _WORKER)
+    assert not repo.reads
+
+
+async def test_graph_reads_stats_only_for_newly_loaded_units() -> None:
+    repo = _Packets()
+    repo.leaders.extend(repo.defs[1:3])
+    stats = AsyncMock(return_value={repo.defs[3]["scope"]: {"fan_in_nontest": 9}})
+    repo.symbol_stats = stats
+    result = await _find(repo)
+    assert result.units[3].fan_in == 9
+    stats.assert_awaited_with("acme", "code-packets", [repo.defs[3]["scope"]])
