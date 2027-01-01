@@ -37095,7 +37095,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reliance.py` and `tests/unit/test_run_reliance_keys.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1391. **The decision extractor, the decision cascade, the re-derivation worker, a narrowed
+1394. **The decision extractor, the decision cascade, the re-derivation worker, a narrowed
       source's split, the code link worker's revisions and the close of a correction the
       curator prepared judge their peers beside only the rows every reader of the
       namespace reads** (no migration, no setting, no stored form, no wire field;
