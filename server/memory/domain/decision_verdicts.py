@@ -286,9 +286,10 @@ def kept_record(
     names, groups, bases, status and said time stay. A ref whose `keys` list, as
     `decision_people.to_record` writes it, holds one of the person's keys loses them and
     is written as `to_record` writes a ref. One that holds none of them stays as stored,
-    in the text its writer gave it, so its field row is written again as stored too. One
-    of any other shape stays as stored, since no reader finds a key in it
-    (`decision_people` reads its name alone, the stored people-field match no key)."""
+    in the text its writer gave it, so its field row is written again as stored too. An
+    entry of the list that is no text is nobody's key and stays in the list. One of any
+    other shape stays as stored, since no reader finds a key in it (`decision_people`
+    reads its name alone, the stored people-field match no key)."""
     out = dict(record)
     if scrub:
         out.update({f: "" for f in SCRUBBED_FIELDS if out.get(f)})
@@ -297,9 +298,13 @@ def kept_record(
     for name in REF_FIELDS:
         ref = _json_object(out.get(name))
         keys = ref.get("keys") if ref is not None else None
-        if ref is None or not isinstance(keys, list) or gone.isdisjoint(keys):
+        if ref is None or not isinstance(keys, list):
             continue
-        ref["keys"] = [k for k in keys if k not in gone]
+        # Only a text entry is a key: an entry of another kind is nobody's and stays.
+        stay = [k for k in keys if not (isinstance(k, str) and k in gone)]
+        if len(stay) == len(keys):
+            continue
+        ref["keys"] = stay
         out[name] = json.dumps(ref, separators=(",", ":"), sort_keys=True)
     return out
 

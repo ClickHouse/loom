@@ -255,6 +255,24 @@ def test_a_kept_record_keeps_a_ref_that_holds_none_of_the_persons_keys_as_stored
     assert scrubbed == {"owner_ref": theirs, "scrubbed": True}
 
 
+def test_a_kept_record_reads_only_the_text_entries_of_a_refs_keys() -> None:
+    """An entry of a ref's `keys` that is no text is nobody's key: the rewrite leaves it
+    in the list beside the keys it keeps, and a ref that holds only such entries stays as
+    stored. Fails when the rewrite compares an entry of another kind with the person's
+    keys."""
+    others: list[object] = [["pk-ana"], {"pk-ana": 1}, 7, None]
+    mixed = json.dumps({"name": "Ana Ruiz", "keys": ["pk-ana", *others, "pk-other"]})
+    cleared = dv.kept_record({"owner_ref": mixed}, scrub=False, person_keys=KEYS)
+    assert json.loads(str(cleared["owner_ref"])) == {
+        "name": "Ana Ruiz",
+        "keys": [*others, "pk-other"],
+    }
+    alone = json.dumps({"name": "Ana Ruiz", "keys": others})
+    assert dv.kept_record({"owner_ref": alone}, scrub=False, person_keys=KEYS) == {
+        "owner_ref": alone
+    }
+
+
 def test_only_the_extractors_decisions_are_purged_whole() -> None:
     assert sd.purgeable(("eng", EXTRACTOR_AGENT, "-", "-", "k"))
     assert not sd.purgeable(("eng", "planner", "-", "-", "k"))
