@@ -624,6 +624,7 @@ Soft-delete a document by source_uri: writes its tombstone.
 | `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
 | `deleted` | `bool` | True when a live document was tombstoned, or leftover chunks of a deleted or never committed source were retired. |
 | `chunks_tombstoned` | `int` | The chunks the delete retired; 0 when it had none, or when a deleted source was written again while the delete ran. |
+| `note` | `str` | When the delete names the revision a read serves below a newer version no read serves, or finds no document served below one the caller would be served: why reading again and retrying change nothing until it is published. '' otherwise. |
 
 ## `knowledge.draft_decide`
 
@@ -1040,7 +1041,7 @@ Report a namespace's documents, read-only.
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
 | `check_results` | `list[CheckTextResult]` | One per `check_texts` entry, in its order; empty without check_texts. |
 | `removal_effects` | `list[RemovalEffect]` | With `decisions_of`: one per address, in request order; empty otherwise. |
-| `cascade` | `CascadeCounts \| None` | The namespace report: decisions retired, deleted for good and kept after their document was removed, of those whose row you can read (`deleted` reads 0 when your labels leave rows of the namespace out); null with `source_uri` or… |
+| `cascade` | `CascadeCounts \| None` | The namespace report: decisions retired, deleted for good and kept after their document was removed, of those whose row you can read, a purged one by the label its purge recorded; null with `source_uri` or `decisions_of`, or when unread. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
 
 ## `knowledge.legal_hold.get`
@@ -2192,7 +2193,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `rule_counts` | `dict[str, int]` | Active exclusion rules by kind; served to every reader. |
 | `excluded_items` | `dict[str, int]` | Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. |
 | `rules` | `list[RuleOut] \| None` | The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. |
-| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed, of those whose row you can read (`deleted` reads 0 when your labels leave rows of the namespace out). |
+| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed, of those whose row you can read, a purged one by the label its purge recorded. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
 | `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
 | `contract` | `ContractView \| None` | The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualification and why a word is unproven; null when its card could not be read. |
