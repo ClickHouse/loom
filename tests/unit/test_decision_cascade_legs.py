@@ -8,8 +8,10 @@ own edges only and leaves a PR's edge after another hand's delete; a PR's addres
 live; a privacy delete's first phase stamps and tombstones with no audit row,
 its second purges by the record's deadline and leaves an unconfirmed key; a tombstoned
 head that holds a procedure loses its run ledger inside the cascade's journal path; a
-pass over a mirror purges a pinned decision the rolling leg stamped and hands none on; the
-public counts (the kill switch: tests/unit/test_decision_cascade_backfill.py)."""
+pass over a mirror purges a pinned decision the rolling leg stamped and hands none on; a
+provider's terms purge the rows derived from a decision under the namespace's name and its
+derived shadow's, each name's in a call of its own; the public counts (the kill switch:
+tests/unit/test_decision_cascade_backfill.py)."""
 
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import audit_label, governance_journal
+from server.core.naming import key_names, shadow_of
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
@@ -874,6 +877,8 @@ class _Terms:
         self.left: set[Any] = set()
         self.held_back = False
         self.shared_id = ""
+        # (name, rows, kept) of each purge call.
+        self.purged_under: list[tuple[str, list[Any], Any]] = []
         self.heads = {
             ident: SimpleNamespace(memory_id=f"m-{ident[5]}", version=4, tombstoned_at=None)
             for ident in (AGENT_ROW, PERSON_ROW, DECISION_ROW, SOURCE_ROW)
@@ -895,12 +900,13 @@ class _Terms:
             if not self.held_back:  # the mutations sent before have finished
                 self.history -= self.sent
                 self.sent.clear()
+            # Under both names of the namespace, as the statement binds them.
             return {
                 i: Held(
                     self.written.get(i, T0), self.shared_id if i[2] == SHARED_AGENT else f"m-{i[5]}"
                 )
                 for i in sorted(self.rows | self.history)
-                if i[5] in keys
+                if i[5] in keys and i[1] in key_names(ns)
             }
 
         async def rows_by_identity(idents: Any, **kw: Any) -> dict[Any, Any]:
@@ -919,6 +925,7 @@ class _Terms:
 
         async def purge_derived(org: str, ns: str, idents: Any, **kw: Any) -> DerivedPurge:
             calls.append(("purge_derived", (list(idents), kw)))
+            self.purged_under.append((ns, sorted(idents), kw["kept"]))
             purged = {i for i in idents if i not in self.left}
             self.rows -= purged
             for ident in purged:
@@ -999,6 +1006,42 @@ async def test_a_terms_delete_purges_every_row_derived_from_it_first(terms: _Ter
     assert terms.fake.named("set_edge_state") == []
     assert [s["reason"] for s in batch.subjects] == [f"source_removed:{TERMS}"]
     assert batch.counts == Counter(deleted=1)
+
+
+@pytest.mark.asyncio
+async def test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_name(
+    terms: _Terms,
+) -> None:
+    """A writer derived a row from the decision by a labelled write, which stored it in the
+    namespace's derived shadow while its `derived_from` edge stays under the namespace's
+    name, and the same writer's older row at that key under the namespace's name predates
+    the decision. The shadow's row leaves reads by its tombstone and is purged by a call
+    of its own under the shadow's name, which keeps the rows there and none of the
+    namespace's, gets its own audit subject and counts as its own group; the older row is
+    kept. The decision waits for it as for any derived row. Fails when the derived purge
+    reads or purges the namespace's name alone: the shadow's row keeps text a provider's
+    terms removed once the decision is purged."""
+    shadow = shadow_of(NS)
+    older = ("acme", NS, "agent-y", "u2", "-", "note:y")
+    apart = ("acme", shadow, "agent-y", "u2", "-", "note:y")
+    terms.rows |= {older, apart}
+    terms.history |= {older, apart}
+    terms.written = {older: CREATED - timedelta(days=1)}
+    terms.edges.append(_into("note:y"))
+    terms.heads[apart] = SimpleNamespace(memory_id="m-note:y", version=2, tombstoned_at=None)
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
+    assert terms.purged_under == [(NS, sorted(DERIVED), {older}), (shadow, [apart], set())]
+    assert apart not in terms.rows and older in terms.rows
+    assert terms.order().count("tombstone") == 3
+    derived = [s for s in batch.subjects if s["reason"] == f"derived_from:{TERMS}"]
+    assert "m-note:y" in {s["memory_id"] for s in derived}
+    assert batch.counts == Counter(derived_deleted=5, derived_groups=5)
+    # The next pass finds no derived row under either name and purges the decision.
+    terms.fake.calls.clear()
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert [keys for keys, _ in terms.fake.named("purge_decisions")] == [[batch.key(KEY)]]
 
 
 # The removal entry of the document a decision was mined from, which its row carries.

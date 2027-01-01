@@ -702,11 +702,15 @@ The derived rows are read and purged as follows.
   `loom.memory` and `loom.memory_versions` (a tombstone, an older version and a row whose
   heads an earlier pass already removed included), the namespace's promoted row at the
   key with its history, and under Postgres the authority's memory and shared heads. The
-  extractor's row at a key the same call purges is that decision's own and is left to
-  it. Each live row first leaves every read: a memory head by the cascade's tombstone; a
-  promoted row by a demote under the cascade's actor. The tombstone leaves the key's
-  procedure runs to the purge. `decision_purge.purge_derived` then removes them
-  ([the decision purge](#the-decision-purge)). Every other row found at the keys is kept:
+  memory rows and heads are read under the namespace's name and its derived shadow's: a
+  labelled write stores its row in the shadow, while the edge naming its key stays under
+  the namespace's name. The extractor's row at a key the same call purges is that
+  decision's own and is left to it. Each live row first leaves every read: a memory head
+  by the cascade's tombstone; a promoted row by a demote under the cascade's actor. The
+  tombstone leaves the key's procedure runs to the purge. `decision_purge.purge_derived`
+  then removes them ([the decision purge](#the-decision-purge)), one call for the rows
+  under each name, which keeps the other rows under that name. Every other row found at
+  the keys is kept:
   one not derived, one past the pass's budget, one that did not leave reads. A purged
   procedure's runs go by its agent and session, unless a kept row at the key has both. A
   key where none is kept is taken whole, and only such a key loses every procedure run,
@@ -732,9 +736,10 @@ The derived rows are read and purged as follows.
   later pass that finds the row again through its history, while that history's mutation
   runs, purges it again without a subject.
 - **Cost and failures.** A pass purges at most 50 groups of derived rows
-  (`DERIVED_GROUPS_PER_PASS`), a group being at most 500 keys of one writer, so a writer
-  with more keys counts as several and the last writer taken may give only its first
-  keys; the rest wait with their decisions. The suggestions and the key tables go once
+  (`DERIVED_GROUPS_PER_PASS`), a group being at most 500 keys of one writer under one
+  name, the namespace's groups counted first, so a writer with more keys counts as
+  several and the last writer taken may give only its first keys; the rest wait with
+  their decisions. The suggestions and the key tables go once
   per call, before its groups, each statement binding as many keys as one form field
   holds. The mutations of the rows of every writer go once per call, after its groups and
   their residue checks, so however many writers derived rows from a decision, the pass

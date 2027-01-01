@@ -36163,6 +36163,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step, and the upgrade needs no operator step.
       `tests/unit/test_record_history_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
+1365. **A person erasure clears a person's people tags and finds the decisions that quote
+      them under the namespace's derived shadow too, and a provider's terms purge the rows
+      derived from a decision there** (no migration, no setting, no wire field;
+      `decision_purge.clear_people` through `decision_purge.tagged_heads`,
+      `decision_purge.people_left`, `pg_memory.tagged_left`, `decision_purge.identities_at`,
+      `speaker_decisions.find_decisions` with `apart`, `decision_purge.derived_identities`,
+      `decision_cascade_acts.purge_derived_of`). A labelled write stores a row in the
+      derived shadow with its identity, key and id, tags included, and leaves a move's
+      tombstone under the namespace's name, where a decision's records and edges and the
+      operator edge naming a derived row's key stay. On N, a person erasure's people clear
+      and its review leases take the rows at the decision's key under both names, its
+      census counts the people tags left under both names on either authority, and its
+      judge of a document reads a decision's row under the shadow's name where the
+      namespace's is a move's tombstone, so it records and purges that decision; the terms
+      cascade reads the rows derived from a decision under both names and purges each
+      name's rows in a call of their own. N-1 reads the namespace's name alone: its people
+      clear leaves the person's tags on a row in the shadow, its census passes with them,
+      its judge never finds a decision stored in the shadow, and its terms cascade leaves a
+      derived row stored there and purges the decision it was derived from, after which no
+      pass on N finds that row through the decision's edges again. While both serve, an
+      erasure whose decisions step ran on N-1 and whose census runs on N finds the tags
+      left in the shadow and reopens the step, which N runs to the end; the reverse
+      completes with the tags left, as every erasure completed on N-1 did. A rollback
+      needs no step: N-1 leaves the shadow's rows from then on.
+      `tests/unit/test_speaker_decisions_people.py`
+      (`test_the_persons_tags_on_a_row_stored_in_the_shadow_are_found_and_counted`),
+      `tests/unit/test_speaker_decisions_scrub.py`
+      (`test_the_authoritys_tag_census_counts_the_heads_under_both_names`),
+      `tests/unit/test_speaker_decisions_revisions.py`
+      (`test_the_erasure_finds_a_decision_a_labelled_write_stored_in_the_shadow`),
+      `tests/unit/test_decision_cascade_legs.py`
+      (`test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_name`) and
+      `tests/unit/test_decision_purge.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

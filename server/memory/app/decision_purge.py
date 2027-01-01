@@ -44,7 +44,8 @@ some of its versions (`decision_removal.decide_versions`): the first settles the
 that stay, without what the removed sources gave them, and moves the row off those that
 go, and the second purges those, which waits while the mutation tables are behind.
 `clear_tags` takes the people tags such a plan leaves stale off the decision's row, and
-`clear_people` a person's people tags off every row of a decision a speaker erasure keeps.
+`clear_people` a person's people tags off every row of a decision a speaker erasure keeps,
+under the namespace's name and its derived shadow's.
 """
 
 from __future__ import annotations
@@ -68,6 +69,7 @@ from server.core import (
 from server.core.ch import decision_reads, write_limit_s
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.errors import PreconditionFailedError
+from server.core.naming import key_names
 from server.erasure.app import entity_names
 from server.memory.app import (
     curation,
@@ -515,8 +517,9 @@ async def redact_decision_versions(
 
 
 async def clear_people(org: str, key: MemoryKey, person_keys: Collection[str]) -> int:
-    """The person's people tags out of every live row of the decision's key (`_untag`).
-    Answers the rows written."""
+    """The person's people tags out of every live row of the decision's key (`_untag`),
+    under either name of its namespace: a labelled write stores a row, a person's kept
+    version among them, in the derived shadow with its tags. Answers the rows written."""
     # A decision statement: a row it misses keeps the person's tags.
     with decision_reads():
         idents = await store.tagged_heads(org, key[0], [key[4]], sorted(person_keys))
@@ -634,12 +637,16 @@ async def derived_identities(
     (`store.identities_at`, the history and the promoted rows included), and under
     Postgres the authority's memory and shared heads, which a send may not have landed
     yet: the later write and a memory head's id count. A promoted row names no id: its
-    own is no memory row's."""
+    own is no memory row's. The memory rows and heads are read under both names of
+    `namespace` (`naming.key_names`): a labelled write stores its row in the derived
+    shadow, and the edge that names its key under the namespace's name. A promoted row
+    is the namespace's alone, since no labelled row is promoted."""
     found = await store.identities_at(org, namespace, keys)
     if pg.enabled():
-        heads = await pg_memory.identities_at_keys(org, namespace, keys)
-        for agent, user_id, session_id, key, written_at, memory_id in heads:
-            _hold(found, (org, namespace, agent, user_id, session_id, key), written_at, memory_id)
+        for name in key_names(namespace):
+            heads = await pg_memory.identities_at_keys(org, name, keys)
+            for agent, user_id, session_id, key, written_at, memory_id in heads:
+                _hold(found, (org, name, agent, user_id, session_id, key), written_at, memory_id)
         promoted = await pg_shared.promoted_heads(org, namespace, keys)
         for key, head in promoted.items():
             _hold(found, (org, namespace, *store.SHARED, key), head.promoted_at, "")

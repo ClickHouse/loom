@@ -1755,8 +1755,9 @@ async def test_the_authoritys_heads_join_the_identities_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres a head a send has not landed counts, at its own write time, and the
-    authority's id wins; another hand's delete there counts no write. A promoted head names
-    no id: its own is no memory row's."""
+    authority's id wins; another hand's delete there counts no write. The heads are read
+    under both names, so a labelled write's head in the derived shadow counts under the
+    shadow's name. A promoted head names no id: its own is no memory row's."""
     seen = datetime(2026, 12, 1, tzinfo=UTC)
     later = datetime(2026, 12, 2, 8, 30)  # naive, as Postgres answers a timestamp
     person = (ORG, "team", *PERSON, "note:b")
@@ -1765,6 +1766,8 @@ async def test_the_authoritys_heads_join_the_identities_found(
         return {person: store.Held(seen, "m-ch")}
 
     async def pg_heads(org: str, ns: str, keys: list[str]) -> list:
+        if ns == shadow_of("team"):  # a labelled write's head, not landed in ClickHouse
+            return [("agent-y", "-", "-", "note:a", later, "m-y")]
         return [(*PERSON, "note:b", later, "m-pg"), ("agent-x", "-", "-", "note:a", None, "m-a")]
 
     async def promoted_heads(org: str, ns: str, keys: list[str]) -> dict:
@@ -1779,6 +1782,7 @@ async def test_the_authoritys_heads_join_the_identities_found(
     assert found == {
         person: store.Held(aware, "m-pg"),
         (ORG, "team", "agent-x", "-", "-", "note:a"): store.Held(UNIX_EPOCH, "m-a"),
+        (ORG, shadow_of("team"), "agent-y", "-", "-", "note:a"): store.Held(aware, "m-y"),
         (ORG, "team", *store.SHARED, "note:s"): store.Held(aware, ""),
     }
 
@@ -1880,12 +1884,24 @@ async def test_a_statement_every_key_of_which_is_kept_is_not_sent() -> None:
 
 async def test_identities_at_reads_every_writer_its_history_and_the_promoted_rows() -> None:
     """The history counts, so a row whose head a purge deleted is found again; a row's
-    write time leaves out another hand's delete, and a promoted row's is its promotion's."""
+    write time leaves out another hand's delete, and a promoted row's is its promotion's.
+    Both names of the namespace are read in the one statement, and a row a labelled write
+    stored in the derived shadow is answered under the shadow's name."""
     at = datetime(2026, 12, 1, 9)
     ch = RecordingCH().on(
-        "SELECT agent",
+        "SELECT namespace, agent",
         [
             {
+                "namespace": shadow_of("team"),
+                "agent": "agent-y",
+                "user_id": "u1",
+                "session_id": "s1",
+                "memory_key": "k",
+                "written_at": at,
+                "memory_id": "m-2",
+            },
+            {
+                "namespace": "team",
                 "agent": "agent-x",
                 "user_id": "u1",
                 "session_id": "s1",
@@ -1894,6 +1910,7 @@ async def test_identities_at_reads_every_writer_its_history_and_the_promoted_row
                 "memory_id": "m-1",
             },
             {
+                "namespace": "team",
                 "agent": store.SHARED[0],
                 "user_id": "-",
                 "session_id": "-",
@@ -1906,6 +1923,7 @@ async def test_identities_at_reads_every_writer_its_history_and_the_promoted_row
     found = await store.identities_at(ORG, "team", ["k", "k"], ch=ch)
     aware = at.replace(tzinfo=UTC)
     assert found == {
+        (ORG, shadow_of("team"), "agent-y", "u1", "s1", "k"): store.Held(aware, "m-2"),
         (ORG, "team", *PERSON, "k"): store.Held(aware, "m-1"),
         (ORG, "team", *store.SHARED, "k"): store.Held(aware, ""),
     }
@@ -1916,7 +1934,7 @@ async def test_identities_at_reads_every_writer_its_history_and_the_promoted_row
     assert "tombstoned_at IS NULL OR startsWith(source_trace, {cascaded:String})" in read.sql
     assert read.params == {
         "org": ORG,
-        "ns": "team",
+        "names": ["team", shadow_of("team")],
         "shared": store.SHARED[0],
         "cascaded": "decision_cascade:privacy:",
         "keys": ["k"],

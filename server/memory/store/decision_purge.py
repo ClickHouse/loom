@@ -36,6 +36,7 @@ from server.core import ch_params
 from server.core.ch import decision_reads, mutate_org, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
+from server.core.naming import key_names
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexSpec
@@ -303,6 +304,9 @@ MUTATION_TABLES: Final = ("memory_versions", "entity_edge_rows", "entity_triple_
 GROUP_KEYS: Final = 500  # not a setting: the keys one group's statements name
 
 _NS: Final = "org = {org:String} AND namespace = {ns:String}"
+# Both names of the namespace (`naming.key_names`): a labelled write stores a row in the
+# derived shadow, with its identity, key and id.
+_NAMES: Final = "org = {org:String} AND namespace IN {names:Array(String)}"
 _KEYS: Final = " AND memory_key IN {keys:Array(String)}"
 # The group's identity in a namespace: a statement never reaches another writer's row.
 _MINE: Final = (
@@ -461,24 +465,25 @@ _SUGGESTIONS_AT: Final = (
 # The suggestions of a purged row at a key another row keeps.
 _SUGGESTIONS_OF: Final = f"SELECT DISTINCT fingerprint FROM loom.memory_suggestions WHERE {_ROWS}"
 _SUGGESTION_TABLES: Final = ("loom.memory_suggestions", "loom.memory_suggestion_rejections")
-# Every identity holding a row at the keys, the history included (no FINAL), so a row whose
-# head a purge deleted while its history is left is found again, and the promoted row at
-# each key. A row's `written_at` is its last write other than another hand's delete: the
-# cascade's own tombstone counts, so a row the cascade took out of reads stays found. A
-# promoted row's is its promotion's time, which a demote keeps.
+# Every identity holding a row at the keys under both names of the namespace, the history
+# included (no FINAL), so a row whose head a purge deleted while its history is left is
+# found again, and the promoted row at each key. A row's `written_at` is its last write
+# other than another hand's delete: the cascade's own tombstone counts, so a row the
+# cascade took out of reads stays found. A promoted row's is its promotion's time, which a
+# demote keeps.
 _IDENTITIES_AT: Final = (
-    "SELECT agent, user_id, session_id, memory_key,"
+    "SELECT namespace, agent, user_id, session_id, memory_key,"
     " maxIf(updated_at, tombstoned_at IS NULL OR startsWith(source_trace, {cascaded:String}))"
     " AS written_at, argMax(toString(memory_id), version) AS memory_id FROM ("
-    "SELECT agent, user_id, session_id, memory_key, updated_at, tombstoned_at, source_trace,"
-    f" memory_id, version FROM loom.memory WHERE {_NS}{_KEYS} UNION ALL"
-    " SELECT agent, user_id, session_id, memory_key, updated_at, tombstoned_at, source_trace,"
-    f" memory_id, version FROM loom.memory_versions WHERE {_NS}{_KEYS})"
-    " GROUP BY agent, user_id, session_id, memory_key"
-    " UNION ALL SELECT {shared:String}, '-', '-', memory_key, max(promoted_at), '' FROM ("
-    f"SELECT memory_key, promoted_at FROM loom.shared WHERE {_NS}{_KEYS} UNION ALL"
-    f" SELECT memory_key, promoted_at FROM loom.shared_versions WHERE {_NS}{_KEYS})"
-    " GROUP BY memory_key"
+    "SELECT namespace, agent, user_id, session_id, memory_key, updated_at, tombstoned_at,"
+    f" source_trace, memory_id, version FROM loom.memory WHERE {_NAMES}{_KEYS} UNION ALL"
+    " SELECT namespace, agent, user_id, session_id, memory_key, updated_at, tombstoned_at,"
+    f" source_trace, memory_id, version FROM loom.memory_versions WHERE {_NAMES}{_KEYS})"
+    " GROUP BY namespace, agent, user_id, session_id, memory_key"
+    " UNION ALL SELECT namespace, {shared:String}, '-', '-', memory_key, max(promoted_at), ''"
+    f" FROM (SELECT namespace, memory_key, promoted_at FROM loom.shared WHERE {_NAMES}{_KEYS}"
+    " UNION ALL SELECT namespace, memory_key, promoted_at FROM loom.shared_versions"
+    f" WHERE {_NAMES}{_KEYS}) GROUP BY namespace, memory_key"
 )
 
 
@@ -628,12 +633,14 @@ async def shared_keys(
 async def identities_at(
     org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[IdentityKey, Held]:
-    """Every identity holding a row at `keys`, in `loom.memory` or its history, a tombstone
-    or an older version included, and the shared identity at each key `loom.shared` or its
-    history holds (`_IDENTITIES_AT`): one keyed statement a slice of the keys at a time."""
+    """Every identity holding a row at `keys` under either name of `namespace`
+    (`naming.key_names`), in `loom.memory` or its history, a tombstone or an older version
+    included, and the shared identity at each key `loom.shared` or its history holds
+    (`_IDENTITIES_AT`): one keyed statement a slice of the keys at a time. A row a labelled
+    write stored in the derived shadow is answered under the shadow's name."""
     params = {
         "org": org,
-        "ns": namespace,
+        "names": key_names(namespace),
         "shared": SHARED_AGENT,
         "cascaded": CASCADE_PRIVACY_TRACE,
         "keys": sorted(set(keys)),
@@ -644,7 +651,7 @@ async def identities_at(
     for r in rows:
         ident = (
             org,
-            namespace,
+            str(r["namespace"]),
             str(r["agent"]),
             str(r["user_id"]),
             str(r["session_id"]),
@@ -1355,17 +1362,19 @@ async def tagged_heads(
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, str, str, str, str]]:
     """The identity keys (org, namespace, agent, user, session, key) of the live memory
-    rows of `keys`, any writer's, whose tags hold one of the person's people tags."""
+    rows of `keys` under either name of `namespace` (`naming.key_names`: a labelled write
+    stores a row in the derived shadow), any writer's, whose tags hold one of the person's
+    people tags."""
     if not keys or not person_keys:
         return []
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
-            "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL"
-            f" WHERE {_NS} AND memory_key IN {{keys:Array(String)}}"
+            "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL"
+            f" WHERE {_NAMES} AND memory_key IN {{keys:Array(String)}}"
             " AND tombstoned_at IS NULL AND hasAny(tags, {tags:Array(String)})",
             {
                 "org": org,
-                "ns": namespace,
+                "names": key_names(namespace),
                 "keys": sorted(set(keys)),
                 "tags": key_tags(sorted(set(person_keys))),
             },
@@ -1373,7 +1382,7 @@ async def tagged_heads(
     return sorted(
         (
             org,
-            namespace,
+            str(r["namespace"]),
             str(r["agent"]),
             str(r["user_id"]),
             str(r["session_id"]),
@@ -1392,7 +1401,9 @@ async def people_left(
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """Rows of these decision keys still holding one of `person_keys`, by table: live
-    memory rows with one of the person's people tags, record rows (every version, status
+    memory rows with one of the person's people tags, under either name of `namespace`
+    (`naming.key_names`: a labelled write stores a row in the derived shadow, and the
+    key's records stay under the namespace's name), record rows (every version, status
     and writer) whose owner or decision maker holds one, owner or decision maker ref rows
     of the keys' records holding one, and conflict rows of such a ref either side of
     which holds one. One count() each, sequential; a table with none is absent."""
@@ -1402,13 +1413,14 @@ async def people_left(
     params = {
         "org": org,
         "ns": namespace,
+        "names": key_names(namespace),
         "keys": sorted(set(keys)),
         "person_keys": sorted(set(person_keys)),
         "tags": key_tags(sorted(set(person_keys))),
     }
     counts = {
         "loom.memory": (
-            f"SELECT count() AS n FROM loom.memory FINAL WHERE {_NS}"
+            f"SELECT count() AS n FROM loom.memory FINAL WHERE {_NAMES}"
             " AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL"
             " AND hasAny(tags, {tags:Array(String)})"
         ),

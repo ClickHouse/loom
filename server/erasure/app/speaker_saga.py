@@ -1488,9 +1488,11 @@ async def _judged_decisions(
     there), and by their turns (`theirs`) in the map of each version below a head of
     `below` (address -> its head's revision; None for an address every revision of which
     goes or has no head) that a decision cites, whether or not the head still holds them;
-    `person_keys` matches a decision's owner and decision maker. The text below a head is
-    not read: a quote names the turn it was said in. One edge read, then PAGE maps at a
-    time, all decision reads: the decisions they find go."""
+    `person_keys` matches a decision's owner and decision maker, and a decision a labelled
+    write stored in the derived shadow is found by its row there (`find_decisions`'
+    `apart`), which the purge takes under both names. The text below a head is not read:
+    a quote names the turn it was said in. One edge read, then PAGE maps at a time, all
+    decision reads: the decisions they find go."""
     runs: dict[str, set[tuple[str, ...]]] = {}
     labels: dict[str, frozenset[str]] = {}
     turn_ids: dict[tuple[str, int], frozenset[int]] = {}
@@ -1529,6 +1531,7 @@ async def _judged_decisions(
             needles=person.needles,
             person_keys=person_keys,
             edges=edges,
+            apart=True,
         )
 
 

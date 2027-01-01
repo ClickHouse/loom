@@ -1224,13 +1224,13 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
         await speaker_decisions.delete_proposals("acme", key, ["p1"])
         await decision_purge.clear_people("acme", key, ("pk-1",))
     for sql in (
-        "SELECT agent, user_id, session_id, memory_key, maxIf(updated_at",
+        "SELECT namespace, agent, user_id, session_id, memory_key, maxIf(updated_at",
         "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
         "SELECT toString(record_id) AS rid",
         "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, version",
         "SELECT org, toString(memory_id) AS memory_id, namespace",
         "SELECT count() AS n FROM loom.decision_proposals",
-        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL",
+        "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL",
         "SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key",
     ):
         assert any(sent.startswith(sql) for sent, _ in client.sent), sql

@@ -55,12 +55,14 @@ from server.memory.domain.decision_verdicts import (
     version_texts,
 )
 from server.memory.domain.decision_versions import VersionRead
+from server.memory.domain.labels import left_by_a_move
 from server.memory.domain.lineage import (
     DISCUSSION_ORIGINS,
     ERASURE_CAUSE,
     LineageEdge,
     MemoryKey,
 )
+from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import pipeline_actor, strictest_of
 from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
 from server.memory.domain.trust import row_content_sha256
@@ -137,9 +139,28 @@ def by_namespace(keys: Iterable[MemoryKey]) -> dict[str, list[MemoryKey]]:
     return dict(out)
 
 
-async def _rows(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, MemoryRow]:
-    found = await memory_rows_by_identity_keys([(org, *k) for k in keys])
-    return {k6[1:]: row for k6, row in found.items() if served(row)}
+async def _rows(
+    org: str, keys: Collection[MemoryKey], *, apart: bool = False
+) -> dict[MemoryKey, MemoryRow]:
+    """The served row of each decision of `keys`, under the namespace's name. With `apart`,
+    a key whose row there is a move's tombstone (`labels.left_by_a_move`), or that holds no
+    row there (the retention window takes each name's rows by its own window), takes its
+    row under the key's other name, where a labelled write stored the decision with its
+    identity and id while its edges and records stay here, when that one is served: an
+    erasure's read, which purges the decision under both names. A listing leaves such a
+    decision out, as a read of the namespace's rows does."""
+    idents = [(org, *k) for k in keys]
+    found = await memory_rows_by_identity_keys(idents, include_tombstoned=apart)
+    out = {k6[1:]: row for k6, row in found.items() if served(row)}
+    moved = {
+        other_name(k6): k6[1:]
+        for k6 in idents
+        if apart and (k6 not in found or left_by_a_move(found[k6]))
+    }
+    if moved:
+        elsewhere = await memory_rows_by_identity_keys(list(moved))
+        out |= {moved[k6]: row for k6, row in elsewhere.items() if served(row)}
+    return out
 
 
 async def _by_namespace(
@@ -171,6 +192,7 @@ async def find_decisions(
     needles: Needles,
     person_keys: Collection[str] = (),
     edges: Sequence[LineageEdge] | None = None,
+    apart: bool = False,
 ) -> list[FoundDecision]:
     """The served decisions mined from the documents of `runs` (address -> the person's
     runs of words in it) that this page finds quoting the person in a version or a
@@ -178,10 +200,12 @@ async def find_decisions(
     judges a decision once over every page's ids (`judge_keys`). `person_turn_ids`:
     (address, revision) -> the person's turns in the map of that revision. `edges`: what
     `served_edges` answered for documents that include those of `runs`, when the caller
-    read them already. One edge read unless given, one row read, then per namespace of the
-    decisions one version read and one author read. Each found decision names the class
-    its text is read by (`decision.read_class`), from its row and the record of its
-    current version, which the version read holds."""
+    read them already. `apart`: an erasure's read, which also finds a decision a labelled
+    write stored in the derived shadow by its row there (`_rows`); a preview's lists none.
+    One edge read unless given, one row read (two for a decision stored apart), then per
+    namespace of the decisions one version read and one author read. Each found decision
+    names the class its text is read by (`decision.read_class`), from its row and the
+    record of its current version, which the version read holds."""
     if edges is None:
         edges = await served_edges(org, doc_namespace, list(runs))
     words = PersonWords(doc_namespace, runs, person_labels, person_turn_ids, frozenset(person_keys))
@@ -191,7 +215,7 @@ async def find_decisions(
             by_key[e.key].append(e)
     if not by_key:
         return []
-    rows = await _rows(org, by_key)
+    rows = await _rows(org, by_key, apart=apart)
     found: list[FoundDecision] = []
     for ns, keys in sorted(by_namespace(rows).items()):
         read = await decision_versions_read.versions(
@@ -646,7 +670,8 @@ async def rewrite_lease(org: str, key: MemoryKey) -> AsyncIterator[None]:
     rewrites a record of the memory key while the block does. Two erasure-form rewrites
     of one record that overlap delete each other's copy at its first version
     (`record_rewrites.delete_below`). The writers are every identity that holds a row at
-    the memory key or its history in ClickHouse, and `key`'s own
+    the memory key or its history in ClickHouse, under the namespace's name or its derived
+    shadow's, whose rows the block untags too, and `key`'s own
     (`purge_store.identities_at`); their rows are read from the authority by identity,
     whoever asked for the erasure, as a write reads the heads it decides by. A purged
     key's people clear takes the leases of the rows other writers keep there; a memory key
@@ -770,9 +795,10 @@ async def kept_residue(
     """What the kept decisions of `namespace` still hold, by census key, PURGE_BATCH of
     them a statement: their scrubbed versions' texts and deleted proposals
     (`decision_scrub:<table>`) and, for those whose people fields were cleared, the rows
-    still holding one of the person's keys (`decision_people:<table>`); under the Postgres
-    authority, the scrubbed memory versions' revisions there (`decision_scrub:pg:<table>`)
-    and the live heads still holding a people tag of theirs
+    still holding one of the person's keys (`decision_people:<table>`, the live memory
+    rows under the derived shadow's name too); under the Postgres authority, the scrubbed
+    memory versions' revisions there (`decision_scrub:pg:<table>`) and the live heads
+    under either name still holding a people tag of theirs
     (`decision_people:pg:memory_current`). A table with none is absent."""
     pkeys = sorted(set(person_keys))
     out: dict[str, int] = defaultdict(int)

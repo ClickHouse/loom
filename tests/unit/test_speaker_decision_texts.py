@@ -120,7 +120,7 @@ class _Store:
         monkeypatch.setattr(records, "active_decision_records", self.active)
         monkeypatch.setattr(decision_versions_read, "versions", self.versions)
 
-    async def rows_of(self, keys: Any) -> dict[Any, Any]:
+    async def rows_of(self, keys: Any, **_kw: Any) -> dict[Any, Any]:
         return {k6: self.rows[k6[1:]] for k6 in keys if k6[1:] in self.rows}
 
     async def edges_of_decisions(self, org: str, keys: Any) -> dict[Any, list[LineageEdge]]:

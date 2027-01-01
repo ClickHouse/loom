@@ -11,7 +11,7 @@ since the read reported as done, a rewrite that holds no review lease of a write
 records it changes, an edge a stamp left reported as done, a tag clear lost to a head
 written since its read, a census that reads one decision a statement, and one that passes
 under the Postgres authority while a scrubbed version's revision or a cleared tag is
-still held there.
+still held there, the derived shadow's heads included.
 """
 
 from __future__ import annotations
@@ -27,11 +27,12 @@ import pytest
 
 from server.core import pg
 from server.core.ch import decision_reads_var
+from server.core.naming import shadow_of
 from server.memory.app import decision_purge
 from server.memory.app import speaker_decisions as sd
 from server.memory.domain.decision_verdicts import Kept
 from server.memory.domain.lineage import EXTRACTOR_AGENT
-from server.memory.store import record_rewrites
+from server.memory.store import pg_memory, record_rewrites
 from server.memory.store.decision_purge import HeldRecord
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.ch_fake import RecordingCH
@@ -439,3 +440,25 @@ async def test_the_census_counts_what_the_postgres_authority_still_holds(
     assert census["tags"] == [
         ([KEY2[4]], [f"decision:owner:{KEYS[0]}", f"decision:maker:{KEYS[0]}"])
     ]
+
+
+async def test_the_authoritys_tag_census_counts_the_heads_under_both_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled write stores a kept decision's head in the namespace's derived shadow
+    with its people tags, so the census of what a tag clear left on the Postgres
+    authority binds both names of the namespace in its one statement. Fails when it binds
+    the namespace's name alone: the saga completes while the shadow's head holds the
+    person's keys."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchval(sql: str, *args: Any) -> int:
+        sent.append((sql, args))
+        return 2
+
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    tags = [f"decision:owner:{KEYS[0]}"]
+    assert await pg_memory.tagged_left("acme", "eng", [KEY[4]], tags) == 2
+    [(sql, args)] = sent
+    assert "namespace = ANY($2::text[])" in sql
+    assert args == ("acme", ["eng", shadow_of("eng")], [KEY[4]], tags)

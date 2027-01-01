@@ -7,8 +7,10 @@ for their number of decisions, an org-wide confirmation that reads only the name
 its requester could, or not the mirror its request includes, a writer's decision read,
 judged, scrubbed or redacted by another writer's versions at its key, a census that
 passes while a conflict row still holds the person's keys, a read that passes over a
-record whose text ClickHouse's JSON functions do not read, and a rewrite that leaves a
-ref the census counts by the first of two `keys` members.
+record whose text ClickHouse's JSON functions do not read, a rewrite that leaves a
+ref the census counts by the first of two `keys` members, and a people clear, census or
+lease read that binds the namespace's name alone while a labelled write stored a row in
+the derived shadow.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ import pytest
 from server.auth import context as auth_context
 from server.auth import reach
 from server.core import pg
-from server.core.naming import not_reserved_sql
+from server.core.naming import not_reserved_sql, shadow_of
 from server.erasure.app import speaker_saga
 from server.erasure.store import speaker_items
 from server.memory.app import decision_versions_read as dvr
@@ -33,6 +35,7 @@ from server.memory.app import records as record_app
 from server.memory.app import speaker_decisions as sd
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
 from server.memory.domain.redaction_lineage import Version
 from server.memory.store import decision_purge as purge_store
@@ -391,6 +394,66 @@ async def test_a_conflict_row_holding_the_persons_keys_is_counted_and_selects_it
         "acme", NS, "k1", PKEYS, [], after=sd._FIRST_RECORD, limit=10, ch=ch
     )
     assert [r.record_id for r in found] == [held_rid]
+
+
+def _memory_row(ns: str, agent: str, key: str, tags: list[str], **more: str) -> str:
+    """A memory row of `agent` at `key` under `ns`, carrying `tags`; `more` sets other
+    columns as SQL expressions."""
+    cols = ", ".join(
+        ("org, namespace, agent, user_id, session_id, memory_key, memory_id, version, tags", *more)
+    )
+    values = ", ".join(
+        (
+            f"'acme', '{ns}', '{agent}', '-', '-', '{key}'",
+            f"'00000000-0000-0000-0000-0000000000{len(agent):02d}', 2, {tags!r}",
+            *more.values(),
+        )
+    )
+    return f"INSERT INTO loom.memory ({cols}) VALUES ({values})"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_persons_tags_on_a_row_stored_in_the_shadow_are_found_and_counted() -> None:
+    """A labelled write stored a writer's row at the decision's key in the namespace's
+    derived shadow, with its identity and id and its people tags, leaving a move's
+    tombstone under the namespace's name, where the key's records stay; another writer's
+    row under the namespace's name holds the tag too. The people clear's read
+    (`tagged_heads`) finds both live rows, each under the name that holds it, the census
+    (`people_left`) counts both, and the writers the clear's leases are taken for
+    (`identities_at`) include the row under the shadow's name. Fails when any of them
+    binds the namespace's name alone: the clear leaves the person's keys on the shadow's
+    row and the census passes with them still stored."""
+    shadow = shadow_of(NS)
+    tag = f"decision:owner:{PKEYS[0]}"
+    ch = LocalCH(
+        *(ddl(t) for t in ("memory", "memory_versions", "shared", "shared_versions")),
+        *(ddl(t) for t in ("memory_records", "memory_record_versions")),
+        *(ddl(t) for t in ("memory_record_fields", "memory_record_conflicts")),
+        _memory_row(NS, "planner", "k1", [tag]),
+        _memory_row(shadow, "extractor", "k1", [tag, "decision"]),
+        _memory_row(
+            NS,
+            "extractor",
+            "k1",
+            [tag, "decision"],
+            tombstoned_at="'2026-01-02 00:00:00'",
+            source_trace=f"'{SUPERSEDED_TRACE}'",
+        ),
+        _memory_row(shadow, "other", "k2", [tag]),
+    )
+    heads = await purge_store.tagged_heads("acme", NS, ["k1"], PKEYS, ch=ch)
+    assert heads == [
+        ("acme", NS, "planner", "-", "-", "k1"),
+        ("acme", shadow, "extractor", "-", "-", "k1"),
+    ]
+    left = await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch)
+    assert left == {"loom.memory": 2}
+    found = await purge_store.identities_at("acme", NS, ["k1"], ch=ch)
+    assert sorted(found) == [
+        ("acme", NS, "extractor", "-", "-", "k1"),
+        ("acme", NS, "planner", "-", "-", "k1"),
+        ("acme", shadow, "extractor", "-", "-", "k1"),
+    ]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
