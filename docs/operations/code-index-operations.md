@@ -1467,10 +1467,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   config stopped naming is retired only once both ran.
 - **Any other TypeScript window lists as deleted each file it changed that the index
   lacks.** A window that changes no config, manifest or lockfile, moves no import of a
-  workspace package, and runs the indexer indexes each
-  project it runs whole too. It counts each tracked file of an added or a deleted file's
-  name
-  beside it as changed: a `.ts` file added beside a `.tsx` one of its name takes that one
+  workspace package, and runs the indexer indexes each project it runs whole too. It
+  counts each tracked file of an added or a deleted file's name beside it as changed: a `.ts` file added beside a `.tsx` one of its name takes that one
   out of an `include`, edited or not, whose old rows would read as current, and deleting
   that `.ts` file gives the `.tsx` one back, so a window of such a deletion alone runs the
   indexer too. The project selection counts those files as changed as well, so the member
@@ -3496,7 +3494,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 1406). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 1407). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -3879,7 +3877,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1407). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1408). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds, from its first apply or, after a full run, from that run's read of the

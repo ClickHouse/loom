@@ -22,7 +22,7 @@ BOUND = 0.05
 
 @pytest.fixture(autouse=True)
 def _no_watch(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(loop_hold, "_watching", None)
+    monkeypatch.setattr(loop_hold, "_watch_started", False)
     monkeypatch.setattr(loop_hold, "_held_at", None)
 
 
@@ -182,15 +182,17 @@ async def test_a_private_pass_that_holds_the_loop_logs_nothing(
     assert ctx.loop_hold_s > BOUND and _holds(caplog, "worker private") == []
 
 
+def _watch_threads() -> int:
+    return sum(t.name == loop_hold.THREAD_NAME for t in threading.enumerate())
+
+
 async def test_a_loop_that_keeps_its_beat_logs_nothing_and_the_event_ends_the_watch(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Fails when a steady loop is read as held, or when the event leaves the thread
-    running. With no watch, or after it ends, nothing rules a hold out."""
+    running. With no watch nothing rules a hold out; a watch that ended still answers for
+    the holds it saw, and this one saw none."""
     caplog.set_level(logging.WARNING, logger=loop_hold.__name__)
-
-    def watching() -> int:
-        return sum(t.name == loop_hold.THREAD_NAME for t in threading.enumerate())
 
     async def _steady() -> pass_context.PassContext:
         ctx = pass_context.begin("steady")
@@ -199,16 +201,35 @@ async def test_a_loop_that_keeps_its_beat_logs_nothing_and_the_event_ends_the_wa
         return ctx
 
     assert loop_hold.may_have_held(1.0)
-    before = watching()
+    before = _watch_threads()
     # A wider bound than the other cases: a busy host's pauses stay under it.
     stop = loop_hold.watch(asyncio.get_running_loop(), 1.0)
     ctx = await asyncio.create_task(_steady())
-    assert watching() == before + 1
+    assert _watch_threads() == before + 1
     assert not loop_hold.may_have_held(1.0)
     stop.set()
-    await _until(lambda: watching() == before)
+    await _until(lambda: _watch_threads() == before)
     assert _holds(caplog, "worker steady") == [] and ctx.loop_hold_at is None
+    assert not loop_hold.may_have_held(1.0)
+
+
+async def test_a_hold_the_watch_saw_answers_after_it_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shutdown judges a lapse where the watch ends, so only the holds before its end
+    count. Fails when a hold the watch saw stops answering once it ends, or when an ended
+    watch answers for a window the hold is not in."""
+    before = _watch_threads()
+    stop = loop_hold.watch(asyncio.get_running_loop(), BOUND)
+    await asyncio.sleep(2 * BOUND)
+    await _holder()
+    await _until(lambda: loop_hold._held_at is not None)
+    stop.set()
+    await _until(lambda: _watch_threads() == before)
     assert loop_hold.may_have_held(1.0)
+    later = time.monotonic() + 2.0
+    monkeypatch.setattr(loop_hold, "time", SimpleNamespace(monotonic=lambda: later))
+    assert not loop_hold.may_have_held(1.0)
 
 
 def test_a_cut_reads_the_hold_only_within_its_window() -> None:
