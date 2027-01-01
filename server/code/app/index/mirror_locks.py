@@ -5,11 +5,11 @@ exits, and a fetch or gc job outside the bwrap sandbox inherits its caller's, so
 that outlived its worker keeps it. Also the name of a clone's temp tree,
 `<mirror>.partial-<pid>-<ns>`.
 
-With both the fetch and the gc lock held, no fetch or gc the server runs on this host
-writes the mirror; a `loom code backfill` or `reconcile --heal` fetch takes no fetch
-lock, and its command ends it at the fetch timeout. So a git lock file there older than
-that timeout is one a stopped fetch or gc left, and a fetch removes it (`fetching`). The
-fetch tries the gc lock without waiting, so only one of the two is ever waited for."""
+With both the fetch and the gc lock held, no fetch or gc the server runs on this host writes
+the mirror; a `loom code backfill` or `reconcile` fetch takes no fetch lock, and its command
+ends it at the fetch timeout. So a git lock file there older than that timeout is one a
+stopped fetch or gc left, and a fetch removes it (`fetching`). The fetch tries the gc lock
+without waiting, so only one of the two is ever waited for."""
 
 from __future__ import annotations
 
@@ -134,7 +134,9 @@ async def _remove_stale_locks(git_dir: str) -> None:
     which has no directory descriptors to walk by."""
     if os.name == "nt":
         return
-    fd = await asyncio.to_thread(try_lock, gc_lock_path(git_dir))
+    # On the loop, as lock_file opens: a try in a thread a cancellation abandons would leak
+    # its fd, and with it the gc lock, until the process exits.
+    fd = try_lock(gc_lock_path(git_dir))
     if fd is None:
         return
     try:

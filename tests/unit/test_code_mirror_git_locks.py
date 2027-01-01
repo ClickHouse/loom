@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app.index import gitrepo, mirrors, pass_fetch, sandbox
+from server.code.app.index import gitrepo, mirror_locks, mirrors, pass_fetch, sandbox
 from server.code.app.index.mirror_locks import fetch_lock, fetch_lock_path, gc_lock_path
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.index import tier_health
@@ -271,6 +271,35 @@ async def test_a_fetch_that_outlived_its_worker_keeps_the_mirror_until_it_exits(
     assert not lock.exists() and _ref(world, f"refs/pull/{PR}/head") == world.head
 
 
+@pytest.mark.asyncio
+async def test_a_cancelled_fetch_leaves_the_gc_lock_free(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass deadline can cancel a fetch right after its judge takes the gc lock: the
+    descriptor is closed, so the host loop's gc and the next fetch's judge still take
+    it."""
+    task: asyncio.Task[None] | None = None
+    take = mirror_locks.try_lock
+
+    def cancelled_once_taken(path: str) -> int | None:
+        fd = take(path)
+        assert task is not None
+        task.get_loop().call_soon_threadsafe(task.cancel)
+        return fd
+
+    async def fetch() -> None:
+        async with fetch_lock(world.git_dir):
+            pass
+
+    monkeypatch.setattr(mirror_locks, "try_lock", cancelled_once_taken)
+    task = asyncio.create_task(fetch())
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    fd = take(gc_lock_path(world.git_dir))
+    assert fd is not None
+    os.close(fd)
+
+
 # ---------------------------------------------------------------------------
 # Nothing outside the mirror, and nothing through a link
 # ---------------------------------------------------------------------------
@@ -291,6 +320,7 @@ async def test_only_the_mirrors_own_git_locks_go(world: _World, tmp_path: Path) 
         _lock(world.mirror / "HEAD.lock"),
         _lock(world.mirror / "config.lock"),
         _lock(world.mirror / "shallow.lock"),
+        _lock(world.mirror / "gc.pid.lock"),
         _lock(world.mirror / PR_HEAD_LOCK),
         _lock(world.mirror / "objects" / "info" / "commit-graph.lock"),
         _lock(world.mirror / "objects" / "info" / "commit-graphs" / "commit-graph-chain.lock"),
