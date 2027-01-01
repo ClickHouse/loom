@@ -348,6 +348,14 @@ def _group_lookup(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> boo
             if _LOOKUP.fullmatch(name):
                 query = re.sub(rf"\b\w+\.{re.escape(name)}\b", "it", query)
     prose = re.sub(r'(?<=[(,\[]) *"(?:\\.|[^"\\])*" *(?=[,\])])', " ", query)
+    # A question about emitted output can ask for its destination too.
+    prose = re.sub(
+        r"\b(?:messages?|warnings?|errors?|output|text)\s+(?:\w+ ){0,3}"
+        r"(?:appear|printed|displayed|shown|logged|emitted|sent),? and where(?=\s*\?)",
+        "output",
+        prose,
+        flags=re.I,
+    )
     return bool(_LOOKUP.search(prose))
 
 

@@ -1840,7 +1840,7 @@ async def _kept_set_chunks(
     if not pg.enabled():
         return None
     ident = (namespace, agent, user_id, key)
-    heads = (await pg_memory.chunk_heads(org, [ident], servable=False)).get(ident, [])
+    heads = (await pg_memory.chunk_heads(org, [ident], servable=False))[0].get(ident, [])
     if not heads:
         return []
     reach = await memory_repo.set_chunk_count(org, namespace, agent, user_id, key)
