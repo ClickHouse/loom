@@ -108,6 +108,34 @@ def test_example_requires_the_same_configuration_and_operation(old: str, new: st
 
 
 @pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("writer.strict(true)", "/* writer.strict(true) */"),
+        ("writer.strict(true)", "// writer.strict(true)"),
+        ("writer.field", "session. writer.field"),
+        ("writer.field", "session.\nwriter.field"),
+        ("writer.strict", "session. writer.strict"),
+        ("writer.encode", "session. writer.encode"),
+        ("writer.field", "/* writer.field"),
+        ("For", "writer = new FrameWriter(); For"),
+        ("For", "writer = another; For"),
+    ],
+)
+async def test_an_inactive_or_different_receiver_keeps_the_ordinary_page(
+    old: str, new: str
+) -> None:
+    rows = _rows()
+    query = _QUERY.replace(old, new)
+    if new == "/* writer.field":
+        query = query.replace("asText()", "asText() */")
+    st = _state(1, 2)
+    ordered = await _order(st, rows, query)
+    await _serve(st, ordered, query, 815)
+    assert not st.body_group
+    assert st.result.units == budget_units(ordered, 815)[0]
+
+
+@pytest.mark.parametrize(
     ("suffix", "other"),
     [
         (".pad(width())", ".truncate(width())"),

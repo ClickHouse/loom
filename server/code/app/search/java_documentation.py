@@ -547,6 +547,14 @@ def complete_chains(text: str) -> list[tuple[str, str]]:
     return calls
 
 
+def plain_receiver(text: str, receiver: str) -> bool:
+    """Do not infer active calls on one object from comments, qualifiers or assignments."""
+    return not (
+        any(token in text for token in ("//", "/*", "*/", "->", "::", "\\u"))
+        or re.search(rf"\.\s*{receiver}\s*\.|\b{receiver}\s*=(?!=)", text)
+    )
+
+
 def _configured_example(
     pool: list[CodeUnit], head: CodeUnit, text: str, request: str, methods: _Methods
 ) -> tuple[int, ...]:
@@ -562,6 +570,8 @@ def _configured_example(
     if len(chains) != 1:
         return ()
     receiver, setup = chains[0]
+    if not plain_receiver(text, receiver):
+        return ()
     actions = re.findall(rf"(?<![\w$.]){receiver}\.([a-z]\w*) *\(", request)
     # A word before a call, as in "For writer.send()", can look like a type.
     declarations = re.sub(rf"\b{receiver}(?=\.[a-z]\w* *\()", "", text)
@@ -570,9 +580,11 @@ def _configured_example(
     example = head.body.partition("<pre>")[2].partition("</pre>")[0]
     example = re.sub(r"(?m)^[ \t]*\*[ \t]*", "", example)
     code = _INERT.sub(lambda m: " " if m[0].startswith("/") else m[0][0] * 2, example)
-    names = re.findall(rf"\b{owner}\s+([a-z]\w*)\s*=\s*new\s+{owner}\s*\(", code)
+    constructed = re.compile(rf"\b{owner}\s+([a-z]\w*)\s*=\s*new\s+{owner}\s*\(")
+    names = constructed.findall(code)
     if (
         len(names) != 1
+        or not plain_receiver(constructed.sub("(", code), names[0])
         or not _same_action(pool, actions[0], text, receiver, code, names[0], methods)
         or complete_chains(code) != [(names[0], setup)]
     ):
