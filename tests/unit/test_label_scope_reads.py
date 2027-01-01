@@ -540,6 +540,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
+            "server.memory.store.past_time:_with_hidden_keys",
             "server.memory.store.past_time:fenced_and",
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_head_columns",
@@ -713,7 +714,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.label_removals:distinct_carried",
             "server.memory.store.pg_memory:_dropped_through",
             "server.memory.store.pg_memory:_gap_journal",
-            "server.memory.store.pg_memory:_parked_exists",
+            "server.memory.store.pg_memory:_parked_kind",
             "server.memory.store.pg_memory:fold_usage",
             "server.memory.store.pg_memory:head_seqs",
             "server.memory.store.pg_memory:heads_holding_ids",
@@ -832,10 +833,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "serves no row, and it answers an org admin who administers each collection named"
     ),
     "server.knowledge.store.documents:_judged_sql": (
-        "the deleted list's term that judges an address across its target and shadow "
-        "whatever label each row carries, as `label_split` does, less another person's kept "
-        "version the request does not read (`unkept_and`): it serves no row, and the list "
-        "applies the request's label condition to the judged row"
+        "the term of the deleted list, of the lists that keep deleted documents "
+        "(`include_superseded`), and of the reads that answer from a deleted document "
+        "(`moved_and`), that judges an address across its target and shadow whatever label "
+        "each row carries, as `label_split` does, less another person's kept version the "
+        "request does not read (`unkept_and`); the second flags the shadow's rows the "
+        "request's label condition admits, to judge by, and filters by none: it serves no "
+        "row, and each read applies the request's label condition to the rows it answers"
     ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "
@@ -1275,7 +1279,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:key_of_id",
             "server.memory.store.past_time:namespaces_of_id",
-            "server.memory.store.past_time_search:as_of_set",
             "server.memory.store.record_query:record_field_states",
         ),
         _ADMITTED,
@@ -1493,6 +1496,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
 # exemption.
 LABEL_ORDERED: frozenset[str] = frozenset(
     {
+        "server.knowledge.store.documents:_judged_sql",
         "server.memory.store.reads:live_heads_of_key",
         "server.memory.store.reads:read_chunks",
         "server.memory.store.reads:read_entity_summaries",

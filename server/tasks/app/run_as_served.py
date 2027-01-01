@@ -236,20 +236,21 @@ def _ended_by(
 ) -> list[int]:
     """When each version of the ladder above `row`, the version a receipt matched under the
     identity `key_id`, that ends it counts from (`LadderVersion.at`), as a read at another
-    time dates it (`past_time._dated`): under its own name any version, and under another
-    name whose head the check serves (`serving`) one a read by key takes over it
-    (`takes_over`). A version there the caller may not read, a delete, or one of an
-    unserved status above a served one does not end it. A judged retirement ends it when
-    it took effect, after its stamp, and one that a newer version of its name overtook
-    before then (`overtaken`) ends nothing: a name's list holds its newest versions, so
-    every version above one it lists."""
+    time dates it (`past_time.judge`, `past_time._dated`): under its own name any version
+    the caller may read, and under another name whose head the check serves (`serving`)
+    one a read by key takes over it (`takes_over`). A version there the caller may not
+    read, a delete, or one of an unserved status above a served one does not end it. A
+    judged retirement ends it when it took effect, after its stamp, and one that a newer
+    version of its name the caller may read overtook before then (`overtaken`) ends
+    nothing, where one it may not read overtakes nothing, as in a namespace without it: a
+    name's list holds its newest versions, so every version above one it lists."""
     of_key = [v for v in held if v.key_id == key_id]
     return [
         v.at
         for v in of_key
         if v.version > row.version
         and (
-            v.namespace == row.namespace
+            (v.namespace == row.namespace and v.readable)
             or (
                 v.namespace in serving
                 and takes_over(
@@ -258,7 +259,11 @@ def _ended_by(
                 and not overtaken(
                     v.version,
                     v.at,
-                    ((o.version, o.at) for o in of_key if o.namespace == v.namespace),
+                    (
+                        (o.version, o.at)
+                        for o in of_key
+                        if o.namespace == v.namespace and o.readable
+                    ),
                 )
             )
         )

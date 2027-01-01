@@ -5,24 +5,38 @@ from __future__ import annotations
 import re
 
 from server.code.app.answer_excerpts import asks_for_named_callers, called_names, named_targets
-from server.code.app.search.priors import asks_for_implementation, query_names_file
-from server.code.domain.anchor import bare_name
+from server.code.app.answers_entry import _MAX_CONTEXT_UNITS
+from server.code.app.search.priors import _noise_path, asks_for_implementation, query_names_file
+from server.code.domain.anchor import bare_name, pathless, unnumbered
+from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.extract.lang_python import def_paths_of_scope
+from server.code.domain.extract.tokenize import _MAX_TOKENS, code_tokens
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
+from server.code.domain.index.test_conventions import is_test_unit_path
+from server.code.domain.python_names import import_forms
+from server.code.domain.units import CodeUnit
 from server.settings import settings
 
 _RESULT_QUESTION = re.compile(r"(?:^|[.?!]\s+)(?:what|which|does|do|will|would|can)\b", re.I)
+_OTHER_SUBJECT = re.compile(
+    r"\b(?:which|what|list|identify|name|show)\s+(?:(?:other|class|public|private|the)\s+){0,2}"
+    r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+",
+    re.I,
+)
 _LOOKUP = re.compile(
     r"\b(?:where|files?|paths?|locate|find|(?:define|declare|export)[ds]?|"
     r"callers?|references?|signatures?)\b",
     re.I,
 )
 _QUALIFIED_CALL = re.compile(r"(?<![\w.:])(?:\w+(?:\.|::))+(\w+)\s*\(")
+_LEAF = re.compile(r"\b\w+\b(?!\s*(?:\.|::|->)\w)")
 _PATH_ARGUMENT = re.compile(r"""\s*(['"])([\w./-]+\.\w+)\1\s*\)""")
 _LOCATION = re.compile(
     r"\b(?:director(?:y|ies)|locations?|folders?|(?:file|path)names?|modules?)\b", re.I
 )
 _TEST_CONTEXT = re.compile(r"\b(?:test|testing)\b", re.I)
+_ASSERTION = re.compile(r"\b(?:assert(?:s|ed|ing)?|assertions?)\b", re.I)
 _TEST_REQUEST = re.compile(
     r"\b(?:write|writing|list|show|find|locate|add|create|update|provide|generate)\s+"
     r"(?:\w+\s+){0,3}tests?\b",
@@ -180,7 +194,7 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
         or not _TEST_CONTEXT.search(setup)
         or _TEST_REQUEST.search(setup)
         or query_names_file(setup)
-        or re.search(r"\b(?:assert(?:s|ed|ing)?|assertions?)\b", request, re.I)
+        or _ASSERTION.search(request)
         or not asks_for_implementation(rest)
         or _LOOKUP.search(re.sub(r"\b\w+\s*=(?!=)", "", rest))
         or not asks_for_implementation(request)
@@ -190,6 +204,162 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
     if _asks_for_its_callers(f"{rest} {request}"):
         return None
     return request, call[1]
+
+
+def _implementation_request(text: str) -> bool:
+    # A long setup can leave an explicit request for tests or documentation
+    # outside the prefix used for general ranking.
+    tokens = code_tokens(text)
+    return len(tokens) < _MAX_TOKENS and asks_for_implementation(text, intent=frozenset(tokens))
+
+
+def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:
+    # Runner.compile() names the subject. Only the surrounding words
+    # can turn that question into a request for tests or documentation.
+    if qualified:
+        query = _QUALIFIED_CALL.sub("(", query, 1)
+    if _LOCATION.search(query) or re.search(
+        r"\b(?:tested|specs?|specifications?|packages?|namespaces?|class(?:es)?)\b", query, re.I
+    ):
+        return False
+    # Do not trade a test body or a leading test outline for implementation code.
+    extra = [u for u in units if _noise_path(u.path, prose=True) or is_test_unit_path(u.path)]
+    if any(u is units[0] or u.kind != "class_skeleton" for u in extra):
+        return False
+    if _implementation_request(query):
+        return True
+    # A pipeline can be the program under discussion.
+    if not extra and _implementation_request(re.sub(r"\bpipeline\b", "", query, flags=re.I)):
+        return True
+    # "In my test" can supply inputs. It does not ask to write a test.
+    questions = [s for s in re.split(r"(?<=[.?!])\s+", query) if "?" in s]
+    if not questions or any(_TEST_CONTEXT.search(s) for s in questions):
+        return False
+    setup = re.sub(r"\b(?:in|during) (?:my|our|a|one|another|the) test\b", "", query, flags=re.I)
+    return (
+        qualified
+        and setup != query
+        and bool(re.search(r"\b(?:my|our|I|we)\b", query, re.I))
+        and _implementation_request(setup)
+    )
+
+
+def _owns_call(
+    query: str,
+    unit: CodeUnit,
+    parts: list[tuple[str, ...]],
+    symbols: list[str],
+    units: list[CodeUnit],
+) -> bool:
+    """A shared suffix does not make two modules or receivers interchangeable."""
+    symbol = unnumbered(unit.symbol)
+    name = bare_name(symbol)
+    method = symbol.count("::") > 1 or (pathless(unit.path) and "::" in symbol)
+    if not re.search(rf"(?:\.|::|->)\s*{re.escape(name)}\s*\(", query):
+        return not method
+    call = _QUALIFIED_CALL.search(query)
+    if not call or call[1] != name or query[: call.start()].rstrip().endswith((".", "::", "->")):
+        return False
+    written = call[0].removesuffix("(").rstrip()
+    path = tuple(re.split(r"::|\.", written))
+    if path not in parts:
+        return False
+    # A package initializer or a module at the source root can have the
+    # same import spelling as a longer raw symbol in another directory.
+    suffix = "." + ".".join(path)
+    if any(
+        ("." + form).endswith(suffix)
+        for other, candidate in zip(units, symbols, strict=True)
+        if other is not unit and bare_name(candidate) == name
+        for form in import_forms(other.path, candidate.split("::"))
+    ):
+        return False
+    if tuple(re.split(r"::|\.", symbol))[-len(path) :] == path:
+        return True
+    # A Python package can expose a private implementation or add a
+    # package prefix to a module at the source root.
+    module = symbol.partition("::")[0].removeprefix("src.")
+    package, _, leaf = module.rpartition(".")
+    requested = ".".join(path[:-1])
+    # A file header may have no symbol and a package can define its
+    # exports directly in the initializer.
+    sources = tuple("/" + p for p in def_paths_of_scope(requested))
+    return (
+        not method
+        and unit.path.endswith(".py")
+        and "::" not in written
+        and len(path) >= 3
+        and all(p.islower() for p in path[:-1])
+        and (
+            (len(path) == 3 and module == path[-2])
+            or (leaf.startswith("_") and package == ".".join(path[:-2]))
+        )
+        and path[-2] not in {bare_name(s).casefold() for s in symbols}
+        and not any(("." + s.partition("::")[0]).endswith("." + requested) for s in symbols)
+        and not any(("/" + u.path).endswith(sources) for u in units)
+    )
+
+
+def called_body(query: str, units: list[CodeUnit], *, page_size: int | None = None) -> int | None:
+    """Keep the one called function on a tight page, with its actual owner visible."""
+    if "```" in query or "~~~" in query:
+        return None
+    # The search memo treats whitespace variants of the same prose as one request.
+    query = " ".join(query.split())
+    page = units[:page_size]
+    if (
+        len(page) < 2
+        or "(" not in query
+        or not (asks_about_behavior(query) or _RESULT_QUESTION.search(query.rpartition("?")[0]))
+        or _LOOKUP.search(query)
+        or _OTHER_SUBJECT.search(query)
+        or _TEST_REQUEST.search(query)
+        or _ASSERTION.search(query)
+        or re.search(r"\bconstructor\b", query, re.I)
+        or query_names_file(query)
+        or any(u.namespace for u in page)
+    ):
+        return None
+    parts, _ = spelled_names(query, _MAX_CONTEXT_UNITS + 1)
+    if len(parts) > _MAX_CONTEXT_UNITS:
+        return None
+    # A stronger owner later in the ranking can rule out a re-export on this page.
+    symbols = [unnumbered(u.symbol) for u in units]
+    targets = named_targets(query, symbols)
+    matches = [
+        i
+        for i, symbol in enumerate(symbols)
+        if (owners := targets.get(bare_name(symbol))) is not None
+        and (not owners or symbol in owners)
+    ]
+    if len(matches) != 1 or not (index := matches[0]) or index >= len(page):
+        return None
+    unit = units[index]
+    name = bare_name(symbols[index])
+    if any(len(p) > 1 and p[-1] != name for p in parts):
+        return None
+    # Even a plain word can identify a competing result, as in
+    # "What does the build function do before calling parse(x)?"
+    leaves = set(_LEAF.findall(query)) - {name}
+    if not leaves.isdisjoint(map(bare_name, symbols[: len(page)])):
+        return None
+    if (
+        unit.kind != "function"
+        or not unit.body
+        or called_names(query) != {name}
+        or not _owns_call(query, unit, parts, symbols, units)
+        # A name can occur in its own qualifier, as in parse.parse().
+        or len(re.findall(rf"\b{re.escape(name)}\b(?!\s*(?:\.|::|->)\s*\w)", query)) != 1
+        or unit.body.startswith(continuation_prefixes())
+        or unit.elided
+        or unit.granularity != "unit"
+        or _noise_path(unit.path, prose=True)
+        or is_test_unit_path(unit.path)
+        or _asks_for_its_callers(query)
+        or asks_for_named_callers(query, name)
+    ):
+        return None
+    return index if _call_context(query, page, qualified=bool(targets[name])) else None
 
 
 def named_function(symbols: list[str], query: str) -> int | None:

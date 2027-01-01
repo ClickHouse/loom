@@ -489,14 +489,21 @@ async def test_paging_while_documents_are_written_repeats_and_skips_nothing(
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
         await _write(c, org, [_entry(uri, at) for uri, at in seeded.items()])
 
+        newer = {f"arrival-{n:02d}": f"2024-04-{n + 1:02d}T09:00:00+00:00" for n in range(12)}
+
         async def write_newer() -> None:
-            for n in range(12):
-                at = f"2024-04-{n + 1:02d}T09:00:00+00:00"
-                await _write(c, org, [_entry(f"arrival-{n:02d}", at)])
+            for uri, at in newer.items():
+                await _write(c, org, [_entry(uri, at)])
 
         _, pages = await asyncio.gather(write_newer(), _all_pages(c, org, top_k=4))
     served = [h["source_uri"] for page in pages for h in page]
     assert len(served) == len(set(served)), served
     assert set(seeded) <= set(served), sorted(set(seeded) - set(served))
-    keys = [(_dated(h), h["namespace"], h["source_uri"]) for page in pages for h in page]
+    # By the dates written: a page read before an arrival's document row landed serves its
+    # passage with no date.
+    dates = {**seeded, **newer}
+    for hit in (h for page in pages for h in page):
+        if hit["source_uri"] in seeded or hit["source_modified_at"]:
+            assert _dated(hit) == datetime.fromisoformat(dates[hit["source_uri"]]), hit
+    keys = [(dates[h["source_uri"]], h["source_uri"]) for page in pages for h in page]
     assert keys == sorted(keys, reverse=True), keys

@@ -5191,10 +5191,11 @@ packages](skills.md#a-save)), the archive gate of a skill fetch (an archive or a
 publish another replica acknowledged decides what `skill.get` serves; [skill
 packages](skills.md#reading-team-skills)), the retirement of a memory's links to the turns
 a capture stored beside it in a derived shadow and the reads of those links by
-`memory.evidence`, `memory.ask`'s deep pass and search's source passages, which judge a
-link in the same statement by the memory's newest version in `loom.memory` and serve it
-only when they see that version and every retirement acknowledged before it, under either
-authority ([labels](labels.md#outcomes)), the order of a namespace's vector index resets
+`memory.evidence`, `memory.ask`'s deep pass, search's source passages, search's evidence
+support count and `memory.backlinks`' `evidence_count`, which judge a link in the same
+statement by the memory's newest version in `loom.memory` and serve or count it only when
+they see that version and every retirement acknowledged before it, under either authority
+([labels](labels.md#outcomes)), the order of a namespace's vector index resets
 and the state read of a write an erasure overtook ([the state
 table](#the-index-row-is-written-first); under the Postgres authority that state is
 Postgres's, and the boot's copy is the one sequential read of the ClickHouse table left),
@@ -5513,9 +5514,11 @@ rollback's `namespace_rollback._reinstated` and a copy rule's `copy_ops.copy_hea
 Postgres statements under the Postgres authority, where a capture and the repair also read
 ClickHouse's head versions of those rows before they link them) and the reads of those
 links that decide which turns `memory.evidence`, `memory.ask`'s deep pass and search's
-source passages serve
+source passages serve and which links search's evidence support count and
+`memory.backlinks`' `evidence_count` count under a shadow's name
 (`evidence_reads._belief_links`, `deep_evidence._joined_under`,
-`payload._source_passages`), each ClickHouse statement at sequential consistency
+`payload._source_passages`, `evidence_support._counted_reads`), each ClickHouse statement
+at sequential consistency
 ([labels](labels.md#outcomes)), the read of the instance transfers' org index a reconcile
 after a Postgres restore ends a transfer by, the byte step of a user's erasure
 (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the user's

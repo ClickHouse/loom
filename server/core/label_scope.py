@@ -2705,6 +2705,30 @@ async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     return await _loader(org, key)
 
 
+# Set inside `unnoted_scope`: the loader notes none of what the scope it answers lets in.
+_unnoted: ContextVar[bool] = ContextVar("loom_label_scope_unnoted", default=False)
+
+
+async def unnoted_scope(org: str, targets: Iterable[str] | None) -> LabelScope:
+    """`scope(org, targets)` for a check that serves no row, such as a wait for publication
+    (`pg_validation.caller_scope`): the loader notes none of what the scope lets in
+    (`noting`), no shadow on the reply and no platform grant on the call's audit rows, which
+    stay those of the reads that serve rows, each of which notes them when it takes the
+    scope. The gate checks a load makes still note what they note for the request, such as
+    the namespaces the audience cut."""
+    token = _unnoted.set(True)
+    try:
+        return await scope(org, targets)
+    finally:
+        _unnoted.reset(token)
+
+
+def noting() -> bool:
+    """Whether the loader notes what the scope it answers lets in: not inside
+    `unnoted_scope`."""
+    return not _unnoted.get()
+
+
 async def _current(org: str, targets: Iterable[str] | None, requested: bool) -> LabelScope:
     """`scope(org, targets)`, with no requested version (`without_requested`) when
     `requested` is False."""

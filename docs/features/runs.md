@@ -48,10 +48,11 @@ On `run.get`, `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and
 It counts the distinct keys returned by the searches logged under the `run_id` from a minute
 before the run began; a search labelled with the id more than a minute before its `run.begin`
 is not counted. Under the [Postgres memory authority](../architecture/storage-authority.md),
-`run.get` first waits for ClickHouse to hold what the namespace committed and answers 503
-when it lags past the wait, whatever keys the run was served. `run.complete` with the log on
-waits the same way but is never refused for it: when the wait fails, the close is stored as
-usual and answers `recalled: -1`.
+`run.get` first waits for ClickHouse to hold every revision committed in the namespace and
+its derived shadow that your label scope admits, and answers 503 when it lags past the
+wait, whatever keys the run was served. `run.complete` with the log on waits the same way but
+is never refused for it: when the wait fails, the close is stored as usual and answers
+`recalled: -1`.
 
 Which revision of a memory row or document a read of the run carried is kept apart, in
 `loom.read_receipts` under the run's `run_id`, so it can still be told after the item
@@ -1212,15 +1213,18 @@ names no field, as the SDKs' default does: one statement for the keys, a read of
 shadow's live label sets, and a scan of the shadow's stored memory rows for one of a set no
 longer stored, whose work grows with the labelled rows the shadow holds, within what is left
 of the op's latency budget (at least 100 ms). A per-item decision's key adds a read of
-whether the namespace holds its live row. Under the Postgres memory authority the request
-first waits for ClickHouse once, as `run.get` does, for its lists and its `memory_activity`
-filter alike. When the read does not end in time, ClickHouse lags past the wait, the wait
-finds Postgres down or every connection to it busy, or the page stores more than 5,000
-distinct keys, the lists the fields ask for answer empty and `degraded` names
-`stored_keys_unread`; the runs are still listed, and a key is never served unjudged. The
-same Postgres failure after the wait, at the read of the shadow's label sets, fails the
-request with a 503 instead. Raising the op's budget (`LOOM_LATENCY_BUDGET_OVERRIDES`) gives
-a large namespace's pages more time; a smaller `limit` keeps a page under the key bound. The
+whether the namespace holds its live row. Under the Postgres memory authority a
+statement also asks Postgres for a shadow row of a set no longer stored that
+ClickHouse may not show yet, and the request first waits once for ClickHouse to
+hold what your label scope admits, as `run.get` does, for its lists and its
+`memory_activity` filter alike. When the read does not end in time, ClickHouse lags
+past the wait, the wait finds Postgres down or every connection to it busy, or the page
+stores more than 5,000 distinct keys, the lists the fields ask for answer empty and
+`degraded` names `stored_keys_unread`; the runs are still listed, and a key is never served
+unjudged. The same Postgres failure after the wait, at the read of the shadow's label sets,
+fails the request with a 503 instead. Raising the op's budget
+(`LOOM_LATENCY_BUDGET_OVERRIDES`) gives a large namespace's pages more time; a smaller
+`limit` keeps a page under the key bound. The
 dashboard draws such a page's Used and Wrote figures as unread, and so the lists of a run
 opened from it until the run's own read answers. While your labels may hide a row of the
 namespace, `run.list` with `memory_activity` and its `relied_on_*` orders read every run's
@@ -1615,13 +1619,21 @@ kept, then the items served most recently.
 Those bounds are on the answer, not on the read. The read's cost grows with the receipts
 the named namespaces keep and with the receipts that carry the run's id. An id that one
 long-lived client sends on every read is the costly case: it is one list of every read
-labelled with it. The read runs under the caller-shaped caps
-(`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its time and memory peers); one that needs
-more answers 422, and a run id of its own for each run avoids it. A call that names
-other namespaces is one statement over all of them, so its 422 also says to name fewer.
+labelled with it, and a run id of its own for each run keeps the read short. Each other
+namespace a call names adds the receipts it keeps to the one statement's cost. The read
+also takes the receipts of keys whose items the caller is not served, so it runs under no
+caller-shaped row or memory cap (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`,
+`LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`), which would count them. Its grouping spills to
+disk past 256 MiB, though one item's recorded pairs, which do not split, can take memory
+past it. Its time is bounded by `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S` or by the read
+deadline (`LOOM_CH_TIMEOUT_READ_S`), each 30 s by default, whichever is shorter, and by
+nothing when both are 0.
+Its time, and so whether it ends inside that bound, still grows with those receipts, as do
+its latency, its memory through one item's pairs, and whether the spill runs out of
+temporary disk: none of them answers 422, but a read past the bound answers 504.
 
 For [a run opened in an MCP session](#a-run-opened-in-an-mcp-session) the cost also grows
-with the receipts of the session's run, and a run id of its own does not avoid the 422:
+with the receipts of the session's run, and a run id of its own does not keep it short:
 such a run has one. The run's window decides which of the session's receipts are grouped
 into the list, not which are read. The read takes every granule of the run's namespace
 that holds a receipt of the session's run, in the window or not, so a run of five seconds
@@ -1629,8 +1641,9 @@ opened in a session that has read the namespace for weeks reads the granules tha
 those weeks' receipts. Closing the run bounds what is grouped. A new MCP session bounds
 what is read: its run starts with no receipt, and a run opened in it names that run.
 
-A read past the read deadline (`LOOM_CH_TIMEOUT_READ_S`, 30 s by default) fails the op.
-Neither a 422 nor a failed read answers a partial list.
+No failed read answers a partial list. With `include_content`, the read of the passages of
+the documents listed takes their receipts alone and runs under the caller-shaped caps:
+past one it answers 422 and says what narrows it.
 [The op that reads a run](../architecture/read-receipts.md#the-op-that-reads-a-run) gives
 the measured cost.
 
@@ -1791,10 +1804,12 @@ answers without the session's reads while a rolling upgrade lasts
   it, as a hidden memory key does. A catch-up position names the scope its reader asked
   for and no stored row, and is listed as recorded.
 - **Every memory item, document, skill and reported key, when they could not be judged.**
-  Under the Postgres memory authority the call first waits for ClickHouse once. When that
-  wait fails, the judgment does not end within the op's latency budget or reads more rows
-  than its keys' ceiling, or the receipts hold more than 5,000 items or name, with the
-  report, more than 5,000 keys, none of them is listed, `degraded` names
+  Under the Postgres memory authority the call first waits for ClickHouse once, for what
+  your label scope admits, loaded once over every namespace the call names, and it judges
+  a namespace's keys only where that scope and the namespace's own scope both read every
+  row. When that wait fails, the judgment does not end within the op's latency budget or
+  reads more rows than its keys' ceiling, or the receipts hold more than 5,000 items or
+  name, with the report, more than 5,000 keys, none of them is listed, `degraded` names
   `stored_keys_unread` and the coverage's gaps name `access_unchecked`, so the coverage is
   not complete; catch-up positions are still listed.
 - **An item of a namespace the call did not name.** A receipt is filed under the
@@ -2073,8 +2088,8 @@ What the answer leaves unknown:
 The reads of the record take the item's range of the table's sort key inside the window,
 so their cost grows with the item's own receipts and not with the namespace's. The read
 of the run rows grows with the run rows of the namespaces read. Each runs under the
-caller-shaped caps, as `run.reliance` does: an item read too often for one call answers
-422 and says to send a shorter window, and run rows past a cap answer 422 and say to name
+caller-shaped caps: an item read too often for one call answers 422 and says to send a
+shorter window, and run rows past a cap answer 422 and say to name
 fewer run namespaces or send a shorter window. A failed read fails the call; no answer
 carries a zero for a count that was not read.
 
