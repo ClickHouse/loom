@@ -509,7 +509,6 @@ async def test_whoami_waits_for_the_absorb_that_claims_its_org(
 
     org = unique_org("whoami")
     key = f"absorb:d2:{org}"
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
     monkeypatch.setattr(private_notes, "ready", ready)
     ann = AuthInfo(
         subject="ann@example.test",
@@ -528,6 +527,25 @@ async def test_whoami_waits_for_the_absorb_that_claims_its_org(
     finally:
         cc.forget_claim(ch_client, "loom", key)
     assert (await private_notes.availability(ann, org))["available"]
+
+
+async def test_no_canary_round_starts_in_an_org_an_absorb_claims(ch_client: Any) -> None:
+    """Fails when a security canary round takes its lease in an org an absorb begun here
+    claims: the round would store nothing, so the run is refused with the reason. Once the
+    absorb lets the org go, no claim stops the start."""
+    from server.cli import consolidate_ch as cc
+    from server.insights.app import security_canary
+
+    org = unique_org("canary")
+    key = f"absorb:d2:{org}"
+    cc.claim_orgs(ch_client, "loom", key, [org])
+    try:
+        with pytest.raises(security_canary.OrgAbsorbing):
+            await security_canary.start_or_attach(org)
+        assert await security_canary.running() == ""
+    finally:
+        cc.forget_claim(ch_client, "loom", key)
+    assert not await org_admins.absorb_brings(org)
 
 
 async def test_an_org_update_holding_the_orgs_lease_refuses_the_absorb_that_claimed_it_meanwhile(

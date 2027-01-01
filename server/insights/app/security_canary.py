@@ -83,6 +83,11 @@ class OrgElsewhere(Exception):
     it is suspended or being deleted."""
 
 
+class OrgAbsorbing(Exception):
+    """An absorb begun here brings security_canary_org and has not landed it: each of its
+    passes deletes the org's rows here (`org_admins.absorb_brings`)."""
+
+
 class _Capped(Exception):
     """The round sent `security_canary_round_requests_max` requests."""
 
@@ -622,8 +627,6 @@ async def _precheck(org: str, a: str, b: str) -> str:
         return canary.BASE_URL_UNSET
     if not settings.auth_actually_required():
         return canary.AUTH_OFF
-    if await org_admins.absorb_brings(org):
-        return canary.ABSORB_UNLANDED
     return await ensure(org, a, b)
 
 
@@ -686,11 +689,15 @@ async def _retire(tokens: list[_Tokens]) -> None:
 
 
 async def _finish(
-    org: str, round_id: str, started_at: datetime, ran: list[str], results: dict[str, Verdict]
+    org: str,
+    round_id: str,
+    started_at: datetime,
+    ran: list[str],
+    results: dict[str, Verdict],
+    *,
+    stored: bool,
 ) -> None:
     rows = canary.round_rows(org, round_id, started_at, utc_now(), results, ran)
-    # An absorb's next pass would delete the rows (`_precheck`): the log line tells it.
-    stored = ("not_run", canary.ABSORB_UNLANDED) not in results.values()
     if stored:
         try:
             await store.insert_round(rows)
@@ -713,26 +720,34 @@ async def _finish(
 
 
 async def run_round(org: str, round_id: str) -> dict[str, Verdict]:
-    """One round of the planned checks in `org`, its rows stored whatever happens to it,
-    but in an org an absorb brings (`_precheck`): a check it did not finish by its deadline
-    is not_run (`timeout`)."""
+    """One round of the planned checks in `org`, its rows stored whatever happens to it
+    once its first read finds no absorb begun here that brings the org; while one does, the
+    round runs no check and stores nothing, since the absorb's next pass would delete the
+    rows (`absorb_unlanded`, in its log line). A check it did not finish by its deadline is
+    not_run (`timeout`)."""
     set_query_tag("security_canary.round")
     started_at = utc_now()
     ran = planned()
     results: dict[str, Verdict] = {}
     tokens: list[_Tokens] = []
+    stored = False  # until the claim read finds no absorb that brings the org
     timeout = settings.security_canary_round_timeout_s
     try:
         async with asyncio.timeout(timeout):
-            await _round(org, round_id, ran, results, tokens, time.monotonic() + timeout)
+            # Read again: an absorb may have claimed the org since `start_or_attach` read.
+            if await org_admins.absorb_brings(org):
+                _fill(results, ran, canary.ABSORB_UNLANDED)
+            else:
+                stored = True
+                await _round(org, round_id, ran, results, tokens, time.monotonic() + timeout)
     except TimeoutError:
         log.info("security canary round %s: past its %d s deadline", round_id, timeout)
-    except Exception as e:  # a round stores its rows whatever failed in it
+    except Exception as e:  # a round reports its verdicts whatever failed in it
         log.warning("security canary round %s stopped on a failure", round_id, exc_info=e)
         _fill(results, ran, canary.ERROR)
     finally:
         await _retire(tokens)
-        await _finish(org, round_id, started_at, ran, results)
+        await _finish(org, round_id, started_at, ran, results, stored=stored)
     return results
 
 
@@ -752,9 +767,12 @@ async def _run_and_release(org: str, round_id: str, lease: leases.Lease) -> None
 async def start_or_attach(org: str) -> tuple[str, bool]:
     """(round id, started): a new round of `org` in the background under the round's
     lease, or the round already running in the deployment, which holds it. `OrgElsewhere`
-    where this server does not take the org's work, and nothing starts."""
+    where this server does not take the org's work, and `OrgAbsorbing` while an absorb
+    begun here brings the org; nothing starts."""
     if not await takes_org(org):
         raise OrgElsewhere
+    if await org_admins.absorb_brings(org):
+        raise OrgAbsorbing
     ttl = settings.security_canary_round_timeout_s + 60
     for _ in range(3):
         round_id = uuid.uuid4().hex

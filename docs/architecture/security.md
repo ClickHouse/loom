@@ -6895,20 +6895,22 @@ round runs anywhere.
 The principal is the bot `sa:loom-canary` in `security_canary_org`, viewer on namespace A,
 with no key: nothing signs in as it. Its namespaces A and B (`security_canary_namespaces`)
 carry the tag `loom-security-canary`, name the principal as their owner and hold no grant.
-The first round makes them. Under the ClickHouse authority with no router, a round makes and
-stores nothing while an absorb begun here brings `security_canary_org`, since each of its
-passes deletes the org's rows here: its log line names its checks not run
-(`absorb_unlanded`), `loom doctor --security` reads the round as unknown, and Health warns
-`security_canary_stale` until a round after the absorb lands. A name that holds another
-principal's data or grants, a row without the tag or of another owner (anyone may tag a
-namespace), or a grant on a canary name to anyone but the principal, is never used, and the
-round's checks do not run. A grant to the principal is a widening `canary_reach` reports.
-When `security_canary_namespaces` names another pair, the next round makes it and moves the
-principal to its first namespace; any other change to the principal's roles is left for
-`canary_reach` to report. Bot names are the deployment's: the principal a round made in an
-earlier `security_canary_org`, which has no key and no CI trust, moves to the current org,
-while a bot of the canary's name that someone made, which always has one, is never taken
-from another org (`principal_in_other_org`) nor used while it is active in
+The first round makes them. Under the ClickHouse authority with no router, no round runs
+while an absorb begun here brings `security_canary_org`, since each of its passes deletes
+the org's rows here: the worker skips it (`absorb_unlanded` on its Health → Workers row),
+`loom doctor --security` is refused with 409 `PRECONDITION_FAILED`, reason
+`canary_org_absorbing`, and Health warns `security_canary_stale` until a round after the
+absorb lands. A round that starts as the absorb claims the org reads the claim first and
+makes and stores nothing; its log line names its checks not run (`absorb_unlanded`). A name
+that holds another principal's data or grants, a row without the tag or of another owner
+(anyone may tag a namespace), or a grant on a canary name to anyone but the principal, is
+never used, and the round's checks do not run. A grant to the principal is a widening
+`canary_reach` reports. When `security_canary_namespaces` names another pair, the next round
+makes it and moves the principal to its first namespace; any other change to the principal's
+roles is left for `canary_reach` to report. Bot names are the deployment's: the principal a
+round made in an earlier `security_canary_org`, which has no key and no CI trust, moves to
+the current org, while a bot of the canary's name that someone made, which always has one,
+is never taken from another org (`principal_in_other_org`) nor used while it is active in
 `security_canary_org` (`principal_taken`), and `--remove` never disables it. Disabled there,
 it becomes the principal, which drops its key and every flag it carried; one that read as
 people is disabled again first, which revokes any consent its disable left, so none carries

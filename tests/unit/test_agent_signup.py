@@ -21,6 +21,7 @@ from fastapi import HTTPException
 import server.auth.self_signup as ss
 from server.auth import claim_codes, passwords
 from server.auth.jwt import verify_token
+from server.core import org_admins
 from server.core.errors import BackendUnavailableError, SelfSignupDisabledError
 from tests.unit import org_connection_fake
 
@@ -63,6 +64,7 @@ def _open(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> _FakeCH:
     monkeypatch.setattr(settings, "self_signup_org", "dev")
     fake = _FakeCH()
     monkeypatch.setattr(ss, "get_client", lambda: fake)
+    monkeypatch.setattr(org_admins, "get_client", lambda: fake)  # the absorb's claim read
     return fake
 
 

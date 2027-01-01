@@ -594,6 +594,8 @@ def _absorb_checked(
     landed = _move_row(dst, target.database, absorb_id, "target")
     if landed and landed["state"] == "moved":
         return _already_landed(request, named, cc.recorded_orgs(done), landed, fence, say)
+    # Before the pass deletes or waits for anything; a landed absorb deletes nothing here.
+    _refuse_auth_off_org(checked, [request.as_org] if request.as_org else named, absorb_id)
     # An org named that the source let go since an earlier pass keeps the record's key and
     # leaves the pass, which deletes what was copied of it here (`_Landing._track_orgs`).
     orgs = [o for o in named if o in held_there]
@@ -1370,7 +1372,6 @@ def _preflight(
     # which joins the record unchecked otherwise, and whose rows here each pass's copy
     # would then delete as its own.
     here = [request.as_org] if request.as_org else orgs
-    _refuse_auth_off_org(here)
     fresh = sorted(set(here) - set(cc.recorded_orgs(done))) if resuming else here
     if copied and fresh:
         # Before the checks of those orgs, whose advice is an abandon, which refuses now.
@@ -1414,20 +1415,25 @@ def _preflight(
     return side.plan(orgs, request.live, copied) if side is not None else {}
 
 
-def _refuse_auth_off_org(orgs: Sequence[str]) -> None:
-    """Refuse, on every pass, the org that every call without a token writes in while auth
-    is off here (`self_signup_org`): that org is never new here, and each pass deletes the
-    rows of its orgs here as its own copies."""
+def _refuse_auth_off_org(checked: _Checked, orgs: Sequence[str], absorb_id: str) -> None:
+    """Refuse, on every pass until the absorb `absorb_id` lands, the org that every call
+    without a token writes in while auth is off here (`self_signup_org`): that org is never
+    new here, and each pass deletes the rows of its orgs here as its own copies. Once the
+    absorb is begun here, another under a new name would be refused beside it, so the
+    refusal names its abandon instead of `--as-org`."""
     from server.settings import settings
 
     org = settings.self_signup_org
-    if org in orgs and not settings.auth_actually_required():
-        raise AbsorbRefused(
-            f"with auth off here, every call without a token writes in {_orgs_named([org])} "
-            "(self_signup_org), and an absorb lands orgs that are new here: turn auth on here "
-            "and keep it on until the absorb lands, or on ClickHouse alone land the org under "
-            "another name with --as-org"
-        )
+    if org not in orgs or settings.auth_actually_required():
+        return
+    way = _abandon_hint(checked, absorb_id) or (
+        ", or on ClickHouse alone land the org under another name with --as-org"
+    )
+    raise AbsorbRefused(
+        f"with auth off here, every call without a token writes in {_orgs_named([org])} "
+        "(self_signup_org), and an absorb lands orgs that are new here: turn auth on here "
+        f"and keep it on until the absorb lands{way}"
+    )
 
 
 def _wait_for_erasures(
