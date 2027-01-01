@@ -38,7 +38,9 @@ _CONDITION = re.compile(
     r"\b(?:with|after|before) (?:an?|the) (?:\w+ )?\w+, (?=(?:what|which|where|how)\b)", re.I
 )
 _CODE_REQUEST = re.compile(
-    r"\b(?:calls?|called|calling|invok(?:es?|ed|ing)|methods?|functions?|implementations?)\b", re.I
+    r"\b(?:calls?|called|calling|invok(?:es?|ed|ing)|methods?|functions?|implementations?|"
+    r"code(?:base)?|in (?:the )?sources?)\b",
+    re.I,
 )
 
 
@@ -89,7 +91,7 @@ def command_request(query: str) -> CommandRequest | None:
 
 
 def _matches(
-    unit: CodeUnit, command: re.Pattern[str], argument: re.Pattern[str], *, switch: bool
+    unit: CodeUnit, command: re.Pattern[str], argument: re.Pattern[str], request: CommandRequest
 ) -> bool:
     if (
         unit.via != "both"
@@ -106,16 +108,27 @@ def _matches(
         return False
     # Adjacent list entries or table rows can use the same switch for
     # different commands. Require the output rule on the invocation's line.
-    if switch:
+    executable = request.command.partition(" ")[0]
+    other = re.compile(rf"(?<![\w./-]){re.escape(executable)}(?![\w./-])")
+    if request.argument.startswith("--"):
         for line in unit.body.splitlines():
             rest, count = argument.subn(" ", line)
-            if count == 1 and "--" not in rest and _OUTPUT.search(rest):
+            if (
+                count == 1
+                and not re.search(r"--|[<>;&]", rest)
+                and not other.search(rest)
+                and _OUTPUT.search(rest)
+            ):
                 return True
         return False
     # A filename suffix can be explained beside the usage example. The
     # example alone says nothing about the result of an invocation.
     paragraphs = re.split(r"\n\s*\n", unit.body)
     for i, p in enumerate(paragraphs):
+        # A neighboring usage example cannot establish a rule about a
+        # different subcommand of the same executable.
+        if other.search(command.sub(" ", p)):
+            continue
         if argument.search(p) and _OUTPUT.search(argument.sub(" ", p)):
             if any(command.search(text) for text in paragraphs[max(0, i - 1) : i + 2]):
                 return True
@@ -133,14 +146,11 @@ def place_command_reference(st: _SearchState, ranked: list[CodeUnit], query: str
     command = re.compile(rf"(?<![\w./-]){re.escape(request.command)}(?![\w./-])")
     # Other commands in the same guide can use the same switch.
     evidence = request.argument
-    switch = evidence.startswith("--")
-    if switch:
+    if evidence.startswith("--"):
         evidence = f"{request.command} {evidence}"
     argument = re.compile(rf"(?<![\w./-]){re.escape(evidence)}(?![\w=-]|\.\w)")
     matches = [
-        i
-        for i, u in enumerate(ranked[:_POOL_KEEP])
-        if _matches(u, command, argument, switch=switch)
+        i for i, u in enumerate(ranked[:_POOL_KEEP]) if _matches(u, command, argument, request)
     ]
     if len(matches) != 1 or (index := matches[0]) < 2:
         return ranked

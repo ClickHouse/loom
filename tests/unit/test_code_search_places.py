@@ -445,6 +445,8 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         "I run ship --compact. Which function writes the output?",
         "I run ship --compact. Where is the output format defined?",
         "Which module writes the output when I run ship export --compact?",
+        "When I run ship export --compact, where is the output written in the source code?",
+        "When I run ship export --compact, where is the output written in the codebase?",
         "Which class writes the output when I run ship export --compact?",
         "I run ship export --compact. Which line numbers control the output?",
         "What does save() return? Which file is it in?",

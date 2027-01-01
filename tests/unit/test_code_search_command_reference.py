@@ -103,6 +103,8 @@ async def test_the_first_page_includes_the_rule_and_keeps_the_leading_function(q
         "Which test verifies the output when I run ship export --compact?",
         "Which callers print the output when I run ship export --compact?",
         "Which module writes the output when I run ship export --compact?",
+        "When I run ship export --compact, where is the output written in the source code?",
+        "When I run ship export --compact, where is the output written in the codebase?",
         "Which class writes the output when I run ship export --compact?",
         "I run ship export --compact. Which line numbers control the output?",
         "Where is the output defined when I run ship export --compact?",
@@ -129,11 +131,20 @@ async def test_a_lookup_or_a_different_invocation_keeps_the_order(query: str) ->
         "- ship export --compact\n- ship report --compact prints a summary.",
         "| ship export --compact | Enabled |\n| ship report --compact | Prints a summary |",
         "ship export --compact=false prints one complete summary.",
+        "ship export --compact > output.txt",
+        "ship export --compact 2> outputs.log",
+        "ship export --compact; ship report prints a summary.",
         "ship export --compact or ship report --compact prints an empty line.",
     ],
 )
 async def test_the_output_rule_must_belong_to_the_same_invocation(text: str) -> None:
     result = await _find(_Commands(text=text), _SWITCH)
+    assert "command_reference" not in result.score_explanation
+
+
+async def test_a_neighboring_rule_cannot_describe_a_different_subcommand() -> None:
+    guide = "Usage: ship -p data INPUT\n\nship verify checks a .pack.zip archive and prints one summary line."
+    result = await _find(_Commands(text=guide), _ARCHIVE)
     assert "command_reference" not in result.score_explanation
 
 
