@@ -13,10 +13,11 @@ into a checkout the tier refuses (a `.git` another repository shares, a tree the
 not create), and a checkout another process holds is a skip before the pass records a start
 or moves the tree. The kernel keeps a flock until the last process sharing it exits, across
 containers, so while a pass holds the lock no git Loom started runs in the checkout, a job
-that outlived its worker included (such a job ends shortly after its own timeout,
-`sandbox.JobOptions`). A lock file there that is also older than the timeout of Loom's git
-steps is one a stopped git left: a shell's or an agent's git does not live that long.
-`remove_stale` removes those, and leaves a younger one, whose step then fails as before."""
+that outlived its worker included (a git step's job ends shortly after its own timeout,
+`sandbox.JobOptions`; a checkout gc runs until it finishes). A lock file there that is also
+older than the timeout of Loom's git steps is one a stopped git left: a shell's or an
+agent's git does not live that long. `remove_stale` removes those, and leaves a younger
+one, whose step then fails as before."""
 
 from __future__ import annotations
 
@@ -80,7 +81,8 @@ async def holding(checkout: Path | str, who: str, *, at_once: bool = False) -> A
 
 
 def _start(checkout: Path | str, who: str, *, at_once: bool) -> _Hold:
-    # Not in `holding`: realpath reads the filesystem, which an async function must not.
+    # A sync helper because ruff's ASYNC240 refuses os.path calls in an async body; the
+    # realpath and the take are cheap enough to run on the loop.
     hold = _Hold(os.path.realpath(checkout), who)
     if at_once:
         _take(hold)

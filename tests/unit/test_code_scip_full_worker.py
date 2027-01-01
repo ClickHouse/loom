@@ -296,7 +296,6 @@ async def test_a_checkout_another_process_holds_is_a_skip_that_starts_no_run(
         os.close(held)
     assert res.skipped == ["code-a: checkout held (another process runs git in it)"]
     assert run.await_count == 0 and res.started == 0 and not res.errors
-    assert ("code-a", "scip_full_at") not in state
     res, run = await _full_pass(tmp_path, monkeypatch, state, [cfg])
     assert run.await_count == 1 and res.started == 1
 

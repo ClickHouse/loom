@@ -544,7 +544,8 @@ async def gc_if_due(git_dir: str, *, hold: Sequence[int] = ()) -> None:
 async def _low_priority_git(git_dir: str, *args: str, hold: Sequence[int] = ()) -> int:
     """A housekeeping git command at the lowest CPU priority and, like a repository
     job, OOM score 1000, bounded by `code_mirror_gc_timeout_s`; its exit code, -1 when
-    it timed out. It inherits the descriptors in `hold`."""
+    it timed out. It inherits the descriptors in `hold`; the worker enforces that bound,
+    so a command that outlives its worker keeps them until it finishes."""
     argv = [*sandbox.oom_argv(), "nice", "-n", "19", "git", "--git-dir", git_dir, *args]
     proc = await asyncio.create_subprocess_exec(
         *argv, stdout=asyncio.subprocess.DEVNULL, env=gitrepo.auth_env(), pass_fds=tuple(hold)
