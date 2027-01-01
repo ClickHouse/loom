@@ -178,9 +178,9 @@ async def test_memory_evidence_opens_a_turn_by_its_newest_row(case: str) -> None
 async def test_a_source_passage_follows_a_link_by_its_newest_row(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """Search's source passages (`payload._source_passages`), the links read. Fails under
-    `relinked` while the read takes the newest tombstone for the newest row, and under
-    `tied` while it takes the flag by `created_at` alone."""
+    """Search's source passages (`payload._source_passages`), the links read, which takes
+    each link's latest row through `named_memories.latest_links_sql`, in the two terms of
+    `TIE_TO_TOMBSTONE`: the same answer in every case as the turn reads give."""
     _labels(monkeypatch, "reading")
     ch = _OneThread(ddl("memory"), _memory(NS, "alice", KEY, MEMORY), *_links(case), *_live_turn())
     passages = await _passages(monkeypatch, ch, _hit(KEY, "alice"))
@@ -206,10 +206,9 @@ async def test_a_source_passage_opens_a_turn_by_its_newest_row(
 async def test_the_deep_pass_follows_a_link_by_its_newest_row(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """`memory.ask`'s deep pass (`deep_evidence._links_sql`), which takes a key's newest row
-    with `LIMIT 1 BY`, in the same order: a tie goes to the tombstone by the order itself,
-    not by where a sort on `created_at` alone happens to leave two equal rows. Fails under
-    `tied_live_last` while the read sorts by `created_at` alone."""
+    """`memory.ask`'s deep pass (`deep_evidence._links_sql`), through the same latest-row
+    pick: a tie goes to the tombstone by the order itself, not by where a sort on
+    `created_at` alone happens to leave two equal rows."""
     _labels(monkeypatch, "reading")
     ch = _OneThread(ddl("memory"), _memory(NS, "alice", KEY, MEMORY), *_links(case), *_live_turn())
     opened = await _deep(ch, _hit(KEY, "alice"))

@@ -627,7 +627,7 @@ async def test_a_retired_link_keeps_no_turn(ch: KeptCH, *, linked_again: bool, t
     so turn 5 goes with the chunk, and the census counts it. A capture that linked the turn
     again since keeps it. A link written again and retired in the same second reads as
     retired (`link_rows.TIE_TO_TOMBSTONE`), as its readers read it until a merge, so it
-    keeps no turn either; fails while the step takes the live row it meets first."""
+    keeps no turn either, whichever of its two rows the read meets first."""
     versions: list[tuple[str, str | None]] = [("2026-01-01 00:00:00", None)]
     if tied:
         versions.append(("2026-01-01 00:00:01", None))
