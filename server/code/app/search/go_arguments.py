@@ -16,6 +16,7 @@ from server.code.app.search.go_callbacks import (
     _one,
     _parse,
     _parts,
+    _Resolve,
     _returned,
     _text,
     callback_lookup,
@@ -143,7 +144,13 @@ def _dispatch(route: _Function, value: str) -> tuple[str, list[str]] | None:
 
 
 def _path(
-    ranked: list[CodeUnit], methods: dict[str, int], entry: str, value: str, deadline: Budget | None
+    ranked: list[CodeUnit],
+    methods: dict[str, int],
+    entry: str,
+    value: str,
+    deadline: Budget | None,
+    *,
+    cover: bool,
 ) -> tuple[int, ...]:
     def resolve(name: str) -> _Function | None:
         i = methods.get(name)
@@ -178,18 +185,45 @@ def _path(
         for s in _body(producer.node)
     ):
         return ()
-    return start.position, sink.position, route.position, producer.position
+    path = start.position, sink.position, route.position, producer.position
+    if not cover:
+        return path
+    if 0 in path or (helper := _covered_reader(ranked, sink.position, resolve)) is None:
+        return ()
+    return helper, *path
 
 
-def _covered_reader(ranked: list[CodeUnit], methods: dict[str, int], sink: int) -> int | None:
+def _skip_field(reader: _Function) -> str:
+    """The reader must visit unconditionally and skip the item before emitting anything."""
+    for step in _body(reader.node):
+        if step.type in {"var_declaration", "short_var_declaration"}:
+            continue
+        call = _one(step)
+        fn = _one(call, "arguments")
+        if (
+            step.type != "expression_statement"
+            or not reader.method(call, {reader.receiver}, with_args=True)
+            or not fn
+            or fn.type != "func_literal"
+            or len(params := _params(fn)) != 1
+            or not (body := _body(fn))
+        ):
+            return ""
+        match = re.fullmatch(rf"if {params[0][0]}\.(\w+) \{{\s*return\s*}}", _text(body[0]))
+        return match[1] if match else ""
+    return ""
+
+
+def _covered_reader(ranked: list[CodeUnit], sink: int, resolve: _Resolve) -> int | None:
     """A named reader may yield its slot if the setup documents and sets its exclusion."""
     root, last = ranked[0], ranked[_FIRST_PAGE - 1]
     helper = helper_index([u.symbol for u in ranked], last.symbol, _source(last))
     if (
         helper is None
-        or methods.get(bare_name(ranked[helper].symbol)) != helper
-        or not (setup := _declaration(root))
-        or not (reader := _declaration(ranked[helper]))
+        or not (reader := resolve(bare_name(ranked[helper].symbol)))
+        or reader.position != helper
+        or not (field := _skip_field(reader))
+        or not (setup := resolve(bare_name(root.symbol)))
         or not (output := _declaration(ranked[sink]))
     ):
         return None
@@ -201,15 +235,14 @@ def _covered_reader(ranked: list[CodeUnit], methods: dict[str, int], sink: int) 
         t.removesuffix("s") for t in code_tokens(" ".join(doc))
     }:
         return None
-    skipped = set(re.findall(r"\bif \w+\.(\w+) \{\s*return\s*}", reader[1]))
-    checked = set(re.findall(r"\bif \w+\.(\w+) (?:!=|==)", output[1]))
-    writes = Counter(re.findall(r"\b(\w+)\.(\w+)\s*=(?!=)", setup[1]))
-    for obj, field in re.findall(r"\b(\w+)\.(\w+) = true\s*(?=[;}\n])", setup[1]):
-        if (
-            field in skipped
-            and writes[obj, field] == 1
-            and any(writes[obj, name] == 1 for name in checked - {field})
-        ):
+    checked = set(re.findall(r"\bif \w+\.(\w+) (?:!=|==)", output[1])) - {field}
+    # A conditional write or a later reset cannot establish the exclusion.
+    bindings = [_binding(s, "assignment_statement") for s in _body(setup.node)]
+    writes = Counter(re.findall(r"\b(\w+\.\w+)\s*=(?!=)", _text(setup.node, "body")))
+    direct = {name: _text(value) for name, value in bindings if writes[name] == 1}
+    for name, value in direct.items():
+        obj, _, member = name.partition(".")
+        if member == field and value == "true" and any(f"{obj}.{k}" in direct for k in checked):
             return helper
     return None
 
@@ -254,10 +287,40 @@ async def select_go_arguments(
     }
     if root not in methods or entry not in methods:
         return None
-    path = await callback_lookup(lambda: _path(ranked, methods, entry, literal, deadline), deadline)
+    last = bare_name(ranked[_FIRST_PAGE - 1].symbol)
+    reader = rf"\b{obj}\.{re.escape(last)}\(\)"
+    cover = methods.get(last) == _FIRST_PAGE - 1 and bool(re.search(reader, prose))
+    if cover:
+        # Setup can cover membership after the update, never the arguments
+        # chosen by the wrapper or the state preceding the update.
+        requests = re.split(r"(?<=[.?!])\s+", query)
+        if (
+            prose.count(f"{obj}.{root}(") != 1
+            or prose.index(f"{obj}.{root}(") > prose.index(f"{obj}.{entry}(")
+            or re.search(r"\b(?:before|without|unless|instead|prior|not)\b", prose, re.I)
+            or len(re.findall(reader, prose)) != 1
+            or not re.fullmatch(
+                rf"(?:(?:which|what) \w+ (?:appear|show up|are listed) in {reader}|"
+                rf"(?:will|does) {reader} (?:include|show|contain|list) (?:\w+ ){{0,3}}\w+)\?",
+                requests[-1],
+                re.I,
+            )
+            or not any(
+                part.endswith("?") and asks_for_behavior_source(part) for part in requests[:-1]
+            )
+            or sum(bare_name(u.symbol) == last for u in ranked[:_POOL_KEEP]) != 1
+        ):
+            return None
+    path = await callback_lookup(
+        lambda: _path(ranked, methods, entry, literal, deadline, cover=cover), deadline
+    )
     if not path or len(set(path)) != len(path):
         return None
     used = {0, *path}
+    if cover:
+        # The reader's helper verifies the observation but needs no new slot.
+        used.add(_FIRST_PAGE - 1)
+        path = path[1:]
     selected = tuple(i for i in range(_FIRST_PAGE - 1) if i == 0 or i in path) + (path[-1],)
     if not group_subject(
         query,
@@ -265,22 +328,7 @@ async def select_go_arguments(
         tuple(ranked[i].unit_id for i in selected),
     ):
         return None
-    last = bare_name(ranked[_FIRST_PAGE - 1].symbol)
-    reader = rf"\b{obj}\.{re.escape(last)}\(\)"
-    if methods.get(last) == _FIRST_PAGE - 1 and re.search(reader, prose):
-        requests = re.split(r"(?<=[.?!])\s+", query)
-        if (
-            0 in path
-            or not any(
-                part.endswith("?") and last not in part and asks_for_behavior_source(part)
-                for part in requests
-            )
-            or sum(bare_name(u.symbol) == last for u in ranked[:_POOL_KEEP]) != 1
-            or (helper := _covered_reader(ranked, methods, path[1])) is None
-            or helper in used
-        ):
-            return None
-        used.update((_FIRST_PAGE - 1, helper))
+    if cover:
         query = re.sub(reader, "it", query)
     if any(
         ranked[a].start_line <= ranked[b].end_line and ranked[b].start_line <= ranked[a].end_line

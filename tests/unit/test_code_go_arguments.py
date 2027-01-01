@@ -107,12 +107,16 @@ _POOL = [_SETUP, _INIT, _TYPE, _OUTPUT, _WRAPPER, _RENDER, _ENTRY, _CANONICAL, _
 
 
 @pytest.mark.parametrize(("text", "chosen"), [("@!New", _RAW), ("@New", _CANONICAL)])
+@pytest.mark.parametrize(
+    "question", ["Which items appear in c.List()?", "Will c.List() include the muted item?"]
+)
 async def test_literal_selects_the_callback_call_site_without_moving_pins(
-    text: str, chosen: CodeUnit
+    text: str, chosen: CodeUnit, question: str
 ) -> None:
     st = _state()
     _pin(st, _INIT, _TYPE)
-    placed = await place_related(st, _POOL, _QUERY.replace("@!New", text), [])
+    query = _QUERY.replace("@!New", text).replace("Which items appear in c.List()?", question)
+    placed = await place_related(st, _POOL, query, [])
     assert placed[:4] == _POOL[:4]
     assert placed[4].unit_id == chosen.unit_id
     assert placed[4].lexical_rank == chosen.lexical_rank
@@ -206,7 +210,11 @@ async def test_refill_pins_and_competing_declarations_keep_the_boundary() -> Non
 
 @pytest.mark.parametrize(
     ("before", "after"),
-    [("lists", "exports"), ("rec.Muted = true", "rec.Muted = true; rec.Muted = false")],
+    [
+        ("lists", "exports"),
+        ("rec.Muted = true", "rec.Muted = true; rec.Muted = false"),
+        ("rec.Muted = true", "if enabled { rec.Muted = true }"),
+    ],
 )
 async def test_the_other_observation_needs_both_documentation_and_the_update(
     before: str,
@@ -296,3 +304,49 @@ async def test_inconsistent_source_spans_do_not_form_a_path(method: CodeUnit) ->
     st = _state()
     _pin(st, _INIT, _TYPE)
     assert await place_related(st, rows, _QUERY, []) is rows
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What width does c.List() use?",
+        "Which items appear in c.List() before I call c.Mute(42)?",
+        "Which items appear in c.List() without the update?",
+        "Will c.List() include the muted item? What width does c.List() use?",
+    ],
+)
+async def test_the_setup_only_covers_a_later_membership_question(question: str) -> None:
+    st = _state()
+    _pin(st, _INIT, _TYPE)
+    query = _QUERY.replace("Which items appear in c.List()?", question)
+    assert await place_related(st, _POOL, query, []) is _POOL
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("branch", "conditional_visit"),
+    [
+        ("if !includeMuted { if item.Muted { return } }", False),
+        ("if other.Muted { return }", False),
+        ("str += item.Key; if item.Muted { return }", False),
+        ("if item.Muted { return }", True),
+    ],
+)
+async def test_a_reader_needs_a_direct_guard_on_the_visited_item(
+    branch: str, conditional_visit: bool
+) -> None:
+    rows = _POOL.copy()
+    rows[4] = _WRAPPER.model_copy(
+        update={"body": _WRAPPER.body.replace("render(1)", "render(true)")}
+    )
+    body = _RENDER.body.replace("width int", "includeMuted bool")
+    if conditional_visit:
+        body = body.replace("c.each(", "if !includeMuted { c.each(").replace("})", "}) }")
+    rows[5] = _RENDER.model_copy(update={"body": body.replace("if item.Muted { return }", branch)})
+    st = _state()
+    _pin(st, _INIT, _TYPE)
+    query = _QUERY.replace(
+        "Which items appear in c.List()?", "Will c.List() include the muted item?"
+    )
+    assert await place_related(st, rows, query, []) is rows
+    assert not st.body_group
