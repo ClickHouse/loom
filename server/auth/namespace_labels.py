@@ -1566,6 +1566,19 @@ async def shadow_sets(org: str, shadows: Iterable[str]) -> dict[str, ShadowSets]
     return out
 
 
+async def live_set_ids(org: str, shadow: str) -> frozenset[int] | None:
+    """The ids of `shadow`'s live label sets, read now past this process's copy
+    (sequentially consistent, or from Postgres under its authority), for a reader that
+    must know every set stored before a row it read: a set is stored before its rows, and
+    the copy `shadow_sets` keeps may predate one stored on another replica. None when the
+    shadow holds more than `SETS_READ_MAX`, which one read does not list whole. Raises
+    what the read raises."""
+    rows = await _read_sets(org, [shadow])
+    if len(rows) > SETS_READ_MAX:
+        return None
+    return frozenset(set_ids.u64(int(r["label_set_id"])) for r in rows)
+
+
 async def _read_sets(org: str, shadows: list[str]) -> list[Any]:
     if pg.enabled():
         return list(await pg.fetch_rows(_SETS_PG, org, shadows, SETS_READ_MAX + 1))

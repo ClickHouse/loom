@@ -1741,9 +1741,10 @@ the destination and each shadow the caller can read. It checks parked and due de
 in one snapshot. After waiting it checks both again through the same generation before
 confirming replica markers. Releasing a delivery makes it due for publication. A
 delivery published during the wait can leave a marker that the queue must confirm. A
-`memory.record.query` at a past time whose label scope leaves out a removal waits at the
-same barrier, and refuses the same way, before it reads where the record history starts,
-since that read judges each record by ClickHouse's copy of its writer's memory row.
+`memory.record.query`, at present and at a past time, and `memory.record.conflicts` whose
+label scope leaves out a removal wait at the same barrier, and refuse the same way, before
+their first statement, since that statement, and where a past-time read's record history
+starts, judge each record by ClickHouse's copy of its writer's memory row.
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 
@@ -2169,6 +2170,15 @@ ClickHouse retrieves and ranks; Postgres says what is current
   evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
   credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`
   or `harm` credit, which moves only the boost, lands the next time the row's totals move.
+- **Code state.** The code state of the hits a search annotates, a session start lists and
+  `memory.ask` grounds is judged on the authority's heads: the ids of the memories served at
+  the hits' identities (`pg_memory.served_ids_at`), under the request's label scope, and the
+  heads of those that hold a link (`pg_memory.served_heads_at`), inside its read scope too,
+  each key one lookup through the primary key. ClickHouse answers the links alone
+  (`code_links.live_links`), so a hit shows its link state once the link worker has written
+  its links, whether or not its row's delivery has landed, and none once the authority holds
+  its delete. A failed read of either store is noted in `degraded` and leaves the hits no
+  link state but `unlinked`, for one whose text names a file.
 - **No index on `row`.** No index of `memory_current` reads `row`, so a write that changes
   only `row` and the typed columns no index keys is a heap-only update.
   `063_drop_memory_current_newest_live.sql` drops the index `021` built on the live heads'
@@ -3642,8 +3652,9 @@ returns, at an address where the caller is served no live document: it answers t
 address as it does without that head, but neither answers nor retires a chunk there
 ([labels](labels.md#one-current-version-per-key)). A single delete of an older live row
 is refused at the commit of its tombstone and answers the same 409 with the reason, or
-that of a moved head, by the same reads. The one case: a `knowledge.delete` at an address
-that holds a served document under each name
+that of a moved head, by the same reads, whether or not its caller is served the head:
+the tombstone could land only by replacing that head, which no read serves. The one
+case: a `knowledge.delete` at an address that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
 served, and answers that 409 when the commit refuses the tombstone of the other, which
 stays live, and a read of the address serves it next. Another writer of the source (the

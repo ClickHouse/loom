@@ -632,7 +632,10 @@ class MemoryOutcomeRunInput(BaseModel):
 
 class MemoryOutcomeRunOutput(BaseModel):
     applied: int  # rows an event was recorded for (evidence / used / harm)
-    keys_matched: int  # distinct keys recalled under the run
+    # Distinct keys recalled under the run, at most max_keys: it leaves out keys your labels
+    # hide, keys no row holds, keys that name no memory row and keys whose trace names none
+    # of the namespace's own rows.
+    keys_matched: int
     run_id: str
 
 
