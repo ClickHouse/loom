@@ -768,8 +768,6 @@ def _admitted_documents(scope: label_scope.LabelScope, params: dict[str, Any], r
     table) names under those names alone. A target it keeps whole passes by its name, the
     plain filter of those targets (`label_scope.every_row`). '' where no name is judged, as
     under the plain filter, which admits every document of its names."""
-    if scope.plain:
-        return ""
     targets = scope.targets or ()
     whole = [t for t in targets if not scope.leaves_out(t)]
     if len(whole) == len(targets) and not label_scope.reads_shadows(scope, targets):

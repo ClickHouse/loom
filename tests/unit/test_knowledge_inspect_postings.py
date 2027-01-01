@@ -372,8 +372,7 @@ async def test_a_caller_whose_labels_may_hide_a_chunk_is_served_no_postings_coun
     when such a caller, one whose removals could not be read, or one that does not read
     every set of the derived shadow, is served the block or the finding, when the postings
     are read for it, or when the world with the hidden chunk answers otherwise than the
-    one without it; and when a caller that reads every row is not served the counts and
-    the finding."""
+    one without it."""
     _scoped(monkeypatch, **held)
     answers = []
     for rows in WORLDS.values():

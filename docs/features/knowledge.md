@@ -2452,8 +2452,8 @@ The source list says what follows from the last verification. For each assigned 
 - `copies_withheld_at`: when its copies stop being served unless the worker verifies the
   connection first.
 - `copies_delete_at`: when they are deleted unless it does.
-- `copies_withheld`: how many of its copies are withheld now, present only between those
-  two times, and 0 when the source holds no copy.
+- `copies_withheld`: how many of its copies you may read are withheld now, present only
+  between those two times, and 0 when there is none.
 - `verified_gap_seconds` and `outside_bound`: the seconds between its last two verified
   turns, and `withhold` or `delete` when that is longer than the bound past which its
   copies are withheld or deleted, so the source loses them between every two turns.

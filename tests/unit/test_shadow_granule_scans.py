@@ -39,8 +39,15 @@ from server.identity.app import namespace_catalog, namespace_summary
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.store import namespace_tune
 from server.knowledge.api.models_conversations import ConversationUndoImportInput
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceEntry,
+    KnowledgeSourceInspectOutput,
+    KnowledgeSourceSync,
+)
 from server.knowledge.app import conversation_undo, evidence_recall
 from server.knowledge.app import search as knowledge_search
+from server.knowledge.app import sources as source_ops
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import (
     chunks,
     decision_strata,
@@ -75,11 +82,24 @@ REACH = everyone(NS)
 COPIES = documents.CopySet(namespace=NS, tag="source-id:s1", suffix="")
 OTHER_COPIES = documents.CopySet(namespace="other", tag="source-id:s2", suffix="")
 RECORD_ID = "00000000-0000-0000-0000-000000000001"
+SOURCE_ID = "11111111-2222-4333-8444-555555555555"
+# A source assigned to a worker, whose copies live in NS itself.
+ASSIGNED = KnowledgeSource(
+    org=ORG,
+    namespace=NS,
+    name="notes",
+    kind="mcp",
+    source_id=SOURCE_ID,
+    access=NAMESPACE_ACCESS,
+    credential_mode="worker",
+    worker_subject="worker:w1",
+)
 
-# The scopes a reader of NS may hold: the plain filter, and one that reads label set 1 of
-# the shadow.
+# The scopes a reader of NS may hold: the plain filter, one that reads label set 1 of the
+# shadow, and one that leaves out the rows of NS that carry a removal it does not hold.
 PLAIN = LabelScope(targets=(NS,))
 READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
+NARROWS = LabelScope(targets=(NS,), unheld={NS: ("ops#1:everyone",)})
 
 
 class Statements:
@@ -129,6 +149,22 @@ async def _undo(ch: Any) -> Any:
     return await conversation_undo.handle_conversation_undo_import(
         ConversationUndoImportInput(org=ORG, namespace=NS, batch_id=batch, dry_run=True)
     )
+
+
+async def _inspected_withheld(ch: Any) -> Any:
+    """`knowledge.source.inspect`'s count of a withheld assigned source's copies."""
+    output = KnowledgeSourceInspectOutput(
+        name="notes", kind="mcp", sync=KnowledgeSourceSync(copies_withheld=0)
+    )
+    await source_ops._fill_inspected_sync(ASSIGNED, output, {})
+
+
+async def _listed_withheld(ch: Any) -> Any:
+    """`knowledge.source.list`'s counts of its withheld assigned sources' copies."""
+    entry = KnowledgeSourceEntry(
+        name="notes", kind="mcp", sync=KnowledgeSourceSync(copies_withheld=0)
+    )
+    await source_ops._count_withheld(ORG, NS, [ASSIGNED], [entry])
 
 
 # Each read of NS by its names, with no key to locate, that the request's label scope then
@@ -206,6 +242,9 @@ SCOPED: dict[str, Read] = {
     "sources.sample_source_uris": lambda ch: sources.sample_source_uris(
         ORG, NS, "source-id:s1", 5, ch=ch
     ),
+    # the withheld copies of an assigned source, counted for the caller
+    "knowledge.source.inspect's withheld count": _inspected_withheld,
+    "knowledge.source.list's withheld counts": _listed_withheld,
     "knowledge search's condition": lambda ch: knowledge_search._common_where(
         knowledge_search.HybridSearchQuery(
             org=ORG, namespaces=(NS,), embedding_model="m", query_vec=VECTOR, top_k=5
@@ -269,6 +308,15 @@ NAMED: dict[str, Read] = {
     "sources.source_documents": lambda ch: sources.source_documents(ORG, NS, "source-id:s1", ch=ch),
     "sources.count_documents": lambda ch: sources.count_documents(ORG, NS, "source-id:s1", ch=ch),
     "sources.count_items": lambda ch: sources.count_items(ORG, NS, "source-id:s1", ch=ch),
+    "sources.count_assigned_copies": lambda ch: sources.count_assigned_copies(
+        ORG, NS, SOURCE_ID, ch=ch
+    ),
+    "sources.count_copies_by_source": lambda ch: sources.count_copies_by_source(
+        ORG, NS, [SOURCE_ID], ch=ch
+    ),
+    "sources.count_stale_lists": lambda ch: sources.count_stale_lists(
+        ORG, NS, {SOURCE_ID: AT}, ch=ch
+    ),
     "discussion_turns.precision_counts": lambda ch: discussion_turns.precision_counts(
         ORG, NS, "source-id:s1", ch=ch
     ),
@@ -306,8 +354,17 @@ TARGETS_ONLY = {
     "decision_strata._names",
     "documents.live_uris_by_link",
     "documents.own_document_counts",
+    "knowledge.source.inspect's withheld count",
+    "knowledge.source.list's withheld counts",
     "source_documents.uris_by_link",
     "vector_copy.candidates",
+}
+
+# The counts of an assigned source's copies an op answers its caller, under the caller's
+# scope of the source's namespace.
+COPY_COUNTS = {
+    "knowledge.source.inspect's withheld count",
+    "knowledge.source.list's withheld counts",
 }
 
 
@@ -415,3 +472,20 @@ async def test_a_scope_that_reads_a_label_set_holds_the_figures_of_its_scan(
     client, held, _header, _columns = await _run(SCOPED[name], monkeypatch)
     assert held
     assert client.held == [True] * len(client.held), client.held
+
+
+@pytest.mark.parametrize("name", sorted(COPY_COUNTS))
+async def test_a_copy_count_under_a_scope_that_leaves_out_removed_rows_holds_its_figures(
+    name: str, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy count for a caller who does not hold a removal entry reads the source's key
+    range whole and leaves the copies that carry it out after the read: the request holds
+    its figures back by the scope alone, whatever the org check answers, before the first
+    count statement."""
+    scope_of(NARROWS)
+    _labels(monkeypatch, False)
+    client, held, header, columns = await _run(SCOPED[name], monkeypatch)
+    assert held
+    assert client.held and client.held == [True] * len(client.held), client.held
+    assert "ch;dur=" not in header, header
+    assert "out_ch_statements" not in columns, columns
