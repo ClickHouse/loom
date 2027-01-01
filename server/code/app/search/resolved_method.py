@@ -55,10 +55,22 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
     request = " ".join(s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?"))
     parts, _ = spelled_names(request, _MAX_NAMES)
     target = bare_name(method.symbol)
+    owner = re.escape(bare_name(page[0].symbol))
+    if re.search(rf"\b{owner}\b(?!\s*(?:\.|::){re.escape(target)}\b)", request) or re.search(
+        r"\b(?:attributes?|properties|fields?|members?|methods?|functions?|"
+        r"constructors?|classes|class|traits?|types?|interfaces?|subclasses)\b",
+        request,
+        re.I,
+    ):
+        return False
+    # In a result question, 'do I get' does not refer to a method called get.
+    subject = re.sub(
+        r"\b(?:do|did|will|would) (?:I|we|you) get\b(?!\s*\()", "", request, flags=re.I
+    )
     return (
         all(p[-1] == target for p in parts)
         and called_names(request) <= {target}
-        and group_subject(request, page[:2], (method.unit_id,))
+        and group_subject(subject, page, (method.unit_id,))
     )
 
 

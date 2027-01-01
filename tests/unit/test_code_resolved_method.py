@@ -135,6 +135,24 @@ async def test_uncertain_definitions_keep_the_existing_budget(reason: str) -> No
     assert fit_resolved_method(st, page, _ASK, cap) is None
 
 
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "What fields does the Queue class contain?",
+        "What attributes does Queue have?",
+        "What are the other methods?",
+        "What does the get method return?",
+        "What does get return?",
+    ],
+)
+async def test_setup_method_keeps_the_outline_for_questions_about_the_type(
+    request_text: str,
+) -> None:
+    st, page, cap = _example(True)
+    query = "I use Queue.take_one. " + request_text
+    assert await _reply(st, page, cap, query) == budget_units(page, cap)[0]
+
+
 async def test_a_method_that_cannot_fit_does_not_trade_away_other_bodies() -> None:
     st, page, cap = _example()
     page[1].body = "    // source\n" * 200 + page[1].body
