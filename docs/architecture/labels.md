@@ -1936,10 +1936,58 @@ out, as every other read of the source answers it missing, and while the removal
 read so is every copy that carries one the caller does not hold. The count still reads the
 source's key range whole, so the request holds its figures back by that scope before the
 first count statement, and by the org check where the scope leaves nothing out. A count
-with no scope decides what happens to the copies, a retirement, a worker turn's room or a
-switch's preview, and counts every copy; it holds by the org check. A mirror's copies carry
-no label column (`source_worker_turns.upload_label`), and `count_stale_lists` runs as
-private work inside a request, which counts none of its statements.
+with no scope decides what happens to the copies, a retirement or a worker turn's room, and
+counts every copy; it holds by the org check. A mirror's copies carry no label column
+(`source_worker_turns.upload_label`), and `count_stale_lists` runs as private work inside a
+request, which counts none of its statements.
+
+The other answers about such a source's copies follow the caller's scope too. The `copies`
+of a switch preview and the copies an acknowledgement's dry run counts
+(`collection_wide_ack.exposure_of`) count the copies the caller is served
+(`sources.served_copies`). A pause in `knowledge.source.update` answers its `copies` before
+it is stored: to a caller whose labels may hide a document of the namespace, or could not
+be read (`served_counts.counts_whole`, which notes an unread scope and never raises),
+`expiring` with the two times and `counts_withheld`, with no count read, whatever the
+source holds; to any other caller by the copies it is served, so `none` only where it holds
+none. So a pause never refuses for the label scope, and no read fails it once it is stored.
+A removal answers `copies: retiring` to a caller whose labels may hide a document of the
+namespace, or could not be read, with no count read
+([counts over every document](#counts-over-every-document)). The acknowledgement's counts
+are shown and kept in the summary it stores but not hashed (`Exposure.hash_parts`), so a
+confirmation by an admin of another scope still matches the preview.
+
+What a turn counted, it counted once for every copy, and no statement can count it again
+for one caller: the sync block's turn counts and held puts and its `profile_changed`, which
+a retirement the share guard holds keeps set, the listing progress, write rate and last
+good passes (`source_passes.counts_shown_to`), the turn's access counts and the unread
+counts of its last full listing (`source_unread.answers`). The age pass stamps
+`copies_expired_at` and clears `last_full_at` only where the source holds a copy, so those
+two times go with the counts, and the list's `expired_sources_week` counts only the sources
+whose `copies_expired_at` it shows. These go only to a caller `counted` by the one decision
+of every count over every document of the namespace (`served_counts.counts_whole`, through
+`source_passes.counts_decided` and `source_passes.counts_shown_to`): its label scope keeps
+every row of the namespace and of its derived shadow, so it holds every removal entry a
+copy can carry. Anyone else, a namespace admin too, is answered zeros, empty lists, no held
+puts, `profile_changed` false, both times empty, no access counts, an `unread` with no
+count, line or sampled row and every reason in `uncounted`, which a client shows as not
+known rather than as nothing unread, and `progress.scope` `admitted` with no figure; every
+caller is answered so while the removals cannot be read, and while its scope cannot be
+read, which is noted `label_scope_unread` in `degraded`. The decision itself fails no op;
+list's and inspect's count of withheld copies loads the scope on its own, and a load that
+fails there fails the op. List and inspect mark such an entry `counts_withheld`, so its
+zeros are not read as counts: the dashboard shows `Counts withheld` in place of the
+`Synced` badge, no counts line and no held files for it, as for a mirrored assignment,
+whose turn counts, held puts, `profile_changed` and both times no reader is shown, and the
+registrant and org admins are still offered to accept the loss of a held retirement, which
+the server authorizes. A namespace admin's role holds no removal entry, so it is no
+exception. The decision is made before any read, from the label state, and reads no copy; a
+request makes it once for each namespace it answers that holds such a source
+(`knowledge.source.list_org` once for each namespace on its page), and list and inspect
+make it once with their governance counts. The catalogue's card counts every copy, so its
+progress passes no admitted figure for such a source to such a caller. A removal's counts
+go as [counts over every document](#counts-over-every-document) says, and a revocation
+purge's counts and holds only to a request with no principal whose read is not narrowed
+([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
 
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
@@ -6202,27 +6250,48 @@ derived shadow is owed to ClickHouse (`documents._moved_unpublished`, reading at
 report of one document the head at its address, `documents.heads_owed_at`). Past that
 bound every read of the request that takes the term fails with `ShadowOwedTooMany`, as a
 speaker erasure stops at the same bound: a part of the owed heads could leave a moved
-document's tombstone counted. The addresses found are bound in as many parameters as
-they take (`ch_params.one_of_unfolded`), narrowed as the read is, so a backlog of the
-shadow's publication stays within what one form field carries and a read of a few
-addresses reads no other's rows. Under the ClickHouse authority a write lands before it
-answers, so no moved row waits and the term binds no list: the deployment decides it,
-never a row. The read runs once a request, as private work, since which addresses it
-judges follows the shadow's heads whatever label they carry. When the authority does not
-answer it, or another read of the request found it not answering first
+document's tombstone counted. The lists that keep deleted documents (`knowledge.list`
+with `include_superseded`, by time and by folder, with `deleted_only`, and the stale
+list's page in the `stale_since` order, which judges a deleted document whatever it is
+asked), a legal hold's page of documents (`knowledge.legal_hold.get` with `documents`,
+`waiting_only` or `if_removed`, for a caller who may not read every row of the
+namespace) and its counts per source (`documents_on_hold` in `knowledge.source.list` and
+`knowledge.source.inspect`) leave such a tombstone out the same way, in the statement
+that reads the page (`documents._moved_in`, through `documents.judged_and` and
+`documents.outranked_and` for the lists), so it takes no place on a page, moves no
+cursor and counts under no folder prefix, as once the moved row lands. They read the
+owed heads of the shadows of every namespace they list in one statement
+(`documents.heads_owed_among`), and the bound is over them all, once a request: a list
+of many namespaces reads no more owed heads, and binds no more addresses, than a list of
+one. Parked deliveries count among the owed heads and are not retried on their own, so
+more than 1,000 of them refuse those reads until an operator retries or removes them, as
+the [Postgres operations](../operations/postgres.md#what-the-boot-checks) page describes
+(`postgres.parked_knowledge_deliveries` counts them). The addresses found are bound as
+two lists whatever the number of namespaces, the addresses and the keys of the
+(namespace, address) pairs, each in as many parameters as it takes
+(`ch_params.array_unfolded`) and narrowed as the read is, so a backlog of the shadows'
+publication stays within what one form field carries and a read of a few addresses reads
+no other's rows. Under the ClickHouse authority a write lands before it answers, so no
+moved row waits and the term binds no list: the deployment decides it, never a row. The
+read runs once a request, as private work, since which addresses it judges follows the
+shadow's heads whatever label they carry. When the authority does not answer it, or
+another read of the request found it not answering first
 (`documents.authority_unanswered`, which `knowledge.inspect` calls when its read of the
 namespace's commits, its job comparison or its listing check finds Postgres not
 answering), every later read of the request that has no list yet fails with an error of
-that class, without asking the authority again, and `knowledge.inspect` names each such
-section in `skipped`. The request's duration and its failure path still follow whether
-owed heads of the shadow exist, as `_confirm`'s reads do: a busy pool there adds
-`skipped` entries, and a ClickHouse store that is down fails the request. Past the bound,
-the failed sections tell that more than 1,000 of the shadow's heads wait, whatever label
-they carry. While the tombstone's own commit waits on its publication, the reads count
-the document the move replaced as live, as after any delete not yet published, and
-`skipped` counts that commit. A reader of the set counts the tombstone as deleted while
-the moved row waits, with nothing in `skipped`, which counts the commits of the
-namespace and none of its derived shadow's.
+that class, without asking the authority again. `knowledge.inspect` names each such
+section in `skipped`, with `ShadowOwedTooMany` past the bound; a list or a hold's page
+of documents answers 503, with `reason: "shadow_owed_too_many"` past the bound; and a
+hold's counts per source are left out and noted in `degraded` (`hold_counts_unread`)
+either way. The request's duration and its failure path still follow whether owed heads
+of the shadow exist, as `_confirm`'s reads do: a busy pool there adds `skipped` entries,
+and a ClickHouse store that is down fails the request. Past the bound, the failed
+sections and the refused lists tell that more than 1,000 of the shadows' heads wait,
+whatever label they carry. While the tombstone's own commit waits on its publication,
+the reads count the document the move replaced as live, as after any delete not yet
+published, and `skipped` counts that commit. A reader of the set counts and lists the
+tombstone as deleted while the moved row waits, with nothing in `skipped`, which counts
+the commits of the namespace and none of its derived shadow's.
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled
@@ -7164,6 +7233,25 @@ caller counts every row. Where the caller's label scope cannot be read,
 - The admins' email of a removal for good leaves the server and cannot be cut for each
   reader, so in an org that may hold a labelled row it names the source and why with no
   count, and is sent whatever the removal found.
+- `knowledge.source.consolidate` counts the copies of several namespaces: the survivor's,
+  each retiring registration's, and those of the tenant's other registrations kept without
+  a reason, which the survivor's readiness counts. It answers the counts, and the outcome
+  and refusals they decide, only to a caller whose label scope read the removals and holds
+  every lapsed entry of each of them (`served_counts.copies_served`,
+  `LabelScope.leaves_out`), decided before any count is read; the shadows' label sets
+  decide nothing, since no copy is stored there. Any other caller's dry run reads no copy
+  and answers each count null with `counts_withheld: true`, and its confirm answers
+  `VALIDATION_FAILED` with `reason` `labels_leave_rows_out`. Removals it cannot judge serve
+  no caller, as `namespace_labels.short_scope` refuses: unread (`removals_unverified`)
+  noted `label_scope_unread`, or past `label_removals_max` (`summary_unread`) noted
+  `label_removals_past_bound`; the confirm answers 503 `label_state_unavailable`,
+  retryable. The labelled rows a per-item retirement leaves served to nobody sit in any namespace's shadow under
+  labels each item's list decides, so `labelled_rows` is counted only for a request with
+  no caller and in an org that may hold no labelled row. One refusal still reads rows the
+  caller may not read: `labels_not_repointable` refuses a caller answered the counts while
+  any labelled row of the org carries a per-item copy a collection-wide survivor holds,
+  since the retirement would serve that row to nobody
+  ([consolidating duplicate registrations](document-sources.md#consolidating-duplicate-registrations)).
 
 ### The request ledger of labelled rows
 

@@ -1087,6 +1087,7 @@ async def _namespace_cards(
             held,
             op=OP,
             sync_block_shown=(),  # a card carries no last good pass
+            counted=await source_passes.counts_decided(org, namespace, srcs, op=OP),
             admitted={card.name: card.documents for card in out.cards},
         )
         for card in out.cards:
