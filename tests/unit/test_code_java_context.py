@@ -186,6 +186,49 @@ def test_a_format_in_a_sentence_need_not_declare_a_variable() -> None:
     assert place_java_context(_state(), rows, question, []) is not rows
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "I have a `FileTree tree`.",
+        "Here tree is a FileTree.",
+        "I have FileTree tree = other.",
+        "The tree has type FileTree.",
+        "I use FileTree as my tree.",
+    ],
+)
+def test_inline_and_described_types_rule_out_the_wrong_receiver(declaration: str) -> None:
+    rows = _rows()
+    assert place_java_context(_state(), rows, declaration + " " + _PAIR, []) is rows
+
+
+@pytest.mark.parametrize(
+    ("kind", "literal", "eligible"),
+    [
+        ("boolean", "true", True),
+        ("boolean", "1", False),
+        ("int", "false", False),
+        ("Integer", "true", False),
+        ("String", "1", False),
+        ("int", "null", False),
+        ("int", "22", True),
+        ("long", "-3", True),
+        ("String", "null", True),
+    ],
+)
+def test_explicit_literals_must_match_the_method(kind: str, literal: str, eligible: bool) -> None:
+    rows = _rows()
+    rows[5] = _function(6, "read", f"int read({kind} key) {{ return 9; }}")
+    result = place_java_context(_state(), rows, _PAIR.replace('"a"', literal), [])
+    assert (result is not rows) is eligible
+
+
+@pytest.mark.parametrize("expression", ["clean(false)", "clean(5)", "this.clean(1,2)"])
+def test_a_local_call_cannot_connect_to_a_different_overload(expression: str) -> None:
+    rows = _options()
+    rows[6] = _function(7, "next", f"int next() {{ return cfg.getCount() + {expression}; }}")
+    assert place_java_context(_state(2), rows, _OPTIONS, []) is rows
+
+
 @pytest.mark.parametrize("parameter", ["", "final int n", "int[] ids", "String a, String b"])
 async def test_an_incompatible_overload_cannot_win_by_default(parameter: str) -> None:
     rows = _rows()

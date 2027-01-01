@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from itertools import chain
 
 from server.code.app.search.java_members import _LITERAL, _POLAR, _request
-from server.code.app.search.java_wrapper import _source
+from server.code.app.search.java_wrapper import _assignment_types, _source
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
@@ -22,7 +22,7 @@ _MEMBER = re.compile(r"(?<![\w$.])([a-z]\w*)\.([a-z]\w*)\b")
 _CONSTANT = re.compile(r"\b[A-Z]\w*\.[A-Z][A-Z0-9_]+\b")
 _SETTER = re.compile(r"\bset([A-Z]\w*)\s*\(")
 _OWNER = re.compile(r"([A-Z]\w*)\.([a-z]\w*)\Z")
-_LOCAL = re.compile(r"(?<![\w$.])(?:this\.)?([a-z]\w*) *\(")
+_LOCAL = re.compile(r"(?<![\w$.])(?:this\.)?([a-z]\w*) *\(([^(){}]*)\)")
 
 
 @dataclass(frozen=True)
@@ -69,6 +69,37 @@ def _receiver(receiver: str, owner: str) -> bool:
     return len(receiver) >= 3 and owner.endswith(receiver[0].upper() + receiver[1:])
 
 
+def _argument(kind: str, value: str) -> bool:
+    """Check simple literals. A variable's runtime type is unknown."""
+    kind = kind.removeprefix("java.lang.")
+    if value == '""':
+        return kind in {"String", "CharSequence", "Object"}
+    if value in {"true", "false"}:
+        return kind in {"boolean", "Boolean", "Object"}
+    if value == "null":
+        return kind not in {"boolean", "byte", "char", "short", "int", "long", "float", "double"}
+    if re.fullmatch(r"[+-]?\d+", value):
+        return kind in {"int", "long", "float", "double", "Integer", "Number", "Object"}
+    return bool(re.fullmatch(r"[a-zA-Z_]\w*(?:\.\w+)*", value))
+
+
+def _compatible(method: _Method, args: str) -> bool:
+    declaration = re.search(rf"\b{method.name} *\(([^()]*)\)", method.declaration)
+    if not declaration:
+        return False
+    params = declaration[1].strip().split(",")
+    values = args.strip().split(",")
+    if len(params) != len(values):
+        return False
+    if params == [""]:
+        return values == [""]
+    for param, value in zip(params, values, strict=True):
+        match = re.fullmatch(r"(?:final )?([\w.]+) \w+", param.strip())
+        if not match or not _argument(match[1], value.strip()):
+            return False
+    return True
+
+
 def _accepts(method: _Method, text: str, receiver: str) -> bool:
     """Check simple invocations even if a different overload never made the pool."""
     target = rf"\b{receiver}\.{method.name}" if receiver else rf"(?<![\w$.]){method.name}"
@@ -76,37 +107,10 @@ def _accepts(method: _Method, text: str, receiver: str) -> bool:
     if not calls:
         # A request can name a method in prose without giving its arguments.
         return bool(re.search(rf"\b(?:call|invoke) +{target}\b", text))
-    declaration = re.search(rf"\b{method.name} *\(([^()]*)\)", method.declaration)
-    if not declaration:
-        return False
-    parameter = declaration[1].strip()
     for call in calls:
-        arg, close, _ = text[call.end() :].partition(")")
-        arg = arg.strip()
-        if not close or "(" in arg or bool(arg) != bool(parameter):
+        args, close, _ = text[call.end() :].partition(")")
+        if not close or not _compatible(method, args):
             return False
-        if arg:
-            match = re.fullmatch(r"(?:final )?([\w.]+) \w+", parameter)
-            if not match or not re.fullmatch(r'""|\w+(?:\.\w+)*', arg):
-                return False
-            kind = match[1].removeprefix("java.lang.")
-            if arg == '""' and kind not in {"String", "CharSequence", "Object"}:
-                return False
-            if kind in {"String", "CharSequence"} and (
-                arg[0].isdigit() or arg in {"true", "false"}
-            ):
-                return False
-            if arg == "null" and kind in {
-                "boolean",
-                "byte",
-                "char",
-                "short",
-                "int",
-                "long",
-                "float",
-                "double",
-            }:
-                return False
     return True
 
 
@@ -131,13 +135,15 @@ def _configuration(
         return ()
     # Each method must participate in a local call. With at most three
     # nodes this excludes both isolated readers and disconnected pairs.
-    names = {m.name for m in selected}
+    targets = {m.name: m for m in selected}
     connected: set[str] = set()
     for method in selected:
-        adjacent = names.intersection(_LOCAL.findall(method.body)) - {method.name}
-        if adjacent:
-            connected.update(adjacent, (method.name,))
-    return tuple(m.index for m in selected) if connected == names else ()
+        for name, args in _LOCAL.findall(method.body):
+            if name in targets and name != method.name:
+                if not _compatible(targets[name], args):
+                    return ()
+                connected.update((name, method.name))
+    return tuple(m.index for m in selected) if connected == targets.keys() else ()
 
 
 def _calls(
@@ -160,14 +166,12 @@ def _calls(
         hit = hits[0]
         # A format can qualify a noun in prose, as in "an XML tree has ...".
         # A declaration has a boundary after the variable or a binding operator.
-        declared = set(
-            re.findall(
-                rf"\b([A-Z]\w*)(?:<[^<>]*>)? +{receiver}\b(?= *(?:[;,:)=(]|\.(?!\w)|$))", text
-            )
-        )
+        declared = _assignment_types(text, "", receiver, receiver)
         if (
             bindings.setdefault(receiver, hit.owner) != hit.owner
+            or declared is None
             or declared - {hit.owner}
+            or re.search(rf"\b(?!{hit.owner}\b)[A-Z]\w*(?:<[^<>]*>)? +{receiver}\b *[=):]", text)
             or not _accepts(hit, text, receiver)
         ):
             return ()
