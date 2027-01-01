@@ -2838,7 +2838,7 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
     stubs.checks = DocumentChecks(
         findings=[_document_finding("document_link_broken")], rules_run=["document_link_broken"]
     )
-    key = ("docs/b.md", 7)
+    key = ("docs/b.md", "docs", 7)
     cursor = check_rules.encode_cursor("document_link_broken", 1, key)
     out = await ki.handle_knowledge_inspect(
         _inp(

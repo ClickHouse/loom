@@ -28,7 +28,6 @@ from server.core.schema import content_migrate
 from server.settings import settings
 from tests.integration._fault_proxy import FaultProxy
 
-DATABASE = "fg_directory"
 DEDICATED_ORG = "fg-dir-dedicated"
 _SEQUENCES = ("loom.content_org_ids", "loom.content_ns_ids")
 _RUN = secrets.token_hex(4)
@@ -43,12 +42,12 @@ def _org(label: str) -> str:
 type ShardCases = Mapping[str, tuple[str, Callable[[Mapping[str, int]], Awaitable[list[str]]]]]
 
 
-async def register_shards(ports: Mapping[str, int]) -> dict[str, int]:
-    """Each shard container's shard id: one single-service warehouse each, registered
-    once, its shard pooled but for the container named `dedicated`, with the content
-    migrations applied."""
+async def register_shards(targets: Mapping[str, Mapping[str, str]]) -> dict[str, int]:
+    """Each shard's shard id, by its name in `targets` (deployment.py `shard_target`): one
+    warehouse each, registered once, its shard pooled but for the one named `dedicated`,
+    with the content migrations applied."""
     ids: dict[str, int] = {}
-    for name, port in sorted(ports.items()):
+    for name, target in sorted(targets.items()):
         warehouse = f"fg-{name}"
         shard = await pg.fetchval(
             "SELECT shard FROM loom.content_shards WHERE warehouse = $1", warehouse
@@ -56,14 +55,19 @@ async def register_shards(ports: Mapping[str, int]) -> dict[str, int]:
         if shard is None:
             dedicated = name == "dedicated"
             async with content_directory.writing() as w:
-                endpoint = f"127.0.0.1:{port}"
-                await content_directory.register_warehouse(w, warehouse, endpoint, endpoint)
+                await content_directory.register_warehouse(
+                    w,
+                    warehouse,
+                    target["writer"],
+                    target["search"],
+                    cloud_service=target["cloud_service"],
+                )
                 shard = await content_directory.register_shard(
                     w,
                     "dedicated" if dedicated else "pooled",
                     DEDICATED_ORG if dedicated else "",
                     warehouse,
-                    DATABASE,
+                    target["database"],
                     1 << 40,
                 )
         await content_migrate.apply_shard(int(shard))

@@ -35,7 +35,7 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import copy_rules, labels
 from server.memory.app.copy_ops import Proposed, copied_memory_row
 from server.memory.domain.copy_outcome import Outcome
-from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING
+from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING, LabelBound
 from server.memory.domain.delete_marks import caller_trace, copy_rule_trace, set_aside_trace
 from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
 from server.memory.store.copy_rules import candidates as read_candidates
@@ -262,8 +262,8 @@ async def test_a_persons_run_is_stored_as_the_rules_last_run(
     recorded as an unattended run's would be; or when a row that cannot be stored fails
     the run that wrote."""
     writes.read = [_memory("a"), _memory("b")]
-    # Of three undecided proposals the person reads two, and every reader reads one.
-    writes.copies.update(undecided=3, pending=2, shared=1)
+    # Of the rule's undecided proposals the person reads two, and every reader reads one.
+    writes.copies.update(pending=2, shared=1)
     await run(ALICE)
     assert writes.run_rows == []
     assert (await real()).pending == 2
@@ -284,12 +284,12 @@ async def test_a_persons_run_is_stored_as_the_rules_last_run(
         3,
     )
     # A run the rule's bound deferred whole is recorded `waiting`.
-    writes.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING)
+    writes.copies.update(pending=MAX_PENDING, shared=MAX_PENDING)
     await real()
     assert [(r["outcome"], r["reason"], r["applied"]) for r in writes.run_rows[1:]] == [
         ("waiting", "deferred", 0)
     ]
-    writes.copies.update(undecided=0, pending=0, shared=0)
+    writes.copies.update(pending=0, shared=0)
 
     # A row that cannot be stored is logged, and the run that wrote answers as made.
     async def unstored(*_: Any, **__: Any) -> None:
@@ -314,7 +314,7 @@ async def test_a_rule_holds_at_most_its_bound_of_undecided_proposals(writes: Any
     """With 20 of the rule's proposals undecided a run writes the first five new
     matches in candidate order and defers the rest; a preview says the same."""
     writes.read = [_memory(f"k{n:02d}") for n in range(8)]
-    writes.copies.update(undecided=MAX_PENDING - 5, pending=MAX_PENDING - 5)
+    writes.copies.update(pending=MAX_PENDING - 5, shared=MAX_PENDING - 5)
     seen = await run(ALICE)
     assert (seen.would_apply, seen.noop, seen.reasons) == (5, 3, {"deferred": 3})
     out = await real()
@@ -327,7 +327,7 @@ async def test_a_rule_holds_at_most_its_bound_of_undecided_proposals(writes: Any
     )
     assert [r.memory_key for r in out.rows if r.reason == "deferred"] == ["k05", "k06", "k07"]
     # A rule at its bound writes nothing.
-    writes.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING)
+    writes.copies.update(pending=MAX_PENDING, shared=MAX_PENDING)
     writes.written = []
     full = await real()
     assert (full.applied, full.noop, writes.written) == (0, 8, [])
@@ -342,7 +342,7 @@ async def test_rows_a_run_refuses_hand_their_places_to_deferred_ones(
     `HANDED_ON_MAX`."""
     kinds = [f"d{n}" for n in range(3)]
     writes.read = [_memory(key) for key in [*kinds, "k0", "k1", "k2", "k3", "k4"]]
-    writes.copies.update(undecided=MAX_PENDING - 3, pending=MAX_PENDING - 3)
+    writes.copies.update(pending=MAX_PENDING - 3, shared=MAX_PENDING - 3)
     apart = LabelTooWideError("apart", namespaces=["k"], limit=0, cause="record")
     writes.raises = dict.fromkeys(kinds, apart)
     seen = await run(ALICE)
@@ -383,7 +383,7 @@ async def test_a_place_passes_on_down_a_chain_of_refusals(writes: Any) -> None:
     evaluation, keeps its place."""
     keys = ["d0", "d1", "c0", "c1", "k0", "k1"]
     writes.read = [_memory(key) for key in keys]
-    writes.copies.update(undecided=MAX_PENDING - 1, pending=MAX_PENDING - 1)
+    writes.copies.update(pending=MAX_PENDING - 1, shared=MAX_PENDING - 1)
     apart = LabelTooWideError("apart", namespaces=["k"], limit=0, cause="record")
     writes.raises = dict.fromkeys(["d0", "d1"], apart)
     writes.returns = {
@@ -407,7 +407,7 @@ async def test_a_refused_writes_place_goes_to_a_plain_row_first(writes: Any) -> 
     removal ahead of a deferred plain one, so whether a plain row is written depends on a
     row some reader of the source does not read."""
     writes.read = [_memory("p0"), _memory("l0", reach_removed=["r1#0:everyone"]), _memory("p1")]
-    writes.copies.update(undecided=MAX_PENDING - 1, pending=MAX_PENDING - 1)
+    writes.copies.update(pending=MAX_PENDING - 1, shared=MAX_PENDING - 1)
     apart = LabelTooWideError("apart", namespaces=["k"], limit=0, cause="record")
     writes.raises = {"p0": apart}
     out = await real()
@@ -428,12 +428,12 @@ async def test_a_run_whose_places_all_went_to_refusals_is_recorded_ran(
     `waiting`."""
     monkeypatch.setattr(copy_rules, "HANDED_ON_MAX", 0)
     writes.read = [_memory(key) for key in ("d0", "d1", "k0")]
-    writes.copies.update(undecided=MAX_PENDING - 2, pending=MAX_PENDING - 2)
+    writes.copies.update(pending=MAX_PENDING - 2, shared=MAX_PENDING - 2)
     apart = LabelTooWideError("apart", namespaces=["k"], limit=0, cause="record")
     writes.raises = dict.fromkeys(["d0", "d1"], apart)
     out = await real()
     assert (out.applied, out.reasons) == (0, {"kind_row_apart": 2, "deferred": 1})
-    writes.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING)
+    writes.copies.update(pending=MAX_PENDING, shared=MAX_PENDING)
     await real()
     assert [(r["outcome"], r["reason"], r["applied"]) for r in writes.run_rows] == [
         ("ran", "", 0),
@@ -610,7 +610,7 @@ async def test_a_labelled_candidate_is_proposed_as_any_other(writes: Any) -> Non
         _memory("a2", reach_removed=[f"{TEAM}#2:everyone"]),
         _memory("b1"),
     ]
-    writes.copies.update(undecided=MAX_PENDING - 2, pending=MAX_PENDING - 2)
+    writes.copies.update(pending=MAX_PENDING - 2, shared=MAX_PENDING - 2)
     seen = await run(ALICE)
     assert (seen.would_apply, seen.noop, seen.reasons) == (2, 1, {"deferred": 1})
     out = await real()
@@ -624,12 +624,13 @@ async def test_a_labelled_candidate_is_proposed_as_any_other(writes: Any) -> Non
 
 @pytest.fixture
 def one(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """`copy_one` over a source and a destination head the test sets, with the insert
-    and the audit row recorded instead of sent."""
+    """`copy_one` of the candidate `read` over a source and a destination head the test
+    sets, with the insert and the audit row recorded instead of sent."""
     import server.memory.store as memory_repo
     from server.memory.app import copy_ops
 
     state = SimpleNamespace(
+        read=_memory("a"),
         source=_memory("a"),
         head=None,
         other=None,
@@ -688,6 +689,7 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         "selects": lambda src: "runbook" in src.tags,
         "scope": WHOLE_NAMESPACE,
         "source_label": LabelScope(targets=(SOURCE,)),
+        "label_bound": LabelBound({}, ()),
         "actor": "human:alice",
         "audit_actor": "sa:scheduler",
         "trigger": "request",
@@ -697,16 +699,18 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     async def copy(trigger: str = "request", caller: Any = ALICE) -> Outcome:
         with acting_as(caller):
-            state.proposed = await copy_ops.copy_one(_memory("a"), **{**write, "trigger": trigger})
+            state.proposed = await copy_ops.copy_one(
+                state.read, **{**write, "trigger": trigger, "replaces": ""}
+            )
         return state.proposed.outcome
 
     async def propose() -> Outcome:
         """The run's outcome of the row (`copy_rules._propose`), a refusal included."""
         with acting_as(ALICE):
             judged = Outcome("would_apply", "", "")
-            return (await copy_rules._propose(_memory("a"), judged, **write)).outcome
+            return (await copy_rules._propose(_memory("a"), judged, waits=False, **write)).outcome
 
-    state.copy, state.propose = copy, propose
+    state.copy, state.propose, state.write = copy, propose, write
     return state
 
 
@@ -800,10 +804,11 @@ async def test_a_new_match_is_written_as_the_owners_proposal(one: Any) -> None:
 )
 async def test_a_source_that_changed_since_the_evaluation_is_refused(one: Any, source: Any) -> None:
     """A row of the source's shadow the read picks over the evaluated row is another row:
-    fails when it is copied in place of the row the evaluation judged."""
+    fails when it is copied in place of the row the evaluation judged, or when the
+    destination's blacklist is not judged first, on the value the evaluation read."""
     one.source = source
     assert await one.copy() == Outcome("refused", "changed", "")
-    assert (one.inserts, one.audits, one.checked) == ([], [], [])
+    assert (one.inserts, one.audits, one.checked) == ([], [], [(TEAM, '"text"')])
 
 
 async def test_the_head_is_judged_again_before_the_write(one: Any) -> None:
@@ -1068,12 +1073,14 @@ async def test_a_kind_rows_copy_stored_apart_is_refused_with_its_reason(
     another kind's row whose label stores its copy in the destination's shadow, beside no
     typed record; when the refusal fails the run, or names another reason than
     `kind_row_apart`, which tells the owner that no change to the label lets it through;
-    when anything is written, audited or entered in the label state first; or when the
-    destination is read first, so the refusal could depend on what it holds."""
+    when anything is written, audited or entered in the label state first; when the
+    destination's rows are read first, so the refusal could depend on what they hold; or
+    when its blacklist, which reads no row, is not judged before the label."""
     state = _labels_from_source(monkeypatch)
     one.source = _memory("a", **kind)
     assert await one.propose() == Outcome("refused", "kind_row_apart", "")
-    assert (one.inserts, one.audits, one.checked, one.head_reads, state["recorded"]) == ([],) * 5
+    assert (one.inserts, one.audits, one.head_reads, state["recorded"]) == ([],) * 4
+    assert one.checked == [(TEAM, '"text"')]
     # The same row is written in the destination where its label is a removal there, and
     # a row of no kind is written in the shadow.
     state["team_default"], one.label = frozenset({"k"}), LabelSet((), (), "person", "person")
@@ -1104,6 +1111,7 @@ async def test_a_single_user_servers_copy_lands_in_the_destination_unlabelled(
     monkeypatch.setattr(labels, "label_for_copy", _LABEL_FOR_COPY)
     serve(monkeypatch)
     one.source = _memory("a", input_namespaces=["r1#0"], reach_removed=["n#0:everyone"])
+    one.read = one.source
     out = await one.copy()
     [(row, _, _)] = one.inserts
     assert (out.status, row["namespace"]) == ("applied", TEAM)
@@ -1482,10 +1490,10 @@ async def test_the_copies_read_counts_this_rules_copies_alone() -> None:
         )
 
     assert await read(100) == {
-        "undecided": 2,
         "pending": 2,
         "shared": 2,
         "shared_ids": {mid("copy/a/pending"), mid("copy/b/pending-older-revision")},
+        "labelled": {},
         "stopped": 3,
         "stopped_rows": [
             (key, mid("copy/" + key), mid(key))
@@ -1502,10 +1510,11 @@ async def test_the_copies_read_counts_this_rules_copies_alone() -> None:
 async def test_the_copies_read_serves_only_the_copies_the_caller_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The caller reads label set 7 of the destination's shadow and not set 8. The bound
-    counts every undecided copy of the rule, under both names; the counts and rows served
-    are of the copies the caller reads alone. Fails when a copy of set 8 is counted in
-    `pending` or `stopped`, or listed, or when the bound leaves it out."""
+    """The caller reads label set 7 of the destination's shadow and not set 8. Each label's
+    bound counts the rule's undecided copies of that label, whatever the caller reads; the
+    counts and rows served are of the copies the caller reads alone. Fails when a copy of
+    set 8 is counted in `pending` or `stopped`, or listed, or when a label's bound leaves
+    it out."""
     from server.core import label_scope
 
     shadow = shadow_of(TEAM)
@@ -1539,10 +1548,10 @@ async def test_the_copies_read_serves_only_the_copies_the_caller_reads(
         ORG, TEAM, "runbooks", SOURCE, [], listed=100, ch=LocalCH(*setup)
     )
     assert got == {
-        "undecided": 3,
         "pending": 2,
         "shared": 1,
         "shared_ids": {mid("copy/a/pending")},
+        "labelled": {(shadow, 7, (), ()): 1, (shadow, 8, (), ()): 1},
         "stopped": 1,
         "stopped_rows": [
             ("d/stopped-served", mid("copy/d/stopped-served"), mid("d/stopped-served"))
@@ -1554,11 +1563,11 @@ async def test_the_copies_read_serves_only_the_copies_the_caller_reads(
 @needs_clickhouse
 async def test_a_scheduled_runs_copies_read_counts_the_proposals_every_reader_reads() -> None:
     """A scheduled run has no caller: with no loader the scope of the destination is its
-    own name, labelled rows of it included, and none of its shadow. The bound still counts
-    every undecided copy under both names; the count the run record keeps leaves out the
-    destination's rows that carry a label set or a removal entry. Fails when the shadow's
-    copies are left out of the bound, or when the kept count holds a row some reader of
-    the destination does not read."""
+    own name, labelled rows of it included, and none of its shadow. Each label's bound
+    still counts its undecided copies under both names; the bound the run writes up to and
+    the count the run record keeps leave out the destination's rows that carry a label set
+    or a removal entry. Fails when the shadow's copies are left out of their label's bound,
+    or when the shared count holds a row some reader of the destination does not read."""
     shadow = shadow_of(TEAM)
     columns = (
         "org, namespace, agent, user_id, session_id, memory_key, value, version, status, "
@@ -1586,32 +1595,36 @@ async def test_a_scheduled_runs_copies_read_counts_the_proposals_every_reader_re
         ORG, TEAM, "runbooks", SOURCE, [], listed=100, ch=LocalCH(*setup)
     )
     assert got == {
-        "undecided": 4,
         "pending": 3,
         "shared": 1,
         "shared_ids": {mid("copy/a/pending-shared")},
+        "labelled": {
+            (TEAM, 7, (), ()): 1,
+            (TEAM, 0, (), ("r9#0:default_label",)): 1,
+            (shadow, 7, (), ()): 1,
+        },
         "stopped": 1,
         "stopped_rows": [("e/stopped", mid("copy/e/stopped"), mid("e/stopped"))],
         "stopped_labels": [_unlabelled(TEAM)],
     }
 
 
-async def test_the_bound_counts_the_proposals_the_caller_is_not_served(writes: Any) -> None:
-    """The rule holds 24 undecided proposals and the caller reads none of them: a run
-    writes one new match and defers the other, and the answer counts none of the 24 in
-    `pending`, nor does the run row. Fails when the bound counts only the proposals the
-    caller reads, so the rule would hold more than its bound, or when `pending` counts
-    the ones it does not read."""
+async def test_the_bound_counts_no_proposal_some_reader_does_not_read(writes: Any) -> None:
+    """The rule holds 24 undecided proposals of label set 8, which the caller does not
+    read, and none that every reader reads: a preview and a run propose both new matches,
+    as with none of the 24 there, and neither the answer nor the run row counts them.
+    Fails when a labelled proposal takes a place under the bound of the proposals every
+    reader reads, or when `pending` counts one."""
     writes.read = [_memory("a"), _memory("b")]
-    writes.copies.update(undecided=MAX_PENDING - 1, pending=0, shared=0)
+    writes.copies.update(labelled={(shadow_of(TEAM), 8, ("r2#0",), ()): MAX_PENDING - 1})
     seen = await run(ALICE)
-    assert (seen.would_apply, seen.noop, seen.pending, seen.reasons) == (1, 1, 0, {"deferred": 1})
+    assert (seen.would_apply, seen.noop, seen.pending, seen.reasons) == (2, 0, 0, {})
     out = await real()
-    assert [key for key, _, _ in writes.written] == ["a"]
-    assert (out.applied, out.pending) == (1, 0)
+    assert [key for key, _, _ in writes.written] == ["a", "b"]
+    assert (out.applied, out.pending) == (2, 0)
     (row,) = writes.run_rows
-    # After the run: the proposals every reader reads, none, and the one it wrote.
-    assert row["pending"] == 1
+    # After the run: the proposals every reader reads, none, and the two it wrote.
+    assert (row["outcome"], row["pending"]) == ("ran", 2)
 
 
 # The label of a copy stored in the destination's shadow under label set 8.
@@ -1666,8 +1679,8 @@ async def test_a_copy_the_caller_is_not_served_is_no_copy_for_its_call(
         "e": {"status": "proposed", "tombstoned_at": None, "content_sha256": H2},
     }
     writes.read = [_memory(key) for key in states]
-    # The bound counts the undecided copies the caller does not read, whoever asks.
-    writes.copies.update(undecided=2)
+    # Each label's bound counts its undecided copies, whoever asks.
+    writes.copies.update(labelled={(shadow_of(TEAM), 8, ("r2#0",), ()): 2})
     asked = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=dry_run)
 
     async def call() -> tuple[dict[str, Any], dict[str, Any], list[Any]]:
@@ -1759,7 +1772,7 @@ async def test_a_rerun_beside_the_proposals_a_run_wrote_writes_nothing(writes: A
         _hidden_copy("b"),
         _held_copy("b", memory_id="copy-of-b", **mine),
     ]
-    writes.copies.update(undecided=2, pending=2)
+    writes.copies.update(pending=2, shared=2)
     out = await real()
     assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == [
         ("a", "noop", "pending", "copy-of-a"),
@@ -1894,7 +1907,10 @@ async def test_a_callers_audit_row_counts_the_undecided_proposals_every_reader_r
     the audit row one, since it carries no label of the other. Fails when a caller's row
     counts a labelled proposal it carries no label of."""
     writes.read = [_memory("a")]
-    writes.copies.update(undecided=3, pending=2, shared=1)
+    shadow = shadow_of(TEAM)
+    writes.copies.update(
+        pending=2, shared=1, labelled={(shadow, 7, (), ()): 1, (shadow, 8, (), ()): 1}
+    )
     out = await run(ALICE, dry_run=dry_run, revision=3)
     subject = copy_rules.run_audit_subject(
         MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=dry_run),
@@ -2001,7 +2017,7 @@ async def test_a_proposal_written_over_one_every_reader_reads_is_recorded_once(
     writes.held = [
         _held_copy("a", memory_id="copy-of-a", status="proposed", tombstoned_at=None),
     ]
-    writes.copies.update(undecided=1, pending=1, shared=1, shared_ids=frozenset({"copy-of-a"}))
+    writes.copies.update(pending=1, shared=1, shared_ids=frozenset({"copy-of-a"}))
     out = await real()
     assert [(r.memory_key, r.status, r.target_memory_id) for r in out.rows] == [
         ("a", "applied", "copy-of-a"),
