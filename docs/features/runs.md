@@ -2784,15 +2784,23 @@ with `completed_at` empty, `duration_ms` 0, `metadata` holding only `mode`, and
 `counts_withheld: true`. The row's id, agent, user, session, goal, environment, status
 and start are served as stored. `run.get` answers `elapsed_seconds` 0 for it. A sort by
 duration places such a pass as a run of 0 ms, so the order of a page says nothing of how
-long a pass ran, and `fields` keeps `counts_withheld` whatever it names. The answer's
-`Server-Timing` leaves out the statements' figures, which grow with the row's metadata.
-The decision is read from the reader's label state before the ledger is read: by
-`run.list` on every call, and by `run.get` when the id has a pass's shape. No other
-run's row carries `counts_withheld`.
+long a pass ran, and `fields` keeps `counts_withheld` whatever it names. The answer
+holds its store figures back from `Server-Timing` and the request ledger, since they grow
+with the row's metadata. The decision is read from the reader's label state before the
+ledger is read: by `run.list` on every call, and by `run.get` when the id has a pass's
+shape. No other run's row carries `counts_withheld`.
 
-The status is still served, as `curator.status` serves it, and it turns from `active`
-when the pass closes. A reader who polls `run.list(status="active")` therefore learns
-when a pass closed, and so how long it ran, to within the poll's interval.
+A reader served the figures has the store figures held back too where the org may hold a
+labelled row, and so has a `run.get` of any other id. A request's row sorts beside the
+passes, and the read takes its metadata, the proposals its filer chose, before it leaves
+the row out.
+
+The start and the status are still served, as `curator.status` serves them. A pass
+starts once the earlier requests and passes of the worker's
+[tick](../architecture/curator.md#a-tick) finish, so its start follows how long they
+took. Its status turns from `active` when it closes, so a reader who polls
+`run.list(status="active")` learns when a pass closed, and so how long it ran, to within
+the poll's interval.
 
 `loom runs show` prints a `figures` line under the start of such a pass, `withheld: your
 labels may hide a row of the namespace`, and `withheld` as its elapsed time. In the

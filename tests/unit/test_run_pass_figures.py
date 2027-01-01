@@ -310,6 +310,72 @@ async def test_a_projected_list_keeps_the_mark(monkeypatch: pytest.MonkeyPatch) 
     ]
 
 
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled org", "no labelled row"])
+async def test_a_served_read_holds_store_figures_where_a_request_row_may_sit_beside(
+    monkeypatch: pytest.MonkeyPatch, labelled: bool
+) -> None:
+    """Fails when `run.list`, or `run.get` of a pass, of an agent's run or of an id no row
+    holds, keeps its store figures for a caller served the pass's figures in an org that
+    may hold a labelled row: the ledger read takes the metadata of a request row in the
+    granules it reads before it drops the row, and a request counts the proposals its
+    filer chose, one under a label set removed since included, so `curator.status`
+    withholds a request's figures there from every caller. In an org that holds no
+    labelled row every read keeps them."""
+    _scoped(monkeypatch, PLAIN)
+
+    async def labels_possible(org: str) -> bool:
+        return labelled
+
+    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+    ch = _FakeCH([_pass_row(True), _agent_row()])
+    held: list[bool] = []
+    with (
+        patch.object(h, "get_client", return_value=ch),
+        acting_as(principal("viewer", org=ORG, namespaces=(NS,))),
+    ):
+        with request_work.bind(request_work.RequestWork()):
+            listed = await h.handle_run_list(RunListInput(org=ORG, namespace=NS))
+            held.append(request_work.store_parts_withheld())
+        for run_id in (PASS, AGENT_RUN, "r-of-no-row"):
+            with request_work.bind(request_work.RequestWork()):
+                await h.handle_run_get(RunGetInput(org=ORG, namespace=NS, run_id=run_id))
+                held.append(request_work.store_parts_withheld())
+    assert held == [labelled] * 4
+    assert [r.counts_withheld for r in listed.runs] == [False, False]
+
+
+class _RecordingCH(_FakeCH):
+    """`_FakeCH`, keeping each statement `query_all` is asked."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        super().__init__(rows)
+        self.statements: list[str] = []
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.statements.append(sql)
+        return await super().query_all(sql, params)
+
+
+@pytest.mark.parametrize("withheld", [True, False], ids=["withheld", "served"])
+async def test_run_list_sorts_by_the_duration_it_serves(
+    monkeypatch: pytest.MonkeyPatch, withheld: bool
+) -> None:
+    """Fails when `run.list(order_by="duration_desc")` hands the ledger read another
+    decision than the one it serves the rows by: a withheld caller's statement sorts a
+    pass as 0 (`runs._WITHHELD_DURATION`), a served caller's by the stored duration."""
+    _scoped(monkeypatch, HIDES_REMOVAL if withheld else PLAIN)
+    duration = runs_store._WITHHELD_DURATION if withheld else "duration_ms"
+    ch = _RecordingCH([_pass_row(True), _agent_row()])
+    with (
+        patch.object(h, "get_client", return_value=ch),
+        acting_as(principal("viewer", org=ORG, namespaces=(NS,))),
+    ):
+        await h.handle_run_list(RunListInput(org=ORG, namespace=NS, order_by="duration_desc"))
+    (page,) = [s for s in ch.statements if "FROM loom.agent_runs" in s and "ORDER BY" in s]
+    order = " ".join(page.split("ORDER BY", 1)[1].split())
+    assert order.startswith(f"{duration} DESC,"), order
+
+
 def _insert(run_id: str, started: str, duration_ms: int) -> str:
     return (
         "INSERT INTO loom.agent_runs (org, namespace, agent, run_id, goal, status,"

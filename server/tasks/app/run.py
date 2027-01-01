@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
-from server.core import audit_label, label_scope, org_registry, turn_labels
+from server.core import audit_label, label_scope, org_registry, request_work, turn_labels
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
@@ -93,8 +93,8 @@ from server.tasks.api.models_run import (
 from server.tasks.app import per_item, run_as_served, run_text
 from server.tasks.app.run_privacy import (
     STORE_WRITES,
+    decide_pass_figures,
     hide_store_writes,
-    serves_pass_figures,
     stamp_store_writes,
     withhold_pass_figures,
 )
@@ -2377,10 +2377,14 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     if is_request_run_id(input.run_id):
         return RunGetOutput(found=False)
     # Whether a pass's figures are served is decided by the id's shape and the caller's
-    # label state, before the row is read.
-    withheld = is_pass_run_id(input.run_id) and not await serves_pass_figures(
-        input.org, input.namespace
-    )
+    # label state, before the row is read. The read of any other id holds its store
+    # figures back where the org may hold a labelled row: its granule can hold a request
+    # row, whose metadata the read takes before it drops the row.
+    if is_pass_run_id(input.run_id):
+        withheld = not await decide_pass_figures(input.org, input.namespace)
+    else:
+        withheld = False
+        await request_work.withhold_store_parts_in(input.org)
     ch = get_client()
     existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
     if existing is None:
@@ -2668,7 +2672,7 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     """A page of a namespace's agent runs and their match count (`total`), filtered and sorted."""
     where, params = _run_list_filters(input)
     # Decided before the first read, whatever the page holds: it orders the page too.
-    pass_figures = await serves_pass_figures(input.org, input.namespace)
+    pass_figures = await decide_pass_figures(input.org, input.namespace)
     ch = get_client()
     coverage = None
     if input.served_key:

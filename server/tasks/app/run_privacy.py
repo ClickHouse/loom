@@ -87,13 +87,17 @@ async def hide_store_writes(runs: list[RunRow], org: str, namespace: str) -> Non
         run.metadata.pop(STORE_WRITES, None)
 
 
-async def serves_pass_figures(org: str, namespace: str) -> bool:
+async def decide_pass_figures(org: str, namespace: str) -> bool:
     """Whether the caller is served the figures of a curator pass's row of `(org,
     namespace)` (`curator.pass_figures_served`), decided by its label state alone, before
-    the ledger is read. A label scope that cannot be loaded serves none, and marks the
-    answer the server's. A caller served none has the request's store figures held back
-    too (`request_work.withhold_store_parts`): the bytes the ledger read takes grow with
-    the pass row's metadata, its questions and its opinions' proposal ids."""
+    the ledger is read, with the request's store figures held back by the same decision.
+    A label scope that cannot be loaded serves none, and marks the answer the server's.
+    A caller served none has them held back (`request_work.withhold_store_parts`): the
+    bytes the ledger read takes grow with the pass row's metadata, its questions and its
+    opinions' proposal ids. A caller served them has them held back where the org may
+    hold a labelled row (`request_work.withhold_store_parts_in`): a request row sorts
+    beside the passes, and the read takes its metadata, the proposals its filer chose,
+    before it drops the row."""
     try:
         scope = await label_scope.scope(org, [namespace])
     except Exception as e:  # noqa: BLE001 — an unread label state withholds the figures
@@ -102,19 +106,23 @@ async def serves_pass_figures(org: str, namespace: str) -> bool:
         served = False
     else:
         served = codes.pass_figures_served(scope, namespace)
-    if not served:
+    if served:
+        await request_work.withhold_store_parts_in(org)
+    else:
         request_work.withhold_store_parts()
     return served
 
 
 def withhold_pass_figures(runs: Sequence[RunRow]) -> None:
     """Withhold the figures of each curator pass among `runs`, by its id's shape, for a
-    caller `serves_pass_figures` answers False for: when the pass closed and how long it
+    caller `decide_pass_figures` answers False for: when the pass closed and how long it
     ran, and every key of its metadata but those `curator.PASS_KEPT_METADATA` names, the
-    row then marked `counts_withheld`. Its id, agent, goal and start stay, as its schedule
-    decided them and the mode. Its status stays as `curator.status` serves it: it turns
-    from `active` when the pass closes, so a caller who polls for it learns the close
-    within the poll's interval."""
+    row then marked `counts_withheld`. Its agent and goal, the same on every pass, stay,
+    and its id, start, status and mode, as `curator.status` serves them. A pass starts
+    once the tick's earlier requests and passes finish, and its status turns from
+    `active` when it closes, so a caller reads from the start how long that earlier work
+    took, and by polling the status when the pass closed, to within the poll's
+    interval."""
     for run in runs:
         if not is_pass_run_id(run.run_id):
             continue
