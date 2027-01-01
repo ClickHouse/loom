@@ -836,9 +836,12 @@ async def _run_with(
     me: dict[str, str],  # noqa: F811
     ch: Any,
     receipts: list[tuple[str, int, str]],
+    *,
+    listed: int | None = None,
 ) -> str:
     """A run opened in the caller's namespace with `receipts` (key, version, hash) under
-    it, once the run's answer lists them."""
+    it, once the run's answer lists them, or `listed` of them."""
+    expected = len(receipts) if listed is None else listed
     _receipts_kept(ch, me["org"], me["namespace"])
     begun = await client.post(
         "/v1/run.begin", json={**_scope(me), "agent": "writer", "goal": "read"}
@@ -854,10 +857,10 @@ async def _run_with(
         column_names=_COLUMNS,
     )
 
-    async def listed() -> bool:
-        return len((await _content_of(client, me, run))["items"]) >= len(receipts)
+    async def answered() -> bool:
+        return len((await _content_of(client, me, run))["items"]) >= expected
 
-    await eventually(listed, description=f"the receipts of {run} are listed")
+    await eventually(answered, description=f"the receipts of {run} are listed")
     return run
 
 
@@ -1093,8 +1096,8 @@ async def test_served_text_erased_since_is_unavailable(
     purge: bool,
 ) -> None:
     """A key a run read is erased since, by an erasure of its user or of the namespace,
-    in either mode. Fails when the answer holds its text, or lists the key or counts it
-    in a gap, which a key the namespace never held is not. Fails too when the
+    in either mode. Fails when the answer holds its text, lists the key, or counts it in a
+    memory gap: a key the namespace never held is neither listed nor counted. Fails too when the
     erasure leaves a row of the key in the `by_key` projection of the version history,
     which holds the key and its identity for every version."""
     text = f"must not return {uuid.uuid4().hex[:8]}"
@@ -1143,9 +1146,8 @@ async def test_a_head_an_erasure_stamped_answers_with_no_text(
     and not counted."""
     version = _put(ch_client, me, "erased", "must not return", _now() - timedelta(hours=3))
     _stamp_head_deleted(ch_client, me, "erased")
-    run = await _run_with(client, me, ch_client, [("erased", version, "")])
-    never = [[_now(), me["org"], me["namespace"], "memory", "never_held", version, "", run]]
-    ch_client.insert("loom.read_receipts", never, column_names=_COLUMNS)
+    receipts = [("never_held", version, ""), ("erased", version, "")]
+    run = await _run_with(client, me, ch_client, receipts, listed=1)
     answer = await _content_of(client, me, run)
 
     [item] = answer["items"]

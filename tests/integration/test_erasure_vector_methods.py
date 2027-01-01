@@ -2,8 +2,8 @@
 a method (`exact`, `codes_first`, `hnsw` with a ready graph, `ivf` serving a generation
 beside an older one), each holding the documents of two users, read through its method.
 After the user's saga steps for the documents' chunks, their vector copies, their index
-rows and the documents themselves, the census counts no row of the user; the `ivf`
-namespace holds one generation, with the ids it had, each centroid the mean of the rows
+rows, the documents themselves and their label heads, the census counts no row of the
+user; the `ivf` namespace holds one generation, with the ids it had, each centroid the mean of the rows
 its cluster holds now and the clusters only the erased user filled emptied; and a search
 of each namespace ranks the other user's documents as before. A user erased while an
 `hnsw` build waits for its graphs in the staging table, or right before or after the
