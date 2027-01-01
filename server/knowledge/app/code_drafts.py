@@ -8,11 +8,12 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
-from server.core import label_scope, naming
+from server.core import label_scope
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
@@ -124,10 +125,11 @@ async def write_code_draft(
     `row_key_held` where a legal hold covers it. Rejecting the draft does not bring it
     back. A scope that cannot tell the documents the caller reads from those it does not
     refuses the write before any row is read (`writes.refuse_unjudged`, 503
-    `label_state_unavailable`), and the write reads the target's holds first whatever
-    the address holds, as a labelled write reads them, so a document the caller is not
-    served costs no statement an empty address does not."""
-    scope = await label_scope.scope(org, [naming.target_of(namespace)])
+    `label_state_unavailable`); one that reads the target's shadow short judges the
+    address's sets by their ids first (`judge_address`). The write reads the target's
+    holds first whatever the address holds, as a labelled write reads them, so a document
+    the caller is not served costs no statement an empty address does not."""
+    scope = await writes.judge_addresses(org, namespace, [source_uri])
     out = await writes.handle_knowledge_upsert(
         KnowledgeUpsertInput(
             org=org,
@@ -167,10 +169,29 @@ async def refuse_unjudged(org: str, namespace: str) -> None:
     """Raise the refusal `write_code_draft` answers on the caller's label scope of the
     target alone (`writes.write_scope`), before anything else of a call is read and before
     any model is asked: the label state of the target went unread or could not be
-    verified, or holds more than one read takes (`writes.refuse_unjudged`), so the scope
-    may hide a document the caller reads, which the write would remove as one it is not
-    served. 503 `label_state_unavailable` for every address alike, whoever calls."""
+    verified, or the org holds more removals than `label_removals_max`
+    (`writes.refuse_unjudged`), so the scope may hide a document the caller reads, which
+    the write would remove as one it is not served. 503 `label_state_unavailable` for
+    every address alike, whoever calls. A shadow read short is judged at each address as
+    the call reaches it (`judge_address`)."""
     await writes.write_scope(org, namespace)
+
+
+async def judge_address(org: str, namespace: str, source_uri: str) -> None:
+    """Make the caller's label scope of the target the one that judges `source_uri`'s
+    documents, before the call reads anything of the address (`writes.judge_addresses`):
+    where the scope reads the target's shadow short, the sets of the live heads there are
+    judged by their ids, so the state, the checks before the model and the write judge a
+    document there as a scope that reads the shadow whole judges it. Within
+    `one_address`, which a call that reaches several addresses runs each in."""
+    await writes.judge_addresses(org, namespace, [source_uri])
+
+
+def one_address() -> AbstractContextManager[None]:
+    """A block in which what `judge_address` judges serves that address alone
+    (`writes.addresses_in_block`): the call's reads of the next address, before it is
+    judged, take the caller's own scope."""
+    return writes.addresses_in_block()
 
 
 async def refuse_protected(org: str, namespace: str, source_uri: str) -> None:

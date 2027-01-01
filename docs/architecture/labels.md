@@ -4777,23 +4777,25 @@ setter as at an address that holds nothing. Where a legal hold covers that docum
 call is refused 422 `row_key_held` before any model is asked (`code_drafts.refuse_held`),
 as the write would refuse it. A scope that cannot tell the documents the reader reads from
 those it does not refuses every call before anything is read or a model asked, 503
-`label_state_unavailable` (`code_drafts.refuse_unjudged`), as it refuses the write. The
-requester's own drafts decide too, served or not, as its write builds on its own open
-draft and answers its own last decision: a rerun at their inputs answers `unchanged` or
-`skipped` and writes nothing, and an `unchanged` row names no draft the requester is not
-served. An index page states no purpose from a draft the reader is not served
-(`purpose_lines`). Each statement that lists or counts drafts leaves such a draft out
-itself (`document_drafts._served`, `_RECORDED`), so it takes no place under a limit.
-`knowledge.get`'s read of one address's drafts (`document_drafts.of_document`, at most
-1,000) leaves them out the same way, an outdated draft that records no label too, by the
-live heads ClickHouse holds, and the request judges what it reads against the address's
-row it read (`GetReads.served_rows`). A request that may leave a draft out holds its
-store figures back before it reads (`request_work.withhold_store_parts_under`); a decision
-then reads the same rows for a hidden draft as for an id no draft holds. A deleted row at
-the address is not judged by a decision: its publish decides over it as the person's own
-write would (`writes._publish_under_claim`). The counts a write charges its draft limits
-with, and the drafts a write builds on or outdates, read every draft, as the write reads
-every row it replaces.
+`label_state_unavailable` (`code_drafts.refuse_unjudged`), as it refuses the write; one
+that reads the shadow short judges the sets at each address by their ids before the
+address is read (`code_drafts.judge_address`). The requester's own drafts decide too,
+served or not, as its write builds on its own open draft and answers its own last
+decision: a rerun at their inputs answers `unchanged` or `skipped` and writes nothing,
+and an `unchanged` row names no draft the requester is not served. An index page states
+no purpose from a draft the reader is not served (`purpose_lines`). Each statement that
+lists or counts drafts leaves such a draft out itself (`document_drafts._served`,
+`_RECORDED`), so it takes no place under a limit. `knowledge.get`'s read of one
+address's drafts (`document_drafts.of_document`, at most 1,000) leaves them out the
+same way, an outdated draft that records no label too, by the live heads ClickHouse
+holds, and the request judges what it reads against the address's row it read
+(`GetReads.served_rows`). A request that may leave a draft out holds its store figures
+back before it reads (`request_work.withhold_store_parts_under`); a decision then reads
+the same rows for a hidden draft as for an id no draft holds. A deleted row at the
+address is not judged by a decision: its publish decides over it as the person's own
+write would (`writes._publish_under_claim`). The counts a write charges its draft
+limits with, and the drafts a write builds on or outdates, read every draft, as the
+write reads every row it replaces.
 
 ### Reading a shadow
 
@@ -7856,16 +7858,32 @@ tombstoned one included.
   the caller reads: the org's removals went unread or are more than
   `label_removals_max`, the gate check that holds a lapsed entry could not verify, the
   derived shadow's label sets went unread, or a set that carries items was left out
-  unchecked or by a bound on what the request checks (`summary_unread`,
-  `removals_unverified`, `shadows_unread`, `items_unchecked`, `items_past_bound`). Every
-  document write and delete is then refused on the scope alone, before it reads a row and
-  whatever its address holds (`writes.write_scope`; `knowledge.upsert`, `knowledge.add`,
+  unchecked (`summary_unread`, `removals_unverified`, `shadows_unread`,
+  `items_unchecked`). Every document write and delete is then refused on the scope alone,
+  before it reads a row and whatever its address holds (`writes.write_scope`, through
+  `namespace_labels.short_scope`; `knowledge.upsert`, `knowledge.add`,
   `knowledge.bulk_add`, `knowledge.delete`, `knowledge.bulk_delete`, the code drafter):
-  503 `label_state_unavailable`, `retryable` where the state could not be read or
-  verified, and past a bound `LabelSetsPastBound`, refused again until the org holds
-  fewer removals than `label_removals_max`, which an operator can raise past them.
-  Otherwise a write or `knowledge.delete` would remove a document its caller reads, past
-  that document's protection, and `knowledge.bulk_delete` would answer it as missing.
+  503 `label_state_unavailable`, `retryable` as raised before the op ran, and past
+  `label_removals_max` `LabelSetsPastBound`, refused again until the org holds fewer
+  removals or an operator raises the setting past them. Otherwise a write or
+  `knowledge.delete` would remove a document its caller reads, past that document's
+  protection, and `knowledge.bulk_delete` would leave it and answer it as missing. A
+  scope that reads the shadow short instead, more label sets than one read loads
+  (`capped`, `SETS_READ_MAX`) or more sets that carry items, or item rows, than one check
+  takes (`items_past_bound`, `SHADOW_IDS_BOUND_MAX`, `LABEL_ITEM_ROWS_LOADED_MAX`), is
+  narrowed to the op's addresses (`writes.judge_addresses`): one decision read of the
+  shadow's live heads there, whatever their label, and their sets judged as a citation
+  judges them (`namespace_labels.judged_at`), by their ids where the loaded copy lacks
+  them, their items checked alone. That scope answers the request's later reads of the
+  target, so a head there the caller reads is decided as served, and one it does not as
+  at an address that holds nothing; what runs depends on the scope and the addresses
+  alone. The op is refused only when those sets could not be read, or themselves carry
+  more sets that carry items or item rows than one check takes (`LabelSetsPastBound`,
+  which no setting raises; fewer addresses in one call carry fewer). A document stored
+  at a judged address since, under a set the judgement neither read nor hid and the scope
+  neither reads nor judges by its entries, refuses the op, `retryable`, rather than be
+  removed (`write_labels.unjudged`). The code drafter judges each address as it reaches
+  it, in a block of that address alone (`code_drafts.one_address`).
   Under the claim, a head it read that names a person is read whole again as private work
   (`source_claims.heads_under_claim`), and the head is removed unserved before the row is
   stored, as private work with the read of the address after it

@@ -141,6 +141,12 @@ def _on(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
     monkeypatch.setattr(document_rules, "review_actor", lambda: PERSON)
 
 
+async def _scope() -> LabelScope:
+    """The reader's scope of the namespace as `knowledge.get` passes it to its drafts read
+    (`documents.judged_scope`)."""
+    return await documents_repo.judged_scope(ORG, NS)
+
+
 @pytest.mark.document_drafts
 @needs_clickhouse
 async def test_the_waiting_counts_and_listings_leave_out_a_draft_its_label_hides(
@@ -275,12 +281,14 @@ async def test_knowledge_get_serves_no_draft_its_label_hides(
     answers = []
     for ch in _worlds(tmp_path):
         _on(monkeypatch, ch)
-        named = await app.get_reads(ORG, NS, "a.md", mine=False, draft_id=HIDDEN)
+        named = await app.get_reads(
+            ORG, NS, "a.md", mine=False, draft_id=HIDDEN, scope=await _scope()
+        )
         served = await named.served(ORG, _row())
         monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
-        own = await (await app.get_reads(ORG, NS, "a.md", mine=True, draft_id=None)).served(
-            ORG, _row()
-        )
+        own = await (
+            await app.get_reads(ORG, NS, "a.md", mine=True, draft_id=None, scope=await _scope())
+        ).served(ORG, _row())
         answers.append(
             (
                 served.draft.content if served.draft is not None else None,
@@ -322,9 +330,11 @@ async def test_a_draft_that_records_no_label_is_judged_by_the_address_while_it_h
     for ch in (_kept(tmp_path / "with", *kept, old), _kept(tmp_path / "without", *kept)):
         _on(monkeypatch, ch)
         listed = await app.listed(ORG, actor=AGENT, mine=[NS], writer_namespaces=[NS])
-        got = await (await app.get_reads(ORG, NS, "a.md", mine=False, draft_id=outdated)).served(
-            ORG, _row()
-        )
+        got = await (
+            await app.get_reads(
+                ORG, NS, "a.md", mine=False, draft_id=outdated, scope=await _scope()
+            )
+        ).served(ORG, _row())
         answers.append(
             (
                 sorted((d.draft_id, d.state) for d in listed),
@@ -362,7 +372,9 @@ async def test_an_outdated_draft_that_records_no_label_takes_no_place_in_knowled
     answers = []
     for ch in (_kept(tmp_path / "with", *kept, old), _kept(tmp_path / "without", *kept)):
         _on(monkeypatch, ch)
-        reads = await app.get_reads(ORG, NS, "a.md", mine=False, draft_id=None)
+        reads = await app.get_reads(
+            ORG, NS, "a.md", mine=False, draft_id=None, scope=await _scope()
+        )
         got = await reads.served(ORG, _row())
         answers.append([d.draft_id for d in got.drafts or []])
     with_old, without = answers

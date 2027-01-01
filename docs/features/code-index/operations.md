@@ -1435,13 +1435,18 @@ Refusals: a repository the caller cannot read answers as missing (404); while th
 state of the target cannot be read or verified, every call answers a retryable 503 with
 `reason: label_state_unavailable` before it reads a document or asks a model, since it
 could not tell a document you read from one you do not and would remove it, and so it
-does, not retryable, while the org holds more label removals than `label_removals_max`,
-until an operator raises it past them; a path that is not indexed answers 404 with
-`reason: path_not_indexed`, the head and the closest indexed paths; a repository with no
-indexed head answers 409 with `reason: index_not_ready`, and one whose index could not be
-read answers a retryable 503 with `reason: index_unread`; a caller who may not write the
-target answers 403 with `reason: namespace_role`, in maintainer words on a trunk. Until
-every replica runs a build that reads drafts of new documents, the op answers 503 with
+does while the org holds more label removals than `label_removals_max`, until the org
+holds fewer or an operator raises it past them. Where the target's derived shadow holds
+more label sets than one read loads (50,000), or more label sets that carry items than
+one request checks (1,000) or item rows (20,000), each document is drafted after the
+label sets of the documents at its address are judged by their ids, and the call
+answers that 503 only where those sets themselves pass the item bounds, which no
+setting raises; a path that is not indexed answers 404 with `reason: path_not_indexed`,
+the head and the closest indexed paths; a repository with no indexed head answers 409
+with `reason: index_not_ready`, and one whose index could not be read answers a
+retryable 503 with `reason: index_unread`; a caller who may not write the target
+answers 403 with `reason: namespace_role`, in maintainer words on a trunk. Until every
+replica runs a build that reads drafts of new documents, the op answers 503 with
 `retry_after_s` ([rolling upgrades](../../architecture/rolling-upgrades.md), rule 350).
 For a repository another Loom instance indexes, a document is drafted only while no
 shipped index is half applied, since the index then holds rows of two commits: the op

@@ -35437,6 +35437,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `document_drafts._served`, `drafts._hidden_from`, `code_drafts.code_draft_states`,
       `code_drafts.write_code_draft`, `code_drafts.refuse_held`,
       `code_drafts.refuse_protected`, `code_drafts.refuse_unjudged`, `writes.write_scope`,
+      `writes.judge_addresses`, `namespace_labels.judged_at`, `write_labels.unjudged`,
       `draft_doc._tree`, `label_reach._erase_drafts`, `label_reach.release_reached`,
       `label_reach.DRAFT_WAIT_SCOPE`; no setting, no wire field, one `degraded` value of
       `code.draft_doc`). N serves a draft that records its author's label (`computed`)
@@ -35471,14 +35472,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       under one, N's 423 names the prefix's setter. Under a label scope that cannot tell
       the documents its caller reads from those it does not (the org's removals unread or
       past `label_removals_max`, a gate check of a lapsed entry unverified, the derived
-      shadow's label sets unread, or a set that carries items left out unchecked or by a
-      bound on what the request checks), N refuses every `knowledge.upsert`,
-      `knowledge.add`, `knowledge.bulk_add`, `knowledge.delete`, `knowledge.bulk_delete`
-      and `code.draft_doc` 503 `label_state_unavailable` before it reads a document,
-      `retryable` where the state could not be read or verified, and past a bound
-      `LabelSetsPastBound`, refused again until the org holds fewer removals than
-      `label_removals_max` or an operator raises it past them. N-1 goes ahead there: its
-      `knowledge.upsert`, `knowledge.add` and `knowledge.delete` decide over a document
+      shadow's label sets unread, or a set that carries items left out unchecked), N
+      refuses every `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`,
+      `knowledge.delete`, `knowledge.bulk_delete` and `code.draft_doc` 503
+      `label_state_unavailable` before it reads a document, `retryable`, and past
+      `label_removals_max` `LabelSetsPastBound`, refused again until the org holds fewer
+      removals or an operator raises the setting past them. Under one that reads the
+      shadow short (more label sets than one read loads, 50,000, or more sets that carry
+      items than one check takes, 1,000, or item rows, 20,000), N reads the shadow's live
+      heads at the op's addresses and judges their sets by their ids
+      (`writes.judge_addresses`), deciding a document there its caller reads as served,
+      and refuses only where those sets themselves pass the item bounds, which no setting
+      raises. N-1 goes ahead under each such scope: its `knowledge.upsert`, `knowledge.add` and `knowledge.delete` decide over a document
       the scope hides as none and remove it, though its caller may read it, its
       `knowledge.bulk_add` does so with the removals unread, unverified or past the bound,
       its `knowledge.bulk_delete` answers such a document as missing and leaves it, and its

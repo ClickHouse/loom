@@ -13,7 +13,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass, field
 from itertools import batched, chain
 from typing import Any, Final, NoReturn
@@ -443,6 +443,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         )
 
     dg = digest_at(plan)
+    await code_drafts.judge_address(call.org, call.target, uri)
     st = (
         await code_drafts.code_draft_states(call.org, call.target, [uri], requester=call.requester)
     )[uri]
@@ -946,7 +947,7 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
             call.degrade("paths_refused_skipped")
         elif sg is not None:
             try:
-                rows.append(await _one(call, sg, tree_root=scope_key))
+                rows.append(await _alone(_one(call, sg, tree_root=scope_key)))
             except DraftLimitError as e:
                 stopped = _stopped(e)
                 break
@@ -969,7 +970,7 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         and (not done or call.elapsed() <= START_CUTOFF_S)
     ):
         try:
-            rows.append(await _index(call, sf, head=str(as_of.get("commit") or "")))
+            rows.append(await _alone(_index(call, sf, head=str(as_of.get("commit") or ""))))
             index_done = True
         except DraftLimitError as e:
             stopped = _stopped(e)
@@ -1007,6 +1008,14 @@ def _stopped(e: DraftLimitError) -> Stopped:
         if e.extra.get("reason") == "namespace_drafts_max"
         else "author_drafts_max"
     )
+
+
+async def _alone(work: Awaitable[DraftDocRow]) -> DraftDocRow:
+    """`work`, one document's pipeline in a tree, in a block of its address alone
+    (`code_drafts.one_address`): the label scope that judged the sets at its address
+    serves no read of the tree's next document."""
+    with code_drafts.one_address():
+        return await work
 
 
 async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
@@ -1057,6 +1066,7 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
     ]
     uri = dd.index_address(scope=scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
     dg = dd.index_digest(entries, more=more)
+    await code_drafts.judge_address(call.org, call.target, uri)
     st = (
         await code_drafts.code_draft_states(call.org, call.target, [uri], requester=call.requester)
     )[uri]
