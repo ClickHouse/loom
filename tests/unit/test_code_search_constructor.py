@@ -83,8 +83,11 @@ async def test_the_first_page_and_its_cursor_agree_on_the_constructor(
 
 
 @pytest.mark.parametrize("bodies", ["auto", "none"])
+@pytest.mark.parametrize("retry_bodies", ["auto", "none"])
+@pytest.mark.parametrize("offset", [2, 5])
+@pytest.mark.parametrize("owner", ["", "Packet "])
 async def test_a_later_constructor_cannot_displace_a_method_across_the_cursor(
-    monkeypatch: pytest.MonkeyPatch, bodies: str
+    monkeypatch: pytest.MonkeyPatch, bodies: str, retry_bodies: str, offset: int, owner: str
 ) -> None:
     # Keep the outline behind the first page in both retrieval legs.
     monkeypatch.setattr(settings, "code_fusion_signals", True)
@@ -108,31 +111,41 @@ async def test_a_later_constructor_cannot_displace_a_method_across_the_cursor(
     )
     monkeypatch.setattr(_Channels, "rows", rows)
 
-    async def page(depth: int, offset: int) -> CodeSearchResult:
+    async def page(depth: int, start: int, mode: str) -> CodeSearchResult:
         return await search(
             cast(Any, _Channels()),
             "acme",
             "code-channel",
-            query="What does Packet.render_text() return after the constructor runs?",
+            query=f"What does Packet.render_text() return after the {owner}constructor runs?",
             top_k=depth,
-            page_offset=offset,
-            bodies=bodies,
+            page_offset=start,
+            bodies=mode,
             embedder=Embedder(),
             rerank_endpoint="none",
             llm_legs="none",
             deadline_ms=0,
         )
 
-    first = await page(2, 0)
-    retry = await page(len(rows), 2)
-    if bodies == "auto":
-        assert retry.score_explanation_extra == "constructor"
+    first = await page(offset, 0, bodies)
+    retry = await page(len(rows), offset, retry_bodies)
+    if owner:
         order[4], order[5] = order[5], order[4]
     else:
-        assert retry.score_explanation_extra == "related_methods=2"
         order[1], order[2] = order[2], order[1]
-    assert [u.unit_id for u in retry.pool] == order
     assert [u.unit_id for u in first.units + retry.units] == order
+    assert [u.unit_id for u in retry.pool] == order
+
+
+async def test_an_unrelated_duplicate_preserves_the_requested_constructor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    repeat = dict(_Channels.rows[-1], chunk_id="repeat", lex_score=6, distance=0.5)
+    monkeypatch.setattr(_Channels, "rows", (*_Channels.rows, repeat))
+    page, _, why = await _find()
+    assert [u.unit_id for u in page] == ["body"]
+    assert "timeout or 15" in page[0].body
+    assert "constructor" in why
 
 
 def _state() -> _SearchState:

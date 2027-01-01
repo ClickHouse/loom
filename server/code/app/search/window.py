@@ -8,7 +8,7 @@ import logging
 from server.code.api.models_search import CodeDeliveredRange
 from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
-from server.code.app.search import delivery
+from server.code.app.search import constructors, delivery
 from server.code.app.search.called_helpers import place_called
 from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.priors import asks_for_tests, query_names_file
@@ -43,6 +43,7 @@ async def _order_window(
     exclude_unit_ids: list[str] | None,
     focus_paths: list[str] | None = None,
     delivered_ranges: list[CodeDeliveredRange] | None = None,
+    allow_constructor: bool = False,
     allow_forwarded: bool = False,
 ) -> list[CodeUnit]:
     """After relevance: history anchors, the caller's fan-in ordering and
@@ -111,7 +112,14 @@ async def _order_window(
     # distinct units run out.
     if exclude_unit_ids:
         ranked = _exclude(ranked, exclude_unit_ids, work)
-    ranked, distinct, duplicates = _diversify(ranked, top_k)
+    ranked, distinct, duplicates, refillable = _diverse_window(
+        st,
+        ranked,
+        query,
+        top_k,
+        allow_constructor=allow_constructor,
+        allow_forwarded=allow_forwarded,
+    )
 
     # ---- per-file saturation (code_search_file_saturation; 0 = off): the 2nd, 3rd...
     # unit from one path decays by decay^excess so a single file cannot fill the window
@@ -156,6 +164,7 @@ async def _order_window(
         sort_by,
         min_fan_in,
         allow_forwarded=allow_forwarded,
+        refillable=refillable,
         distinct=distinct,
         duplicates=duplicates,
     )
@@ -179,11 +188,11 @@ async def _focus_window(
     min_fan_in: int,
     *,
     allow_forwarded: bool,
+    refillable: bool,
     distinct: list[CodeUnit],
     duplicates: list[CodeUnit],
 ) -> list[CodeUnit]:
     if allow_forwarded:
-        refillable = bool(duplicates) and len(distinct) < _POOL_KEEP
         original = ranked
         ranked = await place_imported(repo, org, ns, st, ranked, query)
         # A cursor retry can expand the prefix that decides file saturation.
@@ -264,7 +273,7 @@ def _exclude(units: list[CodeUnit], ids: list[str], work: dict[str, int]) -> lis
 def _stable_prefix(
     st: _SearchState, distinct: list[CodeUnit], duplicates: list[CodeUnit], query: str
 ) -> bool:
-    if st.constructor_pending:
+    if constructors.named_owner(distinct, query) is not None:
         return False
     # Decay can mix the tail back into the prefix unless the first hit
     # already guarantees the same skip at every page size.
@@ -278,6 +287,26 @@ def _stable_prefix(
             return False
         ids.add(u.unit_id)
     return True
+
+
+def _diverse_window(
+    st: _SearchState,
+    original: list[CodeUnit],
+    query: str,
+    top_k: int,
+    *,
+    allow_constructor: bool,
+    allow_forwarded: bool,
+) -> tuple[list[CodeUnit], list[CodeUnit], list[CodeUnit], bool]:
+    ranked, distinct, duplicates = _diversify(original, top_k)
+    refillable = bool(duplicates) and len(distinct) < _POOL_KEEP
+    # Both source and location requests can refill the same short pool.
+    # Give an explicit constructor the same position for either request.
+    if allow_constructor or (refillable and allow_forwarded):
+        placed = constructors.place_constructor(st, original, query, top_k)
+        if placed is not original:
+            ranked, distinct, duplicates = _diversify(placed, top_k)
+    return ranked, distinct, duplicates, refillable
 
 
 def _diversify(

@@ -203,7 +203,6 @@ class _SearchState:
     supporting_ids: tuple[str, ...] = ()
     named_method_id: str = ""
     imported_id: str = ""
-    constructor_pending: bool = False
     # the units a reranker ordered: saturation does not sort them by score again
     reranked: frozenset[str] = frozenset()
     # the listwise pick's model client, which writes the cause sentence after the
