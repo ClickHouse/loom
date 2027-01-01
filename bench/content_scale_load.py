@@ -202,7 +202,8 @@ async def register(stack: Stack, count: int = 1, *, resume: bool = False) -> lis
     """The stack's warehouse and `count` shards registered, with the content migrations
     applied, on a directory that holds no org yet: one shard is the stack's database, more
     are its database with a suffix each. With `resume`, the one shard an earlier run
-    registered on a directory that holds the ladder's orgs alone: only rung L resumes."""
+    registered on a directory that holds the ladder's orgs alone: rung L and rung H1
+    resume on their one shard."""
     if resume:
         await refuse_shared()
         found = [
@@ -372,6 +373,12 @@ async def _write(
 ) -> list[Refusal | None]:
     """`entries` written by `bucket`'s writer on this process, waiting out its start."""
     return await past_start(lambda: cw.write(entry.org, entry.namespace, bucket, entries))
+
+
+async def holding(entry: content_directory.Entry, bucket: int) -> cw.Bucket:
+    """`bucket`'s writer on this process, started: taken when another process let it go,
+    as a loader process of rung H1 does at each checkpoint and at its end."""
+    return await past_start(lambda: cw._ready(entry.org, entry.namespace, bucket, ()))
 
 
 def embedded(
@@ -573,6 +580,42 @@ async def written_before(
         chunks = {bytes(r["doc_key"]): {int(c) for c in r["chunks"]} for r in rows}
         out |= {keys[k]: (v, chunks.get(k, set())) for k, v in live.items()}
     return out
+
+
+async def write_again(
+    entry: content_directory.Entry, docs: Sequence[corpus.Document], layout: corpus.Layout
+) -> Loaded:
+    """`docs`, some of which an earlier run may have written, written into `entry`'s
+    namespace as a resumed load writes them (`load_documents`): one it wrote is not written
+    again, and only its vectors that did not land are sent."""
+    before = await written_before(entry, [d.index for d in docs])
+    again: list[Embedded] = []
+    for d in docs:
+        if d.index in before:
+            version, landed = before[d.index]
+            again += embedded(entry, doc_address(d.uri), version, d.vectors, landed)
+    fresh = [d for d in docs if d.index not in before]
+    got = await write_batch(entry, fresh, layout, again=again, upserts=True)
+    got.documents += len(before)
+    got.chunks += sum(len(d.texts) for d in docs if d.index in before)
+    return got
+
+
+# The documents a writer bucket wrote whose version is live.
+_LIVE_HEADS = (
+    "SELECT count(DISTINCT doc_key) AS n FROM heads FINAL WHERE org_id = {org_id:UInt64} "
+    "AND ns_id = {ns_id:UInt64} AND writer_bucket = {bucket:UInt16} AND state = 'live'"
+)
+
+
+async def live_heads(entry: content_directory.Entry, bucket: int) -> int:
+    """How many of writer bucket `bucket`'s documents in `entry`'s namespace have a live
+    version."""
+    shard = await content_directory.writer_client(entry.shard_of_bucket(bucket))
+    params = {"org_id": entry.org_id, "ns_id": entry.ns_id, "bucket": bucket}
+    with ch.query_tag(HARNESS_TAG):
+        [row] = await shard.query_all(_LIVE_HEADS, params)
+    return int(row["n"])
 
 
 async def load_documents(

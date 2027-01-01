@@ -25,8 +25,9 @@ warm ones after an untimed pass, and a refill search's rounds once its page's ve
 ended; a resumed load started once the masking pass took the versions an earlier run ended,
 and stopped by a pass that failed; and the code partitions' parts read after the load and
 recorded. The rig's vector-growth section holds the recall across shards and, with a model,
-after 30 days of inserts. The results saver makes its file's directory when it is made. No
-server and no spend."""
+after 30 days of inserts. The results saver makes its file's directory when it is made. A
+resumed rung H1 starts from the results and points the run it resumes saved. No server and
+no spend."""
 
 from __future__ import annotations
 
@@ -531,12 +532,21 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     model.write_text(json.dumps({**passing_model(), "narrowest_draws": 40}))
     rung_l = _written(tmp_path, "l.json", passing_results())
 
-    async def rung(args: Any, save: Any, keep: Any) -> dict[str, Any]:
+    resumed: list[tuple[dict[str, Any], list[Any]]] = []
+
+    async def rung(args: Any, save: Any, keep: Any, *, earlier: Any, points: Any) -> Any:
         assert gates.Model.read(args.model).narrowest_draws == 40
+        if args.resume:
+            resumed.append((earlier, points))
+            return earlier
+        assert (earlier, points) == ({}, [])
+        deal = hosted.deal_record(args)
         save({"rung": "H1", "loaded": {"documents": 10}})
         assert json.loads(out.read_text())["loaded"] == {"documents": 10}
         keep([(fits.Point(fits.SELF_HOSTED, 1e5, records), {"rows": 99})])
-        results = {"rung": "H1", "spend": [{"what": "rung H1", "hours": 1.0, "dollars": 9.0}]}
+        spend = [{"what": "rung H1", "hours": 1.0, "dollars": 9.0}]
+        results = {"rung": "H1", "deal": deal, "spend": spend}
+        hosted.deal_folder(args).mkdir()
         save(results)
         return results
 
@@ -559,6 +569,12 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
         {"rows": 99, "source": fits.SELF_HOSTED, "n": 1e5},
     )
     assert np.array_equal(point.records, records)
+
+    # A resumed run starts from the results and the points the run it resumes saved.
+    assert cli.main([*argv, "--resume"]) == 0
+    [(earlier, found)] = resumed
+    assert earlier == json.loads(out.read_text())
+    assert [(p.n, m) for p, m in found] == [(1e5, meta)]
 
 
 def test_drop_stops_the_kept_services_and_adds_their_hours_to_the_spend(

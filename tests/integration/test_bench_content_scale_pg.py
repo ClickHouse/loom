@@ -60,8 +60,9 @@ import json
 import queue
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import asdict
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -78,6 +79,7 @@ from bench import content_scale_rig as rig
 from bench import content_scale_run as run
 from bench import content_scale_slices as slices
 from server.core import ch, content_directory, rmt_carry
+from server.embedding import content as content_embedding
 from server.erasure.store import content_passes
 from server.knowledge.app import content_search
 from server.knowledge.app import content_writer as cw
@@ -374,6 +376,177 @@ async def test_a_load_over_every_namespace_lands_at_the_default_batch_timer(
     for d in docs:
         chunks[entries[load.namespace_of(d.index)].ns_id] += len(d.texts)
     assert {int(r["ns_id"]): int(r["n"]) for r in rows} == chunks
+
+
+# Each namespace's live heads, postings and vector rows, by its ns_id.
+_TABLE_ROWS = {
+    "heads": "SELECT ns_id, count() AS n FROM heads FINAL WHERE org_id = {o:UInt64} "
+    "AND state = 'live' GROUP BY ns_id",
+    "postings": "SELECT ns_id, count() AS n FROM postings WHERE org_id = {o:UInt64} GROUP BY ns_id",
+    "vectors": "SELECT ns_id, count() AS n FROM vectors WHERE org_id = {o:UInt64} GROUP BY ns_id",
+}
+
+
+async def _table_rows(
+    shard: int, entries: Mapping[str, content_directory.Entry]
+) -> dict[str, dict[str, int]]:
+    """Each table's rows of the org of `entries`, by namespace."""
+    client = await content_directory.writer_client(shard)
+    names = {e.ns_id: ns for ns, e in entries.items()}
+    org_id = entries[load.NAMESPACES[0]].org_id
+    out: dict[str, dict[str, int]] = {}
+    for table, sql in _TABLE_ROWS.items():
+        rows = await client.query_all(sql, {"o": org_id})
+        out[table] = {names[int(r["ns_id"])]: int(r["n"]) for r in rows}
+    return out
+
+
+def _real_corpus(path: Path, lines: int) -> None:
+    """A real corpus's file of `lines` documents of random words, each under one of seven
+    directories."""
+    rng = np.random.default_rng(3)
+    words = [f"word{k}" for k in range(300)]
+    with path.open("w", encoding="utf-8") as f:
+        for i in range(lines):
+            text = " ".join(rng.choice(words, 40))
+            f.write(json.dumps({"text": text, "path": f"repo/d{i % 7}/f{i}.md"}) + "\n")
+
+
+async def _no_mark(n: int) -> None:
+    return None
+
+
+@pytest.mark.parametrize("generated", [True, False], ids=["generator", "real"])
+async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_load(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, generated: bool
+) -> None:
+    """2,000 documents loaded over four loader processes (`hosted.load_over_processes`)
+    leave each namespace the live heads, postings and vectors the one-process load leaves,
+    and the legs the same counts; the checkpoint between trains the first namespace's slice
+    on every row the loaders wrote before it; each bucket's record and live heads hold its
+    documents; and a resume whose record lost a bucket's last documents writes nothing."""
+    monkeypatch.setattr(load, "ORG", unique_org("ladder-loaders"))
+    # The loaders' checks a moment apart, each ending within the wait; the checkpoint
+    # trains lists of 8 rows with the send bound waited out short.
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
+    monkeypatch.setattr(settings, "content_list_rows", 8)
+    monkeypatch.setattr(settings, "content_list_min_rows", 2)
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.05)
+    # Sixteen connections a process, so five processes' inserts fit the test's server.
+    monkeypatch.setattr(settings, "ch_pool_maxsize", 16)
+    shard, total, queries = shards.pooled[0], 2000, 2
+    one = await load.place(shard)
+    fixed = hosted.FIXED
+    model = one[fixed].models[0]
+    spec = corpus.Spec(seed=5, dims=load.width(one[fixed]), topics=8, words=20, chunks_mean=2.0)
+    rig_out, texts = tmp_path / "rig.json", tmp_path / "corpus.jsonl"
+    rig_out.write_text(json.dumps({"spec": asdict(spec), "generator_check": []}))
+    _real_corpus(texts, total + 10)
+
+    async def source() -> hosted.Source:
+        if generated:
+            return hosted.generator_source(spec, total, queries, 50)
+        return await hosted.real_source(texts, model, total, queries, 50, 2)
+
+    args = SimpleNamespace(
+        rung="H1",
+        corpus="generator" if generated else "real",
+        rig=str(rig_out),
+        texts=str(texts),
+        documents=total,
+        queries=queries,
+        seed=0,
+        writer=shards.writer,
+        search=shards.search,
+        database=shards.databases[0],
+        out=str(tmp_path / "h1.json"),
+        deal_dir=None,
+        resume=False,
+        loaders=4,
+        batch=50,
+        in_flight=4,
+        neighbour_documents=0,
+        training_wait=120.0,
+        embed_concurrency=2,
+    )
+    marked: list[tuple[int, int, int]] = []
+
+    async with load.writing():
+        single = hosted.Run(args, one, hosted.layouts(total), await source(), exhaustive_rows=0)
+        await hosted.load_corpus(single, (), _no_mark)
+        four = await load.place(shard, org=load.neighbour(1))
+        run = hosted.Run(args, four, hosted.layouts(total), await source(), exhaustive_rows=0)
+
+        async def at_mark(n: int) -> None:
+            entry = run.entries[fixed]
+            with hosted.overridden("content_exhaustive_rows", 0):
+                await hosted.trained_at_rows(run, [fixed])
+            _, writer = await hosted._clients(run)
+            trained = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
+            marked.append((n, run.rows[fixed], trained.rows))
+
+        loaded = await hosted.load_over_processes(run, total, [single.rows[fixed] // 2], at_mark)
+
+    assert (loaded["documents"], loaded["refused"], loaded["vectors_dropped"]) == (total, 0, 0)
+    assert loaded["loaders"] == 4 and loaded["cpu_s_a_document"] > 0
+    assert run.entries[fixed].writer_buckets == 2  # its 600 documents, each loader's 500
+    assert (run.rows, run.wide_rows, run.group_rows) == (
+        single.rows,
+        single.wide_rows,
+        single.group_rows,
+    )
+    assert (run.ended, dict(run.directories)) == (sorted(single.ended), dict(single.directories))
+    rows = await _table_rows(shard, one)
+    assert await _table_rows(shard, run.entries) == rows
+    assert rows["heads"] == dict(hosted.dealt(total))
+    assert rows["vectors"] == dict(single.rows)
+    # The checkpoint once every loader drained: its slice trained on every row they wrote.
+    [(n, at, trained)] = marked
+    assert at >= n and trained == at
+    folder = tmp_path / "h1.deal"
+    sizes = {(ns, b): n for ns, b, n in run.results["deal"]["sizes"]}
+    assert sum(sizes.values()) == total
+    for (ns, b), n in sizes.items():
+        record = hosted.read_record(folder, (ns, b))
+        assert (record.written, record.sent) == (n, n)
+        assert await load.live_heads(run.entries[ns], b) == n
+
+    # A record that lost a bucket's last five documents: they are written again, finding
+    # each landed, so nothing is sent and no version added.
+    key = max(sizes, key=lambda k: sizes[k])
+    before = hosted.read_record(folder, key)
+    job = hosted.Job(
+        0,
+        (key,),
+        dict(run.entries),
+        total,
+        str(folder),
+        (),
+        50,
+        4,
+        120.0,
+        spec=spec if generated else None,
+    )
+    embedder = None if generated else content_embedding.content_embedder(model)
+    last = list(hosted._counted(job, embedder, hosted._bucket_documents(job, key)))[-5:]
+    lost = hosted.Record(before.written - 5, before.rows - sum(c for _, _, c in last), before.sent)
+    hosted.record_path(folder, key).write_text(json.dumps(asdict(lost)))
+    args.resume = True
+    again = hosted.Run(
+        args,
+        run.entries,
+        hosted.layouts(total),
+        await source(),
+        results=run.results,
+        exhaustive_rows=0,
+    )
+
+    async with load.writing():
+        reloaded = await hosted.load_over_processes(again, total, [], _no_mark)
+
+    assert reloaded["documents"] == total and again.rows == single.rows
+    assert hosted.read_record(folder, key) == before
+    assert await _table_rows(shard, run.entries) == rows
 
 
 async def test_a_trained_slice_gives_each_reader_its_exact_top_and_records_over_its_lists(
