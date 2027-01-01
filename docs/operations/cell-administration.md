@@ -441,18 +441,18 @@ services](../architecture/content-directory.md#warehouse-services)):
 | Search                                | Read-only  | Every search statement                                                                              | Replicas scaled to the measured search CPU                                                                                                               |
 
 The writer runs two replicas so that replacing or upgrading one never stops its warehouse's
-writes. Once `loom content shard add` has registered a warehouse, record them: `loom content
-warehouse set --warehouse <name> --writer-replicas 2 --apply`, and again whenever the writer
-service's replicas change. A warehouse is registered with one, and a warehouse recorded with
-one never waits for a replica. With one replica lost, writes continue, merges and masking
-passes run slower, and the erasure compaction waits until it returns, at most one interval
-past each shard's compaction bound, then runs on the one replica; `loom doctor` warns of
-each shard past its bound ([with a writer replica
-down](../architecture/content-shards.md#with-a-writer-replica-down)).
-Inserts take little of the writer's CPU; the erasure compaction and the masking passes take
-most of it. At the load a hosted cell is sized for, a warehouse of four shards of about a
-billion chunks each takes about 8 vCPU a replica, 16 for the two, with each chunk's
-kept-term pairs written beside its postings.
+writes. Once `loom content shard add` has registered a warehouse, record the least replicas
+the writer service keeps, two here: `loom content warehouse set --warehouse <name>
+--writer-replicas 2 --apply`, and again whenever that least changes. A warehouse is
+registered with one, and a warehouse recorded with one never waits for a replica. With one
+replica lost, writes continue, merges and masking passes run slower, and the erasure
+compaction waits until it returns, at most one interval past each shard's compaction bound,
+then runs on the one replica; `loom doctor` warns of each shard past its bound ([with a
+writer replica down](../architecture/content-shards.md#with-a-writer-replica-down)). Inserts
+take little of the writer's CPU; the erasure compaction and the masking passes take most of
+it. At the load a hosted cell is sized for, a warehouse of four shards of about a billion
+chunks each takes about 8 vCPU a replica, 16 for the two, with each chunk's kept-term pairs
+written beside its postings.
 
 Size a replica's memory apart from its CPU, and take the larger of the two. Every replica of
 either service holds the primary index of each part it has loaded ([content

@@ -89,6 +89,17 @@ describe("Users → Credentials", () => {
     expect(screen.queryByRole("button", { name: "This org" })).toBeNull();
   });
 
+  // Fails when a platform admin in an org it opened reads that org's list, which
+  // credentials.list refuses a token of another org, whatever it holds in its own.
+  it("lists the deployment alone to a platform admin in an org it opened", async () => {
+    list.mockResolvedValue(answer([row("a")]));
+    const opened = { ...who(["org_admin", "platform_admin"]), org: "ops" };
+    render(<Credentials org="acme" whoami={opened} />);
+    await screen.findByText(NOTE);
+    expect(list.mock.calls.map((c) => c[1]?.scope)).toEqual(["deployment"]);
+    expect(screen.queryByRole("button", { name: "This org" })).toBeNull();
+  });
+
   // Fails when the kind filter is not sent, or reads anything but page one.
   it("sends the kind filter", async () => {
     list.mockResolvedValue(answer([row("a")], { next_cursor: "next-1" }));

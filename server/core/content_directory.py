@@ -192,9 +192,9 @@ class Warehouse:
     process reads. A single-service warehouse names one endpoint in both: that service
     merges and takes every search. `cloud_service` is the ClickHouse Cloud service whose
     backups hold the warehouse's storage, '' for a warehouse whose shards Loom backs up
-    (docs/architecture/content-shards.md#backups). `writer_replicas` is how many replicas
-    the writer service runs, which the compaction pass waits for
-    (docs/architecture/content-shards.md#with-a-writer-replica-down)."""
+    (docs/architecture/content-shards.md#backups). `writer_replicas` is the least replicas
+    the writer service keeps (under autoscaling, its minimum replicas), which the compaction
+    pass waits for (docs/architecture/content-shards.md#with-a-writer-replica-down)."""
 
     name: str
     writer: str
@@ -520,8 +520,8 @@ async def register_warehouse(
 
 
 async def set_writer_replicas(w: Writing, name: str, replicas: int) -> None:
-    """Record that registered warehouse `name`'s writer service runs `replicas` replicas.
-    ShardRefused for fewer than 1 or a warehouse not registered."""
+    """Record that registered warehouse `name`'s writer service keeps at least `replicas`
+    replicas. ShardRefused for fewer than 1 or a warehouse not registered."""
     if replicas < 1:
         raise ShardRefused("a writer service runs at least 1 replica")
     found = await w.conn.fetchval(
