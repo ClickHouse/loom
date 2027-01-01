@@ -2720,13 +2720,35 @@ async def delete_label_heads_by_user(
     )
 
 
+# The rows a label reach reached (`label_reach`): of a label set naming an erased name, or
+# carrying a removal entry naming one, as the label heads and documents both hold them.
+_REACHED: Final = (
+    "(label_set_id IN {reach_sets:Array(UInt64)}"
+    " OR hasAny(reach_removed, {reach_entries:Array(String)}))"
+)
+# The label sets and removal entries a label reach reached in one namespace.
+Reach = tuple[Sequence[int], Sequence[str]]
+
+
 # The scope of a saga as the label heads and documents both hold it: a namespace saga's
-# namespaces, or a user saga's own rows.
-def _heads_scope(scope_type: str, scope: str | Sequence[str]) -> tuple[str, dict[str, Any]]:
+# namespaces, or a user saga's own rows; with `reach`, those rows the label reach reached.
+def _heads_scope(
+    scope_type: str, scope: str | Sequence[str], reach: Reach | None = None
+) -> tuple[str, dict[str, Any]]:
+    params: dict[str, Any]
     if scope_type == "namespace":
         names = [scope] if isinstance(scope, str) else list(scope)
-        return "namespace IN {ns:Array(String)}", {"ns": names}
-    return "user_id = {uid:String}", {"uid": str(scope)}
+        where, params = "namespace IN {ns:Array(String)}", {"ns": names}
+    else:
+        where, params = "user_id = {uid:String}", {"uid": str(scope)}
+    if reach is None:
+        return where, params
+    sets, entries = reach
+    return f"{where} AND {_REACHED}", {
+        **params,
+        "reach_sets": list(sets),
+        "reach_entries": list(entries),
+    }
 
 
 # The scope's label head rows whose document holds a row at that version in
@@ -2747,15 +2769,22 @@ LABEL_HEADS_LEFT_PAGE: Final = 10_000  # not a setting: keys one statement carri
 
 
 async def label_heads_left(
-    org: str, scope_type: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    scope_type: str,
+    scope: str | Sequence[str],
+    *,
+    reach: Reach | None = None,
+    ch: _CHClient | None = None,
 ) -> int:
     """How many of the scope's label head rows have no row of their document at that
     version in `loom.documents`: what an erasure run by a build with no
     `document_label_heads.delete` step left, or a release of held documents by such a
-    build. Read as a decision, sequentially consistent: a replica behind a document
-    written since would count its head, and the delete would take it."""
+    build. With `reach`, the label sets and removal entries a label reach reached in the
+    scope's namespace, only the heads of those rows: what such a build's label reach left
+    in a namespace it reached. Read as a decision, sequentially consistent: a replica
+    behind a document written since would count its head, and the delete would take it."""
     client = ch or _default_client()
-    where, params = _heads_scope(scope_type, scope)
+    where, params = _heads_scope(scope_type, scope, reach)
     with sequential_reads(), decision_reads():
         row = await client.query_one(
             f"SELECT count() AS n FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} "
@@ -2770,9 +2799,11 @@ async def delete_label_heads_left(
     scope_type: str,
     scope: str | Sequence[str],
     *,
+    reach: Reach | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """Delete the scope's label head rows `label_heads_left` counts. One delete binds the
+    """Delete the scope's label head rows `label_heads_left` counts, with `reach` those of
+    the rows a label reach reached alone. One delete binds the
     keys of the scope's rows that stay (`_heads_kept`), usually few, and holds none of the
     rows it deletes; past `LABEL_HEADS_KEPT_MAX` of them, the keys of the rows left are
     read in key order and deleted a page at a time, each page after the last key of the
@@ -2783,7 +2814,7 @@ async def delete_label_heads_left(
     sequentially consistent. A document written between a read and its delete loses its
     head until its next write, which keeps its held values out. The rows deleted."""
     client = ch or _default_client()
-    where, params = _heads_scope(scope_type, scope)
+    where, params = _heads_scope(scope_type, scope, reach)
     held, held_params = doc_filter_sql(LABEL_HEADS_TABLE)
     scoped = {"org": org, **params, **held_params}
     with sequential_reads(), decision_reads():

@@ -1899,7 +1899,7 @@ what is left:
   document's row here before it deletes its restored row and writes it after, so a run
   cut off in between leaves no head, not the restored row's older labels. A label
   reach's erasure deletes only versions older than one that stays, which leaves the head
-  as it is.
+  as it is, or takes a document whole through the document steps, which take its head.
 - An erasure deletes the head rows of its scope in its own step,
   `document_label_heads.delete`, after the documents step, and
   `loom erasure-re-verify --purge` deletes the head rows an older build's erasure stamped
@@ -1931,8 +1931,8 @@ the count read past a hidden document's held rows and its row to leave them out.
 such a row from none. Three channels still depend on the reads a hidden row adds: the
 request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on the ledger row),
 the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`, and whether a statement
-passes a server limit, its deadline or its memory: one that does not fails the list and
-leaves `held_now` null.
+stays inside a server limit, its deadline or its memory: one that does not fails the list
+and leaves `held_now` null.
 
 A document read or search at a past time decides by the same rule at its start, before its
 first statement, under the request's scope of the namespace (`past_time.get_past`,

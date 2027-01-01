@@ -34342,13 +34342,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       granule of every month partition, under `knowledge_source_held_max_rows_to_read`:
       past it N-1 refuses the list (422 `SCOPE_TOO_LARGE`, `held_list_too_large`) and
       answers `held_now` null. N's statements carry no rows budget, so N refuses no list
-      for its size, and a failed read is the only null `held_now`. Both
-      judge the same row wherever the table holds the document's newest `loom.documents`
-      row, so while both builds serve, a caller whose labels hide a document of the
-      namespace gets the same items, cursor and count from either, but where N-1's budget
-      refuses, and a cursor either build issued reads on in the other. N logs the setting
-      once as unknown and ignores it, from the environment, a settings file or a stored
-      override; N-1 keeps reading it.
+      for its size, and a failed read is the only null in an admin's count of a namespace
+      source. Both judge the same row wherever the table holds the document's newest
+      `loom.documents` row, so while both builds serve, a caller whose labels hide a
+      document of the namespace gets the same items, cursor and count from either, but
+      where N-1's budget refuses, and a cursor either build issued reads on in the other.
+      N logs the setting once as unknown and ignores it, from the environment, a settings
+      file or a stored override; N-1 keeps reading it.
       No view sees a delete. N writes an address's row again from the newest row left
       after each delete of a document's newest rows at known addresses
       (`document_label_heads.refresh`: a document purge, a purge of named revisions; a
@@ -34367,15 +34367,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       expiry until N's reconcile runs. N-1's erasure and its census do not know the
       table, so a namespace or user erasure N-1 completes leaves the rows of its scope
       and records `completed`; its `steps_completed` names no
-      `document_label_heads.delete`. A release leg N-1 runs leaves the heads of the
-      documents it deletes, whichever build completed the saga. Once N serves alone,
+      `document_label_heads.delete`. A label reach N-1 runs in a namespace erasure
+      (`label_reached.erase`) takes whole, through the document steps, the documents of
+      other namespaces whose newest row its plan admits, and leaves their heads, even
+      where N runs the saga's later steps. A release leg N-1 runs, a label reach's too,
+      leaves the heads of the documents it deletes, whichever build completed the saga.
+      Once N serves alone,
       `loom erasure-re-verify --completed-since <the rollout's start> --resume` finds each
-      such saga by its steps, and each such release by its waits in
-      `loom.erasure_hold_waits` that finished since that time, which are kept 90 days
-      after the release whether or not the saga's ledger row still is, and deletes the
-      head rows of the saga's scope, or at the released addresses (a user's alone for a
-      user's erasure), whose document holds no row at that version, beside the documents a
-      legal hold keeps; without `--resume` it counts them. An address with no row there
+      such saga by its steps, each label reach by its step, and each such release by its
+      waits in `loom.erasure_hold_waits` that finished since that time, which are kept 90
+      days after the release whether or not the saga's ledger row still is. It deletes the
+      head rows whose document holds no row at that version: of the saga's scope; of the
+      rows the label reach reached in each namespace its plan admitted rows of, found from
+      the label state at the erasure's incarnation as a rerun of the step finds them; and at
+      the released addresses (a user's alone for a user's erasure); beside the documents a
+      legal hold keeps. Without `--resume` it counts them. An address with no row there
       keeps none of its held values for a reader whose labels hide rows of the namespace,
       which fails closed. Once no N-1 process runs, take the setting out of the
       environment and the settings file, and clear a stored override with

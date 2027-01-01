@@ -312,14 +312,19 @@ its clusters lease and beside the documents a legal hold covers, and those rows 
 For a saga whose `steps_completed` names no `document_label_heads.delete`, as one a build
 without that step completed, it also counts the scope's rows of
 `loom.document_label_heads` whose document holds no row at that version in
-`loom.documents`: the label heads the documents step left. It counts the same rows, too,
-at the address of each document whose release from a legal hold finished since the
-`--completed-since` time, a user's alone for a user's erasure: a build without the step
-may have run the release. It reads those releases from `loom.erasure_hold_waits`, which
-keeps a wait 90 days after its release finished whatever became of the erasure's ledger
-row. A document written since the erasure, or one a legal hold keeps, holds its row, so
-its head is not counted. With `--resume` they are deleted beside the documents a legal
-hold covers, under the step's name
+`loom.documents`: the label heads the documents step left. For a namespace saga whose
+`steps_completed` names `label_reached.erase`, whichever build ran it, it counts the same
+rows among those the step reached in other namespaces (of a label set or removal entry
+naming an erased name, in each namespace whose rows the erasure's plan admitted), as a
+rerun of the step finds them from the label state: a build without the heads' step took
+those documents whole and left their heads. It counts the same rows, too, at the address
+of each document whose release from a legal hold finished since the `--completed-since`
+time, a label reach's release among them, a user's alone for a user's erasure: a build
+without the step may have run the release. It reads those releases from
+`loom.erasure_hold_waits`, which keeps a wait 90 days after its release finished whatever
+became of the erasure's ledger row. A document written since the erasure, or one a legal
+hold keeps, holds its row, so its head is not counted. With `--resume` they are deleted
+beside the documents a legal hold covers, under the step's name
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A user saga's receipt and credit counts each read every row of the org under the DDL
 deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when one finds rows,

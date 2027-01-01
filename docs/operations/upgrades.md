@@ -4584,11 +4584,14 @@ such erasure again once the newer build serves alone
 A namespace or user erasure the previous build completes once the label heads exist
 (migration 551), during the rollout or after a rollback, leaves the rows of its scope in
 `loom.document_label_heads`: addresses, versions, label columns and writers, no text, and
-reports no residue. So does a release of the documents a legal hold kept from an erasure,
-when the previous build runs it. Once the newer build serves alone, run
+reports no residue. So does the erasure of a label namespace, at the documents of other
+namespaces it takes whole because their newest row carries the label, and a release of the
+documents a legal hold kept from an erasure, when the previous build runs either. Once the
+newer build serves alone, run
 `loom erasure-re-verify --completed-since <the rollout's start> --resume`: it finds each
 erasure whose steps name no `document_label_heads.delete` and deletes the head rows its
-scope left, and reads the hold waits (`loom.erasure_hold_waits`) whose release finished
+scope left, and for each whose steps name `label_reached.erase` the head rows of those
+documents, and reads the hold waits (`loom.erasure_hold_waits`) whose release finished
 since that time and deletes the head rows each left at its document's address (a user's
 rows alone, for a user's erasure). A wait is kept 90 days after its release finished,
 whether or not its erasure's ledger row, which expires 90 days after the request, is still

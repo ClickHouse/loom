@@ -232,8 +232,10 @@ async def waiting_versions(*, days: int, ch: _CHClient | None = None) -> dict[tu
 
 
 # The scope types whose release runs an erasure's document steps, which delete rows of
-# `loom.documents` (`server.erasure.app.hold_waits.RELEASE_RUNNERS`).
-DOCUMENT_SCOPES: Final = ("namespace", "namespace_list", "user_id")
+# `loom.documents` (`server.erasure.app.hold_waits.RELEASE_RUNNERS`): a namespace's, a
+# namespace list's and a user's runners, and a label reach's (`label_reach.WAIT_SCOPE`),
+# which takes whole the documents it reached in other namespaces through those steps.
+DOCUMENT_SCOPES: Final = ("namespace", "namespace_list", "user_id", "label_reached")
 
 
 async def released_since(

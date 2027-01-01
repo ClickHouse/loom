@@ -5,8 +5,9 @@ which no view sees, and none where it holds none, and a restore that takes itsel
 leaves no head where it is cut off; the copy migration and `fill` copy the rows stored
 before the view once each, and nothing once the fill's marker is there; and a user's
 erasure, the rows an older build's erasure stamped, a saga that completed without the
-heads' own step and a release of held documents by a build without it, found by its hold
-waits, leave no head of the erased rows. Without the binary: every delete of
+heads' own step, a label reach's documents in the namespaces it reached, and a release of
+held documents by a build without that step, found by its hold waits, leave no head of the
+erased rows. Without the binary: every delete of
 `loom.documents` writes the heads again, or is erasure, whose step or bound takes them
 too, or says why it leaves them; no update in place rewrites a column the heads copy but
 `superseded_at`; `fill` copies small namespaces together and a large one a month at a
@@ -17,6 +18,7 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
+import json
 import re
 from datetime import datetime
 from pathlib import Path
@@ -27,12 +29,14 @@ import pytest
 from server.cli import hygiene
 from server.core.schema import prechecks
 from server.core.schema.migrate import _unnumbered
-from server.erasure.app import saga_steps
+from server.erasure.app import hold_waits as release_waits
+from server.erasure.app import label_reach, saga_steps
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import census, stamped, steps_graph, steps_held, steps_memory
 from server.erasure.store import mutations as erasure_mutations
 from server.knowledge.domain import label_heads
 from server.knowledge.store import document_label_heads, restore
+from server.memory.app import labels
 from tests.unit import clickhouse_local
 from tests.unit.test_governance_removal_paths import ROOT, _sites
 
@@ -491,6 +495,138 @@ def test_each_run_of_a_held_scopes_pages_lists_only_the_heads_it_may_delete(
     assert "deleted 3; left 0" in capsys.readouterr().out
 
 
+# A label reach's documents in the namespaces it reached: (namespace, address, label set,
+# removals), each at version 5; the reach takes `doc://a`, `doc://x` and `doc://g`'s rows.
+_REACHED_ROWS: tuple[tuple[str, str, int, list[str]], ...] = (
+    ("team", "doc://a", 7, []),
+    ("team", "doc://b", 7, []),
+    ("team", "doc://g", 9, []),
+    ("shared", "doc://x", 0, [REMOVED]),
+)
+_REACHED_HEADS = f"SELECT namespace, source_uri FROM {HEADS} ORDER BY namespace, source_uri"
+
+
+async def _reached_world(ch: clickhouse_local.KeptCH) -> None:
+    for ns, uri, set_id, removed in _REACHED_ROWS:
+        await ch.execute(
+            "INSERT INTO loom.documents (org, namespace, source_uri, version, label_set_id,"
+            f" reach_removed) VALUES ('acme', '{ns}', '{uri}', 5, {set_id}, {removed!r})"
+        )
+
+
+@_LOCAL
+def test_the_document_steps_a_label_reach_takes_a_document_whole_with_take_its_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the document steps a label reach runs for the documents of another
+    namespace it takes whole (`hold_waits.run_page`, from `label_reach._erase_whole`) leave
+    their heads or take another document's: the heads' step is one of the release's
+    document steps, and under the page's include filter it deletes the heads of `doc://a`
+    and `doc://g` in `team` and keeps `doc://b`'s and `shared`'s `doc://x`'s."""
+    real = saga_steps.authority_steps
+    ran: list[str] = []
+
+    async def skipped(_org: str, _scope: Any) -> int:
+        return 0
+
+    def heads_alone(steps: Any) -> list[tuple[str, Any]]:
+        live = [(n, f if n == saga_steps.LABEL_HEADS_STEP else skipped) for n, f in real(steps)]
+        ran.extend(n for n, _ in live if n in saga_steps.DOCUMENT_STEPS)
+        return live
+
+    monkeypatch.setattr(saga_steps, "authority_steps", heads_alone)
+    monkeypatch.setattr(saga_steps, "forget_copy_by_ns", skipped)
+
+    async def scenario() -> list[dict[str, Any]]:
+        ch = _client(tmp_path)
+        monkeypatch.setattr(erasure_mutations, "_default_client", lambda: ch)
+        await _reached_world(ch)
+        keys = {
+            str(r["source_uri"]): int(r["k"])
+            for r in await ch.query_all(
+                f"SELECT DISTINCT source_uri, cityHash64(namespace, source_uri) AS k FROM {HEADS}"
+                " WHERE namespace = 'team'"
+            )
+        }
+        page = ("doc://a", "doc://g")
+        f = DocFilter(
+            mode="include",
+            doc_keys=(tuple(keys[u] for u in page),),
+            docs=tuple(("team", u) for u in page),
+        )
+        await release_waits._document_steps("acme", "team", f, erasure_id=ERASURE, user_id="")
+        return await ch.query_all(_REACHED_HEADS)
+
+    heads = asyncio.run(scenario())
+    assert saga_steps.LABEL_HEADS_STEP in ran
+    assert heads == [
+        {"namespace": "shared", "source_uri": "doc://x"},
+        {"namespace": "team", "source_uri": "doc://b"},
+    ]
+
+
+@_LOCAL
+@pytest.mark.parametrize("plan", ["org", {"team": [7]}], ids=["org", "scoped"])
+def test_re_verify_deletes_the_heads_a_label_reach_left_in_the_namespaces_it_reached(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    plan: Any,
+) -> None:
+    """Fails when `loom erasure-re-verify --completed-since` passes a namespace saga of
+    `legal` whose steps name `label_reached.erase` and the heads' own step, as one a build
+    without the heads' step started and this build finished: that build's label reach
+    took `team`'s `doc://a` (label set 7) and `shared`'s `doc://x` (a removal naming
+    `legal`) whole, and left their heads. The check finds the reach again at the
+    erasure's incarnation, counts the heads of the reached rows whose row is gone and,
+    with `--resume`, deletes them. It keeps `doc://b`'s head, of set 7, whose row stays;
+    `doc://g`'s, whose row is gone but whose set 9 the reach did not reach; and under a
+    plan that admits nothing in `shared`, `doc://x`'s. A saga whose steps name no label
+    reach reads no reach."""
+    monkeypatch.setattr(saga_steps, "beside_holds", _beside)
+    at = datetime(2026, 12, 3, 9, 30, 5)
+    asked: list[tuple[str, list[str], int]] = []
+
+    async def reached(org: str, names: Any, *, before: int) -> dict[str, labels.Reached]:
+        asked.append((org, list(names), before))
+        return {"shared": labels.Reached((), (REMOVED,)), "team": labels.Reached((7,), ())}
+
+    monkeypatch.setattr(labels, "label_reached_rows", reached)
+    steps = ["documents.tombstone", saga_steps.LABEL_HEADS_STEP]
+    plain = {"id": ERASURE, "org": "acme", "steps_completed": steps, "detail": ""}
+    row = {
+        **plain,
+        "steps_completed": [*steps, label_reach.STEP],
+        "detail": json.dumps({label_reach.PLAN_KEY: plan}),
+    }
+
+    async def scenario() -> tuple[int, int, int, list[dict[str, Any]]]:
+        ch = _client(tmp_path)
+        await _reached_world(ch)
+        # the label reach, by a build without the heads' step, and another delete at `doc://g`
+        await ch.execute(
+            "DELETE FROM loom.documents WHERE source_uri IN ('doc://a', 'doc://g', 'doc://x')"
+        )
+        with erasure_mutations.recorded_scope(at):
+            none = await hygiene._label_heads_left(ch, plain, "namespace", ["legal"], resume=True)
+            counted = await hygiene._label_heads_left(ch, row, "namespace", ["legal"], resume=False)
+            after = await hygiene._label_heads_left(ch, row, "namespace", ["legal"], resume=True)
+        return none, counted, after, await ch.query_all(_REACHED_HEADS)
+
+    none, counted, after, heads = asyncio.run(scenario())
+    found = 2 if plan == "org" else 1
+    assert (none, counted, after) == (0, found, 0)
+    assert asked == [("acme", ["legal"], label_reach.incarnation_at(at.timestamp()))] * 2
+    kept = [("team", "doc://b"), ("team", "doc://g")]
+    if plan != "org":
+        kept.insert(0, ("shared", "doc://x"))
+    assert heads == [{"namespace": ns, "source_uri": u} for ns, u in kept]
+    out = capsys.readouterr().out
+    assert "label heads a label reach in team left: 1\n" in out
+    assert ("label heads a label reach in shared left: 1\n" in out) == (plan == "org")
+    assert "label heads a label reach in team left: deleted 1; left 0" in out
+
+
 _SINCE = datetime(2026, 1, 2, 3, 4, 5)
 _AFTER, _BEFORE = "'2026-01-02 04:00:00'", "'2026-01-02 02:00:00'"
 _RELEASE_USER = "00000000-0000-0000-0000-0000000004e2"
@@ -672,9 +808,9 @@ def test_a_hold_placed_since_a_release_keeps_the_heads_of_its_document(
 def test_the_released_waits_are_the_done_rows_of_document_scopes_since(tmp_path: Path) -> None:
     """Fails when `released_since` takes a wait by anything but its release finishing at
     or after the time in a scope whose release deletes document rows, or when its pages
-    skip or repeat a row: of `acme`'s waits, `doc://a` and `doc://b` finished since,
-    `doc://c` before, `doc://d` still waits and `doc://e` is a speaker's; `other`'s
-    `doc://f` finished since."""
+    skip or repeat a row: of `acme`'s waits, `doc://a`, `doc://b` and a label reach's
+    `doc://g` finished since, `doc://c` before, `doc://d` still waits and `doc://e` is a
+    speaker's; `other`'s `doc://f` finished since."""
     from server.erasure.store import hold_waits as waits_store
 
     async def scenario() -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
@@ -685,6 +821,7 @@ def test_the_released_waits_are_the_done_rows_of_document_scopes_since(tmp_path:
         await _wait(ch, _RELEASE_NS, "team", "doc://d", "namespace", state="waiting")
         await _wait(ch, _RELEASE_NS, "team", "doc://e", "speaker")
         await _wait(ch, _RELEASE_NS, "team", "doc://f", "namespace", org="other")
+        await _wait(ch, _RELEASE_NS, "team", "doc://g", label_reach.WAIT_SCOPE)
         paged: list[tuple[str, str]] = []
         after = None
         while True:
@@ -698,8 +835,13 @@ def test_the_released_waits_are_the_done_rows_of_document_scopes_since(tmp_path:
         return paged, [(str(r["org"]), str(r["source_uri"])) for r in of_acme]
 
     paged, of_acme = asyncio.run(scenario())
-    assert paged == [("acme", "doc://a"), ("acme", "doc://b"), ("other", "doc://f")]
-    assert of_acme == [("acme", "doc://a"), ("acme", "doc://b")]
+    assert paged == [
+        ("acme", "doc://a"),
+        ("acme", "doc://b"),
+        ("acme", "doc://g"),
+        ("other", "doc://f"),
+    ]
+    assert of_acme == [("acme", "doc://a"), ("acme", "doc://b"), ("acme", "doc://g")]
 
 
 # The deletes of `loom.documents` rows that write no label head again, each with why the
