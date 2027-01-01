@@ -331,6 +331,7 @@ async def test_the_label_heads_delete_is_checked_against_the_move_listing(
     assert on_a_cell == [frozenset({"x"})]
     [(sql, _, _)] = client.calls
     assert "DELETE FROM loom.document_label_heads" in sql
+    assert len(client.reads) == 1  # waited for: the rewrite that follows needs it done
 
 
 @pytest.mark.asyncio
