@@ -1007,8 +1007,8 @@ async def retire_vectors_for_keys(
     (`refusals.publication`).
     `entity_vectors_first`: the entity_vectors tombstones are sent before the
     memory_embeddings ones rather than after them. The memory_embeddings rows are what
-    the sensitivity invariant counts ("a high row has no embedding row"), so in that
-    order a failure leaves the key counted.
+    the sensitivity invariant counts ("a high row has no embedding row"), so a failure of
+    the entity_vectors tombstones leaves the key counted.
     Returns the memory_embeddings rows retired."""
     from server.core.datetimes import naive_utc_now
 
