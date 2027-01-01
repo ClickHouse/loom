@@ -12,10 +12,11 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.drafts import CODE_DRAFT_AGENT, DraftRow, OpenCounts, OpenRow
 from server.knowledge.store.documents import excluded_sql
@@ -91,9 +92,12 @@ _HOLDS = f"""((o.base_revision > 0 AND h.live = 1 AND h.revision = o.base_revisi
 
 # The effective-open drafts of the namespaces `{dns}`: stored `open` and still on their
 # base (`_HOLDS`), judged against every head, so a head hidden from the reader is never
-# taken for no head. With `condition`, the reader's label condition, a draft at an address
+# taken for no head. With `judged`, the reader's label conditions, a draft at an address
 # whose newest row, a deleted one included, the condition leaves out is not served either,
-# as `documents.label_hidden` answers that document as missing.
+# as `documents.label_hidden` answers that document as missing, nor one whose recorded
+# label it leaves out (`_RECORDED`, `drafts.label_served`); a draft that records none of
+# its own is judged by the address's row alone, which, while it is open, is the row it
+# was written over.
 # `org` names the org's parameter, so a list statement can bind its own;
 # `detail` adds what a lister serves (the author's agent, the stored dry run and both
 # sizes); `docs` keeps the drafts of `{docs}` only; `excluded`
@@ -113,7 +117,7 @@ _LIVE_BYTES = ", content.size AS live_bytes"
 
 def _effective_open(
     org: str,
-    condition: str | None,
+    judged: _Judged | None,
     *,
     detail: bool = False,
     docs: bool = False,
@@ -127,14 +131,14 @@ def _effective_open(
         "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.document_drafts"
         f" WHERE {in_namespaces} AND state = 'open'{kept})"
     )
-    not_hidden = (
-        ""
-        if condition is None
-        else f"""
+    recorded = not_hidden = ""
+    if judged is not None:
+        recorded = f" AND {judged.recorded}"
+        if judged.documents is not None:
+            not_hidden = f"""
   AND (o.namespace, o.source_uri) NOT IN (
       SELECT namespace, source_uri FROM loom.documents FINAL
-      WHERE {in_namespaces} AND {addresses} AND NOT {condition})"""
-    )
+      WHERE {in_namespaces} AND {addresses} AND NOT {judged.documents})"""
     return f"""
 SELECT o.namespace AS namespace, o.source_uri AS source_uri, o.actor AS actor,
        o.created_at AS created_at{_DETAIL_OUTER if detail else ""}
@@ -142,7 +146,7 @@ FROM (
     SELECT namespace, source_uri, agent, actor, base_revision, replaces,
            created_at{_DETAIL_INNER if detail else ""}
     FROM loom.document_drafts FINAL
-    WHERE {in_namespaces} AND state = 'open'{kept}
+    WHERE {in_namespaces} AND state = 'open'{kept}{recorded}
 ) AS o
 LEFT JOIN (
     SELECT namespace, source_uri, revision, 1 AS live{_LIVE_BYTES if detail else ""}
@@ -153,11 +157,112 @@ WHERE {_HOLDS}{not_hidden}
 """
 
 
-async def _condition(params: dict[str, Any], org: str, namespaces: Sequence[str]) -> str | None:
-    """The reader's label condition over `namespaces` for `_effective_open`, its values set
-    in `params`; None while it leaves no row of them out, so no draft is held back."""
-    scope = await label_scope.scope(org, namespaces)
-    return label_scope.namespaces_sql(scope, params) if scope.narrows else None
+@dataclass(frozen=True, slots=True)
+class _Judged:
+    """A reader's label conditions over the drafts of some namespaces, rendered: over the
+    address's newest row (`documents`; None for a statement whose caller applies it, a
+    list of documents), and over the label a draft records (`recorded`, `_RECORDED`)."""
+
+    documents: str | None
+    recorded: str
+
+
+# A draft whose recorded label (`computed`) the reader's condition `{condition}`, rendered
+# over the draft's own label columns, leaves out is not served; a draft that records none
+# of its own is judged by its address's row (`drafts.label_served`).
+_RECORDED = "(label_recorded != 'computed' OR {condition})"
+
+
+def _recorded(params: dict[str, Any], scope: label_scope.LabelScope, prefix: str) -> str:
+    """`_RECORDED` under `scope`, its values set in `params` under `prefix`."""
+    return _RECORDED.format(condition=label_scope.namespaces_sql(scope, params, prefix=prefix))
+
+
+async def _judged(params: dict[str, Any], org: str, namespaces: Sequence[str]) -> _Judged | None:
+    """The reader's label conditions over `namespaces` for `_effective_open`, their values
+    set in `params`; None while they leave no row of them out, so no draft is held back.
+    The request's store figures are held back by the scope first
+    (`request_work.withhold_store_parts_under`): the statement reads every draft and head
+    at the addresses and judges them after the merge."""
+    scope = await request_work.scope_and_withhold(org, namespaces)
+    if not scope.narrows:
+        return None
+    return _Judged(label_scope.namespaces_sql(scope, params), _recorded(params, scope, "dl"))
+
+
+def _serving(
+    params: dict[str, Any],
+    scope: label_scope.LabelScope,
+    namespaces: Sequence[str],
+    prefix: str,
+    *,
+    addresses_judged: bool = True,
+) -> _Judged | None:
+    """The conditions `_served` keeps the drafts of `namespaces` a reader under `scope` is
+    served by, their values set in `params` under `prefix`: the namespaces the scope
+    leaves a row out of (`{prefix}_lo`), the condition over a draft's recorded label
+    (`_RECORDED`) and, with `addresses_judged`, the condition over the address's newest
+    row; a list of documents, which takes that condition itself, passes False. None while
+    the scope leaves no row of `namespaces` out: every draft is served."""
+    left_out = sorted({ns for ns in namespaces if scope.leaves_out(ns)})
+    if not left_out:
+        return None
+    params[f"{prefix}_lo"] = left_out
+    documents = (
+        label_scope.namespaces_sql(scope, params, prefix=f"{prefix}_d")
+        if addresses_judged
+        else None
+    )
+    return _Judged(documents, _recorded(params, scope, f"{prefix}_r"))
+
+
+# What `_served` reads of each head at a draft's address, as codes beside its address: a
+# live head its revision and `_LIVE`, a deleted one nothing; with the condition, a head it
+# leaves out `_HIDDEN` alone. One read, one set, which each of the statement's tests asks.
+_HIDDEN, _LIVE = "toInt64(-1)", "toInt64(-2)"
+_LIVE_CODES = f"if(superseded_at IS NULL, [{_LIVE}, toInt64(revision)], [])"
+
+
+def _served(judged: _Judged | None, *, org: str, kept: str, prefix: str) -> str:
+    """' AND …' keeping, of a FINAL read of the drafts that `kept` keeps (the read's own
+    terms, each with its leading ` AND`), the drafts a reader is served under `judged`
+    (`_serving`, under the same `prefix`), as `drafts.label_served` judges each with its
+    head: a draft that records its label (`computed`) by that label (`_RECORDED`); one
+    that records none of its own while its address still holds what it was written over
+    (`drafts.holds_base`, by the live heads ClickHouse holds), and otherwise only in a
+    namespace the scope leaves no row out of. With `judged.documents`, a draft at an
+    address whose newest row, a deleted one included, the condition leaves out is not
+    served either, as `documents.label_hidden` answers it. The heads at the addresses of
+    the namespaces the scope leaves a row out of are read once (`_LIVE_CODES`); without
+    the condition only those of the drafts that record no label, which alone need them.
+    '' for no `judged`."""
+    if judged is None:
+        return ""
+    # Only a namespace the scope leaves a row out of asks the heads: one it leaves none
+    # out of serves each draft whatever its head, and the condition keeps each head there.
+    left_out = f"org = {{{org}:String}} AND namespace IN {{{prefix}_lo:Array(String)}}"
+    drafted = f"SELECT namespace, source_uri FROM loom.document_drafts WHERE {left_out}{kept}"
+    codes = _LIVE_CODES
+    if judged.documents is None:
+        drafted += " AND label_recorded != 'computed'"
+    else:
+        codes = f"if(NOT {judged.documents}, [{_HIDDEN}], {_LIVE_CODES})"
+    heads = (
+        f"(SELECT namespace, source_uri, arrayJoin({codes}) FROM loom.documents FINAL"
+        f" WHERE {left_out} AND (namespace, source_uri) IN ({drafted}))"
+    )
+    holds = (
+        f"if(base_revision = 0 AND (notEmpty(replaces) OR agent = '{CODE_DRAFT_AGENT}'),"
+        f" (namespace, source_uri, {_LIVE}) NOT IN {heads},"
+        f" (namespace, source_uri, toInt64(base_revision)) IN {heads})"
+    )
+    term = (
+        f" AND {judged.recorded} AND (label_recorded = 'computed'"
+        f" OR NOT has({{{prefix}_lo:Array(String)}}, namespace) OR {holds})"
+    )
+    if judged.documents is not None:
+        term += f" AND (namespace, source_uri, {_HIDDEN}) NOT IN {heads}"
+    return term
 
 
 def _pairs(value: Any, a: str, b: str) -> tuple[tuple[str, str], ...]:
@@ -246,14 +351,37 @@ async def get(
 
 
 async def of_document(
-    org: str, namespace: str, source_uri: str, *, since: datetime, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    since: datetime,
+    scope: label_scope.LabelScope | None = None,
+    ch: _CHClient | None = None,
 ) -> list[DraftRow]:
     """The document's drafts stored open or changed since `since`, newest first, without
-    their text."""
+    their text. Under `scope`, when it leaves a row of the namespace out, a draft it does
+    not serve is left out by the statement (`_served`, as `drafts.label_served` judges
+    it, by the live heads ClickHouse holds), so it takes no place under the limit: one
+    whose recorded label the scope leaves out, and one that records none of its own and
+    no longer holds its base. The caller judges what it reads against the head it read
+    (`drafts.label_served`)."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "uri": source_uri,
+        "since": since,
+        "n": _ROWS_MAX,
+    }
+    served = ""
+    if scope is not None:
+        # The caller judges the address's newest row, which it reads, so this judges drafts.
+        judged = _serving(params, scope, [namespace], "dg", addresses_judged=False)
+        served = _served(judged, org="org", kept=" AND source_uri = {uri:String}", prefix="dg")
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_LIGHT} FROM {TABLE} FINAL WHERE {_DOC} AND {_KEPT}"
+        f"SELECT {_LIGHT} FROM {TABLE} FINAL WHERE {_DOC} AND {_KEPT}{served}"
         " ORDER BY updated_at DESC LIMIT {n:UInt32}",
-        {"org": org, "ns": namespace, "uri": source_uri, "since": since, "n": _ROWS_MAX},
+        params,
     )
     return [decoded(r) for r in rows]
 
@@ -332,10 +460,10 @@ async def open_counts(
 ) -> dict[str, OpenCounts]:
     """namespace -> its effective-open drafts, those `actor` wrote and the oldest one's
     `created_at`, for those of `namespaces` that hold one (S-D3), but those at the
-    addresses `exclude` leaves out (`documents.excluded_sql`), and those at an address the
-    label condition hides from the reader; `scoped=False` counts these too, as a write's
-    draft limits do, so a writer is charged for every open draft whatever heads it may
-    read."""
+    addresses `exclude` leaves out (`documents.excluded_sql`), and those the label
+    conditions hide from the reader, by their address or the label they record
+    (`_effective_open`); `scoped=False` counts these too, as a write's draft limits do, so
+    a writer is charged for every open draft whatever it may read."""
     if not namespaces:
         return {}
     params: dict[str, Any] = {
@@ -344,8 +472,8 @@ async def open_counts(
         "actor": actor,
         "n": len(namespaces),
     }
-    condition = await _condition(params, org, namespaces) if scoped else None
-    effective = _effective_open("org", condition, excluded=excluded_sql(params, exclude))
+    judged = await _judged(params, org, namespaces) if scoped else None
+    effective = _effective_open("org", judged, excluded=excluded_sql(params, exclude))
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, count() AS total, countIf(actor = {actor:String}) AS mine,"
         f" min(created_at) AS oldest FROM ({effective}) GROUP BY namespace"
@@ -368,7 +496,8 @@ async def open_rows(
 ) -> list[OpenRow]:
     """The effective-open drafts of `namespaces` (of the `docs` documents only, when
     given), oldest first, without their text, but those at the addresses `exclude` leaves
-    out (`documents.excluded_sql`): what the listers serve."""
+    out (`documents.excluded_sql`) and those the label conditions hide from the reader
+    (`_effective_open`): what the listers serve."""
     if not namespaces or (docs is not None and not docs):
         return []
     params: dict[str, Any] = {"org": org, "dns": sorted(set(namespaces)), "n": limit}
@@ -376,7 +505,7 @@ async def open_rows(
         params["docs"] = [tuple(d) for d in docs]
     effective = _effective_open(
         "org",
-        await _condition(params, org, namespaces),
+        await _judged(params, org, namespaces),
         detail=True,
         docs=docs is not None,
         excluded=excluded_sql(params, exclude),
@@ -432,30 +561,56 @@ async def published_notes(
     }
 
 
-def open_keys_term(params: dict[str, Any], org: str, namespaces: Sequence[str]) -> str:
+def open_keys_term(
+    params: dict[str, Any], org: str, namespaces: Sequence[str], scope: label_scope.LabelScope
+) -> str:
     """A `loom.documents` list term keeping the documents of `namespaces` that hold an
-    effective-open draft (none for no namespace); sets its parameters in `params`. The
-    list it narrows takes the label condition, so its own read of the documents names
-    the namespaces alone."""
+    effective-open draft a reader under `scope`, the list's, is served (none for no
+    namespace); sets its parameters in `params`. The list it narrows takes the label
+    condition, so its own read of the documents names the namespaces alone, and a draft is
+    judged by the label it records (`_RECORDED`)."""
     if not namespaces:
         return "0"
     params["dorg"] = org
     params["dns"] = sorted(set(namespaces))
-    effective = _effective_open("dorg", None)
+    judged = _Judged(None, _recorded(params, scope, "dk")) if scope.narrows else None
+    effective = _effective_open("dorg", judged)
     return f"(namespace, source_uri) IN (SELECT namespace, source_uri FROM ({effective}))"
 
 
 def actor_keys_term(
-    params: dict[str, Any], org: str, namespaces: Sequence[str], *, actor: str, since: datetime
+    params: dict[str, Any],
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    actor: str,
+    since: datetime,
+    scope: label_scope.LabelScope,
 ) -> str:
     """A `loom.documents` list term keeping the documents of `namespaces` that `actor`
-    holds a draft of changed since `since` (versions only grow `updated_at`, so any
-    version that late is one of a draft still that late); sets its parameters."""
+    holds a draft of changed since `since` that a reader under `scope`, the list's, is
+    served (`_served`); sets its parameters. While the scope leaves no row of them out,
+    the drafts are read without FINAL: versions only grow `updated_at`, so any version that
+    late is one of a draft still that late. Otherwise each draft is judged by its newest
+    version, read under FINAL, the actor bloom index narrowing the keys first."""
     params |= {"dorg": org, "mns": sorted(set(namespaces)), "dactor": actor, "dsince": since}
+    mine = "org = {dorg:String} AND namespace IN {mns:Array(String)} AND actor = {dactor:String}"
+    late = " AND updated_at >= {dsince:DateTime64(3)}"
+    served = _served(
+        _serving(params, scope, namespaces, "dm", addresses_judged=False),
+        org="dorg",
+        kept=f" AND actor = {{dactor:String}}{late}",
+        prefix="dm",
+    )
+    if not served:
+        return (
+            "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.document_drafts"
+            f" WHERE {mine}{late})"
+        )
     return (
         "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.document_drafts"
-        " WHERE org = {dorg:String} AND namespace IN {mns:Array(String)}"
-        " AND actor = {dactor:String} AND updated_at >= {dsince:DateTime64(3)})"
+        f" FINAL WHERE {mine} AND (namespace, source_uri, draft_id) IN (SELECT namespace,"
+        f" source_uri, draft_id FROM loom.document_drafts WHERE {mine}){late}{served})"
     )
 
 
@@ -477,12 +632,15 @@ async def of_actor(
     since: datetime,
     uri_prefixes: Sequence[str] = (),
     limit: int,
+    scope: label_scope.LabelScope,
     exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DraftRow]:
     """`actor`'s drafts in `namespaces` changed since `since`, newest first, without their
-    text, but those at the addresses `exclude` leaves out (`documents.excluded_sql`); the
-    actor bloom index narrows the keys before FINAL merges them."""
+    text, but those at the addresses `exclude` leaves out (`documents.excluded_sql`) and
+    those a reader under `scope` is not served (`_served`), so a hidden draft takes no
+    place under the limit; the actor bloom index narrows the keys before FINAL merges
+    them."""
     if not namespaces:
         return []
     params: dict[str, Any] = {
@@ -493,13 +651,19 @@ async def of_actor(
         "n": limit,
     }
     prefixes = _prefix_term(params, uri_prefixes) + excluded_sql(params, exclude)
+    late = f" AND updated_at >= {{since:DateTime64(3)}}{prefixes}"
+    served = _served(
+        _serving(params, scope, namespaces, "da"),
+        org="org",
+        kept=f" AND actor = {{actor:String}}{late}",
+        prefix="da",
+    )
     mine = "org = {org:String} AND namespace IN {nss:Array(String)} AND actor = {actor:String}"
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_LIGHT} FROM {TABLE} FINAL WHERE {mine}"
         f" AND (namespace, source_uri, draft_id) IN"
         f" (SELECT namespace, source_uri, draft_id FROM {TABLE} WHERE {mine})"
-        f" AND updated_at >= {{since:DateTime64(3)}}{prefixes}"
-        " ORDER BY updated_at DESC LIMIT {n:UInt32}",
+        f"{late}{served} ORDER BY updated_at DESC LIMIT {{n:UInt32}}",
         params,
     )
     return [decoded(r) for r in rows]
@@ -512,21 +676,25 @@ async def of_namespaces(
     since: datetime,
     uri_prefixes: Sequence[str] = (),
     limit: int,
+    scope: label_scope.LabelScope,
     exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DraftRow]:
     """Every author's drafts in `namespaces` stored open or changed since `since`, stored
     open first, then newest first, without their text, but those at the addresses
-    `exclude` leaves out (`documents.excluded_sql`)."""
+    `exclude` leaves out (`documents.excluded_sql`) and those a reader under `scope` is not
+    served (`_served`), so a hidden draft takes no place under the limit."""
     if not namespaces:
         return []
     params: dict[str, Any] = {"org": org, "nss": sorted(set(namespaces)), "since": since}
     params["n"] = limit
     prefixes = _prefix_term(params, uri_prefixes) + excluded_sql(params, exclude)
+    kept = f" AND (state = 'open' OR updated_at >= {{since:DateTime64(3)}}){prefixes}"
+    judged = _serving(params, scope, namespaces, "dn")
+    served = _served(judged, org="org", kept=kept, prefix="dn")
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_LIGHT} FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
-        f" AND (state = 'open' OR updated_at >= {{since:DateTime64(3)}}){prefixes}"
+        f" WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}{kept}{served}"
         " ORDER BY (state = 'open') DESC, updated_at DESC LIMIT {n:UInt32}",
         params,
     )

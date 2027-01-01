@@ -342,3 +342,31 @@ def test_a_seeded_answer_is_shaped_only_when_it_is_measured_or_sent() -> None:
     sent.measure(seed)
     assert sent.blocks(seed) == ("seed", seed)
     assert shaped == [clamped, seed]
+
+
+@pytest.mark.parametrize("fenced", [True, False], ids=["read by the model", "parsed"])
+def test_a_floor_and_the_measure_after_it_shape_a_payload_once(fenced: bool) -> None:
+    """A fit reads a reply's floor and then measures the reply. Fails when the payload is
+    shaped or its text rendered more than once for the two and the blocks the reply
+    sends, or when a payload measured after it is given the first one's floor."""
+    shaped: list[Any] = []
+    rendered: list[Any] = []
+
+    def shape(payload: Any) -> Any:
+        shaped.append(payload)
+        return payload
+
+    def render(payload: Any, _: Any) -> str:
+        rendered.append(payload)
+        return "text"
+
+    first: dict[str, Any] = {"results": ["a"]}
+    sent = mcp_outcome._SentText(render, shape, fenced=fenced)
+    floor = sent.floor(first)
+    assert floor == (reply_chars(first), True) and rendered == []
+    assert sent.measure(first) >= floor.chars
+    assert sent.floor(first) == floor and sent.blocks(first) == ("text", first)
+    assert shaped == [first] and rendered == [first]
+    longer: dict[str, Any] = {"results": ["a", "b"]}
+    assert sent.floor(longer).chars == reply_chars(longer)
+    assert shaped == [first, longer] and rendered == [first]

@@ -212,8 +212,9 @@ def _setup() -> list[str]:
 @pytest.fixture
 def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     """The tables, the step's ClickHouse reads and deletes on them, and its other legs
-    (Postgres, documents, episodes, index purges) out of the way. The memory family alone
-    of the tables the step erases from, and the change requests' asks, which hold none."""
+    (Postgres, documents, drafts, episodes, index purges) out of the way. The memory
+    family alone of the tables the step erases from, and the change requests' asks, which
+    hold none."""
     client = KeptCH(tmp_path, *_setup())
 
     async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
@@ -241,6 +242,7 @@ def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     monkeypatch.setattr(steps_labels, "_untitle_threads", AsyncMock(return_value=0))
     monkeypatch.setattr(steps_labels, "reached_documents", AsyncMock(return_value=[]))
     monkeypatch.setattr(steps_labels, "reached_episodes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(steps_labels, "reached_drafts", AsyncMock(return_value={}))
     monkeypatch.setattr(steps_labels, "count_outside", AsyncMock(return_value=0))
     monkeypatch.setattr(hold_waits, "record_waits", AsyncMock(return_value=0))
     monkeypatch.setattr(label_reach.index_state, "request_purge", AsyncMock())

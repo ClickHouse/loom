@@ -1006,9 +1006,10 @@ async def _served_pool(ranked: list[Any], search_input: Any) -> list[Any]:
     search's page was checked, and a delivery ClickHouse has not published would put a
     row's old text in the prompt. The searches' own hits are checked again: the ask's
     model calls ran since. The pool as it is on ClickHouse."""
-    from server.memory.app.search.pg_validation import stale_flags
+    from server.memory.app.search.pg_validation import Verdict, stale_flags
 
-    stale = await stale_flags(search_input.org, search_input.namespace, ranked)
-    if any(stale):
-        logger.info("memory.ask: %d row(s) the authority no longer serves dropped", sum(stale))
-    return [h for h, s in zip(ranked, stale, strict=True) if not s]
+    verdicts = await stale_flags(search_input.org, search_input.namespace, ranked)
+    # A row of a key whose head the caller's scope leaves out is dropped uncounted.
+    if stale := sum(v == Verdict.STALE for v in verdicts):
+        logger.info("memory.ask: %d row(s) the authority no longer serves dropped", stale)
+    return [h for h, v in zip(ranked, verdicts, strict=True) if not v]

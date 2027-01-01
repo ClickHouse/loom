@@ -44,7 +44,7 @@ from server.memory.domain import prompt_fence
 from server.operations import read_projection
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import lean_results
-from server.transport.reply_budget import HTTP_MEASURE, Measure, fit_reply
+from server.transport.reply_budget import HTTP_MEASURE, Floor, Measure, fit_reply
 from server.transport.reply_shaping import (
     HIT_LISTS,
     PROJECTED_ONLY,
@@ -638,8 +638,10 @@ async def test_a_fenced_table_is_measured_and_fitted_as_it_is_sent():
     """Fails when a table of copied hits sent to a client whose model reads the structured
     content is measured with its rows unfenced: each row is fenced as the hit it stands
     for, by the columns and constants beside it, and a cut table fits its budget fenced.
-    `shaped_measure` keeps the transport's `fenced`. A list projected and made no table
-    measures each hit as its projection, fenced under the list's key."""
+    `shaped_measure` keeps the transport's `fenced` and names no floor: a floor of the
+    reply before it is shaped can be over what the shaped reply measures. A list
+    projected and made no table measures each hit as its projection, fenced under the
+    list's key."""
     from server.code.domain.units import reply_chars
 
     op, asked = "knowledge.search", _knowledge(format="table")
@@ -654,6 +656,8 @@ async def test_a_fenced_table_is_measured_and_fitted_as_it_is_sent():
     fenced = Measure(whole=fenced_chars, ascii=True, fenced=True)
     measure = shaped_measure(fenced, op, asked)
     assert measure.fenced and measure.whole({"results": hits}) == sent({"results": hits})
+    floored = dataclasses.replace(fenced, floor=lambda payload: Floor(reply_chars(payload), True))
+    assert shaped_measure(floored, op, asked).floor is None
     table, _ = prompt_fence.fence_untrusted(
         tabulate_items({"results": hits}, ["results"]), prompt_fence.new_nonce()
     )

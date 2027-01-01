@@ -53,7 +53,7 @@ def test_a_direct_call_can_reach_a_method_beyond_the_page() -> None:
 
 
 @pytest.mark.parametrize("slot", [1, 6])
-def test_a_function_can_keep_a_namesake_in_place_and_still_show_its_helper(slot: int) -> None:
+async def test_a_function_can_keep_a_namesake_in_place_and_still_show_its_helper(slot: int) -> None:
     st = _SearchState(
         CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
     )
@@ -62,7 +62,7 @@ def test_a_function_can_keep_a_namesake_in_place_and_still_show_its_helper(slot:
     noise = [_unit("other.ts", f"other::f{i}", f"function f{i}() {{}}") for i in range(6)]
     ranked = [entry, *noise, _HELPER]
     ranked.insert(slot, namesake)
-    placed = place_related(st, ranked, _QUESTION, [])
+    placed = await place_related(st, ranked, _QUESTION, [])
     assert placed[slot] == namesake
     assert placed[2 if slot == 1 else 1] == _HELPER
     assert [u for u in placed if u in noise] == noise
@@ -263,7 +263,7 @@ if (this.#notify) { this.#sender.notify(job); }`;
             True,
             fusion_signals=True,
         )
-        order = place_related(st, rows, _TOGGLE_QUERY, [])
+        order = await place_related(st, rows, _TOGGLE_QUERY, [])
         assert st.body_group == tuple(u.unit_id for u in rows)
         await _serve_page(
             Mock(spec_set=[]),
@@ -361,7 +361,7 @@ async def test_an_expired_request_keeps_the_page_without_parsing(
     st = _SearchState(
         CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
     )
-    order = place_related(st, [lead, factory, _GUARD], _TOGGLE_QUERY, [])
+    order = await place_related(st, [lead, factory, _GUARD], _TOGGLE_QUERY, [])
     st.result.budget = Budget(0)
     await _serve_page(
         Mock(spec_set=[]),
@@ -395,7 +395,7 @@ def test_the_first_parse_can_use_up_the_time_for_the_second(
 
 
 @pytest.mark.parametrize("case", ["chain", "split", "gap", "overlap", "another", "duplicate"])
-def test_search_can_use_one_contiguous_part_of_a_factory(case: str) -> None:
+async def test_search_can_use_one_contiguous_part_of_a_factory(case: str) -> None:
     st = _SearchState(
         CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
     )
@@ -424,7 +424,7 @@ def test_search_can_use_one_contiguous_part_of_a_factory(case: str) -> None:
             head.unit_id = rest.unit_id
         duplicates.append(head)
     ranked = [lead, noise, guard, rest]
-    result = place_related(st, ranked, _TOGGLE_QUERY, duplicates)
+    result = await place_related(st, ranked, _TOGGLE_QUERY, duplicates)
     if case in ("chain", "split"):
         assert [u.unit_id for u in result] == [
             lead.unit_id,
