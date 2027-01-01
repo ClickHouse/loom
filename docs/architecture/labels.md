@@ -5944,7 +5944,8 @@ carries the entry of each labelled row it counts, named or not, and `knowledge.b
 batch row carries the entries the request noted at the address of every document it
 counts: neither is served to a reader of only some of the rows its `count` counts. The
 `memory.copy_rule.run` row of a preview or run carries the entry of each labelled copy
-whose state it counts, beside those the request noted of the proposals it wrote. It
+whose state it counts, and of each label whose bound of undecided proposals deferred a
+match, beside those the request noted of the proposals it wrote. It
 carries no candidate's entry: its counts over the source are answered only to a reader of
 the source who holds every removal entry of it ([copy
 rules](copy-rules.md#who-reads-a-runs-record)). The row of a preview, the owner's run or a
@@ -8149,8 +8150,12 @@ tombstoned one included.
     which every viewer of the destination reads, learns that such a row is there. A
     proposal the owner's run wrote beside an accepted copy it is not served leaves two
     live copies of the source across the two names, and a call that reads both is
-    answered by the accepted one. The bound of 25 undecided proposals counts those the
-    caller is not served, so a new match beside them can answer `deferred`. Under the
+    answered by the accepted one. The bound of 25 undecided proposals counts only those
+    every reader of the destination reads, so no other proposal defers a match or makes a
+    run `waiting`. Each other label holds 25 of its own, which a write judges by the
+    proposals of its copy's label alone: a caller told of a proposal the run wrote that it
+    is not served, such as a requester who reads the source, can learn from a match
+    deferred so that the rule holds 25 proposals of that label. Under the
     ClickHouse authority a run on another replica within its watermark poll of a new label
     set (`acl_watermark_poll_seconds`) may not read the proposal just written under that
     set, and writes the source's proposal again over it, one more version and audit row.

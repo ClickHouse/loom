@@ -9,7 +9,8 @@ conditions that remain would select more than its owner saved.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -33,9 +34,11 @@ MAX_RULES = 100
 # read more.
 # not a setting: a rule that selects more is narrowed by its owner
 MAX_CANDIDATES = 1000
-# Undecided proposals one rule holds in its destination, at most: a run writes up to
-# the room left and defers the rest, so the review queue a rule feeds stays one a
-# person can read, and a run stays inside its latency budget.
+# Undecided proposals one rule holds in its destination under one label, at most: those
+# every reader of the destination reads, and those of each other label apart
+# (`LabelBound`). A run writes up to the room the first leave and defers the rest, so the
+# review queue a rule feeds stays one a person can read, and a run stays inside its
+# latency budget.
 # not a setting: the owner narrows a rule that proposes more than its reviewers decide
 MAX_PENDING = 25
 # Copies whose source stopped matching that one answer lists; all of them are counted.
@@ -389,3 +392,53 @@ def matches(conditions: CopyRuleConditions, row: Any, now: datetime) -> bool:
 def rules_claim(org: str, namespace: str) -> str:
     """Serialize publication consent checks with changes to the team's rules."""
     return "copy-rules:" + json.dumps([org, namespace])
+
+
+# The label a proposal is stored under, which decides who reads it: the name it is stored
+# in (the destination or its derived shadow), its label set, its entries and its removals.
+LabelKey = tuple[str, int, tuple[str, ...], tuple[str, ...]]
+
+
+def label_key(
+    namespace: str, label_set_id: int, entries: Iterable[str], removed: Iterable[str]
+) -> LabelKey:
+    """The label of a row stored under `namespace` with those label columns."""
+    return (str(namespace), int(label_set_id), tuple(map(str, entries)), tuple(map(str, removed)))
+
+
+class LabelBound:
+    """A rule's undecided proposals under each label some reader of the destination does
+    not read, as one run writes them: at most `MAX_PENDING` a label. Whether a proposal of
+    one label is written turns on the proposals of that label alone, which every reader of
+    the proposal reads too. A run holds the rule's claim, so the counts its evaluation read
+    stay exact while it writes.
+    `full` keeps each label it finds at the bound, whose entry the run's audit row carries
+    (`entries`)."""
+
+    def __init__(self, held: Mapping[LabelKey, int]) -> None:
+        self._held = Counter(held)
+        self._full: dict[LabelKey, None] = {}
+
+    def full(self, key: LabelKey) -> bool:
+        """Whether the rule holds `MAX_PENDING` undecided proposals of the label `key`, so
+        a proposal of it waits."""
+        if self._held[key] < MAX_PENDING:
+            return False
+        self._full[key] = None
+        return True
+
+    def took(self, key: LabelKey) -> None:
+        """Count a proposal written under the label `key`."""
+        self._held[key] += 1
+
+    def entries(self) -> list[dict[str, Any]]:
+        """The label entry of each label `full` found at the bound."""
+        return [
+            {
+                "namespace": name,
+                "label_set_id": label_set_id,
+                "input_namespaces": list(entries),
+                "reach_removed": list(removed),
+            }
+            for name, label_set_id, entries, removed in self._full
+        ]

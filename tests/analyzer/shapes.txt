@@ -1113,6 +1113,7 @@
 1ecf53544320	WITH ( SELECT (groupUniqArrayIf(memory, own), groupUniqArrayIf(memory, NOT own), groupUniqArrayIf(memory, held)) FROM ( SELECT (memory_key, mid) AS memory, true AS own, false AS held FROM ( SELECT mem
 1edb69352ff9	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occ
 1edcc9be2883	SELECT thread_id, msg_id, any(role) AS role, argMax(substringUTF8(content, ?, {listed:UInt32}), ts) AS content, max(c.saved_at) AS saved_at FROM loom.conversations AS c WHERE org = {org:String} AND (n
+1ee78e55f155	SELECT countIf(status = ? AND served) AS pending, countIf(status = ? AND everyone) AS shared, arraySlice(groupArrayIf(toString(memory_id), status = ? AND everyone), ?, {bound:UInt32}) AS shared_ids, g
 1eed9faa7e0c	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 1f0523ea7cc7	SELECT namespace, uniqExact(row_key) AS n FROM loom.speaker_outside_rows FINAL WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND hasAny(person_sha256, {person:Array(String)}) AND remov
 1f165fadb342	SELECT count() AS n FROM loom.document_open_marks WHERE org = {org:String} AND has(arrayMap(u -> lowerUTF8(u), {uids:Array(String)}), lowerUTF8(user_id)) AND version < toUnixTimestamp64Nano({cut:DateT
@@ -1708,6 +1709,7 @@
 2e8f2e1e9ae0	SELECT count() AS n FROM loom.document_anchors WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 2e96f6edcda1	SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line, argMax(from_qualified_name, version) AS from_qualified_name, argMax(to_qualified_name, version) AS to_qualified_name, argMax(confidenc
 2e9b7376a93f	SELECT path, lang, size_bytes, loc, chunk_count, symbol_count, blob_sha, countIf(lang != ?) OVER () AS scope_files, countIf(lang = ?) OVER () AS expected_output_files FROM loom.code_files FINAL WHERE
+2ea4eeca1601	SELECT countIf(status = ? AND served) AS pending, countIf(status = ? AND everyone) AS shared, arraySlice(groupArrayIf(toString(memory_id), status = ? AND everyone), ?, {bound:UInt32}) AS shared_ids, g
 2eb32a3e5744	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 2eb3b7e7f060	DELETE FROM loom.memory WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync = ?
 2eb4a3abb518	SELECT count() AS n FROM loom.document_marks WHERE (org = {org:String} AND namespace = {ns:String}) AND namespace NOT IN {f_ns:Array(String)}
@@ -6751,7 +6753,6 @@ b92cff82a8ca	SELECT source_uri, count() AS n FROM loom.document_label_heads WHER
 b9417cace153	SELECT count() AS n FROM loom.code_hook_events WHERE org = {org:String} AND namespace = {ns:String}
 b9501f6d40ba	SELECT count() AS n FROM loom.conversation_states WHERE org = {org:String} AND user_id = {uid:String}
 b954ca0e2dc9	SELECT count() AS n FROM loom.dataset_rows WHERE (org = {org:String} AND namespace = {ns:String}) AND cityHash64(namespace, source_uri) NOT IN {f_d0:Array(UInt64)}
-b9623cd8a061	SELECT countIf(status = ?) AS undecided, countIf(status = ? AND served) AS pending, countIf(status = ? AND everyone) AS shared, arraySlice(groupArrayIf(toString(memory_id), status = ? AND everyone), ?
 b964d2bd9520	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version, source_class, verified, label_set_i
 b96934aebec6	SELECT memory_type, toString(status) AS status, source_class, count() AS rows, min(updated_at) AS first_at, max(updated_at) AS last_at FROM loom.memory FINAL WHERE org = {org:String} AND (((namespace
 b96b0a06584e	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
@@ -9206,7 +9207,6 @@ fbae3c995a29	SELECT DISTINCT code_namespace, path, qualified_name, namespace, so
 fbbbcced58d9	SELECT path, splitByChar(?, arrayElement(splitByChar(?, path), ?))[?] AS stem FROM loom.code_files FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND splitByChar(
 fbc50186640f	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
 fbc7173ba3ec	SELECT path, facet_kind, name, line FROM loom.code_test_facets FINAL WHERE org = {org:String} AND namespace = {ns:String} AND path IN {paths:Array(String)} AND facet_kind = ? AND tombstoned_at IS NULL
-fbcdb486c7b7	SELECT countIf(status = ?) AS undecided, countIf(status = ? AND served) AS pending, countIf(status = ? AND everyone) AS shared, arraySlice(groupArrayIf(toString(memory_id), status = ? AND everyone), ?
 fbce1b635c21	SELECT max(version) AS v FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String} AND user_id = {scope_uid:String} AND session_id = {scope_sid:String} AND NOT hasAny(reach_removed, {lr_u:
 fbd1ef24012c	SELECT count() AS n FROM loom.tasks WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 fbd2556b8ad0	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_

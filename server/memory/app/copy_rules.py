@@ -9,7 +9,7 @@ live rules holds and two saves of one id are ordered: the second sees the first'
 `run` evaluates a rule memory by memory. It reads the rule, the source memories the
 conditions select, the destination's rows at their keys and the copies the rule's runs
 proposed. A preview writes nothing. A run writes each new match as a proposal under the
-owner's name (`copy_ops.copy_one`), up to the rule's bound of undecided proposals, so
+owner's name (`copy_ops.copy_one`), up to the rule's bounds of undecided proposals, so
 the destination's review decides every copy, and the owner accepts their own only where
 its review rule is off, on their own call (`reviewers.reviews_own`). On a
 single-user server only this machine reaches, the one user saves and runs rules
@@ -101,6 +101,8 @@ from server.memory.domain.copy_rules import (
     RUN_SUBJECT_WITHHELD,
     STOPPED_LISTED,
     CopyRuleConditions,
+    LabelBound,
+    LabelKey,
     canonical,
     counted_run,
     holds_people_tag,
@@ -143,8 +145,9 @@ KIND_ROW_APART = "kind_row_apart"
 # The label rules' refusals of a copy, each reported as the row's reason.
 _LABEL_REFUSALS = frozenset({"label_too_wide", "derived_from_mirror", KIND_ROW_APART})
 
-# How many times a run hands the place of a refused write to the next deferred candidate
-# (`_proposals`), so it attempts at most twice `MAX_PENDING` writes.
+# How many times a run hands the place of a write it refused, or deferred for its label's
+# bound, to the next deferred candidate (`_proposals`), so it attempts at most twice
+# `MAX_PENDING` writes.
 # not a setting: it follows from the bound of proposals one run writes
 HANDED_ON_MAX = MAX_PENDING
 
@@ -180,15 +183,13 @@ def _run_busy() -> OverloadedError:
 
 def run_outcome(made: Evaluated) -> tuple[str, str]:
     """The outcome and reason of a run that evaluated its rule: `waiting` when the rule
-    held its bound of undecided proposals when the run started (`Evaluated.bound_full`),
-    so nothing could be proposed, else `ran`. The outcome is the same for every viewer.
-    The bound counts every undecided proposal of the rule, labelled ones a viewer does not
-    read among them, and a full one is disclosed as a write's draft limit is
-    (`repo.copies`): `waiting` beside a `pending` below `MAX_PENDING` tells a viewer that
-    at least `MAX_PENDING` less that `pending` proposals it does not read exist, and
-    nothing of what they hold. A run that proposed nothing because every place went to a
-    write it refused or that failed is `ran`: deciding proposals would not let the next
-    run propose more, and its rows and `reasons` say why."""
+    held its bound of the undecided proposals every reader of the destination reads when
+    the run started (`Evaluated.bound_full`), so nothing could be proposed, else `ran`.
+    The outcome is the same for every viewer, and turns on no proposal a viewer does not
+    read: a labelled proposal takes no place under that bound, only under its own label's
+    (`LabelBound`). A run that proposed nothing because every place went to a write it
+    refused, that failed or whose label held its bound is `ran`: its rows and `reasons`
+    say why."""
     if made.bound_full:
         return "waiting", "deferred"
     return "ran", ""
@@ -752,6 +753,8 @@ async def evaluated(
         Proposed(o, None if o.status == "would_apply" or o.reason == "deferred" else copy)
         for o, copy in zip(judged.outcomes, judged.deciding, strict=True)
     ]
+    # The bound of each label but the one every reader reads, which the writes hold.
+    bound = LabelBound(judged.labelled)
     if not dry_run:
         # Each proposal is a new key in the destination: a run past the org's memories
         # limit is refused whole before the first, not cut off partway.
@@ -769,6 +772,7 @@ async def evaluated(
             ),
             scope=scope,
             source_label=judged.label,
+            label_bound=bound,
             actor=actor,
             audit_actor=audit_actor,
             trigger=trigger,
@@ -796,6 +800,9 @@ async def evaluated(
             if not hidden:
                 read.append(decider)
     field = audit_label.FIELD
+    # A match deferred because its label held its bound is counted by the proposals of
+    # that label: the audit row carries the label, as it does a copy that decided one.
+    full = bound.entries()
     served = _answer(stored, judged, shown, dry_run=dry_run, pending=judged.pending)
     shared = frozenset(
         m.outcome.target_memory_id for m in made if m.outcome.status == "applied" and m.everyone
@@ -811,8 +818,8 @@ async def evaluated(
         whole=_answer(stored, judged, outcomes, dry_run=dry_run, pending=judged.shared),
         served=served,
         told=served.model_copy(update={"pending": judged.shared}),
-        labels=audit_label.subject_field(*counted, *judged.stopped_labels)[field],
-        told_labels=audit_label.subject_field(*read, *judged.stopped_labels)[field],
+        labels=audit_label.subject_field(*counted, *full, *judged.stopped_labels)[field],
+        told_labels=audit_label.subject_field(*read, *full, *judged.stopped_labels)[field],
         applied_shared=len(shared),
         replaced=sum(
             1
@@ -845,7 +852,8 @@ class Evaluated(NamedTuple):
 
     `labels` and `told_labels` hold the label entry of each labelled copy whose state
     `whole` and `told` count, a copy that decided an outcome other than a collision or a
-    stopped copy, which the audit row carries (`_labelled_subject`). It carries no
+    stopped copy, and of each label whose bound deferred a match, which the audit row
+    carries (`_labelled_subject`). It carries no
     candidate's label: its counts over the source are answered only to a reader of the
     source who holds every removal entry of it (`copy_rule_audit.counted_sources`).
     `shared_copies` holds the copy ids of the proposals written that every reader of the
@@ -856,10 +864,10 @@ class Evaluated(NamedTuple):
     entry, which every reader of the source reads, and the run record keeps it: no write
     of a memory that carries a removal is counted there. A plain match takes its key and
     its place in the bound ahead of any match that carries a removal (`_plain_first`),
-    so within a run neither count depends on a memory some reader of the source does not
-    read. Across runs one can: the bound counts the labelled proposals earlier runs
-    wrote, which can fill it. `bound_full` holds when the rule held its bound of
-    undecided proposals as the run started (`run_outcome`)."""
+    so neither count depends on a memory some reader of the source does not read, and the
+    bound counts only the proposals every reader of the destination reads, so neither
+    depends on a labelled proposal earlier runs wrote. `bound_full` holds when the rule
+    held that bound as the run started (`run_outcome`)."""
 
     whole: MemoryCopyRuleRunOutput
     served: MemoryCopyRuleRunOutput
@@ -984,9 +992,12 @@ class _Evaluation(NamedTuple):
     # The label scope the source's own rows were read in, which a write reads its source
     # again in.
     label: LabelScope
-    # Whether the rule held its bound of undecided proposals, labelled ones included, when
-    # the destination was read: no match could be proposed.
+    # Whether the rule held its bound of the undecided proposals every reader of the
+    # destination reads when the destination was read: no match could be proposed.
     bound_full: bool
+    # The rule's other undecided proposals under each label (`repo.copies`), whatever the
+    # caller reads: the bound of each label (`LabelBound`).
+    labelled: Mapping[LabelKey, int]
     # The positions of `rows` in the order they take a key and a place in the bound
     # (`_plain_first`).
     order: list[int]
@@ -1096,12 +1107,13 @@ async def _evaluate(
         )
     # A source past the first 1000 is not known to have stopped matching.
     stopped, stopped_rows = (0, []) if truncated else (mine["stopped"], mine["stopped_rows"])
-    # The bound counts every undecided proposal of the rule, the ones the caller does not
-    # read too, so an outcome shows it when the bound is full, as a write's draft limits
-    # do; the answer counts only the ones the caller reads in `pending`.
+    # The bound counts the undecided proposals every reader of the destination reads, so no
+    # outcome turns on one some reader does not read; each labelled one counts under its
+    # own label, which a write judges once it knows the copy's label (`LabelBound`). The
+    # answer counts the ones the caller reads in `pending`.
     order = _plain_first(rows)
     judged, deciding = _outcomes(rows, excluded, held, order, caller_view=caller_view)
-    outcomes = _bounded(judged, MAX_PENDING - mine["undecided"], order)
+    outcomes = _bounded(judged, MAX_PENDING - mine["shared"], order)
     return _Evaluation(
         rows,
         outcomes,
@@ -1114,7 +1126,8 @@ async def _evaluate(
         stopped_labels=mine["stopped_labels"] if stopped else [],
         shared_ids=mine["shared_ids"],
         label=label,
-        bound_full=mine["undecided"] >= MAX_PENDING,
+        bound_full=mine["shared"] >= MAX_PENDING,
+        labelled=mine["labelled"],
         order=order,
     )
 
@@ -1159,7 +1172,8 @@ def _plain_first(rows: Sequence[Any]) -> list[int]:
 def _bounded(outcomes: list[Outcome], room: int, order: Sequence[int]) -> list[Outcome]:
     """`outcomes` with every new match after the first `room` in `order` deferred
     (`_plain_first`), each in its own place: a rule holds at most `MAX_PENDING` undecided
-    proposals."""
+    proposals that every reader of the destination reads, and a run writes at most
+    `room`."""
     out = list(outcomes)
     for n in order:
         if out[n].status == "would_apply":
@@ -1174,13 +1188,17 @@ async def _proposals(
 ) -> list[Proposed]:
     """Each candidate's outcome once a run wrote, and the copy that decided it: every
     `would_apply` row proposed in `order`, the order the candidates take a place in the
-    bound (`_plain_first`), by `_propose`. A write refused stores no proposal, so its place
-    goes to the next row in `order` the bound deferred, at most `HANDED_ON_MAX` times a
-    run: rows every run refuses, such as a kind's rows whose label stores them apart, then
-    take no place a later candidate needs. A plain row is written, and handed a place,
-    ahead of any row that carries a removal, so what a run decides of one does not depend
-    on a row some reader of the source does not read. A failed write keeps its place, for
-    the next run to try again."""
+    bound (`_plain_first`), by `_propose`. A write refused, or deferred because its copy's
+    label holds its bound (`LabelBound`), stores no proposal, so its place goes to the
+    next row in `order` the bound deferred, at most `HANDED_ON_MAX` times a run: rows every
+    run refuses, such as a kind's rows whose label stores them apart, then take no place a
+    later candidate needs. A plain row is written, and handed a place, ahead of any row
+    that carries a removal, so what a run decides of one does not depend on a row some
+    reader of the source does not read. Nor does whether a proposal every reader of the
+    destination reads is written depend on a label's bound: every plain row's copy carries
+    one label, so either each of them is such a proposal, written ahead of every row a
+    label's bound defers, or none is. A failed write keeps its place, for the next run to
+    try again."""
     out = list(made)
     free = handed = 0
     for i in order:
@@ -1191,9 +1209,15 @@ async def _proposals(
             free -= 1
             outcome = outcome._replace(status="would_apply", reason="")
         out[i] = await _propose(row, outcome, **write)
-        if out[i].outcome.status == "refused" and handed < HANDED_ON_MAX:
+        if _stored_none(out[i].outcome) and handed < HANDED_ON_MAX:
             free, handed = free + 1, handed + 1
     return out
+
+
+def _stored_none(outcome: Outcome) -> bool:
+    """Whether a write that took a place stored no proposal and keeps none: it was refused,
+    or its copy's label held its bound."""
+    return outcome.status == "refused" or outcome.reason == "deferred"
 
 
 async def _propose(row: Any, judged: Outcome, **write: Any) -> Proposed:

@@ -50,7 +50,7 @@ from server.memory.domain.copy_outcome import (
     source_exclusion,
     without_hidden_rows,
 )
-from server.memory.domain.copy_rules import UNATTENDED_TRIGGERS
+from server.memory.domain.copy_rules import UNATTENDED_TRIGGERS, LabelBound, label_key
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_aside_marked
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
@@ -304,6 +304,7 @@ async def copy_one(
     selects: Callable[[MemoryRow], bool],
     scope: ReadFilters,
     source_label: LabelScope,
+    label_bound: LabelBound,
     actor: str,
     audit_actor: str,
     trigger: str,
@@ -327,7 +328,10 @@ async def copy_one(
     leaves out, holds another text, is excluded or that `selects` no longer selects is
     `refused: changed`. The copy's label is computed from the source as the owner's copy
     (`labels.label_for_copy`): a copy that names a namespace is stored in the
-    destination's derived shadow, its label entries first. The heads at the copy's
+    destination's derived shadow, its label entries first. A copy some reader of the
+    destination would not read waits, `noop` with `deferred`, when the rule holds its
+    bound of undecided proposals of that label (`label_bound`), before the destination is
+    read; one it writes counts there. The heads at the copy's
     identity under both names are read with sequential consistency and judged again
     (`copy_outcome.outcome_with`), the owner's run less the rows its caller is not
     served (`judged_as_served`), and the insert holds the key to the head under the name
@@ -379,6 +383,15 @@ async def copy_one(
         return Proposed(Outcome("refused", "changed", ""))
     label = await labels.label_for_copy(src.org, src, namespace, trust.subject_of(actor))
     store = labels.store_namespace(namespace, label)
+    everyone = store == namespace and not label.label_set_id and not label.reach_removed
+    # A copy every reader reads took its place under the evaluation's bound.
+    bounded = (
+        None
+        if everyone
+        else label_key(store, label.label_set_id, label.entries, label.reach_removed)
+    )
+    if bounded is not None and label_bound.full(bounded):
+        return Proposed(Outcome("noop", "deferred", ""))
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
     keys = [(src.org, n, "-", "-", "-", src.memory_key) for n in (store, other_name)]
     heads = await copy_heads(keys, ch=ch)
@@ -456,6 +469,8 @@ async def copy_one(
         await memory_repo.insert_versions_over_heads(
             [row], [head], ch=ch, exact=True, on_send=landing.send, on_commit=landing.confirm
         )
+    if bounded is not None:
+        label_bound.took(bounded)
     superseded = [] if beside else _superseded(label, other)
     if superseded and served(other):
         await labels.supersede_other_name(superseded, "memory.copy_rule.run")
@@ -485,7 +500,6 @@ async def copy_one(
         },
         request_id=memory_id,
     )
-    everyone = store == namespace and not label.label_set_id and not label.reach_removed
     return Proposed(Outcome("applied", "", memory_id), everyone=everyone)
 
 

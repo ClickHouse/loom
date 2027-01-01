@@ -977,7 +977,7 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | ------------- | ------------------ | -------------------------------------------------------------------------------------------- |
 | `would_apply` |                    | A run would propose this memory to the destination.                                          |
 | `noop`        | `pending`          | The destination holds this memory as a proposal nobody has decided yet.                      |
-| `noop`        | `deferred`         | The rule already holds 25 undecided proposals. A run after some are decided proposes it.     |
+| `noop`        | `deferred`         | The rule holds 25 undecided proposals of its kind. A run after some are decided proposes it. |
 | `noop`        | `stopped_matching` | The destination holds a copy the rule proposed, and the rule no longer selects its source.   |
 | `noop`        | `diverged`         | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
 | `refused`     | `collision`        | Another memory you read in the destination, or an earlier one of this preview, uses the key. |
@@ -1000,8 +1000,8 @@ filed at the key with no agent, user or session, where the proposal would be sto
 refuses the run as `collision` whether you read it or not. A service account's preview and
 run, and a scheduled run, judge every memory at the key. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
-the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
-do not read too.
+the number of the rule's undecided proposals you read. The bound of 25 counts the ones
+every reader of the namespace reads, so a proposal you do not read changes no answer.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
 `-`), a memory outside the caller's read scope, or a labelled memory the caller is not
@@ -1057,9 +1057,10 @@ A run is refused before any memory is read when:
   Narrow the conditions: a run never covers a part of what a rule selects. A service
   account's run of such a rule answers 200 with `outcome: refused`.
 
-A rule holds at most 25 undecided proposals. A run writes up to that bound in key order
-and reports the rest as `noop` with `deferred`; run the rule again after a reviewer has
-decided some. One run of a rule writes at a time: a run sent while another is writing
+A rule holds at most 25 undecided proposals that every reader of the namespace reads,
+and at most 25 of each label that some readers do not read. A run writes up to the first
+bound in key order and reports the rest as `noop` with `deferred`, as it reports a memory
+whose copy's label already holds 25; run the rule again after a reviewer has decided some. One run of a rule writes at a time: a run sent while another is writing
 answers 503 `OVERLOADED` and writes nothing, so send it again once the first has answered.
 
 One memory's refusal does not fail the run. A memory whose source changed between the
@@ -1549,7 +1550,7 @@ The report's `coverage` lists the rules that ran (`rules_run`) and those that co
 (`rules_skipped`, also in `skipped` with the reason). Both name the evidence read
 (`evidence`) and, for `namespace.audit`, its summary reads, which most findings are
 measured against, and under the Postgres authority `projection`, the wait for ClickHouse
-to publish what the namespace committed
+to publish what the namespace committed that the caller's label scope admits
 ([storage authority](../architecture/storage-authority.md)). Under the Postgres
 authority `rules_skipped` also names `samples` when Postgres did not answer which
 sampled keys the authority holds; every sample read from the memory tables is then left
@@ -3068,8 +3069,8 @@ are refused. It changes nothing it reads and gives no recall credit. Like
   between the listing and the citation read have no hash. `complete` is false when
   the listing holds fewer rows than the view, the view's counts could not be read, or,
   under the Postgres authority, ClickHouse could not be shown to hold what the
-  namespace committed: the wait ran out or Postgres did not answer (`skipped` names
-  `projection`).
+  namespace committed that the caller's label scope admits: the wait ran out or
+  Postgres did not answer (`skipped` names `projection`).
 - **`activity`**: the calls the ledger files under the subject per operation in
   `window_seconds` (default 7 days), attempted and succeeded, without worker rows or the
   calls of the dashboard, the assistant and the command line's inspection commands. The ledger files a call under the `agent`,
