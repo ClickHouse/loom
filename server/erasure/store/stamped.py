@@ -58,6 +58,8 @@ STAMPED: dict[str, str] = {
     ),
     "loom.chunks": "doc_superseded_at <= {cut:DateTime}",
     "loom.documents": "superseded_at <= {cut:DateTime}",
+    # each document's newest row, as its view copied it
+    "loom.document_label_heads": "superseded_at <= {cut:DateTime}",
 }
 
 # The user steps that delete a table in `STAMPED`, before `_delete_user_stamped` deletes
@@ -73,8 +75,8 @@ _USER_STEPS: tuple[Callable[..., Awaitable[int]], ...] = (
     steps_ledgers.delete_conversations_by_user,
     steps_ledgers.delete_context_blobs_by_user,
 )
-# Documents and their chunks, by user_id; each table has its own stamp column.
-_USER_DOCUMENT_TABLES = ("loom.chunks", "loom.documents")
+# Documents, their chunks and label heads, by user_id; each table has its own stamp column.
+_USER_DOCUMENT_TABLES = ("loom.chunks", "loom.documents", "loom.document_label_heads")
 
 
 def _predicate(table: str, scope_type: str) -> str | None:

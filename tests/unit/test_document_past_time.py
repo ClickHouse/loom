@@ -1537,8 +1537,10 @@ async def test_a_document_stored_in_the_shadow_alone_is_read_at_a_past_time_by_i
     assert (found, text, [ns for ns, _uri in names]) == (False, None, [NS, _SHADOW])
     assert await read(empty) == (False, None, both)
     _reads_shadow(False)
-    assert await read(_SHADOWED) == (False, None, [(NS, _SHADOWED)])
-    assert await read(still) == (False, None, [(NS, still)])
+    # Today's head is read as a read that keeps deleted documents reads it: under both
+    # names in an org that may hold a labelled row, whatever the scope reads.
+    assert await read(_SHADOWED) == (False, None, [(NS, _SHADOWED), (_SHADOW, _SHADOWED)])
+    assert await read(still) == (False, None, [(NS, still), (_SHADOW, still)])
 
 
 @pytest.mark.parametrize("shadow", [True, False], ids=["holder", "not a holder"])
@@ -1770,10 +1772,13 @@ async def test_the_passages_a_run_was_served_and_a_past_time_read_judge_one_head
     """At `_SHADOWED` the namespace holds a delete's tombstone, as a labelled write leaves
     one when it stores the document in the shadow, and the shadow holds the live document
     under a set its reader does not hold. A read at a past time judges the document by
-    the head the request is served, the tombstone, and so must the read of a run's served
-    passages. Fails when that read answers the document as never stored, or names a live
-    revision, while `knowledge.get` at a past time reads the tombstone as its head; or
-    when either reads a head as an own write, outside its own consistency."""
+    the row the address is judged by, the live one in the shadow, which outranks the
+    tombstone (`source_claims.judged_head`): this reader is served no head, so the
+    document answers as never stored, at every time, and so must the read of a run's
+    served passages. A reader of the set is served the live head in both. Fails when the
+    two judge the address by different heads, serve this reader the tombstone's passages,
+    or name a live revision it cannot read; or when either reads a head as an own write,
+    outside its own consistency."""
     deleted = now.replace(tzinfo=None)
     base = {"org": ORG, "source_uri": _SHADOWED, "doc_id": "d", "content": "", "revision": 2}
     base |= {"ingested_at": deleted, "reach_removed": []}
@@ -1816,10 +1821,14 @@ async def test_the_passages_a_run_was_served_and_a_past_time_read_judge_one_head
     monkeypatch.setattr(past_store, "passages_named", passages_named)
     monkeypatch.setattr(past_store, "retirements", AsyncMock(return_value={}))
     _reads_shadow(True)
-    head = await past_time._head(ORG, NS, _SHADOWED)
-    assert head is not None and (head.namespace, head.version) == (NS, 20)
+    assert await past_time._head(ORG, NS, _SHADOWED) is None
     read = await past_time.passages_as_served(ORG, NS, {_SHADOWED: [(5, 0)]})
-    assert (read.text, read.live) == ({(_SHADOWED, 5, 0): "then"}, {})
+    assert (read.text, read.live) == ({}, {})
+    heads[_SHADOW]["label_set_id"] = _READ_SET
+    head = await past_time._head(ORG, NS, _SHADOWED)
+    assert head is not None and (head.namespace, head.version) == (_SHADOW, 10)
+    read = await past_time.passages_as_served(ORG, NS, {_SHADOWED: [(5, 0)]})
+    assert (read.text, read.live) == ({(_SHADOWED, 5, 0): "then"}, {_SHADOWED: (2, 10)})
     assert own_writes and not any(own_writes)
 
 

@@ -1700,6 +1700,10 @@ _Sleep = Callable[[float], Awaitable[None]]
 # The user and namespace sagas' step that erases the scope's originals and deletes its
 # documents: the one a replay after a ClickHouse restore keeps to the restored rows.
 DOCUMENTS_TOMBSTONE_STEP = "documents.tombstone"
+# The step after it that deletes the scope's label heads (`loom.document_label_heads`):
+# a step of its own, so `loom erasure-re-verify --completed-since` finds a saga that
+# completed without it by its `steps_completed` and deletes what it left.
+LABEL_HEADS_STEP = "document_label_heads.delete"
 # The user saga's step that rewrites the user's name on other writers' documents. The
 # ledger's `steps_completed` stores the name: renaming it makes a resumed saga's
 # checkpoint name a step no build runs.
@@ -2346,6 +2350,7 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "chunk_ivf.recentre",
         "chunk_vectors.drop",
         DOCUMENTS_TOMBSTONE_STEP,
+        LABEL_HEADS_STEP,
         DOCUMENT_PEOPLE_STEP,
         "pg_document_catalog.delete",
         "living_documents.delete",
@@ -3151,6 +3156,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The proposals quoting the user's documents, found as the edges are.
     ("decision_proposals.delete_by_user", _step_delete_decision_proposals_by_user),
     (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_user),
+    # The label heads of the rows the user wrote, which the documents' view wrote: after
+    # the documents, as a step of their own (`LABEL_HEADS_STEP`).
+    (LABEL_HEADS_STEP, memory_steps.delete_label_heads_by_user),
     # The upload records Postgres holds, once `documents.tombstone` has read them to erase
     # the user's originals.
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_user),
@@ -3370,6 +3378,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_ns),
+    (LABEL_HEADS_STEP, memory_steps.delete_label_heads_by_namespace),
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_ns),
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),

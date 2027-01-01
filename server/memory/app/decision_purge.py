@@ -258,10 +258,11 @@ async def purge_other_name(
 ) -> list[MemoryKey]:
     """The rows of these extractor decisions under each key's other name alone
     (`_purge_other_name`: the derived shadow, where a labelled write stored a decision),
-    in groups of at most `GROUP_KEYS` keys: the row the cascade found beside a key's row
-    under the namespace's name, which a removal's version plan took. The rows, records,
-    edges and lineage links under the namespace's name stay the decision's, and no label
-    is recorded: no edge is written. Answers the keys with nothing left there; the caller
+    in groups of at most `GROUP_KEYS` keys: what a privacy removal's version plan takes
+    there, the row the cascade found beside a key's row under the namespace's name and the
+    memory versions of any row there. The rows, records, edges and lineage links under the
+    namespace's name stay the decision's, and no label is recorded: no edge is written.
+    Answers the keys with nothing left there, a key with nothing there at once; the caller
     calls again with the rest."""
     confirmed: list[MemoryKey] = []
     for namespace, names in _groups(keys, store.EXTRACTOR).items():

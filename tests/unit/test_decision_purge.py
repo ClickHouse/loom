@@ -1010,6 +1010,40 @@ async def test_a_key_whose_rows_under_the_other_name_are_left_keeps_its_edges(
     assert len(world.edge_writes) == 1
 
 
+async def test_a_purge_under_the_other_name_alone_leaves_the_namespace_s_name_as_it_is(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version plan took what the derived shadow holds of a decision whose rows, edges
+    and links under `team` stay the decision's (`purge_other_name`). Fails when that purge
+    deletes anything under `team`, records a label, writes an edge or erases a lineage
+    link. Each namespace's keys take their own group under their own shadow: a key with
+    nothing there is confirmed at once, and one whose history's mutation there has not
+    finished is not, until a later call finds nothing left."""
+    shadow = shadow_of("team")
+    a = _stored_apart(world)
+    b = _key("ops", "decision:b")  # nothing under its shadow
+    world.instant = True
+    world.slow_names = {shadow}
+    erased: list[Any] = []
+
+    async def erase_purged(org: str, ns: str, keys: list[str], *a: Any, **kw: Any) -> list[str]:
+        erased.append((ns, list(keys)))
+        return list(keys)
+
+    monkeypatch.setattr(app.decision_lineage_links, "erase_purged", erase_purged)
+    assert await app.purge_other_name(ORG, [a, b], vectors="now") == [b]
+    assert world.deleted_under == [("embeddings", shadow), ("rows", shadow), ("heads", shadow)]
+    assert len(world.fences) == 1  # a's group under the shadow's name; b takes none
+    assert world.shadow_left == {"decision:a"} and world.versions_left == {"decision:a"}
+    assert (ORG, *a) in world.heads
+
+    world.slow_names = set()
+    assert await app.purge_other_name(ORG, [a], vectors="now") == [a]
+    assert world.shadow_left == set() and world.versions_left == {"decision:a"}
+    assert all(ns == shadow for _, ns in world.deleted_under)
+    assert world.labels == [] and world.edge_writes == [] and erased == []
+
+
 async def _a_decision_move(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     _stored_apart(world)
     confirmed, stale = await decision_moves._purge(
