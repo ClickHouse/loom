@@ -23,6 +23,7 @@ from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
 
 if TYPE_CHECKING:
     from server.code.app.index.delta_file import DeltaFile
+    from server.code.app.index.scip_delta import ScipApplyStats
 
 # The line a tier harness ends an upload run with when the tier's in-process worker owns
 # the entry (run_jvm_delta.sh, run_python_delta.sh): the worker's record stands.
@@ -255,12 +256,20 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
         raise
     await tier_health.record(repo, org, ns, "clang_full")
     _write_tail(out)
-    if getattr(args, "keep_delta", ""):
-        print(f"delta kept at {args.keep_delta}")
-    print(f"applied: {stats.model_dump()}")
-    print(f"{scip_full.WATERMARK} -> {git_head[:12]}")
-    _note(head=git_head[:12], harness_exit=0, **stats.model_dump())
+    _report_applied(stats, git_head, kept=getattr(args, "keep_delta", ""))
     return 0
+
+
+def _report_applied(stats: ScipApplyStats, git_head: str, *, kept: str) -> None:
+    """A full run's closing lines and its note: what it applied, at which commit, and where
+    its delta is `kept`, '' for nowhere."""
+    from server.code.app.index.scip_full import WATERMARK
+
+    if kept:
+        print(f"delta kept at {kept}")
+    print(f"applied: {stats.model_dump()}")
+    print(f"{WATERMARK} -> {git_head[:12]}")
+    _note(head=git_head[:12], harness_exit=0, **stats.model_dump())
 
 
 def _skip_kind(e: Exception) -> str:
