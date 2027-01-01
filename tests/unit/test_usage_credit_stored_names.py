@@ -93,7 +93,7 @@ def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[KeptCH]:
         ddl("memory_usage_events"),
         ddl("memory_usage_totals"),
         view("memory_usage_totals_mv"),
-        ddl("memory_reinforcement"),
+        ddl("memory_folds"),
     )
     db.create(SHARED, KEPT_COPY)
     yield db
@@ -349,7 +349,7 @@ async def test_a_credit_under_the_namespaces_name_counts_for_no_row_of_its_shado
         ddl("memory_usage_events"),
         ddl("memory_usage_totals"),
         view("memory_usage_totals_mv"),
-        ddl("memory_reinforcement"),
+        ddl("memory_folds"),
         ddl("memory_served_daily"),
     )
     db.create(SHARED, _memory_row(SHADOW, "-", X, SHARED_SET, "d" * 64, "labelled"))

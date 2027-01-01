@@ -65,7 +65,7 @@ from server.observability import degradations
 from server.observability.event_args import request_work_columns
 from server.operations.base import Role
 from server.transport.http import server_timing_header
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, figures_read, run
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, summarized
 from tests.unit.not_public import NOT_PUBLIC, NotPublic, unfiltered_lines
 
 # The caller reads NS, where the document is, and PEER; it cannot reach APART, whose name
@@ -144,7 +144,8 @@ class _LocalCH:
         rows: list[dict[str, Any]] = []
         read, nbytes = 1, 100
         if _KEPT.search(sql):
-            rows, read, nbytes = figures_read(sql, params, path=self.path)
+            rows, summary = summarized((), sql, params, path=self.path)
+            read, nbytes = summary["read_rows"], summary["read_bytes"]
         request_work.note_ch_summary({"read_rows": read, "read_bytes": nbytes, "elapsed_ns": 10**6})
         return rows
 

@@ -333,23 +333,27 @@ async def without_soft_deleted(org: str, holders: Sequence[str]) -> list[str]:
 
 async def _live_holders(org: str, holders: Sequence[str]) -> list[str] | None:
     """`without_soft_deleted`'s answer, None, logged and noted as the server's failure,
-    when the directory cannot be read. An id nobody holds reads no directory."""
-    from server.auth.fail_closed import note_answered_unverified
+    when the directory cannot be read, whatever private work the check runs in, such as
+    `decision_mirror.collection_of_id`'s (`fail_closed.keeping_unverified`). An id nobody
+    holds reads no directory."""
+    from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 
     if not holders:
         return []
-    try:
-        gone = await soft_deleted(org)
-    except BackendUnavailableError as e:
-        # The answer is a missing id's and a worker has no request to mark: the log names it.
-        log.warning(
-            "the soft-deleted namespaces of org %s could not be read (%s): "
-            "a memory id held there answers as missing",
-            log_value(org),
-            type(e.__cause__ or e).__name__,
-        )
-        note_answered_unverified()
-        return None
+    with keeping_unverified():
+        try:
+            gone = await soft_deleted(org)
+        except BackendUnavailableError as e:
+            # The answer is a missing id's and a worker has no request to mark: the log
+            # names it.
+            log.warning(
+                "the soft-deleted namespaces of org %s could not be read (%s): "
+                "a memory id held there answers as missing",
+                log_value(org),
+                type(e.__cause__ or e).__name__,
+            )
+            note_answered_unverified()
+            return None
     return [ns for ns in holders if ns not in gone]
 
 
@@ -444,15 +448,28 @@ def refuse_wildcard_row(namespace: str) -> None:
         raise ValidationError(WILDCARD_REFUSED)
 
 
-async def live_head_by_id(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
+async def live_head_by_id(
+    org: str, namespace: str, memory_id: str, *, shared: bool = False
+) -> MemoryRow | None:
     """The id's head in `namespace`, read current; None when it is gone or past its
-    expiry, which a read by id does not filter."""
+    expiry, which a read by id does not filter. With `shared`, the id's newest shared head
+    the request reads under the label scope of the namespace it is stored for (`heads_by_ids`
+    of `naming.target_of(namespace)` with `shared`), never a person's kept version
+    (`label_scope.holds_kept`), and None with none: what a review acts on. That read alone
+    notes the head it serves for the request's audit rows (`audit_label.note`), so a kept
+    version the request reads beside it is not named."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
-    row = await memory_repo.get_by_id(
-        memory_id, org=org, namespace=namespace, fresh=True, strong=True, scope=WHOLE_NAMESPACE
-    )
+    if shared:
+        found = await memory_repo.heads_by_ids(
+            org, naming.target_of(namespace), [memory_id], strong=True, shared=True
+        )
+        row = found.get(memory_id)
+    else:
+        row = await memory_repo.get_by_id(
+            memory_id, org=org, namespace=namespace, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+        )
     expired = (
         row is not None
         and row.expires_at is not None

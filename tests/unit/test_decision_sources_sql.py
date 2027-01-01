@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 
-from server.core import governance_journal
+from server.core import governance_journal, label_scope
+from server.core.label_scope import LabelScope
 from server.erasure.store import steps_lineage
 from server.memory.domain.lineage import LineageEdge, Quote
 from server.memory.store import decision_sources as store
@@ -272,9 +273,13 @@ async def test_a_deleted_edge_goes_inside_the_derived_rows_path(
     assert [h["state"] for h in await _heads(ch)] == heads
 
 
-async def test_the_cascade_counts_of_several_sources_come_from_one_read(ch: KeptCH) -> None:
+async def test_the_cascade_counts_of_several_sources_come_from_one_read(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a source's counts differ from its own `cascade_counts`, or a source
-    with no edge is missing."""
+    with no edge is missing. The org holds no labelled row, so the counts read the edges
+    alone, whatever check an earlier test left installed."""
+    monkeypatch.setattr(label_scope, "_labels_possible", None)
     rows = [
         ("calls", "a.md", "retired"),
         ("calls", "b.md", "retired"),
@@ -288,11 +293,11 @@ async def test_the_cascade_counts_of_several_sources_come_from_one_read(ch: Kept
     # The same source's documents read from another namespace are that namespace's.
     other = _edge(key="decision:x", uri="z.md", source_name="calls", state="retired")
     await _put(ch, replace(other, key=("elsewhere", *other.key[1:]), doc_namespace="elsewhere"))
-    names = ["calls", "decks", "notes"]
-    found = await store.cascade_by_sources("o", "docs", names, ch=ch)  # type: ignore[arg-type]
+    names, every = ["calls", "decks", "notes"], LabelScope(targets=("docs",))
+    found = await store.cascade_by_sources("o", "docs", names, scope=every, ch=ch)  # type: ignore[arg-type]
     assert found == {"calls": {"retired": 2, "deleted": 1}, "decks": {"kept": 1}}
     for name in names:
-        alone = await store.cascade_counts("o", "docs", source_name=name, ch=ch)  # type: ignore[arg-type]
+        alone = await store.cascade_counts("o", "docs", scope=every, source_name=name, ch=ch)  # type: ignore[arg-type]
         assert found.get(name, {}) == alone
 
 

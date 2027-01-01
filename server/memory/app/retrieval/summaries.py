@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import class_index
@@ -135,6 +135,7 @@ async def fetch_session_summaries(
     where.extend(user_session_bounds(None, session_id, session_ids, params, alias=""))
     where_sql = " AND ".join(where)
     label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     # Leave room for source-state exclusions and, across agents, duplicate sessions.
     # The shortlist stays bounded; source checks precede deduplication and top-n.
     batch = int(n) * _SESSION_SUMMARY_OVERFETCH
@@ -276,6 +277,7 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
 
     key = (org, tuple(sorted(set(namespaces))))
     scope = await label_scope.scope(org, key[1])
+    await request_work.withhold_store_parts_under(org, scope)
     now = time.monotonic()
     cached = _SUMMARY_ENTITY_CACHE.get(key) if scope.plain else None
     if cached is not None and (now - cached[0]) < settings.memory_summary_entity_ttl_s:
@@ -347,10 +349,12 @@ async def fetch_entity_summaries(
         "ents": ents,
         "n": int(n),
     }
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     where = [
         "org = {org:String}",
         # A summary carries the removals of the rows it was built from.
-        await label_scope.where(params, org=org, targets=[namespace]),
+        label_scope.namespaces_sql(label, params),
         "user_id = {uid:String}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",

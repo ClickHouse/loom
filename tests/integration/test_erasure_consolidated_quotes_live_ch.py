@@ -6,11 +6,15 @@ so do the answers that quoted it. In-process against a live ClickHouse; skips wi
 LOOM_CH_HOST. A `namespace` erasure sent to the server deletes the precedents asked in
 the namespace and those whose window names a memory row of it, and moves the org's
 write mark. A `user_id` erasure sent to the server deletes the cached answers and the
-precedents that list a record of the user under the record's own key. A row step of a
-`user_id` erasure stamps its rows before it reads their keys."""
+precedents that list a record of the user under the record's own key, and the org's
+cached responses that list no key. A row step of a `user_id` erasure stamps its rows
+before it reads their keys. A statement a step sends again is a command of its own in
+`system.mutations`."""
 
 from __future__ import annotations
 
+import logging
+import re
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -18,6 +22,7 @@ import httpx
 import pytest
 
 from server.core.ch import get_client
+from server.core.ch_names import split_table
 from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
@@ -461,3 +466,86 @@ async def test_a_row_step_ended_after_its_rows_delete_and_run_again_leaves_no_an
     stored = f"SELECT user_id FROM {table} WHERE org = {{org:String}}"
     assert _column(ch_client, org, stored) == ["bob"]
     assert _served(ch_client, org, name, "bob") == listed["bob"]
+
+
+async def test_a_user_erasure_deletes_the_orgs_cached_responses_that_list_no_key(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """`erasure.request` for the user `u1`, sent to the server: the saga's cache step
+    deletes the org's cached responses that list no key with a mutation on the server's
+    own table, and the saga's census runs there. Fails when a cached response of the org
+    that lists no key stays, in either namespace, or when one that lists a key of another
+    user or one of another org is deleted."""
+    org, other = unique_org("ernokey"), unique_org("ernokey")
+    ch_client.insert(
+        "loom.llm_response_cache",
+        [
+            ["m", f"{org}-a", org, "a", "x", []],
+            ["m", f"{org}-b", org, "b", "x", []],
+            ["m", f"{org}-k2", org, "a", "x", ["k2"]],
+            ["m", f"{other}-a", other, "a", "x", []],
+        ],
+        column_names=["model", "key", "org", "namespace", "text", "window_keys"],
+    )
+    cache = "SELECT key FROM loom.llm_response_cache WHERE org = {org:String}"
+    assert _column(ch_client, org, cache) == [f"{org}-a", f"{org}-b", f"{org}-k2"]
+    assert _column(ch_client, other, cache) == [f"{other}-a"]
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    body = {"org": org, "scope_type": "user_id", "scope_value": "u1", "requester": "ops@loom.test"}
+    receipt: dict[str, Any] = {}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
+        for _ in range(3):  # sent again while a step left rows
+            r = await past_rate_limit(
+                lambda: client.post(
+                    "/v1/erasure.request", json=body, headers={"Authorization": f"Bearer {admin}"}
+                )
+            )
+            assert r.status_code == 200, r.text[:400]
+            receipt = r.json()
+            if receipt["status"] == "completed":
+                break
+    assert receipt["status"] == "completed", receipt
+    assert _column(ch_client, org, cache) == [f"{org}-k2"]
+    assert _column(ch_client, other, cache) == [f"{other}-a"]
+
+
+async def test_a_statement_a_step_sends_again_is_a_command_of_its_own_on_the_live_table(
+    ch_client, ch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`llm_response_cache.delete` run twice in one saga, each run over one cached response
+    of the org that lists no key, so both send the statement that binds the org alone.
+    Fails when a run leaves its row, when a wait lists no command for its tag, or when the
+    two sends are not two finished commands whose tags are equal but for the 32 characters
+    each send adds."""
+    org = unique_org("ersent")
+    cache = "SELECT key FROM loom.llm_response_cache WHERE org = {org:String}"
+    with (
+        caplog.at_level(logging.WARNING, logger=erasure_mutations.log.name),
+        erasure_mutations.saga_scope(f"erasure-{org}"),
+    ):
+        for n in range(2):
+            ch_client.insert(
+                "loom.llm_response_cache",
+                [["m", f"{org}-{n}", org, "a", "x", []]],
+                column_names=["model", "key", "org", "namespace", "text", "window_keys"],
+            )
+            deleted = await _run(
+                "llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_user, org, ch
+            )
+            assert deleted == 1
+            assert _column(ch_client, org, cache) == []
+    # what a wait logs when it lists no command for its tag
+    warned = [record.getMessage() for record in caplog.records]
+    assert not any("never appeared in system.mutations" in text for text in warned), warned
+    db, table = split_table("loom.llm_response_cache")
+    commands = ch_client.query(
+        "SELECT command, is_done FROM system.mutations WHERE database = {db:String} "
+        "AND table = {t:String} AND command LIKE {pat:String}",
+        parameters={"db": db, "t": table, "pat": f"%erasure:erasure-{org}:%"},
+    ).result_rows
+    assert len(commands) == 2 and all(done for _, done in commands), commands
+    texts = [text for text, _ in commands]
+    assert texts[0] != texts[1]
+    # each command holds its tag on both sides of the tautology
+    (first,), (second,) = (set(re.findall(r"'(erasure:[^']+)'", text)) for text in texts)
+    assert first != second and first[:-32] == second[:-32]

@@ -816,6 +816,7 @@ _SOURCE_COUNTS = (
     "already_copied",
     "truncated",
     "reasons",
+    "failed",
 )
 _DESTINATION = (
     "rule_id",
@@ -824,7 +825,6 @@ _DESTINATION = (
     "from_namespace",
     "dry_run",
     "applied",
-    "failed",
     "pending",
     "applied_rows",
     "trigger",

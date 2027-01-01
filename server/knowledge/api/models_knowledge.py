@@ -2727,7 +2727,9 @@ class _KnowledgeListEntry(ProjectedRow):
     # With `moved`: the namespace the move took it to, where it is restored or moved back
     # from, when the caller may read it; "" otherwise.
     moved_to: str = ""
-    # Decisions the cascade retired for it (any age), in namespaces the caller may read.
+    # Decisions the cascade retired for it (any age) whose row the caller is served: in a
+    # namespace it may read, and not left out by its label scope. Zero for a document
+    # deleted in its namespace's derived shadow, from which no decision is mined.
     decisions_retired: int = 0
     # Of those, the ones a restore now brings back (retired less than 14 days ago, or not
     # retired yet); `decisions_restorable_until` is when the first of them stops being so.
@@ -2819,9 +2821,11 @@ class KnowledgeDeleteInput(PerItemInput, AudienceInput):
     # The document to soft-delete.
     source_uri: str
     # Delete only this live revision, the `revision` knowledge.get answered; a document
-    # at another revision answers `outcome: conflict` with `current` and is kept. No value
-    # names a live document at revision 0, which no write numbered. None (the default)
-    # deletes whatever is live.
+    # at another revision answers `outcome: conflict` with `current` and is kept. Below a
+    # newer version no read serves yet, a document at the named revision answers the same
+    # with a `note` that says so, as does an address with no document served below one
+    # the caller would be served. No value names a live document at revision 0, which no
+    # write numbered. None (the default) deletes whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
 
@@ -2836,6 +2840,12 @@ class KnowledgeDeleteOutput(_DocumentChangeAnswer, AudienceEcho):
     # row, those older than the orphan age; already deleted, those up to its tombstone.
     # A write that stamped a later version keeps its own chunks.
     chunks_tombstoned: int
+    # When the delete names the revision a read serves below a newer version no read
+    # serves, or finds no document served below one the caller would be served: why
+    # reading again and retrying change nothing until it is published. '' otherwise. A
+    # `conflict` on another revision carries none. One sentence for the agent; an
+    # operator's reconcile publishes or deletes that version.
+    note: str = ""
 
 
 class KnowledgeMoveInput(BaseModel):
@@ -2901,7 +2911,7 @@ class KnowledgeRestoreInput(BaseModel):
 
 
 class DecisionsNotRestored(BaseModel):
-    """The retired decisions a document restore did not bring back, by why."""
+    """The retired decisions whose row the caller is served that a restore left, by why."""
 
     # A newer row or another writer's took the key, or a person deleted it since.
     replaced: int = 0
@@ -2961,11 +2971,14 @@ class KnowledgeRestoreOutput(BaseModel):
     # it, so the restored document has none) or `none` (it never had one).
     original: Literal["kept", "gone", "none"] = "none"
     # Decisions mined from this document that the cascade had retired and this call
-    # restored (at most 200; the lineage worker restores the rest within 15 minutes).
-    # Counts only decisions in namespaces the caller may read.
+    # restored, at most 200, each one whose row the caller is served: in a namespace it may
+    # read, and not left out by its label scope. The lineage worker's next pass restores
+    # those this call left retired, past the 200, not served or whose restore failed, only
+    # while their retirement is within 14 days and `decision_cascade_enabled` is on.
     decisions_restored: int = 0
-    # Retired decisions not restored: `replaced` (a newer row or another writer's took the
-    # key, or a person deleted it since) and `expired` (retired more than 14 days ago).
+    # Retired decisions whose row the caller is served that this call did not restore:
+    # `replaced` (a newer row or another writer's took the key, or a person deleted it
+    # since) and `expired` (retired more than 14 days ago).
     decisions_not_restored: DecisionsNotRestored = Field(default_factory=DecisionsNotRestored)
 
 
@@ -3077,17 +3090,24 @@ class KnowledgeUpdateMetadataOutput(_DocumentChangeAnswer, AudienceEcho):
 
 
 class KnowledgeBulkDeleteInput(BaseModel):
-    """Soft-delete multiple documents by source_uri, in one commit.
+    """Soft-delete multiple documents by source_uri, one commit per namespace they are stored in.
 
-    One tombstone per live document, each retiring its source's older chunk versions.
-    Symmetric with knowledge.bulk_add. The per-doc result counts the live chunks each
-    uri held when the delete read it and, under the ClickHouse authority, those a write
-    that stamped an older version stored while the delete ran (for one with no document
-    row, only those older than the orphan age; for one already deleted, only those up
-    to its tombstone), 0 for one written again while the delete ran. A write that
-    stamped a later version keeps its own chunks. A document under legal hold refuses
-    the whole call (423 `LEGAL_HOLD`, `detail.held` naming every held address); nothing
-    is deleted.
+    Each address deletes the live document the caller's labels serve there, where it is
+    stored: in the namespace, or, for a labelled document, in the namespace's derived
+    shadow. The shadow's documents go in a commit of their own before the namespace's,
+    so a refused namespace commit leaves the shadow deletes in place and the call
+    answers that refusal. A document the caller is not served answers as a missing one:
+    it is left as it is, and none of its chunks is counted (0 at an address that holds
+    nothing else). One tombstone per deleted document, each retiring its source's older
+    chunk versions. Symmetric with knowledge.bulk_add. The per-doc result counts the
+    live chunks each uri held when the delete read it and, under the ClickHouse
+    authority, those a write that stamped an older version stored while the delete ran
+    (for one with no document row, only those older than the orphan age; for one already
+    deleted, only those up to its tombstone), 0 for one written again while the delete
+    ran. A write that stamped a later version keeps its own chunks. A document under
+    legal hold refuses the whole call (423 `LEGAL_HOLD`, `detail.held` naming every held
+    address) before anything is deleted; a hold placed while the call runs can refuse
+    the namespace's commit after the shadow's.
     """
 
     org: str

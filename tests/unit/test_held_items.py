@@ -22,6 +22,7 @@ import pytest
 
 from server.core import leases, sealed_keys
 from server.core.errors import OverloadedError
+from server.core.label_scope import LabelScope
 from server.core.secrets_at_rest import seal, unseal
 from server.knowledge.app import move, screening
 from server.knowledge.domain import screen
@@ -34,6 +35,8 @@ from tests.unit.schema_ddl import column_names
 CLOUD = "AKIA" + "Q7" * 8
 AUTHOR = {"agent": "a1", "user_id": "u1", "session_id": "s1", "source_class": "external"}
 AT = datetime(2026, 1, 2, tzinfo=UTC)
+# The label of the document version a row describes, as its row stores it.
+DOC_LABEL = {"label_set_id": 7, "reach_removed": ["ops#5:public"]}
 HELD = "[secret held: cloud_key h1h1h1h1]"
 TEXT = f"head {HELD} mid {HELD} tail"
 P1 = (5, 5 + len(HELD))
@@ -56,6 +59,7 @@ def _rows(**kw: Any) -> list[dict[str, Any]]:
         "actor": "human:dana",
         "source_name": "wiki",
         "at": AT,
+        "label": held_items.label_of(DOC_LABEL),
     }
     return held_items.held_rows(spans, [P1, P2], ["sealed-1", "sealed-2"], **(args | kw))
 
@@ -74,6 +78,20 @@ def test_one_row_per_value_with_every_place_it_stands() -> None:
     assert row["actor"] == "human:dana" and row["source_class"] == "external"
     assert row["item_id"] == held_items.item_id("docs/a.md", "h1")
     assert len(row["item_id"]) == 24 and row["placeholder_ref"] == "h1h1h1h1"
+    # the label of the version it describes, marked as carried
+    assert {k: row[k] for k in ("label_set_id", "reach_removed", "label_carried")} == {
+        **DOC_LABEL,
+        "label_carried": 1,
+    }
+
+
+def test_a_version_with_no_label_gives_its_rows_the_unlabelled_one_carried() -> None:
+    plain = SimpleNamespace(org="acme", namespace="eng")
+    assert held_items.label_of(plain) == {
+        "label_set_id": 0,
+        "reach_removed": [],
+        "label_carried": 1,
+    }
 
 
 def test_a_preview_keeps_placeholders_and_masks_any_other_value() -> None:
@@ -91,10 +109,18 @@ def test_a_row_placed_again_takes_the_new_texts_places_and_preview_and_keeps_its
     carried |= {k: stored[k] for k in ("agent", "user_id", "session_id", "source_class")}
     text = f"Ben: {HELD} later"
     at = text.index(HELD)
+    # the new version's label, not the one the row was stored with
+    label = held_items.label_of({"label_set_id": 9})
     (row,) = held_items.placed_again(
-        [carried], {"h1h1h1h1": [(at, at + len(HELD))]}, text=text, revision=9, chunk_of=lambda _: 2
+        [carried],
+        {"h1h1h1h1": [(at, at + len(HELD))]},
+        text=text,
+        revision=9,
+        chunk_of=lambda _: 2,
+        label=label,
     )
     assert (row["revision"], row["chunk_idx"], row["char_starts"]) == (9, 2, [at])
+    assert (row["label_set_id"], row["reach_removed"], row["label_carried"]) == (9, [], 1)
     assert row["preview"] == text and "tail" not in row["preview"]
     assert (row["sealed_span"], row["held_at"], row["actor"]) == ("sealed-1", AT, "human:dana")
     assert sorted([*row, "version"]) == sorted(column_names("knowledge_held_items"))
@@ -164,7 +190,9 @@ async def test_an_insert_stamps_one_version_past_the_namespace_and_waits_for_the
     ch = _Client()
     await held_items.insert_held(_rows(), ch=ch)  # type: ignore[arg-type]
     (_, table, (rows, ins_settings)) = ch.calls[0]
-    assert table == held_items.TABLE and rows[0]["version"] == 41
+    # one past `next_version`: above the version + 1 a relabel stores a row the namespace
+    # held at, which `next_version` can equal behind the clock
+    assert table == held_items.TABLE and rows[0]["version"] == 42
     assert ins_settings == {"async_insert": 0}
     assert keys == [(held_items.TABLE, {"org": "acme", "namespace": "eng"})]
     await held_items.insert_held([], ch=ch)  # type: ignore[arg-type]
@@ -180,11 +208,14 @@ async def test_decisions_are_read_for_every_document_at_once_and_unknown_states_
         ]
     )
     uris = ["docs/b.md", "docs/a.md"]
-    out = await held_items.decisions_for("acme", "eng", uris, ch=ch)  # type: ignore[arg-type]
+    scope = LabelScope(targets=("eng",))
+    out = await held_items.decisions_for("acme", "eng", uris, scope=scope, ch=ch)  # type: ignore[arg-type]
     assert out == {"docs/a.md": {"h1": "released"}, "docs/b.md": {"h3": "held"}}
     ((_, sql, (params, query_settings)),) = ch.calls
     assert "FINAL" in sql and "removed = 0" in sql and "source_uri IN {uris" in sql
     assert params["uris"] == ["docs/a.md", "docs/b.md"] and query_settings
+    # a writer that reads every row of the target reads every decision there
+    assert "source_uri IN {uris:Array(String)} AND 1 AND removed = 0" in sql
     # a page in key order past the last key read, none read yet
     assert "ORDER BY source_uri, match_hmac LIMIT {limit:UInt32}" in sql
     assert (params["after_uri"], params["after_key"], params["limit"]) == ("", "", held_items._PAGE)
@@ -192,11 +223,14 @@ async def test_decisions_are_read_for_every_document_at_once_and_unknown_states_
 
 async def test_the_rows_a_text_keeps_are_read_by_their_placeholder_reference() -> None:
     ch = _Client([{"match_hmac": "h1", "placeholder_ref": "h1h1h1h1"}])
-    out = await held_items.held_by_ref("acme", "eng", "docs/a.md", {"h1h1h1h1"}, ch=ch)  # type: ignore[arg-type]
+    refs = {"h1h1h1h1"}
+    out = await held_items.held_by_ref("acme", "eng", "docs/a.md", refs, scope=None, ch=ch)  # type: ignore[arg-type]
     assert out == [{"match_hmac": "h1", "placeholder_ref": "h1h1h1h1"}]
     ((_, sql, (params, query_settings)),) = ch.calls
     assert "FINAL" in sql and "state = 'held'" in sql and "placeholder_ref IN {refs" in sql
     assert params["refs"] == ["h1h1h1h1"] and query_settings
+    # a write that decides over the document as read carries every row of it
+    assert "placeholder_ref IN {refs:Array(String)} AND 1 AND removed = 0" in sql
 
 
 async def test_retiring_keeps_the_values_each_text_still_holds_in_one_statement() -> None:
@@ -233,7 +267,7 @@ async def test_a_restore_puts_the_replaced_rows_back_and_deletes_the_new_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def version(*_: Any) -> int:
-        return 42
+        return 41
 
     monkeypatch.setattr(held_items, "next_version", version)
     (new,) = _rows()
@@ -256,7 +290,8 @@ async def test_a_restore_puts_the_replaced_rows_back_and_deletes_the_new_ones(
 
 async def test_a_moved_documents_rows_are_read_whole() -> None:
     ch = _Client([{"match_hmac": "h1", "state": "released"}])
-    out = await held_items.rows_of("acme", "eng", "docs/a.md", ch=ch)  # type: ignore[arg-type]
+    doc = SimpleNamespace(label_set_id=7, reach_removed=["ops#5:public"], revision=4, content="")
+    out = await held_items.rows_of("acme", "eng", "docs/a.md", document=doc, ch=ch)  # type: ignore[arg-type]
     assert out == [{"match_hmac": "h1", "state": "released"}]
     ((_, sql, (params, query_settings)),) = ch.calls
     assert (
@@ -265,6 +300,22 @@ async def test_a_moved_documents_rows_are_read_whole() -> None:
         and "state" not in sql.split("WHERE")[1]
     )
     assert params["uri"] == "docs/a.md" and query_settings
+    # the rows that carry its label set and no removal it lacks; none an older build wrote
+    assert (
+        "(label_carried = 1 AND label_set_id = {set:UInt64} "
+        "AND hasAll({removed:Array(String)}, reach_removed))"
+    ) in sql
+    assert (params["set"], params["removed"]) == (7, ["ops#5:public"])
+    # in a namespace, an older build's held row its live revision placed, by its references
+    held = "[secret held: cloud_key 0a1b2c3d]"
+    placed = SimpleNamespace(**{**vars(doc), "content": f"a {held} b {held}"})
+    await held_items.rows_of("acme", "eng", "docs/a.md", document=placed, ch=ch)  # type: ignore[arg-type]
+    (_, sql, (params, _)) = ch.calls[-1]
+    assert "OR (label_carried = 0 AND state = 'held' AND revision = {rev:UInt64}" in sql
+    assert (params["rev"], params["refs"]) == (4, ["0a1b2c3d"])
+    # never in a shadow, where such a row may be another label's document's
+    await held_items.rows_of("acme", "eng~derived", "docs/a.md", document=placed, ch=ch)  # type: ignore[arg-type]
+    assert "label_carried = 0" not in ch.calls[-1][1]
 
 
 class _Pages(_Client):
@@ -301,15 +352,17 @@ async def test_every_read_pages_past_its_bound_and_misses_no_row(
     monkeypatch.setattr(held_items, "_PAGE", 2)
     rows = _values(5) + _values(3, "docs/b.md")
     ch = _Pages(rows)
-    moved = await held_items.rows_of("acme", "eng", "docs/a.md", ch=ch)  # type: ignore[arg-type]
+    doc = SimpleNamespace(label_set_id=0, reach_removed=[], revision=1, content="")
+    moved = await held_items.rows_of("acme", "eng", "docs/a.md", document=doc, ch=ch)  # type: ignore[arg-type]
     assert [r["match_hmac"] for r in moved] == [f"h{i:03}" for i in range(5)]
     # three pages, each after the last key of the one before
     assert [c[2][0]["after_key"] for c in ch.calls] == ["", "h001", "h003"]
     refs = {r["placeholder_ref"] for r in rows}
-    kept = await held_items.held_by_ref("acme", "eng", "docs/a.md", refs, ch=ch)  # type: ignore[arg-type]
+    kept = await held_items.held_by_ref("acme", "eng", "docs/a.md", refs, scope=None, ch=ch)  # type: ignore[arg-type]
     assert len(kept) == 5
     uris = ["docs/a.md", "docs/b.md"]
-    decided = await held_items.decisions_for("acme", "eng", uris, ch=ch)  # type: ignore[arg-type]
+    every = LabelScope(targets=("eng",))
+    decided = await held_items.decisions_for("acme", "eng", uris, scope=every, ch=ch)  # type: ignore[arg-type]
     assert {uri: len(d) for uri, d in decided.items()} == {"docs/a.md": 5, "docs/b.md": 3}
 
 
@@ -327,19 +380,32 @@ async def test_a_move_and_a_carried_revision_keep_every_value_past_a_page(
 
     monkeypatch.setattr(held_items, "_default_client", lambda: ch)
     monkeypatch.setattr(held_items, "stored_rows", replaced)
-    doc = SimpleNamespace(org="acme", namespace="eng", source_uri="docs/a.md")
-    copy = await move._copy_held(doc, "ops", 9)  # type: ignore[arg-type]
+    doc = SimpleNamespace(
+        org="acme", namespace="eng", source_uri="docs/a.md", label_set_id=7, revision=4, content=""
+    )
+    # a relabel's copy: the rows of label set 7 go where it goes, with its new label
+    copy = await move._copy_held(doc, {"namespace": "ops", "revision": 9, "label_set_id": 4})  # type: ignore[arg-type]
     assert [(r["match_hmac"], r["namespace"], r["revision"]) for r in copy.rows] == [
         (f"h{i:03}", "ops", 9) for i in range(5)
     ]
+    assert {
+        (r["label_set_id"], tuple(r["reach_removed"]), r["label_carried"]) for r in copy.rows
+    } == {(4, (), 1)}
     text = " ".join(f"[secret held: cloud_key {r['placeholder_ref']}]" for r in stored)
     s = screening.Screened(text, "", "", screen.NO_EDITS, (), (), (), (), 0, 0, False)
-    args = {"org": "acme", "namespace": "eng", "source_uri": "docs/a.md", "revision": 4}
+    args: dict[str, Any] = {
+        "org": "acme",
+        "namespace": "eng",
+        "source_uri": "docs/a.md",
+        "revision": 4,
+    }
+    label = held_items.label_of(DOC_LABEL)
     rows = await screening.held_rows(
-        s, chunk_of=lambda _: 0, author=AUTHOR, actor="sync", at=AT, **args
+        s, chunk_of=lambda _: 0, author=AUTHOR, actor="sync", at=AT, label=label, scope=None, **args
     )
     assert sorted(r["match_hmac"] for r in rows) == [f"h{i:03}" for i in range(5)]
     assert {r["revision"] for r in rows} == {4}
+    assert all(r["label_set_id"] == 7 and r["label_carried"] == 1 for r in rows)
 
 
 @dataclass

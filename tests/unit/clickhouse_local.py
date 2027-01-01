@@ -101,6 +101,20 @@ def run(
     )
 
 
+# A capital Python's `str.lower` keeps and the binary's `lowerUTF8` lowers, and what it
+# lowers it to.
+NEWER_CAPITAL, NEWER_CAPITAL_LOWERED = "\ua7dc", "\u019b"
+
+
+def assert_folds_apart() -> None:
+    """Fails once Python lowers `NEWER_CAPITAL` or `lowerUTF8` no longer lowers it to
+    `NEWER_CAPITAL_LOWERED`: a test that relies on the two folds differing on it would then
+    pass with either fold, and the pair has to name a capital the two still fold apart."""
+    assert NEWER_CAPITAL.lower() == NEWER_CAPITAL, NEWER_CAPITAL.lower()
+    low = run([], "SELECT lowerUTF8({c:String}) AS low", {"c": NEWER_CAPITAL})
+    assert low == [{"low": NEWER_CAPITAL_LOWERED}], low
+
+
 class KeptClient:
     """The `query` and `command` of a clickhouse-connect client, over clickhouse-local kept
     under `path`, in the database `loom`, which the tools' client connects to."""
@@ -216,9 +230,9 @@ def _output(
 
 def bytes_read(setup: list[str], sql: str, params: dict[str, Any] | None = None) -> int:
     """The bytes ClickHouse read to answer `sql` after the `setup` statements, subqueries
-    and lazily read columns included."""
-    lines = _output(setup, sql, params, path=None, fmt="JSONEachRowWithProgress")
-    return int([line for line in lines if "progress" in line][-1]["progress"]["read_bytes"])
+    and lazily read columns included; 0 when it reports no progress, as for a statement
+    over empty tables."""
+    return summarized(setup, sql, params)[1]["read_bytes"]
 
 
 def rows_read(
@@ -232,26 +246,28 @@ def rows_read(
     """The rows `sql` returns in the database kept under `path`, after the `setup`
     statements and under `settings`, and the rows ClickHouse read to answer it, those it
     read again for lazily read columns included."""
-    rows, read, _ = figures_read(sql, params, path=path, settings=settings, setup=setup)
-    return rows, read
+    rows, summary = summarized(setup, sql, params, path=path, settings=settings)
+    return rows, summary["read_rows"]
 
 
-def figures_read(
+def summarized(
+    setup: Sequence[str],
     sql: str,
     params: dict[str, Any] | None = None,
     *,
-    path: Path,
+    path: Path | None = None,
     settings: dict[str, Any] | None = None,
-    setup: Sequence[str] = (),
-) -> tuple[list[dict[str, Any]], int, int]:
-    """`rows_read`, with the bytes ClickHouse read to answer `sql` after the rows."""
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """The rows `sql` returns after the `setup` statements, in a fresh database or the one
+    kept under `path` and under `settings`, and the `read_rows` and `read_bytes`
+    ClickHouse reports for it, as a server's response summary carries them."""
     lines = _output(
         list(setup), sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings
     )
     progress = [line["progress"] for line in lines if "progress" in line]
     last = progress[-1] if progress else {}
-    read, nbytes = int(last.get("read_rows", 0)), int(last.get("read_bytes", 0))
-    return [line["row"] for line in lines if "row" in line], read, nbytes
+    summary = {name: int(last.get(name, 0)) for name in ("read_rows", "read_bytes")}
+    return [line["row"] for line in lines if "row" in line], summary
 
 
 # The bytes of each chunk `KeptCH.raw_stream` hands over: a prime, so a row of any

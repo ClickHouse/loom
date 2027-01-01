@@ -33,7 +33,7 @@ import { usePublicGrantsSwitch } from "../flows/PublicGrant";
 import { humanizeError } from "../lib/errorWords";
 import { andList, fmtCount, fmtInt } from "../lib/format";
 import { subjectLabel } from "../lib/subjectLabel";
-import { canCallOn } from "../lib/namespaceUpdate";
+import { canCallOn, orgWideAdmin } from "../lib/namespaceUpdate";
 import { NotAppliedError, refusedField, requireApplied, unknownToServer } from "../lib/notApplied";
 import {
   PUBLIC_CHANGED_LINE,
@@ -47,7 +47,7 @@ import {
   PUBLIC_TYPED,
   publicLabel,
 } from "../lib/publicGrantWords";
-import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
+import { PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
 import { hasOrgAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
 import { MORE_WITHHELD_LINE, placeTitles, staysWithheldLine } from "../lib/withheldPlaces";
@@ -169,14 +169,14 @@ export function RepoAudienceGrants({
   const admin = canCallOn(OP, trunk, whoami);
   const maintainer = admin && !config;
   // On a restricted repository a group is added only by an org admin with a grant of their own.
-  const addReason = restricted && !(orgWideAdmin(whoami) && directAdmin) ? RESTRICTED_GROUP_REASON : null;
+  const addReason = restricted && !(orgWideAdmin(whoami, trunk.org) && directAdmin) ? RESTRICTED_GROUP_REASON : null;
   // Read by an org admin, the role the read takes; the server refuses a public
   // grant while the switch is off whoever asks.
   const publicSwitch = usePublicGrantsSwitch(trunk.org, hasOrgAdminClaim(whoami));
   const publicOff = publicSwitch === "off";
   const publicReason = restricted
     ? PUBLIC_RESTRICTED_REASON
-    : !publicGrantAllowed(whoami, admin)
+    : !publicGrantAllowed(whoami, trunk.org, admin)
       ? PUBLIC_REPO_REASON
       : publicOff
         ? PUBLIC_OFF_TYPED

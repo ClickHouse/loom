@@ -6,6 +6,7 @@ export default {
     "postgres",
     "replicas",
     "run-with-no-network",
+    "embedding-on-a-gpu-host",
     "sso",
     "monitoring",
     "alerts",

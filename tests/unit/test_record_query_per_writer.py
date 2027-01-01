@@ -6,7 +6,7 @@ that writer's records of the key, so several writers' records of one key stand s
 side, and the query with no time field serves each. About a world time the query serves
 the record that applied in each writer's line, as it serves them now. A record carries the
 removals of its writer's memory row, so a reader who lacks one of them cannot read it, and
-one written before that row took the removal is dropped after the read. A hidden record
+the statement leaves out one written before that row took the removal. A hidden record
 drops its writer's line alone, and a record another writer deleted serves nothing in its
 own line alone: neither hides the key. Where the record history starts counts the
 versions the reader may read alone."""
@@ -34,6 +34,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import past_time, past_time_records
 from server.memory.app import records as h
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import record_query, records
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, RecordedCH, ddl, view
@@ -104,9 +105,9 @@ def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[KeptCH, list[
     return store, reader
 
 
-async def _write(agent: str, text: str, **valid: datetime) -> str:
-    """memory.record.write of the requirement key by `agent`, with any `valid_at` or
-    `valid_to` in `valid`: its record id."""
+async def _write(agent: str, text: str, **asked: Any) -> str:
+    """memory.record.write of the requirement key by `agent`, with any `valid_at`,
+    `valid_to`, `user_id` or `session_id` in `asked`: its record id."""
     fields = {"name": RecordFieldInput(value="x"), "text": RecordFieldInput(value=text)}
     out = await h.handle_memory_record_write(
         MemoryRecordWriteInput(
@@ -116,7 +117,7 @@ async def _write(agent: str, text: str, **valid: datetime) -> str:
             memory_key=KEY,
             agent=agent,
             fields=fields,
-            **valid,
+            **asked,
         )
     )
     return str(out.record_id)
@@ -184,7 +185,7 @@ async def test_a_record_written_before_its_writers_row_took_a_removal_drops_its_
 ) -> None:
     """agent-a writes the key's requirement, then agent-b, and agent-b's memory row takes
     the removal after that. agent-b's record carries no removal and passes the label
-    condition; the read drops it after, by its writer's row. The reader who lacks the
+    condition; the statement leaves it out by its writer's row. The reader who lacks the
     removal is served agent-a's about a later world time, as now. Fails when the key's
     record is chosen across writers: agent-b's is chosen, then dropped, and that reader
     is served nothing."""
@@ -215,6 +216,44 @@ async def test_another_writers_deleted_record_never_hides_the_key_at_a_world_tim
     await store.insert("loom.memory", [deleted])
     await records.tombstone_kind_records(ORG, NS, [KEY], schema=SCHEMA, version=0, ch=store)
     assert await _served() == await _served(as_of=None) == [first]
+
+
+async def test_a_person_erasure_leaves_out_the_extractors_records_at_a_past_time(
+    kept: tuple[KeptCH, list[LabelScope]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision extractor writes the key's requirement for no user, then agent-a, and
+    the extractor's agent writes one for a user and one in a session, which are not the
+    extractor's. While an erasure of a person's words whose decisions reach the namespace
+    is unfinished, memory.record.query about a world time and at a record time serves
+    every record but the extractor's, as a read of memory at a past time leaves out the
+    keys the extractor wrote (`past_time.Fence.drops_writer`): the erasure purges the
+    extractor's decisions that quote the person, with their records. With no erasure all
+    are served. Fails when the read leaves out the records of the fence's users alone and
+    serves the extractor's record, or leaves out every record of the extractor's
+    agent."""
+    store, _ = kept
+    await store.insert("loom.memory", [_writer_row(EXTRACTOR_AGENT, 1), _writer_row("agent-a", 1)])
+    extracted = await _write(EXTRACTOR_AGENT, "one")
+    own = await _write("agent-a", "two")
+    others = [
+        await _write(EXTRACTOR_AGENT, "three", user_id="u1"),
+        await _write(EXTRACTOR_AGENT, "four", session_id="s1"),
+    ]
+    known = datetime.now(UTC)
+
+    async def served_at_record_time() -> list[str]:
+        query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=SCHEMA, known_as_of=known)
+        return sorted(r.record_id for r in (await h.handle_memory_record_query(query)).rows)
+
+    every = sorted([extracted, own, *others])
+    assert await _served() == await served_at_record_time() == every
+
+    async def speaker_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence(extractor=True)
+
+    monkeypatch.setattr(past_time, "_fence", speaker_erasure)
+    kept_ids = sorted([own, *others])
+    assert await _served() == await served_at_record_time() == kept_ids
 
 
 # The rows a record write stores for a requirement: agent-a's, written first, and agent-b's,
@@ -308,7 +347,7 @@ async def test_a_world_time_read_beside_another_writers_hidden_record_sends_what
     serves agent-a's and sends the statements, with their parameters, that a world
     without agent-b's record sends. Fails when agent-b's record decides the key: nothing
     is served, and the read asks where the record history starts in place of reading the
-    served record's head, writer and field states."""
+    served record's head and field states."""
     world = datetime(2026, 1, 5, tzinfo=UTC)
     beside = _setup({_A: (), _B: (REMOVAL,)})
     with_hidden, sent = await _query_at(monkeypatch, beside, as_of=world)
@@ -341,8 +380,8 @@ async def test_the_history_start_leaves_out_a_record_its_writers_row_hides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """agent-a's record, written before agent-a's memory row took the removal, so it
-    carries none, then agent-b's a day later, which the reader may read. The read drops
-    agent-a's record by its writer's row (`hidden_records`). A record time between the two
+    carries none, then agent-b's a day later, which the reader may read. The read leaves
+    out agent-a's record by its writer's row (`_HIDDEN_BY_WRITER`). A record time between the two
     finds nothing, and the answer says the time is before the retained history, with
     agent-b's write as its start under `past_time_retained_from`: what a world without
     agent-a's record answers. Fails when the start counts agent-a's versions, which pass
@@ -442,7 +481,7 @@ async def test_the_history_start_reads_the_writers_rows_of_its_namespace_alone()
     scope reads, one read on the reader's own rows alone included: a writer's row at a
     record's key is in the record's namespace. So a reader of one namespace never reads the
     org's other memory rows, or the shadow's, under `FINAL`, and each set goes to the primary
-    index only up to `_WRITER_INDEX_MAX_KEYS` elements. Fails when the read filters
+    index only up to `sql.FINAL_INDEX_MAX_KEYS` elements. Fails when the read filters
     `loom.memory` by the org and the writers' set alone, binds a shadow, or keeps every set
     from the index."""
     shadow = naming.shadow_of(NS)
@@ -478,15 +517,18 @@ async def test_the_history_start_judges_the_writers_rows_as_the_barrier_does() -
     assert ["loom.memory FINAL" in sql for sql, _, _ in ch.answers] == judged
 
 
-async def test_under_postgres_the_history_start_waits_for_the_writers_rows_first(
+async def test_under_postgres_a_past_time_query_waits_for_the_writers_rows_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under the Postgres authority ClickHouse's copy of a writer's memory row trails its
     commit, so a reader who lacks a removal waits at the namespace's delivery barrier for
-    memory rows before the history start statement; a barrier that refuses (past the wait,
-    or under a parked delivery) answers 503 PROJECTION_BEHIND with no statement sent. A
-    reader who lacks none waits at no barrier. Fails when the statement is sent without
-    the wait: a writer's row whose removal is not published yet leaves its record
+    memory rows once, before the read's first statement: the records statement and the
+    history start both judge the records by those rows. agent-a's record, whose writer's
+    row carries the removal, is then not served, and the history starts at agent-b's. A
+    barrier that refuses (past the wait, or under a parked delivery) answers 503
+    PROJECTION_BEHIND with no statement sent. A reader who lacks none waits at no barrier
+    and is served agent-a's record. Fails when a statement is sent before the wait: a
+    writer's row whose removal is not published yet leaves its record served or
     counted."""
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
@@ -500,6 +542,7 @@ async def test_under_postgres_the_history_start_waits_for_the_writers_rows_first
 
     ch = _Logged(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
     behind = False
+    reader = [LACKING]
 
     async def admit(org: str, namespaces: list[str], **_: Any) -> bool:
         events.append(f"barrier {org} {namespaces}")
@@ -507,22 +550,39 @@ async def test_under_postgres_the_history_start_waits_for_the_writers_rows_first
             raise ProjectionBehindError("a memory row is not in ClickHouse yet")
         return False
 
-    async def start(label: LabelScope) -> int:
-        fence = past_time.Fence()
-        held = await past_time_records._history_start(ORG, NS, label, _STAMPS[0], fence, held=False)
-        return held.oldest
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(reader[0], targets=targets)
+
+    async def no_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence()
+
+    async def read() -> Any:
+        asked = datetime(2026, 1, 1, 12, tzinfo=UTC)
+        instants = resolve_instants(known_as_of=asked, now=datetime(2026, 2, 1, tzinfo=UTC))
+        assert instants is not None
+        query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=SCHEMA)
+        return await past_time_records.query_at(query, instants)
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit_review_rows", admit)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(past_time, "_fence", no_erasure)
+    monkeypatch.setattr(past_time_records, "get_client", lambda: ch)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(settings, "past_time_retained_from", True)
-    assert await start(LACKING) == _STAMPS[1]
-    assert events == [f"barrier {ORG} {[NS]}", "statement"]
+    barrier = f"barrier {ORG} {[NS]}"
+    out = await read()
+    assert out.rows == [] and out.coverage.kinds[0].retained_from == _WRITTEN[1]
+    assert events[0] == barrier and events[1:] == ["statement"] * (len(events) - 1)
     events.clear()
-    assert await start(PLAIN) == _STAMPS[0]
-    assert events == ["statement"]
+    reader[0] = PLAIN
+    out = await read()
+    assert [r.record_id for r in out.rows] == [_A]
+    assert out.coverage.kinds[0].retained_from == _WRITTEN[0]
+    assert barrier not in events
     events.clear()
     behind = True
+    reader[0] = LACKING
     with pytest.raises(ProjectionBehindError):
-        await start(LACKING)
-    assert events == [f"barrier {ORG} {[NS]}"]
+        await read()
+    assert events == [barrier]

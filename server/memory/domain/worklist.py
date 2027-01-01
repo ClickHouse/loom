@@ -47,6 +47,10 @@ STALE_SECTION = "stale_section"
 # The kind of the accepted vocabulary entries whose code refs read renamed, changed or
 # missing, listed by the identity plane: one entry a vocabulary entry.
 STALE_TERM = "stale_term"
+# The kind of the published skills whose served revision cites evidence that is now gone,
+# superseded, expired, set aside, contradicted, upstream changed or out of date
+# (`server.identity.app.skill_worklist.stale_published_skills`): one entry a skill.
+SKILL_EVIDENCE_CHANGED = "skill_evidence_changed"
 # The kind of the rows that rest on a memory that changed after they were written or last
 # confirmed (`server.memory.app.upstream_worklist`): one entry a row and edge.
 UPSTREAM_CHANGED = "upstream_changed"
@@ -256,6 +260,18 @@ KINDS: tuple[Kind, ...] = (
         listing_role="admin",
     ),
     Kind(
+        kind=SKILL_EVIDENCE_CHANGED,
+        reason=(
+            "The published revision of this skill cites a run or memory that is now gone, "
+            "superseded, expired, set aside, contradicted, upstream changed or out of date. "
+            "A writer reads what changed and saves a new draft, or an admin archives the skill."
+        ),
+        settle_op="skill.save",
+        settle_role="writer",
+        row=False,
+        listing_role="writer",
+    ),
+    Kind(
         kind="report",
         reason=(
             "Someone reported that knowledge is missing, incorrect or outdated, and the "
@@ -336,7 +352,9 @@ KINDS: tuple[Kind, ...] = (
             "part in the item. A decision stops counting once its own row names another "
             "owner, or once it is superseded, rejected, deleted, expired or past its "
             "stated validity, or its outcome is known; a decision of the same key another "
-            "writer records is a row of its own and leaves it counted."
+            "writer records is a row of its own and leaves it counted. A decision a "
+            "labelled write stored in the namespace's derived shadow is not counted: "
+            "decision.review corrects no decision stored there."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.
@@ -843,6 +861,10 @@ class Listed:
     kind: str
     memory_key: str
     memory_id: str
+    # The namespace the row is stored in: a labelled row's derived shadow, where a kept
+    # version shares the shared row's identity and id. The reads beside the ranking key the
+    # row by it; the reply names the target.
+    namespace: str
     version: int
     agent: str
     user_id: str
@@ -874,6 +896,9 @@ class Listed:
     runs_sampled: bool | None = None
     # The row's memory type: the answer serves a decision's trust fields by it.
     memory_type: str = ""
+    # A version the caller reads only through an open publication request, which a review
+    # kind lists: the reads beside the ranking take no field for it. Not served.
+    requested_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -1012,17 +1037,17 @@ class Counted:
 class Waiting:
     """One worklist read: the kinds read for the caller in table order, the memory rows
     and the other entries listed under the limit in that order, the kinds that were not
-    read, the kind names the call gave that the table does not hold, the served reads
-    the namespace recorded in the window, whether the run numbers could be read, and the
-    namespace's fallback steward with what keeps it from acting ('' for none, None when
-    no stewardship derivation was read)."""
+    read, the kind names the call gave that the table does not hold, the served reads in
+    the window of the rows the caller may read (None when they could not be summed),
+    whether the run numbers could be read, and the namespace's fallback steward with what
+    keeps it from acting ('' for none, None when no stewardship derivation was read)."""
 
     kinds: list[Counted]
     items: list[Listed]
     entries: list[Entry]
     not_listed: list[NotListed]
     unknown_kinds: list[str]
-    served_total: int
+    served_total: int | None
     runs_evidence: RunsEvidence
     fallback_steward: str | None
     fallback_problem: str | None
