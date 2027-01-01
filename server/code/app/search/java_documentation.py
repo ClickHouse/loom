@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from itertools import chain
 
+from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.java_context import (
     _CONSTANT,
     _LOCAL,
@@ -203,31 +204,92 @@ def _string_calls(
     return tuple(docs) if found == calls and len(docs) == 1 else ()
 
 
+def _variable_type(text: str, variable: str) -> str:
+    if not re.fullmatch(r"[a-z]\w*", variable):
+        return ""
+    matches = {t for t in _TYPE.findall(text) if _receiver(variable, t)}
+    matches.update(_assignment_types(text, "", variable, variable) or ())
+    text = text.replace("`", "")
+    matches.update(re.findall(rf"\b([A-Z]\w*) (?:named|called) {variable}\b", text))
+    # A declaration before an initializer can contradict a suffix match.
+    matches.update(t for t in re.findall(rf"\b([A-Z]\w*) +{variable}\b", text) if not t.isupper())
+    declared = re.findall(
+        rf"\b([A-Z]\w*|boolean|byte|char|double|float|int|long|short)"
+        rf"(?: *<[^;=()]*>)?((?: *\[\])*) +{variable}\b *(?=[=):])",
+        text,
+    )
+    matches.update(kind + dimensions for kind, dimensions in declared)
+    return matches.pop() if len(matches) == 1 else ""
+
+
+def _link_signature(doc: str, owner: str, method: str) -> tuple[str, ...] | None:
+    signatures: set[tuple[str, ...]] = set()
+    for link in _LINK.finditer(doc):
+        if (link[1] or "", link[2]) != (owner, method):
+            continue
+        signature = re.match(r"\(([^(){}]*)\)(?=[}\s])", doc[link.end() :])
+        if not signature:
+            return None
+        params = []
+        for param in signature[1].split(",") if signature[1].strip() else []:
+            match = re.fullmatch(r"(\w+)(?:\s+\w+)?", param.strip())
+            if not match:
+                return None
+            params.append(match[1])
+        signatures.add(tuple(params))
+    return signatures.pop() if len(signatures) == 1 else None
+
+
+def _documented_overload(pool: list[CodeUnit], doc: str, method: str, peer: str) -> bool:
+    # A class comment may link one signature and describe overloads taking
+    # another type separately. Require that type link and a unique declaration.
+    if not re.search(rf"\{{@link(?:plain)?\s+{peer}\}}\s+overloads?\b", doc):
+        return False
+    root = pool[0]
+    return (
+        sum(
+            1
+            for u in pool
+            if u.path == root.path
+            and u.symbol == f"{root.symbol}.{method}"
+            and (m := _method(-1, u))
+            and re.search(rf"\b{method} *\( *(?:final )?{peer} \w+ *\)", m.declaration)
+        )
+        == 1
+    )
+
+
 def _linked_peer(
-    page: list[CodeUnit],
+    pool: list[CodeUnit],
     owners: dict[str, CodeUnit],
     text: str,
     request: str,
     calls: set[str],
-    links: set[tuple[str, str]],
+    doc: str,
 ) -> tuple[int, ...]:
     # Each receiver must have one plausible class and an explicit link on
     # that class. A shared method name cannot identify the other receiver.
-    pairs = re.findall(r"(?<![\w$.])([a-z]\w*)\.([a-z]\w*) *\(", request)
-    if len(pairs) != len(calls) or {name for _, name in pairs} != calls:
+    pairs = re.findall(r"(?<![\w$.])([a-z]\w*)\.([a-z]\w*) *\(([^(){}]*)\)", request)
+    if len(pairs) != len(calls) or {name for _, name, _ in pairs} != calls:
         return ()
-    seen: set[int] = set()
-    for receiver, method in pairs:
-        matches = {t for t in _TYPE.findall(text) if _receiver(receiver, t)}
-        matches.update(_assignment_types(text, "", receiver, receiver) or ())
-        matches.update(re.findall(rf"\b([A-Z]\w*) (?:named|called) {receiver}\b", text))
-        if len(matches) != 1 or (owner := matches.pop()) not in owners:
+    bindings = {receiver: _variable_type(text, receiver) for receiver, _, _ in pairs}
+    root = pool[0].symbol.rpartition("::")[2]
+    seen = set(bindings.values())
+    if len(seen) != 2 or root not in seen or not seen.issubset(owners):
+        return ()
+    peer = (seen - {root}).pop()
+    for receiver, method, args in pairs:
+        owner = bindings[receiver]
+        expected = _link_signature(doc, "" if owner == root else owner, method)
+        values = args.split(",") if args.strip() else []
+        if expected is None or len(expected) != len(values) or len(values) > _MAX_NAMES:
             return ()
-        slot = page.index(owners[owner])
-        if (owner if slot else "", method) not in links:
+        actual = tuple(_variable_type(text, arg.strip()) for arg in values)
+        if actual != expected and not (
+            owner == root and actual == (peer,) and _documented_overload(pool, doc, method, peer)
+        ):
             return ()
-        seen.add(slot)
-    return tuple(seen - {0}) if 0 in seen and len(seen) == 2 else ()
+    return (pool.index(owners[peer]),)
 
 
 def _group(
@@ -268,12 +330,10 @@ def _group(
         if not (doc := _class_doc(u, ranked)):
             continue
         if u.path == root.path:
-            links = set(_LINK.findall(doc))
-            if peer := _linked_peer(page, owners, text, request, calls, links):
+            if peer := _linked_peer(ranked + duplicates, owners, text, request, calls, doc):
                 return (*peer, i)
             if (
-                links
-                and len(calls) == 1
+                len(calls) == 1
                 and not re.search(r"\.\w+ *\(", request)
                 and (pair := _policy(ranked, doc, text, duplicates))
             ):

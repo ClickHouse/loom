@@ -393,6 +393,68 @@ def test_cross_class_references_must_match_each_receiver(query: str) -> None:
     assert place_java_context(_state(2, 3), rows, query, []) is rows
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "OtherQueue batch = source. " + _LINKS,
+        "OtherQueue<Ticket> batch = source. " + _LINKS,
+        "OtherQueue<List<Ticket>> batch = source. " + _LINKS,
+        "OtherQueue record = source. " + _LINKS,
+        "TicketBatch[] batch = source. " + _LINKS,
+        "int batch = 1. " + _LINKS,
+        _LINKS.replace("readKey(batch)", "readKey()"),
+        _LINKS.replace("readKey(batch)", "readKey(batch, record)"),
+        _LINKS.replace("readKey(batch)", "readKey(record)"),
+        _LINKS.replace("readKey(batch)", 'readKey("batch")'),
+        _LINKS.replace("currentKey()", "currentKey(batch)"),
+        "OtherQueue key = source. " + _LINKS.replace("readKey(batch)", "readKey(key)"),
+    ],
+)
+async def test_uncertain_link_keeps_the_leading_outline_under_budget(query: str) -> None:
+    rows = _links()
+    st = _state(2, 3)
+    ordered = place_java_context(st, rows, query, [])
+    await _serve(st, ordered, query, 824)
+    assert [u.unit_id for u in st.result.units if u.body] == ["1", "3", "5"]
+    assert not st.body_group
+    assert ordered is rows
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "#readKey",
+        "#readKey(OtherQueue)",
+        "#readKey(TicketBatch, int)",
+        "#readKey(TicketBatch)} or {@link #readKey(String)",
+        "#readKey(TicketBatch)} or {@link #readKey",
+    ],
+)
+def test_cross_class_link_requires_one_compatible_signature(target: str) -> None:
+    rows = _links()
+    rows[4].body = rows[4].body.replace("#readKey(TicketBatch)", target)
+    assert place_java_context(_state(2, 3), rows, _LINKS, []) is rows
+
+
+@pytest.mark.parametrize("case", ["match", "missing", "duplicate", "wrong", "unlinked", "single"])
+def test_separately_documented_overload_requires_one_matching_declaration(case: str) -> None:
+    rows = _links()
+    rows[4].body = rows[4].body.replace("#readKey(TicketBatch)", "#readKey(String name)")
+    if case != "unlinked":
+        rows[4].body = rows[4].body.replace("a batch", "{@link TicketBatch} overloads")
+    arg = "OtherQueue" if case == "wrong" else "TicketBatch"
+    target = _function(6, "readKey", f"int readKey(final {arg} x) {{ return 1; }}", "ClaimRecord")
+    if case != "missing":
+        rows.append(target)
+    duplicates = [target.model_copy(update={"unit_id": "7"})] if case == "duplicate" else []
+    query = "TicketBatch<Ticket> batch = source. " + _LINKS
+    if case == "single":
+        query = query.replace("What does batch.currentKey() return? ", "")
+    st = _state(2, 3)
+    place_java_context(st, rows, query, duplicates)
+    assert st.body_group == (("2", "5") if case == "match" else ())
+
+
 @pytest.mark.parametrize("gap", [False, True])
 def test_split_comment_requires_the_adjacent_continuation(gap: bool) -> None:
     rows = _mode()
