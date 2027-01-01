@@ -14,6 +14,7 @@ from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
 from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.lang_go import parse_go
 from server.code.domain.extract.lang_rust import parse_rust
 from server.code.domain.extract.lang_typescript import parse_typescript
 from server.code.domain.units import CodeUnit, budget_units, unit_from_chunk
@@ -138,6 +139,39 @@ async def test_both_function_bodies_must_match_the_pinned_module(lang: str) -> N
         assert await _rank(repo, st, rows, _QUERY, 5) == rows
     read.assert_awaited_once()
     assert not st.body_group
+
+
+@pytest.mark.parametrize("variable", [False, True])
+async def test_a_go_function_variable_can_be_reassigned_in_init(variable: bool) -> None:
+    repo, st, rows = _case("go")
+    path = "lib/view.go"
+    declaration = "var render = func" if variable else "func render"
+    source = (
+        "package view\n"
+        "func openView(data int) int {\n    return render(data)\n}\n"
+        f"{declaration}(x int) int {{ return x + 7 }}\n"
+    )
+    if variable:
+        source += "func init() { render = func(x int) int { return 0 } }\n"
+    parsed = parse_go(path, source.encode())
+    chunks = [
+        c
+        for c in chunk_file(parsed)
+        if c.kind == "function" and c.scope.endswith(("::openView", "::render"))
+    ]
+    assert len(chunks) == 2
+    repo.defs = [_row(c.scope, c.start_line, c.content, path) for c in chunks]
+    repo.calls = [(0, 1, 3)]
+    for i, row in zip((0, -1), repo.defs, strict=True):
+        rows[i] = unit_from_chunk(row, score=rows[i].score).model_copy(update={"via": "both"})
+    st.ranked_symbols = {u.unit_id: [u.symbol] for u in rows}
+    st.definition_rows = [repo.defs[0]]
+    order = await _order(repo, st, rows, _QUERY, 5)
+    if variable:
+        assert order == rows
+        assert not st.body_group and not st.work.get("called_helpers_reads")
+    else:
+        assert order[4].unit_id == rows[-1].unit_id
 
 
 async def test_a_bare_import_is_not_an_associated_rust_method() -> None:

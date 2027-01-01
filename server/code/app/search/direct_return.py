@@ -9,6 +9,7 @@ from typing import Any
 from server.code.app.search import script_bindings
 from server.code.app.search.called_helpers import _SCRIPT, _script_definition, _source, _target
 from server.code.app.search.connectivity import _leaf
+from server.code.app.search.go_evidence import _declaration
 from server.code.app.search.priors import _noise_path
 from server.code.app.search.public_import import _definition
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
@@ -74,6 +75,8 @@ def returned_helper(
         # A bare Rust call cannot select an associated method on the caller's type.
         or (root.path.endswith(".rs") and owner != module_scope_rust(root.path))
         or (not root.path.endswith(".rs") and "::" in owner)
+        # A Go function variable can be replaced during package initialization.
+        or (root.path.endswith(".go") and not (_declaration(root) and _declaration(helper)))
         or helper.via != "both"
         or not (definition := _source(helper))
         # An exported property does not introduce a binding for a bare call.
