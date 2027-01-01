@@ -3760,4 +3760,4 @@ none, and N accepts it with the decision's class alone, reading a pull request's
 statement as `external` (rule 1017). Per-item decisions, their keys and their reads are
 N's (rule 1059). A purged decision's recorded label is N's: an edge N-1 writes or rewrites
 records none, and N counts it only for a caller whose scope leaves no row of the
-namespace out (rule 1357).
+namespace out (rule 1358).
