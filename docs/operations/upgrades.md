@@ -4631,7 +4631,11 @@ since that time and deletes the head rows each left at its document's address (a
 rows alone, for a user's erasure). A wait is kept 90 days after its release finished,
 whether or not its erasure's ledger row, which expires 90 days after the request, is still
 there, so a run within 90 days of the rollout's start finds every release since
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 1338).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 1338). Once the label heads
+exist, during the rollout and after a rollback, run `loom erasure-re-verify --resume`
+with this build's CLI alone: the previous build's run of it takes whole documents of
+other namespaces written since an erasure's census and leaves heads no later run finds
+([erasure](maintenance.md#erasure)).
 
 Migration 553 copies every row `loom.documents` held before the label heads existed, in
 a statement that stops after 240 seconds. Before it runs, the migration

@@ -334,10 +334,13 @@ ledger row. A document written since the erasure, or one a legal hold keeps, hol
 row, so its head is not counted, and of a saga's scope or reach a head stamped after its
 census is not counted either. With `--resume` they are deleted beside the documents a
 legal hold covers, under the step's name. One case leaves heads this check neither counts
-nor deletes: during a rolling upgrade, after a saga's census, a write carries the erased
-name's label, and a rerun of `label_reached.erase` by the older build's
-`loom erasure-re-verify --completed-since --resume` takes that document whole; its head,
-stamped after the census, stays until the address's next write
+nor deletes. Run while the table exists (during a rolling upgrade or after a rollback),
+an older build's `loom erasure-re-verify --completed-since --resume` reruns
+`label_reached.erase` for any namespace saga it selects and takes whole, with no heads
+step, a document of another namespace written after that saga's census whose newest row
+carries the erased name's label. Its head, stamped after the census, stays until the
+address's next write. To avoid it, run `loom erasure-re-verify --resume` with this
+build's CLI alone once the table exists
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A user saga's receipt and credit counts each read every row of the org under the DDL
 deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when one finds rows,

@@ -240,7 +240,7 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
 
     org = unique_org("erasure-repl")
     _seed(raw, db, org)
-    # the census of a saga run after the seed, whose head rows took `ingested_at` from now()
+    # a census after the seed: the seeded head rows took ingested_at from now()
     census = (await ch.query_one("SELECT now() AS t"))["t"]
 
     # the user's chunk and the summary's

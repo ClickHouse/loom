@@ -35362,20 +35362,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       plan admitted, found from the label state at the erasure's incarnation as a rerun of
       the step finds them; and those at the released addresses (a user's alone for a
       user's erasure); beside the documents a legal hold keeps. Without `--resume` it
-      counts them. One gap is known. Where a saga's census ran during the rollout, a
-      write after it carries the erased name's label, and a rerun of `label_reached.erase`
-      by N-1's `loom erasure-re-verify --completed-since --resume` in that window takes
-      that document whole, N's check neither counts nor deletes its head, stamped after
-      the census, which stays until the address's next write. An address with no row
-      there keeps none of its held values for a reader whose labels hide rows of the
-      namespace, which fails closed. Once no N-1 process runs, take the setting out of the
-      environment and the settings file, and clear a stored override with
-      `loom settings reset knowledge_source_held_max_rows_to_read`, which either build's
-      CLI runs. A rollback leaves the table and its view in place; the view keeps writing
-      rows and N-1 deletes none. N-1 reads the setting again, its default of 5,000,000
-      rows once it is cleared, and refuses a list past it again. Once N serves again, the
-      same `loom erasure-re-verify` command finds each erasure N-1 completed or released
-      meanwhile. `tests/unit/test_document_label_heads.py`,
+      counts them. One gap is known. Run while the table exists (during the rollout or
+      after a rollback), N-1's `loom erasure-re-verify --completed-since --resume` reruns
+      `label_reached.erase` for any namespace saga it selects and takes whole, with no
+      heads step, a document of another namespace written after that saga's census whose
+      newest row carries the erased name's label; no run of N's check counts or deletes
+      that head, stamped after the census, which stays until the address's next write. To
+      avoid it, run `loom erasure-re-verify --resume` with N's CLI alone once the table
+      exists. An address with no row there keeps none of its held values for a reader
+      whose labels hide rows of the namespace, which fails closed. Once no N-1 process
+      runs, take the setting out of the environment and the settings file, and clear a
+      stored override with `loom settings reset knowledge_source_held_max_rows_to_read`,
+      which either build's CLI runs. A rollback leaves the table and its view in place;
+      the view keeps writing rows and N-1 deletes none. N-1 reads the setting again, its
+      default of 5,000,000 rows once it is cleared, and refuses a list past it again. Once
+      N serves again, the same `loom erasure-re-verify` command finds each erasure N-1
+      completed or released meanwhile and the heads it left, but not the heads of the gap
+      above that a run of N-1's re-verify left meanwhile.
+      `tests/unit/test_document_label_heads.py`,
       `tests/unit/test_held_rows_label_aware.py` and
       `tests/unit/test_knowledge_restore_local_ch.py` check N's side; the mixed-version
       gate does not check this rule.
