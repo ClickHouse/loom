@@ -2984,8 +2984,9 @@ The other labelled tables follow the same placement:
   answers for, and its limit takes every head of the last key it returns. Under a user
   erasure the fence drops such a key when a consolidation wrote a version of it under any
   name, hidden or not, but for another person's kept version, judging every version at or
-  below the bound, where a read by key stops at its 256th readable one under each name
-  (`past_time.Head.consolidated`); that namespace drops it only for a readable one, so the
+  below the bound, where a read by key judges its 256 newest under each name and, below
+  them, those it may read down to its 256th readable one (`past_time.Head.consolidated`);
+  that namespace drops it only for a readable one, so the
   page then counts the key in no gap where that namespace counts it. The statement runs
   with the query condition cache off, since it reads the rows the condition refuses to
   find these keys. Only a key with a hidden version counted at the bound can be such a
@@ -3056,21 +3057,23 @@ The other labelled tables follow the same placement:
   reasons and the hashes) at their defaults, since nothing serves it: it keeps the columns
   the rule, the erasure fence and the condition read. Whether a read is `cut` and whether
   the caller's identity holds the key are judged by the readable versions read alone. The
-  rows these reads return grow with the hidden versions above that readable one. The
-  statements of one walk share a budget (`past_time.RowBudget`): 2,097,152 rows for each
-  4,096 lists of 256 readable versions the walk may return, begun, twice what it returns
-  with nothing to leave out. A read by key may return two lists a key under each name,
-  under the identity asked and one it widens to, each read of up to 4,096 keys of a list
-  page or a search one a key under each name, and a read of named versions one a version
-  asked under each name. Each statement is sent the rows the budget has left as
-  `max_result_rows`, and a walk past it is refused with the 422 of a request too broad.
-  Only more hidden versions in its lists than the readable ones it may return, at least
-  1,048,576, take a walk past its budget, so the refusal depends on hidden versions as the
-  ceiling on rows read does. A read by key at a past time widens past the caller's own
-  identity when that identity's newest version at the bound under each of the namespace's
-  names is one the condition leaves out (`past_time._holds`), as `past_time.holders_at`
-  judges every other identity and as a read with no time field falls back past a hidden
-  head of its own.
+  erasure fence judges the readable versions read and, of the hidden ones, those among the
+  256 newest under their name, the ones a read that counts hidden versions returns, so a
+  hidden version below them drops no key (`app.past_time.Fence.drops_read`). The rows
+  these reads return grow with the hidden versions above that readable one. The statements
+  of one walk share a budget (`past_time.RowBudget`): 2,097,152 rows for each 4,096 lists
+  of 256 readable versions the walk may return, begun, twice what it returns with nothing
+  to leave out. A read by key may return two lists a key under each name, under the
+  identity asked and one it widens to, each read of up to 4,096 keys of a list page or a
+  search one a key under each name, and a read of named versions one a version asked under
+  each name. Each statement is sent the rows the budget has left as `max_result_rows`, and
+  a walk past it is refused with the 422 of a request too broad. Only more hidden versions
+  in its lists than the readable ones it may return, at least 1,048,576, take a walk past
+  its budget, so the refusal depends on hidden versions as the ceiling on rows read does.
+  A read by key at a past time widens past the caller's own identity when that identity's
+  newest version at the bound under each of the namespace's names is one the condition
+  leaves out (`past_time._holds`), as `past_time.holders_at` judges every other identity
+  and as a read with no time field falls back past a hidden head of its own.
   `namespace.rollback` is bounded by the oldest version the caller reads of the namespace
   and its derived shadow: of a name it reads whole every version stored under it, read by
   that name with no label condition (`history.earliest_version_in_namespace`), and of a

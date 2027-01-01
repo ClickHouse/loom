@@ -213,6 +213,30 @@ class Fence:
             or any(r.user_id.lower() in self.users or _CONSOLIDATED in r.tags for r in rows)
         )
 
+    def drops_read(
+        self,
+        rows: Sequence[MemoryRow],
+        key: KeyId,
+        admitted: Callable[[MemoryRow], bool],
+        *,
+        consolidated: bool = False,
+    ) -> bool:
+        """`drops` over the versions a read at a bound returned (`store.versions_at`), with
+        `admitted` the request's test of a version. Of the versions the request may not
+        read it judges only those among the `store.VERSIONS_PER_KEY` newest at the bound
+        under their name: the read returns more of them only where the versions the
+        request may read reach further down the name, and whether one it may not read
+        drops the key does not turn on that."""
+        if not self.users:
+            return self.drops_writer(key[0], key[1], key[2])
+        above: dict[str, int] = {}
+        judged = []
+        for r in sorted(rows, key=lambda r: r.version, reverse=True):
+            if above.get(r.namespace, 0) < store.VERSIONS_PER_KEY or admitted(r):
+                judged.append(r)
+            above[r.namespace] = above.get(r.namespace, 0) + 1
+        return self.drops(judged, key, consolidated=consolidated)
+
 
 @dataclass(frozen=True, slots=True)
 class KeyAnswer:
@@ -434,7 +458,7 @@ def judge(
 
     if bounds is None and head is None:
         return absent()
-    if fence.drops(rows, key, consolidated=head is not None and head.consolidated):
+    if fence.drops_read(rows, key, admitted, consolidated=head is not None and head.consolidated):
         return absent()
     state = head_verdict(head, bounds, window, now)
     if state == "drop":
@@ -522,8 +546,9 @@ def judge_names(
     it serves: the row the history lacks may be the one a read at the bound served. A
     version the request may not read hides the key under its own name alone, and a name
     whose head it may not read contributes nothing. The erasure fence judges the key
-    over its versions under every name."""
-    if fence.drops(rows, key):
+    over its versions under every name (`Fence.drops_read`)."""
+    admitted = admitted or partial(_admits, label)
+    if fence.drops_read(rows, key, admitted):
         return _never(instants)
     names = sorted({*bounds, *heads, *(r.namespace for r in rows)})
     answers = {
@@ -2425,7 +2450,10 @@ async def read_ranked(
     # request whatever an erasure reaches; its ledger is read after its own text. It
     # names no candidate the fence of the first read hides: under a fence over the
     # whole namespace that is every one, and nothing is read.
-    rest = (key for key in order[limit:] if not fence.drops(versions.get(key, []), key))
+    admits = partial(_admits, label)
+    rest = (
+        key for key in order[limit:] if not fence.drops_read(versions.get(key, []), key, admits)
+    )
     if dropped and (further := list(islice(rest, limit))):
         refill, _ = await guarded(further)
         passed = [key for key in further if kept(key, refill[key])]

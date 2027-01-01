@@ -620,15 +620,15 @@ class Head:
     status: str
     # A consolidation wrote a version of the key under any name, hidden or not, but for
     # another person's kept version (`label_scope.unkept_and`), of every version at or
-    # below the bound, where a read by key judges them under each name down to the 256th
-    # it may read. Only
-    # `heads_behind`'s list form sets it, on the heads of a key it reads for a hidden
-    # deciding version (`HiddenKey`), whose versions its caller does not read, so the
-    # erasure fence judges it in their place (`app.past_time.Fence.drops`) and fails
-    # closed on a hidden one, as a read by key does, where a namespace without the hidden
-    # versions drops the key only for a readable one. False on every other head: a head
-    # the history holds no readable row of under its name keeps that namespace's
-    # judgement, by its identity alone, and elsewhere the caller reads the versions.
+    # below the bound, where a read by key judges its 256 newest under each name and,
+    # below them, those it may read down to the 256th. Only `heads_behind`'s list form
+    # sets it, on the heads of a key it reads for a hidden deciding version
+    # (`HiddenKey`), whose versions its caller does not read, so the erasure fence judges
+    # it in their place (`app.past_time.Fence.drops`) and fails closed on a hidden one,
+    # as a read by key does, where a namespace without the hidden versions drops the key
+    # only for a readable one. False on every other head: a head the history holds no
+    # readable row of under its name keeps that namespace's judgement, by its identity
+    # alone, and elsewhere the caller reads the versions.
     consolidated: bool = False
 
     @property
