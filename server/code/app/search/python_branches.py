@@ -71,7 +71,7 @@ def _literal_branch(
     if middle is None or middle >= _FIRST_PAGE or not (dispatch := _function(ranked[middle])):
         return ()
 
-    def resolve(name: str) -> ast.FunctionDef | None:
+    def resolve(name: str) -> tuple[bool, ast.FunctionDef | None]:
         symbol = f"{module}::{name}"
         matches = [
             u
@@ -79,8 +79,8 @@ def _literal_branch(
             if u.path == caller.path and unnumbered(u.symbol) == symbol
         ]
         if len(matches) != 1 or matches[0].symbol != symbol:
-            return None
-        return _function(matches[0])
+            return bool(matches), None
+        return True, _function(matches[0])
 
     names = mapping_helpers(fn, query, call, dispatch, resolve)
     if len(names) != 1:
@@ -94,12 +94,13 @@ def _literal_branch(
     # Another branch may remain reachable after a transformation or a
     # default. Never trade its first-page evidence for the proposed branch.
     if last >= _FIRST_PAGE:
-        tail = ranked[_FIRST_PAGE - 1]
-        if tail.path == caller.path and any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and f"{module}::{node.func.id}" == unnumbered(tail.symbol)
-            for node in ast.walk(dispatch)
+        visible = {unnumbered(u.symbol) for u in ranked[:_FIRST_PAGE] if u.path == caller.path}
+        if any(
+            isinstance(stmt, ast.Return)
+            and isinstance(stmt.value, ast.Call)
+            and isinstance(stmt.value.func, ast.Name)
+            and f"{module}::{stmt.value.func.id}" in visible
+            for stmt in ast.walk(dispatch)
         ):
             return ()
     return start, middle, last

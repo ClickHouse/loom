@@ -9,6 +9,8 @@ from collections.abc import Callable
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.python_bindings import binding_counts
 
+_Resolve = Callable[[str], tuple[bool, ast.FunctionDef | None]]
+
 
 def _input(fn: ast.FunctionDef, query: str) -> tuple[str, str] | None:
     calls = re.findall(rf"\b{re.escape(fn.name)}\s*(\([^()]*\))", query)
@@ -86,12 +88,18 @@ def _modified(fn: ast.FunctionDef, param: str, *, allow_set: bool = False) -> bo
     return False
 
 
-def _passed_elsewhere(fn: ast.FunctionDef, name: str, target: ast.Call) -> bool:
+def _uses(call: ast.Call, name: str) -> bool:
     return any(
-        isinstance(arg, ast.Name) and arg.id == name
+        isinstance(node, ast.Name) and node.id == name
+        for arg in [*call.args, *(kw.value for kw in call.keywords)]
+        for node in (arg.value if isinstance(arg, ast.Starred) else arg,)
+    )
+
+
+def _passed_elsewhere(fn: ast.FunctionDef, name: str, target: ast.Call | None = None) -> bool:
+    return any(
+        isinstance(node, ast.Call) and node is not target and _uses(node, name)
         for node in ast.walk(fn)
-        if isinstance(node, ast.Call) and node is not target
-        for arg in [*node.args, *(kw.value for kw in node.keywords)]
     )
 
 
@@ -110,7 +118,7 @@ def _argument(
     dispatch: ast.FunctionDef,
     param: str,
     key: str,
-    resolve: Callable[[str], ast.FunctionDef | None],
+    resolve: _Resolve,
 ) -> str:
     args = (*dispatch.args.posonlyargs, *dispatch.args.args)
     if (
@@ -131,7 +139,8 @@ def _argument(
                 and _merged(fn, param, name, key)
                 and not _passed_elsewhere(fn, name, expr)
             ):
-                if (transform := resolve(helper)) and not _identity(transform):
+                seen, transform = resolve(helper)
+                if seen and (not transform or not _identity(transform)):
                     return ""
                 found.append(arg.arg)
     if (
@@ -150,7 +159,12 @@ def _lookup(fn: ast.FunctionDef) -> bool:
     match returns:
         case [ast.Subscript(value=ast.Name(id=source), slice=ast.Name(id=key))]:
             counts = binding_counts(ast.walk(fn))
-            return args == [source, key] and counts[source] == counts[key] == 1
+            return (
+                args == [source, key]
+                and counts[source] == counts[key] == 1
+                and not _modified(fn, source)
+                and not _passed_elsewhere(fn, source)
+            )
     return False
 
 
@@ -158,7 +172,7 @@ def _comparisons(
     dispatch: ast.FunctionDef,
     mapping: str,
     key: str,
-    resolve: Callable[[str], ast.FunctionDef | None],
+    resolve: _Resolve,
 ) -> set[tuple[str, ast.If]]:
     # Restrict loop keys to the loop body. A lookup can instead bind the
     # key through a helper returning mapping[key].
@@ -193,7 +207,7 @@ def _comparisons(
                 and k not in conflicting
                 and not counts[name]
                 and name.startswith("_")
-                and (fn := resolve(name))
+                and (fn := resolve(name)[1])
                 and _lookup(fn)
             ):
                 keys.update(
@@ -204,6 +218,11 @@ def _comparisons(
                         s.id == k and node.lineno <= s.lineno <= stmt.lineno for s in stores
                     )
                 )
+            case ast.Call() if _uses(node, mapping):
+                # A recursive dispatcher has the same mutation checks.
+                # Any other function could consume the key before the test.
+                if not isinstance(node.func, ast.Name) or node.func.id != dispatch.name:
+                    return set()
     return keys
 
 
@@ -212,7 +231,7 @@ def mapping_helpers(
     query: str,
     call: ast.Call,
     dispatch: ast.FunctionDef,
-    resolve: Callable[[str], ast.FunctionDef | None],
+    resolve: _Resolve,
 ) -> set[str]:
     arg = _input(fn, query)
     if not arg or not (mapping := _argument(fn, call, dispatch, *arg, resolve)):

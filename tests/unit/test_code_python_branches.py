@@ -255,6 +255,8 @@ async def test_the_default_handler_stays_on_page_one_without_a_key_binding(chang
         "rebound",
         "hidden",
         "transform",
+        "decorated",
+        "duplicate",
         "different_key",
         "fallback",
         "_clean(config)",
@@ -294,7 +296,7 @@ async def test_a_merged_input_needs_a_visible_lookup_using_the_same_key(change: 
         lookup = lookup.replace("data[key]", "data['other']")
     elif change == "rebound":
         dispatcher = dispatcher.replace("if name", "name = value\n    if name")
-    elif change not in {"none", "hidden", "fallback", "transform"}:
+    elif change not in {"none", "hidden", "fallback", "transform", "decorated", "duplicate"}:
         source = source.replace("return", f"{change}\n        return")
     rows[1] = _unit("Packet::encode", source, 10)
     rows[2] = _unit("_render", dispatcher, 30)
@@ -305,6 +307,15 @@ async def test_a_merged_input_needs_a_visible_lookup_using_the_same_key(change: 
         rows[5] = _unit(
             "_normalize", "def _normalize(cfg):\n    cfg.pop('format', None)\n    return cfg\n", 60
         )
+    elif change == "decorated":
+        rows[4] = _unit(
+            "_normalize",
+            "@log\ndef _normalize(cfg):\n    cfg.pop('format', None)\n    return cfg\n",
+            60,
+        )
+    elif change == "duplicate":
+        rows[4] = _unit("_normalize", "def _normalize(cfg): return cfg\n", 60)
+        rows[5] = _unit("_normalize#2", "def _normalize(cfg): return {}\n", 62)
     hidden = [rows[3].model_copy(update={"unit_id": "dup"})] if change == "hidden" else []
     result = await place_related(st, rows, _OPTION, hidden)
     if change == "none":
@@ -316,13 +327,12 @@ async def test_a_merged_input_needs_a_visible_lookup_using_the_same_key(change: 
         assert not st.body_group
 
 
-async def test_a_helper_can_consume_a_key_before_a_direct_dispatch() -> None:
+@pytest.mark.parametrize("index", [1, 2])
+async def test_a_helper_can_consume_a_key_before_a_direct_dispatch(index: int) -> None:
     rows, state = _rows(_OPTION)
-    rows[1] = _unit(
-        "Packet::encode",
-        "    def encode(self, options):\n        _clean(options)\n        return _render(self.parts, options)\n",
-        10,
-    )
+    indent = "        " if index == 1 else "    "
+    rows[index].body = rows[index].body.replace("\n", f"\n{indent}_clean(options)\n", 1)
+    rows[index].end_line += 1
     rows[5] = _unit("_clean", "def _clean(options): options.pop('format', None)\n", 60)
     assert await place_related(state, rows, _OPTION, []) is rows
 
