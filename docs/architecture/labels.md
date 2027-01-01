@@ -3149,10 +3149,11 @@ The other labelled tables follow the same placement:
   Whether any version is `high`, and the newest version an expiry anonymized, are read
   over every version: each only leaves a key out. A version tagged `consolidated` leaves
   the key out when it is at or before the bound, hidden or not, as the list's gap
-  statement judges it, where the guards judge the 256 newest versions
-  (`app.past_time._by_meaning`), or when the condition admits it; a hidden one after the
-  bound changes nothing. A key the set leaves out for a hidden deciding version, whose
-  readable head today the history lacks or the retention window removes, counts in no gap
+  statement judges it, where the guards judge each name's 256 newest versions and the
+  readable ones read below them (`app.past_time._by_meaning`), or when the condition
+  admits it; a hidden one after the bound changes nothing. A key the set leaves out for a
+  hidden deciding version, whose readable head today the history lacks or the retention
+  window removes, counts in no gap
   of the search, where a namespace without the hidden version ranks the key by its
   readable version and counts it when it ranks: a search counts a key the head check
   answers for only among its candidates, so that count still depends on the hidden
@@ -3185,21 +3186,24 @@ The other labelled tables follow the same placement:
   concepts, files, evidence, grounding, the reasons and the hashes) at their defaults,
   since nothing serves it: it keeps the columns the rule, the erasure fence and the
   condition read. Whether a read is `cut` and whether the caller's identity holds the key
-  are judged by the readable versions read alone. The erasure fence and a search's test
-  for a version a consolidation wrote judge the readable versions read and, of the hidden
-  ones, those among the 256 newest under their name at the bound, so a hidden version
-  below them drops no key and keeps no key from a search (`app.past_time._judged_whole`).
-  The rows these reads return grow with the hidden versions above that readable one. The
-  statements of one walk share a budget (`past_time.RowBudget`): 2,097,152 rows for each
-  4,096 lists of 256 readable versions the walk may return, begun, twice what it returns
-  with nothing to leave out. A read by key may return two lists a key under each name,
-  under the identity asked and one it widens to, each read of up to 4,096 keys of a list
-  page or a search one a key under each name, and a read of named versions one a version
+  are judged by the readable versions read alone. The erasure fence and the guards' test
+  of a search's candidate for a version a consolidation wrote judge the readable versions
+  read and, of the hidden ones, those among the 256 newest under their name at the bound
+  (`app.past_time._judged_whole`), so under the fence a hidden version below them drops
+  no key; the set a search ranks still leaves a key out for a hidden one at any depth, as
+  above. The rows these reads return grow with the hidden versions above that readable
+  one. The statements of one walk share a budget (`past_time.RowBudget`): 512 rows
+  (`past_time.LIST_ROWS_MAX`) for each list of 256 readable versions the walk may return,
+  twice what it returns with nothing to leave out. A read by key may return two lists a
+  key under each name, under the identity asked and one it widens to, a list page or a
+  search one a key it walks under each name, and a read of named versions one a version
   asked under each name. Each statement is sent the rows the budget has left as
-  `max_result_rows`, and a walk past it is refused with the 422 of a request too broad.
-  Only more hidden versions in its lists than the readable ones it may return, at least
-  1,048,576, take a walk past its budget, so the refusal depends on hidden versions as the
-  ceiling on rows read does. A read by key at a past time widens past the caller's own
+  `max_result_rows`, with `http_wait_end_of_query` so that the server sends no row before
+  the statement ends, and a walk past the budget is refused with the 422 of a request too
+  broad: a ceiling reached after rows were sent would end the body with no error code.
+  Only more hidden versions than 256 times its lists take a walk past its budget, so the
+  refusal depends on hidden versions as the ceiling on rows read does. A read by key at a
+  past time widens past the caller's own
   identity when that identity's newest version at the bound under each of the namespace's
   names is one the condition leaves out (`past_time._holds`), as `past_time.holders_at`
   judges every other identity and as a read with no time field falls back past a hidden

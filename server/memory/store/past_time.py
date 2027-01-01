@@ -76,7 +76,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import accumulate
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import label_scope, naming, pg, request_work
 from server.core.ch import (
@@ -216,22 +216,17 @@ _READABLE_REST = ",\n            ".join(
     for name in _REST
 )
 
-# The read of each key's range at the bound, which a caller that names versions also
-# narrows by a term of its own between its two parts (`_VERSIONS_NAMED_READ`).
-_RANGE_HEAD = """
+# The read of each key's range at the bound.
+_RANGE = """
         PREWHERE org = {org:String} AND /*key*/
           AND (agent, user_id, session_id, memory_key)
               IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
-          AND version <= {k:UInt64}"""
-_RANGE_TAIL = """/*unkept_where*/
+          AND version <= {k:UInt64}/*unkept_where*/
         """
-_RANGE = _RANGE_HEAD + _RANGE_TAIL
-# Each name's page of a key's versions, newest first, and the same page for each version
-# asked apart, where the rows carry the version asked (`bound`).
-_PAGE_HEAD = "ORDER BY version DESC\n        LIMIT {per_key:UInt32} BY "
-_PAGE_KEY = f"namespace, {_KEY_COLS}\n        "
-_PAGE = _PAGE_HEAD + _PAGE_KEY
-_EACH_PAGE = _PAGE_HEAD + "bound, " + _PAGE_KEY
+# Each name's page of a key's versions, newest first.
+_PAGE = f"""ORDER BY version DESC
+        LIMIT {{per_key:UInt32}} BY namespace, {_KEY_COLS}
+        """
 # The versions at or below the record bound, newest first: a primary-key range per key.
 # Every predicate is on the sort key, so PREWHERE reads the value columns of the
 # matching rows only. The namespace is read by its names alone, so a version the
@@ -255,17 +250,12 @@ _VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
 
 # not a setting: the most keys a page walks at once
 WALK_KEYS_MAX = 4096
-# not a setting: `WALK_KEYS_MAX` lists of the versions the request may read of a key under
-# one name, the most rows a walk of that many lists returns under a scope with nothing to
-# leave out
-VERSION_ROWS_MAX = WALK_KEYS_MAX * VERSIONS_PER_KEY
-# not a setting: the most rows the reads of the versions of one walk of up to
-# `WALK_KEYS_MAX` lists return under a label scope, all its statements together; a walk
-# of more lists takes as much for each `WALK_KEYS_MAX` begun (`RowBudget.of`). It is
-# twice `VERSION_ROWS_MAX`, so only more hidden versions than the readable ones a walk
-# may return take it past the bound, which is refused as too broad rather than load them
-# into this process.
-WALK_ROWS_MAX = 2 * VERSION_ROWS_MAX
+# not a setting: the most rows the reads of the versions of a walk return under a label
+# scope for each list of the versions the request may read of one key under one name
+# (`RowBudget.of`): twice `VERSIONS_PER_KEY`, the most rows of a list under a scope with
+# nothing to leave out, so only more hidden versions than readable ones take a walk past
+# its budget, which is refused as too broad rather than load them into this process.
+LIST_ROWS_MAX = 2 * VERSIONS_PER_KEY
 
 
 @dataclass(slots=True)
@@ -279,10 +269,9 @@ class RowBudget:
     @classmethod
     def of(cls, lists: int) -> RowBudget:
         """The budget of a walk that returns at most `lists` lists of `VERSIONS_PER_KEY`
-        versions the request may read, each of one key under one name: `WALK_ROWS_MAX` for
-        each `WALK_KEYS_MAX` of them begun, so at least twice the readable versions the
-        walk returns."""
-        return cls(WALK_ROWS_MAX * max(1, math.ceil(lists / WALK_KEYS_MAX)))
+        versions the request may read, each of one key under one name: `LIST_ROWS_MAX`
+        for each, twice the most rows the walk returns with nothing to leave out."""
+        return cls(LIST_ROWS_MAX * max(1, lists))
 
 
 # For a read of named versions: the lowest version asked of the row's key at or above
@@ -747,8 +736,15 @@ async def _read_within(
     is the request's breadth, a 422, and no row of it is held."""
     if budget is None:
         return await ch.query_all(sql, params)
-    # `max_result_rows` 0 is no bound, so a spent budget sends 1 and refuses any row.
-    settings = {"max_result_rows": max(budget.left, 1), "result_overflow_mode": "throw"}
+    # `max_result_rows` 0 is no bound, so a spent budget sends 1 and refuses any row. The
+    # server holds the whole answer before it sends any of it (`http_wait_end_of_query`),
+    # whatever the client asks: a ceiling reached once rows were sent would end the body
+    # with no error code, which reads as a dropped connection, not as the ceiling.
+    settings = {
+        "max_result_rows": max(budget.left, 1),
+        "result_overflow_mode": "throw",
+        "http_wait_end_of_query": 1,
+    }
     try:
         rows = await ch.query_all(sql, params, settings=settings)
     except Exception as e:
@@ -788,16 +784,26 @@ async def versions_at(
         else (_VERSIONS_NO_TEXT_SQL, _READABLE_VERSIONS_NO_TEXT_SQL)
     )
     sql, labelled = await _versions_filled(statements, scope, params, org, namespace)
-    held = (
+    budget = (
         (budget if budget is not None else RowBudget.of(NAMES_PER_KEY * len(ids)))
         if labelled
         else None
     )
     out: dict[KeyId, list[MemoryRow]] = {}
     for part in chunks(params["ids"]):
-        for r in await _read_within(ch, sql, params | {"ids": part}, held):
+        for r in await _read_within(ch, sql, params | {"ids": part}, budget):
             out.setdefault(_key_id(r), []).append(_hydrate(r))
     return out
+
+
+class _PageRow(NamedTuple):
+    """A row of a key under one name for `_pages`: its version, the row, the row with its
+    value columns empty, and whether the request may read it."""
+
+    version: int
+    row: MemoryRow
+    bare: MemoryRow
+    readable: bool
 
 
 def _pages(
@@ -808,30 +814,30 @@ def _pages(
     down to its `VERSIONS_PER_KEY`-th one the request may read (`readable`, every row under
     a scope with nothing to leave out), as `versions_at` at that version alone reads them.
     A row keeps its text in the page of its own version alone."""
-    names: dict[str, list[tuple[int, MemoryRow, MemoryRow, bool]]] = {}
+    names: dict[str, list[_PageRow]] = {}
     for r in rows:
         row = _hydrate(r)
         text = r.get("value") or r.get("value_text") or r.get("value_json")
         bare = _hydrate({**r, "value": "", "value_text": "", "value_json": ""}) if text else row
         readable = bool(r.get("readable", True))
-        names.setdefault(row.namespace, []).append((row.version, row, bare, readable))
-    # Under each name, newest first: the versions negated for `bisect`, the rows without
-    # their text, and how many readable rows lie above each place, so a page is a slice.
-    held = []
+        names.setdefault(row.namespace, []).append(_PageRow(row.version, row, bare, readable))
+    # Under each name, newest first: the rows, their versions negated for `bisect`, and
+    # how many readable rows lie above each place, so a page is a slice.
+    lists: list[tuple[list[_PageRow], list[int], list[int]]] = []
     for of_name in names.values():
-        of_name.sort(key=lambda held_row: held_row[0], reverse=True)
-        above = list(accumulate((held_row[3] for held_row in of_name), initial=0))
-        bare_rows = [held_row[2] for held_row in of_name]
-        held.append(([-held_row[0] for held_row in of_name], of_name, bare_rows, above))
+        of_name.sort(key=lambda page_row: page_row.version, reverse=True)
+        negated = [-page_row.version for page_row in of_name]
+        above = list(accumulate((page_row.readable for page_row in of_name), initial=0))
+        lists.append((of_name, negated, above))
     out: dict[VersionId, list[MemoryRow]] = {}
     for version in asked:
         page: list[MemoryRow] = []
-        for below, of_name, bare_rows, above in held:
-            start = bisect_left(below, -version)
+        for of_name, negated, above in lists:
+            start = bisect_left(negated, -version)
             end = min(bisect_left(above, above[start] + VERSIONS_PER_KEY), len(of_name))
-            part = bare_rows[start:end]
-            if part and of_name[start][0] == version:
-                part[0] = of_name[start][1]
+            part = [page_row.bare for page_row in of_name[start:end]]
+            if part and of_name[start].version == version:
+                part[0] = of_name[start].row
             page += part
         if page:
             out[(key, version)] = sorted(page, key=lambda r: r.version, reverse=True)
@@ -874,7 +880,7 @@ async def versions_naming(
         org,
         namespace,
     )
-    held = (
+    budget = (
         (budget if budget is not None else RowBudget.of(NAMES_PER_KEY * len(asked)))
         if labelled
         else None
@@ -896,7 +902,7 @@ async def versions_naming(
             "k": max(max(of_key[key]) for key in keys),
         }
         rows: dict[KeyId, list[dict[str, Any]]] = {}
-        for r in await _read_within(ch, sql, bound, held):
+        for r in await _read_within(ch, sql, bound, budget):
             rows.setdefault(_key_id(r), []).append(r)
         for key, of_rows in rows.items():
             out |= _pages(key, of_rows, of_key[key])

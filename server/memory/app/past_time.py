@@ -1347,9 +1347,9 @@ async def _content(
     # each key brings at most a page under each name of each.
     budget = store.RowBudget.of(2 * store.NAMES_PER_KEY * len(memory_keys))
 
-    async def versions_of(held: Iterable[KeyId]) -> dict[KeyId, list[MemoryRow]]:
+    async def versions_of(keys: Iterable[KeyId]) -> dict[KeyId, list[MemoryRow]]:
         return await store.versions_at(
-            org, namespace, list(held), record_ns, scope=scope, budget=budget
+            org, namespace, list(keys), record_ns, scope=scope, budget=budget
         )
 
     if agent == "*":
@@ -1788,9 +1788,9 @@ _FURTHER_READ_GROWTH = 4
 # not a setting: bounds the versions one walk holds in this process: `VERSIONS_PER_KEY` a
 # key under each name that the request may read, so twice that for a key the target and
 # its shadow both hold, with the hidden ones above the lowest of them, and at most
-# `store.WALK_ROWS_MAX` rows (2,097,152) for each `store.WALK_KEYS_MAX` pages over all the
-# walk's statements, twice what a walk of full readable pages holds, past which the walk
-# is refused as too broad (`store.RowBudget`)
+# `store.LIST_ROWS_MAX` rows for each list of a key under a name over all the walk's
+# statements, twice what a walk of full readable lists holds, past which the walk is
+# refused as too broad (`store.RowBudget`)
 _READ_KEYS_MAX = store.WALK_KEYS_MAX
 # The most keys one page judges and does not list: as many as the largest page lists.
 # A key the guards drop is not counted, so a dropped key moves no page's end.
@@ -2402,6 +2402,9 @@ async def read_ranked(
         )
         history = await _history_start(org, namespace, record_ns, versions=versions.values())
 
+    label = await label_scope.scope(org, [namespace])
+    admits = partial(_admits, label)
+
     def kept(key: KeyId, answer: KeyAnswer) -> bool:
         row = answer.row
         return (
@@ -2414,8 +2417,6 @@ async def read_ranked(
 
     candidates: list[tuple[KeyId, MemoryRow]] = []
     counted: list[KeyId] = []
-    label = await label_scope.scope(org, [namespace])
-    admits = partial(_admits, label)
     for key in matched:
         answer = judge_names(
             key,
