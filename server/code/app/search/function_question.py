@@ -283,12 +283,14 @@ _SOURCE_SUBJECT = (
 def _source_lookup(text: str) -> bool:
     from server.code.app.search.preview import _OTHER_INTENT
 
-    # A caller can receive a result. A request for callers needs locations.
+    # In "the waiting caller receives", keep the qualifier for the
+    # checks below. It can still name a test or a file.
     subject = re.sub(
         r"\b(?:(?:returns?|returned|sends?|sent|passes|passed|yields?|propagates?) "
         r"(?:\w+ ){0,3}to (?:a |the )?caller|reach(?:es)? (?:a|the) caller|"
-        r"(?:a|the) caller(?= (?:gets?|receives?|sees?|observes?)))\b(?! of\b)",
-        "it",
+        r"(?:a|the) ([\w-]+ )?"
+        r"caller(?= (?:gets?|receives?|sees?|observes?)))\b(?! of\b)",
+        r"\1it",
         text,
         flags=re.I,
     )
@@ -349,6 +351,14 @@ def asks_for_behavior_source(query: str) -> bool:
         if not ask and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
             continue
         text = part[ask.start() :].lstrip(", ") if ask else part
+        # A scenario can ask which handler wins at runtime. A standalone
+        # request to identify the handler still gets locations.
+        if ask and re.match(
+            r"(?:if|when|once|after|before|given|with)\s", part[: ask.start()], re.I
+        ):
+            text = re.sub(
+                r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
+            )
         if _source_lookup(text):
             return False
         if ask and " " in text and (text.endswith("?") or ask.start() == 0):
