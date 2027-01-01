@@ -38068,7 +38068,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_inspect_postings.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1424. **Under the Postgres authority a `memory.search` waits for its caller's own labelled
+1425. **Under the Postgres authority a `memory.search` waits for its caller's own labelled
       writes, and its validation judges a key across its target and derived shadow** (no
       migration, no setting, no wire field; no stored row changes shape). On N a search
       waits, in each derived shadow of its namespaces that the caller's scope reads a
