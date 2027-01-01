@@ -2143,12 +2143,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "reported, not flagged."
     ),
     "code.search": (
-        "Find implementations with the full behavior question as `query`, "
+        "Find implementations and source with the full behavior question as `query`, "
         "`bodies: 'auto'` and `token_budget: 2400`. "
-        "Omit `bodies` for matching lines. Use `'paths'` for file names only in one index. "
+        "Omit `bodies` for matching lines. Use `paths` for file names only in one index. "
         "For a definition use "
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
-        "Pass `next_cursor` for more source. "
+        "Pass `next_cursor` as `cursor` to continue. "
         "Use local tools on request, for uncommitted or unindexed code, or if the index "
         "is unavailable or abstains. For synthesized answers use code.ask. "
         "`expand: true` adds a model call for vocabulary. "

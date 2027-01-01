@@ -1736,7 +1736,8 @@ def test_behavior_help_and_plugin_listings_show_how_to_request_source() -> None:
     assert "query" in search["required"]
     assert {"bodies", "token_budget"} <= set(search["optional"])
     purpose = search["purpose"]
-    assert "full behavior question" in purpose
+    assert "full behavior question" in purpose and "source" in purpose
+    assert mcp_op.catalog("behavior source")["ops"][0]["op"] == "code.search"
     assert "`bodies: 'auto'`" in purpose and "`token_budget: 2400`" in purpose
     for profile in ("plugin", "plugin-code", "compact", "standard"):
         tool = listed_tools("coding", profile)["loom_code_search"]
