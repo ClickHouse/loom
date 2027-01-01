@@ -661,7 +661,7 @@ async def end_statements(client: Any, process: str, cluster: str) -> None:
         await client.execute(
             f"KILL QUERY ON CLUSTER {ch_names.quote(cluster)} {where} SYNC",
             params,
-            settings={"distributed_ddl_output_mode": "throw"},
+            settings=ch_errors.DDL_FAIL_WITHOUT_ROWS,
         )
         processes = f"clusterAllReplicas('{cluster}', system.processes)"
     else:
