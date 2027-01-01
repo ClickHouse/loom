@@ -997,17 +997,15 @@ def test_a_delete_around_the_exchange_that_the_live_table_lacks_stops_the_run(
     if not named:
         return
     out = capsys.readouterr().out
-    if on_old and named[0] == tool.mutation_body(on_old[-1][0]):
+    # Named: the old table's statements, then one the live table took after the exchange.
+    after = any(not row[2:] for row in on_live)
+    if on_old:
         assert (
-            "1 delete(s) or update(s) reached loom.code_test_facets_pre_rebuild after the "
-            "swapping run's last check and not loom.code_test_facets"
+            f"{len(named) - after} delete(s) or update(s) reached "
+            "loom.code_test_facets_pre_rebuild after the swapping run's last check and not "
+            "loom.code_test_facets"
         ) in out
-    if on_old and not on_live:
-        assert (
-            f"{len(named)} delete(s) or update(s) reached loom.code_test_facets_pre_rebuild "
-            "after the swapping run's last check and not loom.code_test_facets"
-        ) in out
-    if any(not row[2:] for row in on_live):
+    if after:
         assert (
             "1 delete(s) or update(s) reached loom.code_test_facets before the post-swap "
             "copies or the steps brought rows from loom.code_test_facets_pre_rebuild"
@@ -3411,7 +3409,9 @@ def test_a_statement_is_done_once_each_of_its_mutations_is(
 
 
 @pytest.mark.parametrize(
-    ("done", "running"), [((0, 0), 2), ((1, 0), 1)], ids=["both-running", "one-running"]
+    ("done", "running"),
+    [((0, 0), 2), ((1, 0), 1), ((0, 1), 1)],
+    ids=["both-running", "last-running", "first-running"],
 )
 def test_each_of_two_statements_that_bind_different_values_is_done_by_its_own_mutations(
     done: tuple[int, int], running: int, capsys: Any
