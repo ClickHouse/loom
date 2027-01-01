@@ -4971,12 +4971,7 @@ async def _edit_under_claim(
     except PublicationPending as e:  # committed: all that follows the row still runs
         pending = e
     except HeadMoved as refused:  # neither the row nor the confirm is written
-        # The commit refused over a head above the row this edit read: say which.
-        refusal = await head_refusal(org, live.namespace, uri)
-        if input.expected_revision is None:
-            raise refusal from refused
-        moved = await _settled_after_head_moved(org, live.namespace, uri, scope=scope)
-        settled = _head_conflict(moved.live, refusal)
+        settled = await _refused_edit_conflict(input, live.namespace, refused, scope)
         return _Edit(live, edited, changed, live.version, settled=settled)
     if pending is None:  # stored: its audit rows come before any effect can fail
         await _audit_edit(input, live, edited, shown)
@@ -5005,6 +5000,24 @@ async def _edit_under_claim(
         ),
         pending,
     )
+
+
+async def _refused_edit_conflict(
+    input: KnowledgeUpdateMetadataInput,
+    namespace: str,
+    refused: HeadMoved,
+    scope: LabelScope | None,
+) -> write_outcome.Settled:
+    """The answer of an edit of `input` whose row, stored under `namespace`, the commit
+    refused (`refused`) over a head above the row the edit read: the 409 `head_refusal`
+    chooses, raised, or with `expected_revision` the `conflict` it marks
+    (`_head_conflict`), naming the head read now as `scope` sees it."""
+    org, uri = input.org, input.source_uri
+    refusal = await head_refusal(org, namespace, uri)
+    if input.expected_revision is None:
+        raise refusal from refused
+    moved = await _settled_after_head_moved(org, namespace, uri, scope=scope)
+    return _head_conflict(moved.live, refusal)
 
 
 async def _audit_edit(
