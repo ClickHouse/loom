@@ -4949,13 +4949,16 @@ setter as at an address that holds nothing. Where a legal hold covers that docum
 call is refused 422 `row_key_held` before any model is asked (`code_drafts.refuse_held`),
 as the write would refuse it. A scope that cannot tell the documents the reader reads from
 those it does not refuses every call before anything is read or a model asked, 503
-`label_state_unavailable` (`code_drafts.refuse_unjudged`), as it refuses the write; one
-that reads the shadow short judges the sets at each address by their ids before the
-address is read (`code_drafts.judge_address`). The requester's own drafts decide too,
-served or not, as its write builds on its own open draft and answers its own last
-decision: a rerun at their inputs answers `unchanged` or `skipped` and writes nothing,
-and an `unchanged` row names no draft the requester is not served. An index page states
-no purpose from a draft the reader is not served (`purpose_lines`). Each statement that
+`label_state_unavailable` (`code_drafts.refuse_unjudged`), as it refuses the write. Under
+one that reads the shadow short, the write judges the sets of the documents at its
+address by their ids (`writes.write_scope`), so a document under the shadow's name there
+that the reader reads is not recorded for the draft's publish to remove
+(`beside_version`); the checks before it read the target's own rows, which such a read
+hides none of. The requester's own drafts decide too, served or not, as its write
+builds on its own open draft and answers its own last decision: a rerun at their inputs
+answers `unchanged` or `skipped` and writes nothing, and an `unchanged` row names no
+draft the requester is not served. An index page states no purpose from a draft the
+reader is not served (`purpose_lines`). Each statement that
 lists or counts drafts leaves such a draft out itself (`document_drafts._served`,
 `_RECORDED`), so it takes no place under a limit. `knowledge.get`'s read of one
 address's drafts (`document_drafts.of_document`, at most 1,000) leaves them out the
@@ -8215,14 +8218,19 @@ tombstoned one included.
   judges them (`namespace_labels.judged_at`), by their ids where the loaded copy lacks
   them, their items checked alone. That scope answers the request's later reads of the
   target, so a head there the caller reads is decided as served, and one it does not as
-  at an address that holds nothing; what runs depends on the scope and the addresses
-  alone. The op is refused only when those sets could not be read, or themselves carry
-  more sets that carry items or item rows than one check takes (`LabelSetsPastBound`,
-  which no setting raises; fewer addresses in one call carry fewer). A document stored
-  at a judged address since, under a set the judgement neither read nor hid and the scope
-  neither reads nor judges by its entries, refuses the op, `retryable`, rather than be
-  removed (`write_labels.unjudged`). The code drafter judges each address as it reaches
-  it, in a block of that address alone (`code_drafts.one_address`).
+  at an address that holds nothing. The reads of sets by id are private work, and a head
+  the caller does not read answers as a missing one, but for the refusals a citation
+  names (`namespace_labels.citing`): a read by id of its set that fails refuses
+  `LabelStateUnavailable`, and where the caller holds its set's entries and the set
+  carries items, their load counts toward the bounds. The op is refused only when those
+  sets could not be read, `retryable`, or themselves carry more sets that carry items or
+  item rows than one check takes (`LabelSetsPastBound`, not `retryable`: the same write
+  is refused again, and no setting raises the bounds; fewer addresses in one call carry
+  fewer). A document stored at a judged address since, under a set the judgement neither
+  read nor hid and the scope neither reads nor judges by its entries, refuses the op,
+  `retryable`, rather than be removed (`write_labels.unjudged`). The code drafter's
+  write judges its own address, each in a block of that address alone
+  (`code_drafts.one_address`).
   Under the claim, a head it read that names a person is read whole again as private work
   (`source_claims.heads_under_claim`), and the head is removed unserved before the row is
   stored, as private work with the read of the address after it

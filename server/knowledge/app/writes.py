@@ -1074,12 +1074,14 @@ async def judge_addresses(
     their ids, with those of the addresses the request judged before
     (`namespace_labels.judged_at`), which makes that scope the request's for the target:
     a head there the caller may read is decided as served, and one it may not as at an
-    address that holds nothing, as under a scope that reads the shadow whole. What runs
-    depends on the scope and `uris` alone: the reads of sets by id run as private work,
-    and a head the caller may not read leaves nothing a missing one does not. Raises
-    `LabelStateUnavailable` when such a set could not be read and `LabelSetsPastBound`
-    when their sets carry more items than one check takes, both `retryable`. From here
-    on, a document at those addresses stored since under another set refuses the op
+    address that holds nothing, as under a scope that reads the shadow whole. The reads of
+    sets by id run as private work, and a head the caller may not read answers as a
+    missing one but for the refusals `namespace_labels.citing` names, whose texts name the
+    documents at the address: a read by id of its set that fails refuses
+    `LabelStateUnavailable` (`retryable`), and where the caller holds the entries of its
+    set and the set carries items, they count toward the bounds past which
+    `LabelSetsPastBound` refuses (not `retryable`: the same write is refused again). From
+    here on, a document at those addresses stored since under another set refuses the op
     (`write_labels.deciding`)."""
     target = naming.target_of(namespace)
     if scope is None:

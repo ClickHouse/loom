@@ -2797,16 +2797,17 @@ async def judged_at(
     `scope_memo`), within the running `judged_in_block`, so each judges those rows alike;
     a read under another key builds its own, whose split of a row there the write refuses
     where it may hide a row the caller reads (`write_labels.unjudged`). Raises
-    `LabelStateUnavailable` (`retryable`) when a set of theirs could not be read, and
-    `LabelSetsPastBound` when their own sets carry more than one check takes
-    (`past_address_items`); `done` says what the op left undone."""
+    `LabelStateUnavailable` (`retryable`: a read again may clear it) when a set of theirs
+    could not be read, and `LabelSetsPastBound` (not `retryable`: the same write is refused
+    again) when their own sets carry more than one check takes (`past_address_items`);
+    `done` says what the op left undone."""
     from server.auth import context
 
     try:
         async with citing(org, target, heads) as scope:
             pass
     except LabelSetsPastBound as e:
-        raise LabelSetsPastBound(past_address_items(done), retryable=True) from e
+        raise LabelSetsPastBound(past_address_items(done), retryable=False) from e
     except LabelStateUnavailable as e:
         raise LabelStateUnavailable(
             f"The label sets of the documents at the address could not be read; {done}",

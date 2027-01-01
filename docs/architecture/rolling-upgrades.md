@@ -36185,29 +36185,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       items than one check takes, 1,000, or item rows, 20,000), N reads the shadow's live
       heads at the op's addresses and judges their sets by their ids
       (`writes.judge_addresses`), deciding a document there its caller reads as served,
-      and refuses only where those sets themselves pass the item bounds, which no setting
-      raises. N-1 goes ahead under each such scope: its `knowledge.upsert`, `knowledge.add` and `knowledge.delete` decide over a document
-      the scope hides as none and remove it, though its caller may read it, its
-      `knowledge.bulk_add` does so with the removals unread, unverified or past the bound,
-      its `knowledge.bulk_delete` answers such a document as missing and leaves it, and its
-      code drafter, which passes no scope, decides over that document as read. N's
-      erasure of a label namespace deletes, every version, each draft of a reached
-      namespace with a version that carries a removal of the erased name and that its plan
-      admits, after the documents, and counts the reached drafts its plan leaves in
-      `derived_outside_scope`; a step N-1 runs leaves those drafts and counts none. A
-      draft N's step finds at an address a hold covers stays, named on its address's wait
-      row (`draft:<id>`), whose release takes it. N writes that row last, as a
-      `label_reached_drafts` row that keeps the versions of a document held there too. N-1
-      runs no release for a `label_reached_drafts` row: it waits, logged, until a replica
-      of N runs the release leg. A step N-1 runs again at such an address writes the row
-      back as `label_reached`, and N-1's release of it leaves the drafts when it takes
-      named versions alone; such a draft stays, served to no reader on N, since the entry
-      of the erased incarnation it carries lapsed for every reader, while N-1 serves it by
-      its address. Both builds read and write the same rows. A rollback leaves each
-      `label_reached_drafts` row waiting, counted among the documents its hold keeps, a
-      document held with drafts too, until N runs the release leg again, and N-1 serves
-      drafts by their address again. `tests/unit/test_draft_reads_own_label.py` checks N's
-      side; the mixed-version gate does not check this rule.
+      and refuses 503 `label_state_unavailable` only where those sets could not be read,
+      `retryable`, where a document was stored at a judged address since under a set it
+      did not judge, `retryable`, or where those sets themselves pass the item bounds, not
+      `retryable`, since the same write is refused again and no setting raises them. N-1
+      goes ahead under each such scope: its `knowledge.upsert`, `knowledge.add` and
+      `knowledge.delete` decide over a document the scope hides as none and remove it,
+      though its caller may read it, its `knowledge.bulk_add` does so with the removals
+      unread, unverified or past the bound, its `knowledge.bulk_delete` answers such a
+      document as missing and leaves it, and its code drafter, which passes no scope,
+      decides over that document as read. N's erasure of a label namespace deletes, every
+      version, each draft of a reached namespace with a version that carries a removal of
+      the erased name and that its plan admits, after the documents, and counts the
+      reached drafts its plan leaves in `derived_outside_scope`; a step N-1 runs leaves
+      those drafts and counts none. A draft N's step finds at an address a hold covers
+      stays, named on its address's wait row (`draft:<id>`), whose release takes it. N
+      writes that row last, as a `label_reached_drafts` row that keeps the versions of a
+      document held there too. N-1 runs no release for a `label_reached_drafts` row: it
+      waits, logged, until a replica of N runs the release leg. A step N-1 runs again at
+      such an address writes the row back as `label_reached`, and N-1's release of it
+      leaves the drafts when it takes named versions alone; such a draft stays, served to
+      no reader on N, since the entry of the erased incarnation it carries lapsed for
+      every reader, while N-1 serves it by its address. Both builds read and write the
+      same rows. A rollback leaves each `label_reached_drafts` row waiting, counted among
+      the documents its hold keeps, a document held with drafts too, until N runs the
+      release leg again, and N-1 serves drafts by their address again.
+      `tests/unit/test_draft_reads_own_label.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

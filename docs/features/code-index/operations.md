@@ -1439,17 +1439,19 @@ does while the org holds more label removals than `label_removals_max`, until th
 holds fewer or an operator raises it past them. Where the target's derived shadow holds
 more label sets than one read loads (50,000), or more label sets that carry items than
 one request checks (1,000) or item rows (20,000), each document is drafted after the
-label sets of the documents at its address are judged by their ids, and the call
-answers that 503 only where those sets themselves pass the item bounds, which no
-setting raises; a path that is not indexed answers 404 with `reason: path_not_indexed`,
-the head and the closest indexed paths; a repository with no indexed head answers 409
-with `reason: index_not_ready`, and one whose index could not be read answers a
-retryable 503 with `reason: index_unread`; a caller who may not write the target
-answers 403 with `reason: namespace_role`, in maintainer words on a trunk. Until every
-replica runs a build that reads drafts of new documents, the op answers 503 with
-`retry_after_s` ([rolling upgrades](../../architecture/rolling-upgrades.md), rule 350).
-For a repository another Loom instance indexes, a document is drafted only while no
-shipped index is half applied, since the index then holds rows of two commits: the op
+label sets of the documents at its address are judged by their ids. The call then
+answers the retryable 503 only where those sets could not be read or a document was
+stored at the address since under another set, and a 503 with that reason that is not
+retryable where those sets themselves pass the item bounds: no setting raises them, so
+the same call is refused again; a path that is not indexed answers 404 with
+`reason: path_not_indexed`, the head and the closest indexed paths; a repository with no
+indexed head answers 409 with `reason: index_not_ready`, and one whose index could not
+be read answers a retryable 503 with `reason: index_unread`; a caller who may not write
+the target answers 403 with `reason: namespace_role`, in maintainer words on a trunk.
+Until every replica runs a build that reads drafts of new documents, the op answers 503
+with `retry_after_s` ([rolling upgrades](../../architecture/rolling-upgrades.md), rule
+350). For a repository another Loom instance indexes, a document is drafted only while
+no shipped index is half applied, since the index then holds rows of two commits: the op
 answers 503 with `reason: shipment_unfinished` and `retry_after_s` 60. A shipment whose
 apply failed stays half applied until a complete snapshot is shipped. A shipment applied
 while a document's files and facts are read has them read again.

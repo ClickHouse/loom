@@ -3287,12 +3287,13 @@ async def test_each_refusal_past_a_bound_names_that_bound_and_what_lifts_it(
     monkeypatch: pytest.MonkeyPatch, refused: dict[str, Any] | str, named: set[str]
 ) -> None:
     """Fails when a refusal past a bound names another bound than the one passed, or not
-    what lifts it, or is not marked safe to resend, as raised before the op ran: the org's
-    removal entries past `label_removals_max`, which an operator raises
-    (`namespace_labels.short_scope`); the shadow's sets that carry items or their item
-    rows past what one request checks, or its sets past what one read loads, which no
-    setting raises; and the sets of the documents at a write's own addresses past the
-    item bounds (`namespace_labels.judged_at`)."""
+    what lifts it, or is marked otherwise than below: the org's removal entries past
+    `label_removals_max`, which an operator raises (`namespace_labels.short_scope`); the
+    shadow's sets that carry items or their item rows past what one request checks, or
+    its sets past what one read loads, which no setting raises, each marked safe to
+    resend, as raised before the op ran; and the sets of the documents at a write's own
+    addresses past the item bounds (`namespace_labels.judged_at`), marked not
+    `retryable`, since the same write is refused again."""
     done = "nothing was changed."
     if refused == "address":
 
@@ -3313,4 +3314,4 @@ async def test_each_refusal_past_a_bound_names_that_bound_and_what_lifts_it(
     assert {b for b in _BOUNDS if b in text} == named, text
     lifts = "an operator raises" if "LOOM_LABEL_REMOVALS_MAX" in named else "no setting raises"
     assert lifts in text and done in text
-    assert error.extra["retryable"] is True
+    assert error.extra["retryable"] is (refused != "address")

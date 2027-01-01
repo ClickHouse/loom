@@ -784,8 +784,8 @@ async def test_refuse_unjudged_refuses_on_the_scope_alone(
     it is not served, when a refusal names the address, reads a document or a hold first,
     or differs by address, or when a scope that only leaves out removals its caller does
     not hold is refused, or one that reads the shadow short (`capped`) or past the bound
-    on the items it checks, whose sets the call judges by their ids at each address
-    (`code_drafts.judge_address`)."""
+    on the items it checks, whose sets the write judges by their ids at its address
+    (`writes.write_scope`)."""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, **unjudged)

@@ -1177,11 +1177,12 @@ class LabelScope:
     be read (a failed read, not `label_removals_max`) or the gate check that holds a lapsed
     entry could not verify, so a row this scope hides may be one the caller reads, and a
     citation refuses it too, and so does a document write or delete, as under
-    `summary_unread`, `shadows_unread`, `items_unchecked` and `items_past_bound`
-    (`writes.refuse_unjudged`). `items_judged` maps a shadow to its sets that carry items
-    whose every item the loader checked, admitted or refused: a set it lacks was checked
-    by no one (a mode that checks no item, a bound, an unverified check, a set the loader
-    did not load). `withhold` maps a shadow to the label
+    `summary_unread`, `shadows_unread` and `items_unchecked` (`writes.refuse_unjudged`);
+    under `items_past_bound` or a capped shadow, one judges the sets at its addresses by
+    their ids instead (`writes.judge_addresses`). `items_judged` maps a shadow to its sets
+    that carry items whose every item the loader checked, admitted or refused: a set it
+    lacks was checked by no one (a mode that checks no item, a bound, an unverified check,
+    a set the loader did not load). `withhold` maps a shadow to the label
     sets of no items its caller reads and the request's audience does not: a search whose
     answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
     and each read that takes the scope marks its count partial for the audience until one

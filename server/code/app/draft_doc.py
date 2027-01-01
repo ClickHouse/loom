@@ -443,7 +443,6 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         )
 
     dg = digest_at(plan)
-    await code_drafts.judge_address(call.org, call.target, uri)
     st = (
         await code_drafts.code_draft_states(call.org, call.target, [uri], requester=call.requester)
     )[uri]
@@ -1012,8 +1011,9 @@ def _stopped(e: DraftLimitError) -> Stopped:
 
 async def _alone(work: Awaitable[DraftDocRow]) -> DraftDocRow:
     """`work`, one document's pipeline in a tree, in a block of its address alone
-    (`code_drafts.one_address`): the label scope that judged the sets at its address
-    serves no read of the tree's next document."""
+    (`code_drafts.one_address`): the label scope its write judged at its address serves
+    no read of the tree's next document, and the next write's judgement counts the sets
+    at its own address alone toward the item bounds."""
     with code_drafts.one_address():
         return await work
 
@@ -1066,7 +1066,6 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
     ]
     uri = dd.index_address(scope=scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
     dg = dd.index_digest(entries, more=more)
-    await code_drafts.judge_address(call.org, call.target, uri)
     st = (
         await code_drafts.code_draft_states(call.org, call.target, [uri], requester=call.requester)
     )[uri]
