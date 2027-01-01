@@ -486,6 +486,28 @@ async def test_the_sets_of_every_entry_the_caller_reads_are_let_in(world: Any) -
     assert scope.shadows == {"c~derived": (R1, R12)}
 
 
+async def test_every_scope_the_loader_returns_names_the_sets_it_loaded(world: Any) -> None:
+    """Fails when a path of the loader that returns a shadow's sets leaves `loaded` out: a
+    scope with no `loaded` reads as one that hides no row of the shadow
+    (`label_scope.keeps_every_row`), which serves a search trace's hits that name no row. A
+    scope that could not read the sets says so (`shadows_unread`) instead."""
+    every = frozenset({R1, R12})
+    scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+    assert scope.loaded == {"c~derived": every} and not label_scope.keeps_every_row(scope, "c")
+    world.reads = {"r1", "r2"}
+    scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+    assert scope.loaded == {"c~derived": every} and label_scope.keeps_every_row(scope, "c")
+    # No set carries items: a caller that reads only those reads no set.
+    scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)), check_items=True)
+    assert scope.loaded == {"c~derived": every} and not label_scope.keeps_every_row(scope, "c")
+    world.sets.held = {}
+    scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+    assert scope.loaded == {"c~derived": frozenset()} and label_scope.keeps_every_row(scope, "c")
+    world.sets.fail = True
+    scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+    assert scope.shadows_unread and not label_scope.keeps_every_row(scope, "c")
+
+
 async def test_under_an_audience_a_set_needs_every_entry_the_audience_reads(
     world: Any,
 ) -> None:

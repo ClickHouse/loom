@@ -147,6 +147,11 @@ _PAIR = (
     "pair read for supersession: a row outside the request's scope is never served, "
     "compared or counted"
 )
+_TRACE_NAMES = (
+    "every chunk or entity summary a search trace's key names, under the namespace and its "
+    "shadow, each flagged by the label condition and none served: a key judged by its name "
+    "is served only while the request reads every one of them"
+)
 _LABEL_HEADS = (
     "the label columns of a key's heads under the target and its shadow, each judged with "
     "`admits` and none served: a write's pair read for supersession, stewardship's test of "
@@ -1396,6 +1401,19 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.reads:read_chunks",
+            "server.memory.store.reads:read_entity_summaries",
+        ),
+        _TRACE_NAMES,
+    ),
+    "server.memory.store.reads:shadow_holds_other_sets": (
+        "whether a derived shadow holds a row of a label set outside the live sets given, "
+        "past the label condition: it reads label set ids alone and serves no row, and its "
+        "answer only leaves more of a trace's hits that name no row out "
+        "(`key_holders.trace_hits_read`)"
+    ),
+    **dict.fromkeys(
+        (
             "server.memory.store.decision_moves:chunk_rows",
             "server.memory.store.decision_moves:embedding_rows",
             "server.memory.store.decision_moves:memory_versions",
@@ -1448,9 +1466,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
 }
 
-# The exempt functions that call the label condition only to order the rows they read, never
-# to filter them: the census counts them as guarded, and they keep their exemption.
-LABEL_ORDERED: frozenset[str] = frozenset({"server.memory.store.reads:live_heads_of_key"})
+# The exempt functions that call the label condition only to order or flag the rows they
+# read, never to filter them: the census counts them as guarded, and they keep their
+# exemption.
+LABEL_ORDERED: frozenset[str] = frozenset(
+    {
+        "server.memory.store.reads:live_heads_of_key",
+        "server.memory.store.reads:read_chunks",
+        "server.memory.store.reads:read_entity_summaries",
+    }
+)
 
 # A keyed head read with `for_write`, which only a write passes.
 _FOR_WRITE = (
