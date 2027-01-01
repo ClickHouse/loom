@@ -2536,7 +2536,12 @@ what an earlier one left.
   the key whatever another key holds of it, in both storage modes, and under Postgres its
   delete by (namespace, id) takes its head at every key: the narrowing removes every key
   holding the decision's rows together (below), so no move goes on at one of them
-  meanwhile. The purge is confirmed only once none is left;
+  meanwhile. A change request filed on that copy since the stamp its move stored, under a
+  memory id the decision's key holds where it stays, is carried there first, at that key,
+  as a removal carries one; only those ids are checked, and the requests of the other
+  decisions' ids go with the key. With no stamp stored none is carried, and the key stays
+  `busy` while that store lacks such a request, the request in place. The stamp is deleted
+  once the purge is confirmed. The purge is confirmed only once none is left;
   each link another decision holds to the key is dropped, and the key stays `busy` while
   one still names it or its holders cannot be read, since the decision moved there next
   would be named by it. Such leftovers are no live decision's: a removal not confirmed
@@ -2580,11 +2585,16 @@ what an earlier one left.
   holds records, or one of its edges names one, is a move stopped before its records
   whose source went since by another hand (its own purge runs only once the records
   landed): it is removed at the head's version, and the key is `purging` until that is
-  confirmed. An edge names records only once a placement pins it, so a decision no other
-  document was placed onto, such as one only the document it was mined from states, has
-  edges that name none: its copy stopped before its records, whose source's records a
-  purge took with its rows, reads as one of a decision with none and is kept, by choice,
-  since a copy is deleted only where the stores show what it lacks.
+  confirmed. Such a removal, and one of edges with no head beside them, first carries to
+  the mirror's key a change request filed on the copy since the stamp its move stored,
+  found under the memory id of the copy's edges, as a removal carries one, and deletes the
+  stamp once the copy is gone; with no stamp stored none is carried, and a copy holding a
+  request of its ids the mirror lacks stays `purging`, the request in place. An edge names
+  records only once a placement pins it, so a decision no other document was placed onto,
+  such as one only the document it was mined from states, has edges that name none: its
+  copy stopped before its records, whose source's records a purge took with its rows,
+  reads as one of a decision with none and is kept, by choice, since a copy is deleted
+  only where the stores show what it lacks.
 - **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
   decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
   written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower
