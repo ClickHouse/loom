@@ -56,6 +56,7 @@ from server.core import (
     pg_cursors,
     pg_grants,
     pg_registry,
+    request_work,
 )
 from server.core.ch import decision_reads, mutate_org, own_write_reads, sequential_reads
 from server.core.datetimes import (
@@ -3132,7 +3133,10 @@ async def source_documents(
     """The live documents the sync wrote under `tag` (`domain.home`), newest first, at
     most DOCUMENTS_LIMIT, each with the class it stores ('' for none).
     A tag filter over the namespace's key prefix: `metadata` is a JSON string
-    the table's key does not cover."""
+    the table's key does not cover. The read scans the namespace by name, so it holds the
+    request's store figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri, title, tags, source_class, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
@@ -3161,12 +3165,14 @@ async def sample_source_uris(
     of the address: a stable sample of the source's items, whatever their age, drawn
     among the copies `labels` admits, a scope over `namespace` alone and the caller's
     label scope of it when none is given, so a copy that scope leaves out takes none of
-    the `n` places."""
+    the `n` places. The read scans the namespace by its names, so it holds the request's
+    store figures back by that scope (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n}
     if labels is None:
         labels = await label_scope.scope(org, [namespace])
     elif labels.targets != (namespace,):
         raise ValueError("a sample takes a label scope over its namespace alone")
+    await request_work.withhold_store_parts_under(org, labels)
     names = label_scope.namespaces_sql(labels, params)
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri FROM loom.documents FINAL "
@@ -3875,7 +3881,10 @@ async def count_documents(
     """How many live documents the sync wrote under `tag` (`domain.home`). A decision
     statement: the count decides an incremental turn's room for new documents, whether a
     removal left a copy, and whether a recording source's follow candidates are past the
-    absent share of its copies (`source_governance._follow_held`)."""
+    absent share of its copies (`source_governance._follow_held`). The count scans the
+    namespace by name, so it holds the request's store figures back where the org may hold
+    a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     with decision_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM loom.documents FINAL {_TAGGED_COPIES}",
@@ -3888,7 +3897,10 @@ async def count_items(org: str, namespace: str, tag: str, *, ch: _CHClient | Non
     """How many store items the live documents the sync wrote under `tag` (`domain.home`)
     came from: an item at two addresses, a moved one's held old copy beside its new one,
     counts once. A decision statement: the count decides the unshare bound a page store
-    source holds."""
+    source holds. The count scans the namespace by name, so it holds the request's store
+    figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     with decision_reads():
         row = await (ch or _default_client()).query_one(
             "SELECT uniqExact(JSONExtractString(metadata, 'ingested_from')) AS n "

@@ -668,6 +668,7 @@ async def documents_page(
     waiting_only: bool = False,
     gone: Sequence[str] | None = None,
     scope: LabelScope | None = None,
+    deleted_heads: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """One page of the documents a hold (any state) covers, by address after `after`.
@@ -676,7 +677,9 @@ async def documents_page(
     only those whose deletion waits on a hold. With `scope`, the request's label scope of
     the namespace, only the heads it keeps (`label_scope.removals_and`: the namespace's
     own rows are left out by their removal entries alone), so the page and its cursor
-    are those of the documents the caller is served."""
+    are those of the documents the caller is served; with `deleted_heads` too, a
+    tombstone a shadow row the scope does not read outranks is left out
+    (`_served_heads_and`)."""
     covered = held_documents_sql(ONE_HOLD) if gone is None else released_sql()
     params: dict[str, Any] = {
         **held_params(org, [namespace], owners={}),
@@ -686,7 +689,7 @@ async def documents_page(
         "after": after,
         "lim": limit,
     }
-    served = "" if scope is None else label_scope.removals_and(scope, namespace, params)
+    served = await _served_heads_and(org, namespace, scope, params, deleted_heads)
     with sequential_reads():
         return await _ch(ch).query_all(
             "SELECT source_uri, title, tags, parseDateTime64BestEffortOrNull("
@@ -699,15 +702,44 @@ async def documents_page(
         )
 
 
+async def _served_heads_and(
+    org: str,
+    namespace: str,
+    scope: LabelScope | None,
+    params: dict[str, Any],
+    deleted_heads: bool,
+) -> str:
+    """The terms that keep the namespace's heads `scope`, the request's label scope of it,
+    serves: its rows' removal entries (`label_scope.removals_and`), and with
+    `deleted_heads`, for a caller who may not read every row of the derived shadow, the
+    judgement of a deleted head by the shadow's rows (`documents.deleted_heads_and`). ''
+    with no scope."""
+    # in-body: documents imports this module
+    from server.knowledge.store import documents
+
+    if scope is None:
+        return ""
+    served = label_scope.removals_and(scope, namespace, params)
+    if deleted_heads:
+        served += await documents.deleted_heads_and(org, namespace, scope, params)
+    return served
+
+
 async def on_hold_by_source(
-    org: str, namespace: str, *, scope: LabelScope | None = None, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    scope: LabelScope | None = None,
+    deleted_heads: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """Per source tag, the namespace's held documents that carry the tag: a document with
     two tags counts under both. With `scope`, the request's label scope of the namespace,
-    only the heads it keeps (`label_scope.removals_and`), so the count is of the documents
-    the caller is served."""
+    only the heads it keeps (`label_scope.removals_and`), and with `deleted_heads` no
+    tombstone a shadow row the scope does not read outranks (`_served_heads_and`), so the
+    count is of the documents the caller is served."""
     params = held_params(org, [namespace], owners={})
-    served = "" if scope is None else label_scope.removals_and(scope, namespace, params)
+    served = await _served_heads_and(org, namespace, scope, params, deleted_heads)
     with sequential_reads():
         rows = await _ch(ch).query_all(
             f"SELECT stag AS tag, count() AS n FROM loom.documents FINAL "

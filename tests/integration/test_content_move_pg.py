@@ -31,9 +31,10 @@ while its kept buckets take writes, its originals go with the documents that nam
 narrowed document admits the same callers on the target, and once its drop was claimed a
 restore of the target does not set it back; each shard a split spans comes back from its
 backup with its buckets alone; an erasure of a spread namespace reaches every shard it
-spans; and a user erasure between a split's flip and its drop, and the release leg's run of
-its waits, decide each moved document on the target, a step that read the directory before
-the flip by running again
+spans; a user erasure during a split's pause runs again without counting its attempt and
+ends the user's versions after the flip; and a user erasure between a split's flip and its
+drop, and the release leg's run of its waits, decide each moved document on the target, a
+step that read the directory before the flip by running again
 (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard)."""
 
 from __future__ import annotations
@@ -52,10 +53,10 @@ import pytest
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory, content_placement, leases, pg
 from server.core.content_directory import ShardRange, ShardRefused
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, MoveHoldsWriters
 from server.core.schema import content_migrate
 from server.embedding import content as content_embedding
-from server.erasure.app import content_masking, org_delete_content
+from server.erasure.app import content_masking, org_delete_content, saga, saga_steps
 from server.erasure.store import org_deletions
 from server.erasure.store.org_deletions import CONTENT_KEYS, CONTENT_SHARDS
 from server.knowledge.app import (
@@ -2059,6 +2060,49 @@ async def test_an_erasure_of_a_spread_namespace_reaches_every_shard_it_spans(
         client = await content_directory.writer_client(shard)
         held = await restore_store.held_pairs(client, content_masking.DROPPED_TABLES)
         assert (split.org_id, split.ns_id) not in held, shard
+
+
+async def test_a_user_erasure_met_by_a_splits_pause_runs_again_without_counting_its_attempt(
+    shards: Shards, backed_up: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user's erasure during a split's recount, under the moved buckets' leases, writes
+    nothing and fails with MoveHoldsWriters, whose attempt the saga gives back; once the
+    split flips, it ends the user's versions on the shard of each one's bucket."""
+    org = shards.dedicated_org
+    a = shards.pooled[0]
+    uris = _one_a_bucket(4)
+    await directory_cases.place(org, "docs", a)
+    await cw.change_buckets(org, "docs", 4)
+    entry = await _now(org, "docs")
+    # Bob wrote the documents of buckets 0 and 3, a kept and a moved one; ann the others.
+    users = ("bob", "ann", "ann", "bob")
+    writes = [
+        _write(entry, u, f"notes {i}", user)
+        for i, (u, user) in enumerate(zip(uris, users, strict=True))
+    ]
+    assert await cw.submit(entry, writes) == [None] * 4
+    met: list[MoveHoldsWriters] = []
+    recount = content_move._recount
+
+    async def erased_meanwhile(run: Any) -> None:
+        with pytest.raises(MoveHoldsWriters) as e:
+            await content_erasure.erase_user(org, "bob", ["bob"])
+        met.append(e.value)
+        await recount(run)
+
+    monkeypatch.setattr(content_move, "_recount", erased_meanwhile)
+    assert (await content_move.move(org, "docs", buckets=(2, 3))).step == "dropped"
+
+    [refused] = met
+    step = saga_steps.ErasureStepError("content_shards.erase_by_user", refused)
+    assert saga._gives_back_attempt(step)
+    split = await _now(org, "docs")
+    for uri in uris:
+        assert await _newest_state(split.shard_of(doc_address(uri)), split, uri) == "live"
+    assert await content_erasure.erase_user(org, "bob", ["bob"]) == 2
+    for uri, user in zip(uris, users, strict=True):
+        shard = split.shard_of(doc_address(uri))
+        assert await _newest_state(shard, split, uri) == ("erased" if user == "bob" else "live")
 
 
 async def _waits(shard: int, entry: content_directory.Entry) -> dict[tuple[int, bytes], int]:

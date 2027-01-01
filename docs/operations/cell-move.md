@@ -43,10 +43,13 @@ that exits 4 had an unknown outcome: run the same command again.
   loom content move --namespace acme/docs --to 281474976710657       # at C1
   ```
 
-  A warehouse whose ClickHouse Cloud service backs it up also takes `--cloud-service`. C2's
-  content backups start the first backup of each at their next hourly look and the next one
-  every `LOOM_CONTENT_BACKUP_HOURS`, so after a namespace move onto a shard `plan` can wait
-  that long, unless a ClickHouse Cloud service backs its warehouse up. `plan` names each
+  A warehouse whose ClickHouse Cloud service backs it up also takes `--cloud-service`.
+  `shard add` registers a warehouse with one writer replica, so record at C2 the least
+  replicas its writer service keeps, or C2's compaction does not wait for one that is down:
+  `loom content warehouse set --warehouse pool-1 --writer-replicas 2 --apply`. C2's content
+  backups start the first backup of each at their next hourly look and the next one every
+  `LOOM_CONTENT_BACKUP_HOURS`, so after a namespace move onto a shard `plan` can wait that
+  long, unless a ClickHouse Cloud service backs its warehouse up. `plan` names each
   namespace or shard that is not ready, with the command that registers a missing shard
   ([content shards](../architecture/cells.md#content-shards)). Removal deletes C1's backups
   of the dedicated shards, at C1's `LOOM_CONTENT_BACKUP_DESTINATION`, with the credentials
