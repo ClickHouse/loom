@@ -22,7 +22,7 @@ _LOOKUP = re.compile(
     re.I,
 )
 _QUALIFIED_CALL = re.compile(r"(?<![\w.:])(?:\w+(?:\.|::))+(\w+)\s*\(")
-_EXPLICIT_LEAF = re.compile(r"(?:(?:\.|::|->)\s*|(?<!\w)`)(\w+)\b(?!\s*(?:\.|::|->)\s*\w)")
+_LEAF = re.compile(r"\b\w+\b(?!\s*(?:\.|::|->)\w)")
 _PATH_ARGUMENT = re.compile(r"""\s*(['"])([\w./-]+\.\w+)\1\s*\)""")
 _LOCATION = re.compile(
     r"\b(?:director(?:y|ies)|locations?|folders?|(?:file|path)names?|modules?)\b", re.I
@@ -203,6 +203,8 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
     # can turn that question into a request for tests or documentation.
     if qualified:
         query = _QUALIFIED_CALL.sub("(", query, 1)
+    if re.search(r"\b(?:specs?|specifications?)\b", query, re.I):
+        return False
     if asks_for_implementation(query):
         return True
     # A pipeline can be the program under discussion. Preserve actual test
@@ -226,7 +228,7 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
 
 def called_body(query: str, units: list[CodeUnit]) -> int | None:
     """Keep the one called function on a tight page, with its actual owner visible."""
-    if "```" in query:
+    if "```" in query or "~~~" in query:
         return None
     # The search memo treats whitespace variants of the same prose as one request.
     query = " ".join(query.split())
@@ -242,8 +244,8 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         or any(u.namespace for u in units)
     ):
         return None
-    parts, pasted = spelled_names(query, _MAX_CONTEXT_UNITS + 1)
-    if pasted or len(parts) > _MAX_CONTEXT_UNITS:
+    parts, _ = spelled_names(query, _MAX_CONTEXT_UNITS + 1)
+    if len(parts) > _MAX_CONTEXT_UNITS:
         return None
     symbols = [unnumbered(u.symbol) for u in units]
     targets = named_targets(query, symbols)
@@ -257,9 +259,9 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         return None
     unit = units[index]
     name = bare_name(symbols[index])
-    # Search terms can omit a short name or strip a receiver like self.
-    # Such a reference can still identify a competing result on this page.
-    leaves = set(_EXPLICIT_LEAF.findall(query)) - {name}
+    # Even a plain word can identify a competing result, as in
+    # "What does the build function do before calling parse(x)?"
+    leaves = set(_LEAF.findall(query)) - {name}
     if not leaves.isdisjoint(map(bare_name, symbols)):
         return None
     # A public function can be re-exported. A method with a different
