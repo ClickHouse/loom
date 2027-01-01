@@ -38470,33 +38470,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1437. **A list of memory at a past time counts a key it reads for a hidden version by the
-      name whose answer a read by key picks** (no migration, no setting, no wire field;
+      name whose answer the list's rule picks** (no migration, no setting, no wire field;
       `past_time.heads_behind`). For a caller whose labels read label columns, where the
       naming statement leaves a key out for a hidden version that decides at the record
       time and the head a read by key serves today is one the head check serves, N counts
-      the key as the check answers for the head of the name whose answer a read by key
-      picks: a name where that read serves the version the caller may read that decides
-      there first, then one that read does not answer as one that never existed, then the
-      one with the newer version at or below the record time the caller may read. N's
-      statement that reads the heads a list counts returns, under each name of such a key,
-      that newest version and what decides there. N-1 counts such a key only as `pending`,
-      for another name's head above that name's history whose life began by the record
-      time. A key whose head the retention window removes under the name that holds the
-      caller's version at the record time, beside a live head under a name that holds
-      none, or whose hidden version decides under the name of the head served today, or
-      whose version the caller may read there is one that read does not serve (past its
-      expiry at the record time, in a life the window removed, or about a world time of a
-      status it does not serve or ended by then), beside another name's head the window
-      removes, counts in no gap on N-1 and once as `retention_window` on N, as a read of
-      the key answers `not_retained` on both; where the name a read by key picks is
-      another name whose head is above its history, N counts `pending` whenever that
-      head's life began. So `complete`, the gap counts and the coverage sentence of a list
-      page can differ between builds, and a page that counts such a key reads the erasure
-      ledger on N and not on N-1. A read by key and a search answer the same on both
-      builds. N's statement binds the same parameters, reads the same rows and about 1%
-      more bytes, holds about 30 to 65 MB more memory of about 280 MB and takes about 50
-      ms more of about 550 ms (measured in the change). A cursor holds the same key
-      position on both builds. The change stores nothing, so a rollback needs no step.
+      the key as the check answers for the head of the name whose answer the list's rule
+      picks, as the list judges a key it names: a name where that rule serves the version
+      the caller may read that decides there first, then one the rule does not answer as
+      one that never existed, then the one with the newer version at or below the record
+      time the caller may read. N's statement that reads the heads a list counts returns,
+      under each name of such a key, that newest version and what decides there under the
+      list's rule. N-1 counts such a key only as `pending`, for another name's head above
+      that name's history whose life began by the record time. A key whose head the
+      retention window removes under the name that holds the caller's version at the
+      record time, beside a live head under a name that holds none, or whose hidden
+      version decides under the name of the head served today, or whose version the caller
+      may read there is one the list's rule does not serve (of a status the list does not
+      serve, in a life the window removed, with `as_of` ended by the world time, or with
+      `stated_dates_only` one with no stated start), beside another name's head the window
+      removes, counts in no gap on N-1 and once as `retention_window` on N. A namespace
+      without the hidden versions counts it so on both builds, but for a hidden version
+      under the name of the head served today, where it answers by the version the caller
+      may read there. A read of the key answers `not_retained` on both, but where the two
+      rules find different versions: a read by key serves every status about the record
+      alone, and hides a version past its expiry at the record time, which the list serves
+      and N counts in no gap. Where the name the list's rule picks is another name whose
+      head is above its history, N counts `pending` whenever that head's life began. So
+      `complete`, the gap counts and the coverage sentence of a list page can differ
+      between builds, and a page that counts such a key reads the erasure ledger on N and
+      not on N-1. A read by key and a search answer the same on both builds. N's statement
+      binds one more parameter, the statuses the list serves, reads the same rows and up
+      to about 2 MB more bytes of about 305 MB, holds about 20 to 70 MB more memory of
+      about 280 MB and takes about 40 to 70 ms more of about 570 ms (measured in the
+      change). A cursor holds the same key position on both builds. The change stores
+      nothing, so a rollback needs no step.
       `tests/unit/test_past_time_search_hidden_versions.py` and
       `tests/unit/test_past_time_read.py` check N's side; the mixed-version gate does not
       check this rule.
