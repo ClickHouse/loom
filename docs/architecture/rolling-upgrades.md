@@ -36689,7 +36689,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_hints_store_figures.py` and `tests/unit/test_pg_records.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1380. **A rollback batch of a derived shadow whose write lands nothing writes back the
+1383. **A rollback batch of a derived shadow whose write lands nothing writes back the
       links it retired, and a rollback reads the shadow's history within the shadow's own
       retention window** (no migration, setting or wire field;
       `namespace_rollback._links_kept`, the identity handler's `_windows`). N retires the
