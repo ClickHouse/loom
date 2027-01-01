@@ -6049,6 +6049,7 @@ def test_a_removal_lapses_on_both_builds_after_a_revoke(
     `everyone` on the collection it was written from, withholds it from a reader of the
     collection, or N stored the row without a removal of the collection."""
     revoked: list[bool] = []
+    made: list[str] = []
 
     def mint(org: str, ns: object, role: object = "admin", subject: str = "", **_: object) -> str:
         return subject
@@ -6060,6 +6061,10 @@ def test_a_removal_lapses_on_both_builds_after_a_revoke(
         def call(self, token: str, op: str, body: dict) -> dict:
             if op == "grants.revoke":
                 revoked.append(True)
+            if op == "collection.create":
+                made.append(body["namespace"])
+            if op == "collection.list":
+                return {"collections": [{"namespace": name} for name in made]}
             if op != "memory.list":
                 return {}
             reader = token.startswith("gate-reader-")
@@ -6081,6 +6086,71 @@ def test_a_removal_lapses_on_both_builds_after_a_revoke(
     scenario.removal_lapse_across()
     assert revoked == [True]
     assert len(scenario.failures) == failures, scenario.failures
+
+
+@pytest.mark.parametrize(
+    ("listed_after", "failures"),
+    [
+        pytest.param(3, 0, id="lists-it-late"),
+        pytest.param(None, 1, id="never-lists-it"),
+    ],
+)
+def test_the_base_build_is_asked_for_a_removal_once_it_lists_the_collection_to_everyone(
+    monkeypatch: pytest.MonkeyPatch, listed_after: int | None, failures: int
+) -> None:
+    """Fails when the gate asks the base build for the row before the base build lists
+    the collection to a reader whose only grant on it is the one to everyone: until its
+    next watermark poll it judges the removal by the collection tree and the grant maps
+    it cached, which hold no grant of the new collection, and withholds the row from a
+    reader of the place alone. Fails too when the base build never lists it."""
+    made: list[str] = []
+    minted: dict[str, tuple[object, object, object]] = {}
+    lists: list[str] = []
+    revoked: list[bool] = []
+
+    def mint(org: str, ns: object, role: object = "admin", subject: str = "", **kw: object) -> str:
+        minted[subject] = (ns, role, kw.get("also", ()))
+        return subject
+
+    def sees() -> bool:
+        return listed_after is not None and len(lists) > listed_after
+
+    class Build:
+        def __init__(self, base: bool) -> None:
+            self.base = base
+
+        def call(self, token: str, op: str, body: dict) -> dict:
+            if op == "grants.revoke":
+                revoked.append(True)
+            if op == "collection.create":
+                made.append(body["namespace"])
+            if op == "collection.list":
+                assert self.base and minted[token] == (made[0], "viewer", ())
+                lists.append(token)
+                return {"collections": [{"namespace": made[0]}] if sees() else []}
+            if op != "memory.list":
+                return {}
+            reader = token.startswith("gate-reader-")
+            shown = (not revoked and (sees() or not self.base)) or (revoked and not reader)
+            return {"entries": [{"memory_key": "lapse_plan"}] if shown else []}
+
+    def sql(port: int, query: str, params: dict[str, str] | None = None, **_: object) -> str:
+        assert params is not None
+        return f"{made[0]}#0:everyone"
+
+    clock = ManualClock()
+    now = SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep)
+    monkeypatch.setattr(mixed_version, "time", now)
+    monkeypatch.setattr(mixed_version, "mint", mint)
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build(True), "N": Build(False)}  # type: ignore[dict-item]
+    scenario.org, scenario.ch_port, scenario.failures = "org", 0, []
+    scenario.removal_lapse_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert revoked == ([True] if listed_after is not None else [])
+    waited = listed_after if listed_after is not None else int(mixed_version.GRANT_WAIT_S)
+    assert clock.sleeps == [1] * waited
 
 
 _AUDIENCE_GATE = "325_audience_gate.sql"
@@ -6255,13 +6325,19 @@ def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there
             self.url, self.tree = url, tmp_path
 
         def call(self, _token: str, op: str, body: dict) -> dict:
+            if op == "collection.list":
+                assert self.url == "http://base"
+                return {"collections": [{"namespace": name} for name in made]}
             assert self.url == "http://head"
+            if op == "collection.create":
+                made.append(body["namespace"])
             if op == "grants.create":
                 if body.get("dry_run"):
                     return dict(_PREVIEW[1])
                 confirms.append(body)
             return {}
 
+    made: list[str] = []
     monkeypatch.setattr(mixed_version.httpx, "post", post)
     monkeypatch.setattr(mixed_version, "mint", lambda *_args, **_kwargs: "token")
     monkeypatch.setattr(mixed_version, "GRANT_WAIT_S", 0.0)
@@ -6271,6 +6347,73 @@ def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there
     scenario.public_grant_across()
     assert len(scenario.failures) == failures, scenario.failures
     assert [c.get("preview_sha256") for c in confirms] == (["a" * 64] if confirmed else [])
+
+
+@pytest.mark.parametrize(
+    ("listed_after", "refused_once_listed", "failures"),
+    [
+        pytest.param(2, False, 0, id="lists-it-late"),
+        pytest.param(0, True, 1, id="refuses-once-listed"),
+        pytest.param(None, False, 1, id="never-lists-it"),
+    ],
+)
+def test_the_base_build_is_judged_on_a_grant_to_public_once_it_lists_the_collection(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    listed_after: int | None,
+    refused_once_listed: bool,
+    failures: int,
+) -> None:
+    """Fails when the gate judges the base build's answer to a grant to public before the
+    base build lists the collection N made to its creator: until its next watermark poll
+    it reads the collection tree it cached, which does not hold the collection, and
+    refuses the grant 403 as for a collection that does not exist. Fails too when the base
+    build refuses the grant 403 once it lists the collection, or never lists it."""
+    made: list[str] = []
+    lists: list[str] = []
+
+    def sees() -> bool:
+        return listed_after is not None and len(lists) > listed_after
+
+    def post(url: str, *, json: dict, **_: object) -> SimpleNamespace:
+        op = url.rsplit("/", 1)[1]
+        assert op == "grants.create" and json["subject"] == "public"
+        if url.startswith("http://head"):
+            status, body = _GATED
+        elif json.get("dry_run"):
+            status, body = _UNKNOWN_ARGUMENT
+        elif sees() and not refused_once_listed:
+            status, body = _PREVIEW
+        else:
+            status, body = 403, {"detail": {"code": "AUTH_INSUFFICIENT"}}
+        return SimpleNamespace(status_code=status, json=lambda: body)
+
+    class Build:
+        def __init__(self, url: str) -> None:
+            self.url, self.tree = url, tmp_path
+
+        def call(self, token: str, op: str, body: dict) -> dict:
+            if op == "collection.list":
+                assert self.url == "http://base" and token == "owner"
+                lists.append(token)
+                return {"collections": [{"namespace": made[0]}] if sees() else []}
+            assert self.url == "http://head"
+            if op == "collection.create":
+                made.append(body["namespace"])
+            return {}
+
+    clock = ManualClock()
+    now = SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep)
+    monkeypatch.setattr(mixed_version, "time", now)
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_args, **_kwargs: "owner")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build("http://base"), "N": Build("http://head")}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.public_grant_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    waited = listed_after if listed_after is not None else int(mixed_version.GRANT_WAIT_S)
+    assert clock.sleeps == [1] * waited
 
 
 @pytest.mark.parametrize(

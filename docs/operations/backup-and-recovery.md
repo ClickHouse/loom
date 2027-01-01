@@ -1156,11 +1156,11 @@ says; then:
    them ([labels](../architecture/labels.md#every-rewrite-carries-them)). The dry run
    says when it would.
    After a Postgres restore, `--apply` also stores in the label removal summary each
-   removal entry a ClickHouse row carries, since ClickHouse keeps the rows published after
-   the point and a row whose entry the restored summary lacks would be read by every
-   reader its removal leaves out
-   ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That read scans
-   every table whose rows carry removals, so an applied reconcile of either store runs
+   removal entry a ClickHouse row carries, or a decision purge recorded of a purged
+   decision's label, since ClickHouse keeps the rows published after the point and a row
+   whose entry the restored summary lacks would be read by every reader its removal leaves
+   out ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That read
+   scans every table whose rows carry removals, so an applied reconcile of either store runs
    under the deadline of the republish's bulk statements, not the read timeout.
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older

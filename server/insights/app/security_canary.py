@@ -34,7 +34,7 @@ from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token, new_jti
 from server.auth.self_signup import provision_account
 from server.clients._http import own_address_client
-from server.core import hosts, leases, naming, org_registry
+from server.core import hosts, leases, naming, org_admins, org_registry
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.datetimes import as_aware_utc, utc_now
@@ -81,6 +81,11 @@ class RoundRunning(Exception):
 class OrgElsewhere(Exception):
     """This server does not take security_canary_org's work: another cell holds the org, or
     it is suspended or being deleted."""
+
+
+class OrgAbsorbing(Exception):
+    """An absorb begun here brings security_canary_org and has not landed it: each of its
+    passes deletes the org's rows here (`org_admins.absorb_brings`)."""
 
 
 class _Capped(Exception):
@@ -745,9 +750,12 @@ async def _run_and_release(org: str, round_id: str, lease: leases.Lease) -> None
 async def start_or_attach(org: str) -> tuple[str, bool]:
     """(round id, started): a new round of `org` in the background under the round's
     lease, or the round already running in the deployment, which holds it. `OrgElsewhere`
-    where this server does not take the org's work, and nothing starts."""
+    where this server does not take the org's work, and `OrgAbsorbing` while an absorb
+    begun here brings the org; nothing starts."""
     if not await takes_org(org):
         raise OrgElsewhere
+    if await org_admins.absorb_brings(org):
+        raise OrgAbsorbing
     ttl = settings.security_canary_round_timeout_s + 60
     for _ in range(3):
         round_id = uuid.uuid4().hex

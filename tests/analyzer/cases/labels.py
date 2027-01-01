@@ -28,7 +28,10 @@ a past time, and where its record history starts, take only the namespace's rows
 shadow's records of the set read (`label.kept.record_query`). A source's held list and its
 count keep each held row by its document's newest row (`label.held_rows`). The pinned rows
 that hold a write's key are read in the target and, for a labelled write, among the shadow
-rows of its own set (`label.pinned_key_holders`).
+rows of its own set (`label.pinned_key_holders`). In an org that may hold a labelled row,
+the decision cascade's counts of a reader every row of the namespace is served to leave
+out a decision the reader is served only a move's tombstone of, and a purge's label that
+names another namespace (`label.cascade_counts`).
 """
 
 from __future__ import annotations
@@ -489,6 +492,18 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _cascade_counts(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The decision cascade's counts of a namespace's edges, of one source's and of
+    several sources' at once, under the scope a count loads (`_served_edges`): the
+    loader's install says every org may hold a labelled row."""
+    from server.memory.store import decision_sources
+
+    scope = label_scope.without_requested(await label_scope.scope(ORG, [NS]))
+    await decision_sources.cascade_counts(ORG, NS, scope=scope, ch=ch)
+    await decision_sources.cascade_counts(ORG, NS, scope=scope, source_name="drive", ch=ch)
+    await decision_sources.cascade_by_sources(ORG, NS, ["drive", "notes"], scope=scope, ch=ch)
+
+
 async def _count_carriers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import label_removals
 
@@ -687,6 +702,14 @@ def cases() -> list[Case]:
         Case("label.carried_removals", "server.memory.store.label_sets", _carried_removals, {})
     )
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
+    out.append(
+        Case(
+            "label.cascade_counts",
+            "server.memory.store.decision_sources",
+            _under_forms(_cascade_counts),
+            {"label": ("", *FORMS)},
+        )
+    )
     out.append(
         Case("label.served_sums_split", "server.memory.store.served", _served_sums_split, {})
     )

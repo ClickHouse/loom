@@ -1901,8 +1901,9 @@ or issue to it ([closure](#closure-in-the-code-plane)), and the bisect's causes,
 link that names a cause it keeps ([cause ranking](#authority-in-cause-ranking)). A
 decision chain notes each item asserting a link it keeps that is no decision
 ([lineage links](decision-lineage.md#lineage-links)). A per-item decision's row carries
-the item it governs from (`_decision_row`), so an answer that serves it, as an end or as
-the item asserting a link, and a chain that places or counts it, note that item as read.
+the item it governs from (`_decision_row`), so an answer that serves or counts its link,
+as the link's end or as the item asserting it, and a chain that places or counts it,
+note that item as read.
 
 The finding records and decisions that own a page's rows are resolved before the owner
 check, since resolving them is that check. So are those at the ends of rows an item the

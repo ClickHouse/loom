@@ -316,7 +316,15 @@ async def reader_view(
     no older text is served in its place. One read round per namespace, the namespaces
     concurrently; the records are read whoever wrote them, so a narrowed reader's figures
     follow other users' records, which its request holds back as the transports admit it
-    (`gates.read_scope`)."""
+    (`gates.read_scope`).
+
+    Each readable view goes to the run's record beside the reply's own rows (`_note`):
+    a reply that serves a decision of another namespace, or one stored in a derived
+    shadow, takes that namespace and the label of what it serves, whatever rows of its
+    own it noted. An unreadable view notes nothing. A readable view its caller reads is
+    noted whether or not the reply serves it, as a page reads the successor a decision
+    part names beside the part's own decision or a confirm reads the views it is judged
+    by, which over-records the run's record and never under-records it."""
     wanted = list(dict.fromkeys(refs))
     reader = _caller_scope(scope)
     if reader is None:
@@ -374,37 +382,38 @@ async def _namespace_view(
     rows, active, history = cast(
         tuple[dict[str, list[ScopedRow]], list[DecisionRecord], dict[str, RecordHistory]],
         await gather_or_cancel(
-            records.decision_rows_in_scope(org, namespace, keys, scope=scope),
+            records.decision_rows_in_scope(org, namespace, keys, scope=scope, labelled=True),
             records.active_decision_records(org, namespace, keys),
             records.decision_record_history(org, namespace, keys),
         ),
     )
     current = _current(active)
-    return {
-        (namespace, k): _view(rows[k], current.get(k), history.get(k), scope)
-        for k in keys
-        if k in rows
-    }
+    found: dict[Ref, ReaderView] = {}
+    for k in keys:
+        if k not in rows:
+            continue
+        record = _served_record(current.get(k), history.get(k))
+        found[(namespace, k)] = view = _view(rows[k], record, scope)
+        if view.readable:
+            _note(rows[k], record)
+    return found
 
 
 def _view(
     rows: Sequence[ScopedRow],
-    current: DecisionRecord | None,
-    history: RecordHistory | None,
+    record: DecisionRecord | RecordHistory | None,
     scope: ReadFilters,
 ) -> ReaderView:
-    """A key with a row in the reader's scope, as that reader sees it. The key's last
-    record stands in for an active one only when the key holds none: an active record the
-    reader's read of the active records left out (its own label, or its writer's row,
-    `record_writers.writer_hidden`) is the history's newest too, and its text is not served."""
+    """A key with a row in the reader's scope, as that reader sees it, with the text of
+    `record`, the record `_served_record` chose (None: no text)."""
     writer = max(rows, key=lambda r: r.version).actor
-    if current is not None:
-        raw, (_agent, user_id, session_id) = current.record_json, current.identity
-    elif history is not None and not history.newest_active:
+    if isinstance(record, DecisionRecord):
+        raw, (_agent, user_id, session_id) = record.record_json, record.identity
+    elif record is not None:
         raw, user_id, session_id = (
-            history.newest_json,
-            history.newest_user_id,
-            history.newest_session_id,
+            record.newest_json,
+            record.newest_user_id,
+            record.newest_session_id,
         )
     else:  # no record was written, or the reader is served none of the active ones
         return ReaderView(True, writer=writer)
@@ -418,9 +427,37 @@ def _view(
         outcome=str(rec.get("outcome") or ""),
         realized_outcome=str(rec.get("realized_outcome") or ""),
         success=success if isinstance(success, bool) else None,
-        stage=svc.stage_of(current.proposed, rec) if current is not None else "",
+        stage=svc.stage_of(record.proposed, rec) if isinstance(record, DecisionRecord) else "",
         writer=writer,
     )
+
+
+def _served_record(
+    current: DecisionRecord | None, history: RecordHistory | None
+) -> DecisionRecord | RecordHistory | None:
+    """The record whose text a view serves, and which the run's record takes of it: the
+    active record the reader is served, else the key's last record when the key holds no
+    active one. Within one namespace, an active record the reader's read left out (its own
+    label, or its writer's row, `record_writers.writer_hidden`) is the history's newest
+    too, so the key serves no text rather than an older record's. None for neither."""
+    if current is not None:
+        return current
+    return history if history is not None and not history.newest_active else None
+
+
+def _note(rows: Sequence[ScopedRow], record: DecisionRecord | RecordHistory | None) -> None:
+    """Note on the run's record what a readable view rests on, beside the rows the reply
+    notes (`request_work.note_served_aside`), each with its label columns: the rows in the
+    reader's scope that make the key readable and name its last writer, and the record
+    whose text it serves (`_served_record`), if any."""
+    for r in rows:
+        request_work.note_served_aside(
+            r.namespace, label_set_id=r.label_set_id, reach_removed=r.reach_removed
+        )
+    if record is not None:
+        request_work.note_served_aside(
+            record.namespace, label_set_id=record.label_set_id, reach_removed=record.reach_removed
+        )
 
 
 async def resolve_refs(
