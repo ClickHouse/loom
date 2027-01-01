@@ -230,10 +230,16 @@ NEIGHBOUR_COUNTS = (1, 2, 4, 8)  # neighbour orgs whose whole-org load a victim 
 ORG_SIZES_PB = (20.0, 50.0)  # the org sizes whose classes the model derives, recorded
 RESTORE_SERVING_S = 4 * 3600.0
 # The pooled shard the restore gate judges, restored as the runbook says: a full shard's
-# rows in namespaces of 10^6 chunks, with the recount settings that give each 8 ranges, on
-# the runbook's writer replicas.
+# rows in namespaces of about 10^6 chunks, with the recount settings that give each 8
+# ranges, on the runbook's writer replicas.
 POOLED_RUN = {"namespaces": 1000, "range_postings": 10**7, "concurrency": 8}
-POOLED_NAMESPACE_CHUNKS = 10**6  # the largest: a full shard in 1,000 is then 10^6 each
+CHUNK_WORD_POSTINGS = 74  # a chunk's word postings on average, the ones `term_df` counts
+# The largest namespace the layout allows: the chunks whose word postings fill `concurrency`
+# ranges, so it still reads all its ranges at once. A namespace loaded whole documents at a
+# time ends a few chunks past or short of 10^6.
+POOLED_NAMESPACE_CHUNKS = (
+    POOLED_RUN["concurrency"] * POOLED_RUN["range_postings"] // CHUNK_WORD_POSTINGS
+)
 RECOVERY_VCPU = 64  # the runbook's writer replicas for a recount, 2 x 32 vCPU, in all
 POOLED_RUNBOOK = (
     f"{FULL_SHARD_ROWS:,} chunks or more in {POOLED_RUN['namespaces']:,} namespaces of at "

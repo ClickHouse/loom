@@ -1469,6 +1469,19 @@ def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures() -> Non
 
 
 @pytest.mark.parametrize(
+    ("chunks", "largest"),
+    [(1.000_004e9, 1_002_900), (1.000_004e9, 1_081_081)],
+)
+def test_a_pooled_shard_loaded_a_document_at_a_time_passes(chunks, largest) -> None:
+    """Namespaces filled whole documents at a time end a few chunks past 10^6: a namespace
+    passes while its word postings, 74 a chunk, fill no more than its 8 ranges of 10^7."""
+    results = passing_results()
+    results["restore"]["pooled"] |= {"chunks": chunks, "largest_namespace_chunks": largest}
+
+    assert _pooled_checks(results)[POOLED_SETUP_CHECK].verdict == "pass"
+
+
+@pytest.mark.parametrize(
     ("change", "figures"),
     [
         (
@@ -1480,6 +1493,11 @@ def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures() -> Non
             {"largest_namespace_chunks": 1e9},
             "1,000,000,000 chunks in 1,000 namespaces of at most 1,000,000,000 chunks, ranges "
             "of 10,000,000 postings, 8 at once, on 64 vCPU",
+        ),
+        (
+            {"chunks": 1.000_004e9, "largest_namespace_chunks": 1_081_082},
+            "1,000,004,000 chunks in 1,000 namespaces of at most 1,081,082 chunks, ranges of "
+            "10,000,000 postings, 8 at once, on 64 vCPU",
         ),
         (
             {"range_postings": 5e7},
@@ -1508,9 +1526,10 @@ def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
     change, figures, recount_s
 ) -> None:
     """H2's one-namespace shard, one namespace of nearly all the chunks beside 999 small
-    ones, the default ranges, one range at a time, a recount short of the runbook's vCPU or
-    half a shard: the layout or the compute, not the runbook's procedure, would decide the
-    verdict. Late or in time, its one remedy is the run done again as the runbook says."""
+    ones, a namespace one chunk past the 8 ranges' fill, the default ranges, one range at a
+    time, a recount short of the runbook's vCPU or half a shard: the layout or the compute,
+    not the runbook's procedure, would decide the verdict. Late or in time, its one remedy
+    is the run done again as the runbook says."""
     results = passing_results()
     _pooled(results, recount_s, **change)
 
@@ -1521,7 +1540,7 @@ def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
         POOLED_SETUP_CHECK,
         "fail",
         f"{figures}, where the runbook says 1,000,000,000 chunks or more in 1,000 namespaces "
-        "of at most 1,000,000 chunks, ranges of 10,000,000 postings, 8 at once, on 64 vCPU or "
+        "of at most 1,081,081 chunks, ranges of 10,000,000 postings, 8 at once, on 64 vCPU or "
         "more",
     )
     assert [c.name for c in found.checks if c.verdict == "fail"] == [POOLED_SETUP_CHECK] + (
@@ -1540,12 +1559,13 @@ def test_a_pooled_shard_run_another_way_beside_a_late_service_names_both_remedie
 
 @pytest.mark.parametrize(
     ("key", "failed"),
-    [
-        (k, {POOLED_SERVING})
-        for k in ("serving_s", "recount_s", "recount_postings", "recount_thread_postings_per_s")
-    ]
-    + [(k, {POOLED_SETUP_CHECK}) for k in ("chunks", "largest_namespace_chunks", *gates.POOLED_RUN)]
-    + [("recount_vcpu", {POOLED_SETUP_CHECK, POOLED_SERVING})],
+    [(k, {POOLED_SERVING}) for k in gates.POOLED_FIGURES if k not in gates.POOLED_SETUP]
+    + [(k, {POOLED_SETUP_CHECK}) for k in gates.POOLED_SETUP if k not in gates.POOLED_FIGURES]
+    + [
+        (k, {POOLED_SETUP_CHECK, POOLED_SERVING})
+        for k in gates.POOLED_FIGURES
+        if k in gates.POOLED_SETUP
+    ],
 )
 def test_the_pooled_shard_needs_each_figure_measured(key, failed) -> None:
     """A setup figure missing asks for the run again; a serving figure missing alone names

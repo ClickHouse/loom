@@ -2859,29 +2859,30 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
 - The restore gate needs a restored service serving within 4 hours (`serving_s`). Its
   `pooled` figures are one pooled shard's restore, run as the [restore
   runbook](../operations/backup-and-recovery.md#under-the-postgres-authority) says: a full
-  shard's rows in namespaces of 10^6 chunks each, on writer replicas of 2 × 32 vCPU, with
-  `knowledge_content_recount_now_concurrency` at 8 and
-  `knowledge_content_recount_range_postings` at 10^7, so each namespace holds 8 term ranges
-  where the default gives it 2. A restore brings namespaces back one after another, each
-  reading only its own ranges at once, so a shard of one large namespace recounts faster.
-  The figures record how the run was set up: the shard's chunks (`chunks`), its namespaces
-  (`namespaces`), its largest namespace's chunks (`largest_namespace_chunks`), the vCPU the
-  recount ran on in all (`recount_vcpu`) and the two settings' values (`range_postings`,
-  `concurrency`). A run with fewer than 10^9 chunks, a namespace of more than 10^6 chunks,
-  fewer than 64 vCPU, or other namespaces or settings fails the check that the shard was
-  restored as the runbook says, and its remedy is the run done again as the runbook says.
-  They record how it went: the shard's seconds from its restore's start to its serving
-  again (`serving_s`), its `term_df` recount's seconds (`recount_s`), its word postings
-  (`recount_postings`) and one range statement's postings a second over the threads it ran
-  on (`recount_thread_postings_per_s`). The pooled shard must serve within the 4 hours. The
-  check names its recount's rate beside the rate its word postings need in what its other
-  steps, `serving_s` less `recount_s`, leave of the 4 hours, and the vCPU in all the needed
-  rate takes at that rate a thread. A late shard's remedy names what overran. When the vCPU
-  the recount ran on give the needed rate, it is more ranges at once: a lower
-  `knowledge_content_recount_range_postings`, so each namespace holds more ranges, and
-  `knowledge_content_recount_now_concurrency` at least as many. Otherwise no recount on the
-  recovery compute makes up for the time, and the remedy names the shard's other steps: its
-  copy and each namespace's own.
+  shard's rows in 1,000 namespaces, each loaded whole documents at a time to 10^6 chunks or
+  more, on writer replicas of 2 × 32 vCPU, with `knowledge_content_recount_now_concurrency`
+  at 8 and `knowledge_content_recount_range_postings` at 10^7, so each namespace holds 8
+  term ranges where the default gives it 2. A restore brings namespaces back one after
+  another, each reading only its own ranges at once, so a shard of one large namespace
+  recounts faster. The figures record how the run was set up: the shard's chunks (`chunks`),
+  its namespaces (`namespaces`), its largest namespace's chunks
+  (`largest_namespace_chunks`), the vCPU the recount ran on in all (`recount_vcpu`) and the
+  two settings' values (`range_postings`, `concurrency`). A run with fewer than 10^9 chunks,
+  a namespace of more than 1,081,081 chunks (the chunks whose word postings, 74 a chunk,
+  fill 8 ranges of 10^7), fewer than 64 vCPU, or other namespaces or settings fails the
+  check that the shard was restored as the runbook says, and its remedy is the run done
+  again as the runbook says. They record how it went: the shard's seconds from its restore's
+  start to its serving again (`serving_s`), its `term_df` recount's seconds (`recount_s`),
+  its word postings (`recount_postings`) and one range statement's postings a second over
+  the threads it ran on (`recount_thread_postings_per_s`). The pooled shard must serve
+  within the 4 hours. The check names its recount's rate beside the rate its word postings
+  need in what its other steps, `serving_s` less `recount_s`, leave of the 4 hours, and the
+  vCPU in all the needed rate takes at that rate a thread. A late shard's remedy names what
+  overran. When the vCPU the recount ran on give the needed rate, it is more ranges at once:
+  a lower `knowledge_content_recount_range_postings`, so each namespace holds more ranges,
+  and `knowledge_content_recount_now_concurrency` at least as many. Otherwise no recount on
+  the recovery compute makes up for the time, and the remedy names the shard's other steps:
+  its copy and each namespace's own.
 
 #### Rung H3
 
