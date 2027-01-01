@@ -770,12 +770,12 @@ async def restorable_counts(
     """uri → what restoring that deleted document (`deleted`: uri → when it was deleted)
     brings back, over the decisions in namespaces the caller may read whose row its label
     scope admits (`_admitted_heads`) and the edges their current row was mined from: its
-    `retired` edges (any age; those retired within MEMORY_RESTORE_WINDOW are restorable)
-    and the `live` edges of the served unfrozen rows the cascade will retire for it
-    (restorable until the deletion plus the window). An earlier incarnation's edge
-    restores nothing, a frozen row is kept rather than retired, a row served already is
-    back (`_back`), and an edge marked for privacy is purged: none of them counts. With a caller, the request's store figures
-    are held back before the first read (`_hold_figures`)."""
+    `retired` edges (any age; those retired within MEMORY_RESTORE_WINDOW are restorable) and
+    the `live` edges of the served unfrozen rows the cascade will retire for it (restorable
+    until the deletion plus the window). An earlier incarnation's edge restores nothing, a
+    frozen row is kept rather than retired, a row served already is back (`_back`), and an
+    edge marked for privacy is purged: none of them counts. With a caller, the request's
+    store figures are held back before the first read (`_hold_figures`)."""
     if not deleted:
         return {}
     _hold_figures()

@@ -832,21 +832,22 @@ def _served(
     cause: str,
     terms: bool = False,
 ) -> Verdict:
-    """R8-R13: a served head. A person's restore freezes the row only while an own
-    document is gone: once every one is live the row answers to them again, so R11
-    releases its edges, or under the mark R9 purges it. While one is gone, a restore the
-    own edges mark (`restore_marked`) keeps the row by R8 on every pass, with no mark
-    needed: `memory.restore` writes no edge, so the first pass after it, which finds every
-    own edge `retired` as R10 left them, writes the edges at gone documents `kept` for the
-    restore and turns those at live ones `live`, and neither a mining nor a document's
-    restore rewrites a `kept` edge (`decision_lineage.left_as_stored`,
-    `restore_for_document`). The restore keeps the row with or without a reason on it, and over a reason the row took since (a pin, an attestation, an edit,
-    an outcome), as a version plan does (`decision_cascade_acts._active_frozen`): the
-    frozen rule reads that reason from the row on every pass, and the restore only from
-    the edges, so the row stays once it is undone. A row a document's restore brought
-    back marks no restore, so it answers to its documents again. Under a provider's terms
-    (`terms`) neither keep applies: the terms bound every row the source's text produced,
-    so a row a person restored, confirmed or pinned is purged too."""
+    """R8-R13: a served head. A person's restore freezes the row only while an own document
+    is gone: once every one is live the row answers to them again, so R11 releases its
+    edges, or under the mark R9 purges it. While one is gone, a restore the own edges mark
+    (`restore_marked`) keeps the row by R8 on every pass, with no mark needed:
+    `memory.restore` writes no edge, so the first pass after it, which finds every own edge
+    `retired` as R10 left them, writes the edges at gone documents `kept` for the restore
+    and turns those at live ones `live`, and neither a mining nor a document's restore
+    rewrites a `kept` edge (`decision_lineage.left_as_stored`, `restore_for_document`). The
+    restore keeps the row with or without a reason on it, and over a reason the row took
+    since (a pin, an attestation, an edit, an outcome), as a version plan does
+    (`decision_cascade_acts._active_frozen`): the frozen rule reads that reason from the row
+    on every pass, and the restore only from the edges, so the row stays once it is undone.
+    A row a document's restore brought back marks no restore, so it answers to its documents
+    again. Under a provider's terms (`terms`) R8 does not apply: the terms bound every row
+    the source's text produced, so a row a person restored, confirmed or pinned is purged
+    too."""
     if frozen == RESTORED and live:
         frozen = ""
     restored = not live and restore_marked(own)
