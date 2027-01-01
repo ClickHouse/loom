@@ -106,6 +106,36 @@ def test_fits_measures_the_whole_parameter_as_rendered() -> None:
     assert not fits(keys) and fits(fitting(keys))
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        0,
+        -7,
+        (1 << 64) - 1,
+        1.5,
+        -0.0,
+        1e300,
+        float("inf"),
+        float("nan"),
+        True,
+        None,
+        "it's",
+        "東京",
+        uuid.UUID(int=9),
+        [],
+        (),
+        [7],
+        (7,),
+        [1, 2.5, "a'b", None, True],
+        [[1, 2], [], [(3, "x")], ((4, 5),)],
+        [(ns, (1 << 63) + ns) for ns in range(100)],
+    ],
+)
+def test_a_values_width_is_its_rendering_by_the_driver_and_a_separator(value: object) -> None:
+    rendered = format_bind_value(value, top_level=False)
+    assert ch_params.rendered_width(value) == len(rendered.encode()) + 2
+
+
 def test_a_short_text_is_one_parameter() -> None:
     assert text("plan", "p") == ("{p:String}", {"p": "plan"})
     assert text("", "p") == ("{p:String}", {"p": ""})

@@ -904,8 +904,8 @@ _BOT_THREADS = (
     "A namespace admin sets whether a chat source leaves out the threads no person wrote "
     "in, with `loom call knowledge.source.update org=<org> namespace=<ns> name=<source> "
     '\'bot_threads:={"exclude": true, "keep_channels": ["<channel id>"]}\'` (the SDK '
-    "CLI): the rule replaces the stored one. Tell the user which channels and authors to "
-    f"keep. {_NO_WORKAROUND}"
+    "CLI): the rule replaces the stored one. Tell the user which channels, channel name "
+    f"prefixes and authors to keep. {_NO_WORKAROUND}"
 )
 _PUBLIC_GRANT = (
     "A collection admin who is also an org admin, signed in on their own token, grants a "

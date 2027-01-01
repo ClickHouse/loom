@@ -1,5 +1,6 @@
-"""The instant of `namespace.rollback` is inclusive to the microsecond, against a live
-Loom + ClickHouse: a rollback to the recorded time of a version keeps that version."""
+"""The instant of `namespace.rollback`, against a live Loom + ClickHouse. It is inclusive
+to the microsecond: a rollback to the recorded time of a version keeps that version. A key
+an `anonymize` expiry rewrote after it goes back to the version the expiry wrote."""
 
 from __future__ import annotations
 
@@ -132,3 +133,84 @@ async def test_rollback_keeps_version_at_its_recorded_time(
         assert got["found"] is True, got
         untouched = await call("memory.get", agent="a", memory_key="older")
         assert untouched["value"] == "written before the key under test", untouched
+
+
+async def test_rollback_to_before_an_anonymize_expiry_writes_the_expirys_version(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A key under an `anonymize` expiry, written again once the expiry fired. A rollback
+    to the recorded time of the key's first version writes the version the expiry wrote
+    as the head, and `memory.history` serves no text of the key."""
+    ns = f"rb-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    headers = {"Authorization": f"Bearer {token}"}
+    key = "fact"
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as client:
+
+        async def call(op: str, **body: Any) -> dict[str, Any]:
+            r = await client.post(
+                f"/v1/{op}", json={"org": ORG, "namespace": ns, **body}, headers=headers
+            )
+            assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
+            return dict(r.json())
+
+        async def put(value: str, **timer: Any) -> dict[str, Any]:
+            body = {"memory_key": key, "memory_type": "semantic", "value": value, **timer}
+            return await call("memory.set", agent="a", **body)
+
+        async def history(n: int) -> list[dict[str, Any]]:
+            async def _held() -> list[dict[str, Any]] | None:
+                rows = (await call("memory.history", agent="a", memory_key=key))["rows"]
+                return list(rows) if len(rows) >= n else None
+
+            return await eventually(_held, description=f"{n} versions of {key}")
+
+        # The version comes from the write's answer: the key leaves the reads with its timer.
+        timer = {"ttl_seconds": 1, "on_expire": "anonymize", "expire_reason": "retention"}
+        first = int((await put("a private note", **timer))["version"])
+        as_of = (EPOCH + timedelta(microseconds=first // 1_000)).isoformat()
+
+        async def _anonymized() -> int | None:
+            # The sweep takes the key once its expiry has passed and its scan sees the row.
+            await call("memory.sweep_expired")
+            rows = (await call("memory.history", agent="a", memory_key=key))["rows"]
+            marked = [r for r in rows if r["redaction_reason"] == "expired:anonymize|retention"]
+            return int(marked[0]["version"]) if marked else None
+
+        expired = await eventually(
+            _anonymized, max_wait=30.0, interval=1.0, description="the expiry anonymized the key"
+        )
+        left = await call("namespace.rollback", as_of=as_of, memory_keys=[key])
+        assert first <= left["version_at"] < expired, left
+        assert (left["reinstate"], left["remove"], left["sample"]) == (0, 0, []), left
+
+        await put("the note, written again")
+        second = int((await history(3))[0]["version"])
+        plan = await call("namespace.rollback", as_of=as_of, memory_keys=[key])
+        assert (plan["reinstate"], plan["remove"]) == (1, 0), plan
+        assert plan["sample"] == [
+            {
+                "memory_key": key,
+                "agent": "a",
+                "action": "reinstate",
+                "version_from": second,
+                "version_to": expired,
+            }
+        ], plan
+        applied = await call("namespace.rollback", as_of=as_of, memory_keys=[key], dry_run=False)
+        assert (applied["reinstate"], applied["remove"]) == (1, 0), applied
+
+        async def _set_back() -> dict[str, Any] | None:
+            got = await call("memory.get", agent="a", memory_key=key)
+            return got if got.get("value") == "[EXPIRED]" else None
+
+        head = await eventually(_set_back, description="the expiry's version as the head")
+        assert head["found"] is True and int(head["version"]) > second, head
+        rows = await history(4)
+        assert {int(r["version"]) for r in rows} >= {first, expired, second}, rows
+        assert [r["value"] for r in rows] == [None] * len(rows), rows
+        served = json.dumps(rows)
+        assert "a private note" not in served and "written again" not in served, rows
+        again = await call("namespace.rollback", as_of=as_of, memory_keys=[key])
+        assert (again["reinstate"], again["remove"], again["sample"]) == (0, 0, []), again

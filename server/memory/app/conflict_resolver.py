@@ -432,7 +432,10 @@ async def _unlink(org: str, row: Any, *other_ids: str) -> bool:
 
 async def _remove_flags(org: str, namespace: str, links: dict[str, tuple[Any, set[str]]]) -> bool:
     """Clear each listed link. A pair depends on both versions even if only
-    one side still points at the other. A pinned event keeps its own links."""
+    one side still points at the other. A pinned event keeps its own links.
+    A redacted head is not left out: the write takes nothing from the row's content,
+    a flag left on it would keep it on the review queue, and the version written
+    keeps its redaction."""
     from server.memory.app.conflicts import holds_content, judged_write
 
     def update(r: Any) -> dict[str, Any]:

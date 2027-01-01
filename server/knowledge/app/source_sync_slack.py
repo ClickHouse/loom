@@ -141,6 +141,7 @@ from server.knowledge.domain.slack_archive import (
     WriteOutcome,
 )
 from server.knowledge.domain.source_controls import (
+    BOT_THREAD_PREFIXES_MIGRATION,
     BOT_THREADS_MIGRATION,
     PENDING_DELAY,
     BotThreads,
@@ -531,7 +532,13 @@ class _Turn:
         return {"permissions": self.acls.get(cid, access_list.UNREAD)}
 
     def name(self, cid: str) -> str:
-        return str(self.entries.get(cid, {}).get("name") or cid)
+        return self.channel_name(cid) or cid
+
+    def channel_name(self, cid: str) -> str:
+        """The channel's name as its entry holds it, which the turn's channel lookup sets
+        before any leg reads the channel; '' when no lookup read one, never the id
+        `name` falls back to, so the bot thread rule's prefixes match no unknown name."""
+        return str(self.entries.get(cid, {}).get("name") or "")
 
     def floor(self, cid: str) -> datetime:
         read_from = str(self.items.get(cid, {}).get("read_from") or "")
@@ -764,18 +771,23 @@ async def _excluded_authors(gate: source_gate.Gate) -> tuple[str, ...]:
 
 async def _bot_threads(gate: source_gate.Gate) -> BotThreads:
     """The source's rule for threads no person wrote in (`Controls.bot_threads`): off
-    until every live process runs the migration that stores it, so a build that copies
-    such threads and one that leaves them out never take turns removing and writing them."""
+    until every live process runs the migration that stores it, and without its channel
+    name prefixes until every one runs theirs, so a build that copies such threads and one
+    that leaves them out never take turns removing and writing them."""
     rule = gate.controls.bot_threads
     if not rule.exclude or not await fleet_at_cached(BOT_THREADS_MIGRATION):
         return BotThreads()
+    if rule.keep_channel_prefixes and not await fleet_at_cached(BOT_THREAD_PREFIXES_MIGRATION):
+        return replace(rule, keep_channel_prefixes=())
     return rule
 
 
 def _lists_key(rule: BotThreads, exclude_authors: Sequence[str], retention_days: int) -> str:
     """What decides whether a thread's messages leave it out, beside the messages: the
     rule's lists, the excluded authors and the retention that cuts a thread's older
-    messages, as one digest (`BOT_THREADS_LISTS`)."""
+    messages, as one digest (`BOT_THREADS_LISTS`). The channel name prefixes are not in
+    it: a rename changes which channels they keep with no change to the rule, so a
+    listing checks the channel each time (`_left_out_unchanged`)."""
     lists = (rule.keep_channels, rule.keep_authors, exclude_authors, (str(retention_days),))
     return sha256_text("\n".join(",".join(ids) for ids in lists))
 
@@ -2792,9 +2804,11 @@ def _bot_only(
 ) -> bool:
     """Whether the source's bot thread rule leaves a thread of channel `cid` out: every
     turn of its render, the messages its copy would hold, is a bot's
-    (`slack_domain.bot_written`), and the rule keeps neither the channel nor an author of
-    its `messages` (`BotThreads.keeps`)."""
-    return not t.bot_threads.keeps(cid, messages) and slack_domain.bot_written(rendered)
+    (`slack_domain.bot_written`), and the rule keeps neither the channel, by its id or its
+    current name (`_Turn.channel_name`), nor an author of its `messages`
+    (`BotThreads.keeps`)."""
+    keeps = t.bot_threads.keeps(cid, t.channel_name(cid), messages)
+    return not keeps and slack_domain.bot_written(rendered)
 
 
 def _leave_out_bot_thread(
@@ -2821,17 +2835,20 @@ def _left_out_unchanged(
     this revision before (`BOT_THREADS_SEEN`), so no person wrote in it since. A thread
     started before the retention cut-off that a legal hold covers is read again, since the
     hold keeps its older messages from the cut, unless the rule judged it with them
-    (`_LeftOut.uncut`); a listing at another revision, of a stored copy or of such a held
-    thread judged with the cut drops the entry."""
+    (`_LeftOut.uncut`); a listing at another revision, of a stored copy, of such a held
+    thread judged with the cut, or of a thread whose channel the rule now keeps (a channel
+    renamed to a kept prefix) drops the entry."""
     item = str(f["id"])
     entry = t.bot_left_out.get(item)
     if entry is None:
         return False
+    cid = item.partition("/")[0]
     hold_lifts_cut = _before_cut(t, at) and bool(t.held.covers(t.src.name, uri))
     if (
         prior is None
         and entry.revision == f["modifiedTime"]
         and (entry.uncut or not hold_lifts_cut)
+        and not t.bot_threads.keeps_channel(cid, t.channel_name(cid))
     ):
         return True
     del t.bot_left_out[item]
@@ -4505,7 +4522,7 @@ class _ArchiveSide:
         """Whether live sync's bot thread rule leaves the thread out (`_bot_only`): `kept`
         rendered as the write renders it, each member looked up as its render looks them
         up."""
-        if self.t.bot_threads.keeps(cid, item.messages):
+        if self.t.bot_threads.keeps(cid, self.t.channel_name(cid), item.messages):
             return False
         people = people or await self.t.users.resolve(slack_domain.mentioned(kept))
         rendered = await asyncio.to_thread(self._rendered, cid, item, kept, people)
