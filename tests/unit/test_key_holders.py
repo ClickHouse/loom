@@ -603,6 +603,21 @@ def test_a_hit_that_names_no_row_is_not_served_while_a_direct_write_to_the_shado
     assert served == (hits if kept else {TraceHit("k", NS, "id-1")})
 
 
+@pytest.mark.parametrize("owed", [False, True], ids=["none-owed", "other-set-owed"])
+def test_no_stored_key_is_served_while_postgres_holds_a_row_of_a_set_no_longer_stored(
+    monkeypatch: pytest.MonkeyPatch, owed: bool
+) -> None:
+    """Fails when `names_served` answers that a key a run's row stores may be served while
+    the shadow holds a row of a label set no longer stored in Postgres alone: its wait
+    covers every revision but no parked delivery, and a user's erasure deleted the set
+    without waiting for the row, so ClickHouse, which the other read asks, holds none. A
+    reader of every live set, under the Postgres authority; Postgres answers whether the
+    shadow holds such a row, asked once, for the memory rows."""
+    sent = _postgres_owes_another_set(monkeypatch, owed)
+    assert asyncio.run(key_holders.names_served(ORG, NS)) is not owed
+    assert len(sent) == 1 and sent[0][1][:2] == (ORG, _SH) and ["memory"] in sent[0][1]
+
+
 def test_a_judgment_of_entity_summaries_alone_asks_postgres_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

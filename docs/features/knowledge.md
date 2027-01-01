@@ -12798,10 +12798,13 @@ written.
 Under the Postgres authority, after a ClickHouse restore, a newer version that no read
 serves can sit above the revision a read answers until an operator's reconcile publishes
 it. A guarded `knowledge.add` or `knowledge.upsert` that names the revision a read serves,
-and a guarded `knowledge.delete` that names it or, below a newer version the caller would
-be served, finds no document served, then answer `conflict` naming the revision a read
-serves (0 for none), with a `note` saying that reading again and sending the call again
-change nothing until then
+a guarded `knowledge.update_metadata` that names it and would store a new row, a
+`knowledge.bulk_add` entry that names it, and a guarded `knowledge.delete` that names it
+or, below a newer version the caller would be served, finds no document served, then
+answer `conflict` naming the revision a read serves (0 for none), with a `note` saying
+that reading again and sending the call again change nothing until then. A guarded
+`knowledge.update_metadata` that asks `reindex` alone is refused 409 with
+`detail.reason: "head_unpublished"`, as the same call without `expected_revision` is
 ([storage authority](../architecture/storage-authority.md#knowledge-documents)).
 
 A guarded write whose title, text, description, tags, metadata and original equal the live
@@ -13136,17 +13139,24 @@ labelled or not, or when the newest deleted document there is one whose
 [label](../architecture/labels.md#reading-labelled-rows) leaves the caller out: such an
 address lists as one that holds nothing. Another person's own kept version of a shared
 document, live or deleted, counts only for that person, so the shared document's deletion
-is listed to every other reader. It combines with no filter, order or delimiter but
-`uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). Each row carries
-`deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source removal
-deleted it, answered to the namespace's writers ('' for other callers and for a
-sync's own delete); `deleted_source`; `moved_to`, for a moved document the namespace it
-went to when the caller reads it; `decisions_retired`, the decisions the cascade
-retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
-the ones a restore now brings back, with `decisions_restorable_until` and
-`decisions_restorable_ids` (at most 50), each over the decisions the caller can read as
-`decisions_of` counts them, and none for a document deleted in its namespace's derived
-shadow, from which no decision is mined; and `deleted_reason`, the first that holds:
+is listed to every other reader. `deleted_only` combines with no filter, order or
+delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). A page
+reads on past the documents removed for privacy until it holds `limit` rows or the list
+ends, and its `next_cursor` stands at the last row it shows, so neither a short page nor
+the cursor tells of one left out. The page holds its store figures back: neither
+`Server-Timing` nor the ledger row counts its statements or the bytes they read. Only its
+time grows with the reads past those documents, and with it `latency_ms` and
+`cost.summary`. A page that finds no row after its last one within 50,000 rows read
+refuses with 503. Each row carries `deleted_at`; `deleted_by`, the person whose delete,
+move, exclusion or source removal deleted it, answered to the namespace's writers ('' for
+other callers and for a sync's own delete); `deleted_source`; `moved_to`, for a moved
+document the namespace it went to when the caller reads it; `decisions_retired`, the
+decisions the cascade retired for it; of those and the ones it has not retired yet,
+`decisions_restorable`, the ones a restore now brings back, with
+`decisions_restorable_until` and `decisions_restorable_ids` (at most 50), each over the
+decisions the caller can read as `decisions_of` counts them, and none for a document
+deleted in its namespace's derived shadow, from which no decision is mined; and
+`deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |

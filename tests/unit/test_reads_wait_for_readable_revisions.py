@@ -840,6 +840,12 @@ _EVERY_REVISION = {
         "every row at the key decides the write"
     ),
     ("server/memory/app/finding_counts.py", "_waiting"): "a pass with no caller",
+    ("server/memory/app/key_holders.py", "names_served"): (
+        "judging a stored key needs every row at it, hidden ones among them"
+    ),
+    ("server/tasks/app/run.py", "_stored_keys_published"): (
+        "judging a stored key needs every row at it, hidden ones among them"
+    ),
     ("server/memory/app/team_promotion.py", "_groups"): (
         "every supporting copy decides the publication, whoever reads it"
     ),

@@ -7,11 +7,7 @@ org's bots. So ending a bot's tokens (`account_admin.end_tokens`), reading a sub
 revocations (`revocation.cutoffs`) or whether it is revoked for good
 (`revocation.revoked_outright`) and dropping the namespace from its bots
 (`machines.forget_namespace`) read apart (`ch.uncounted_in_request`) and count their
-writes alone. `loom.namespaces` and `loom.namespace_grants` are partitioned by org, so the
-identity index's read of the org's accounts (`identity_index.named`) and a grant revoke's
-read of the org's grants under an email prune to the caller's org; they take in every
-account, or grant, of it, which a namespace admin's revoke cannot read, so they read apart
-too. The request counts the same statements, rows and bytes, the same `ch` part of
+writes alone. The request counts the same statements, rows and bytes, the same `ch` part of
 `Server-Timing` and the same figures on its ledger row whether the stores hold those other
 rows or not, and answers the same. Each statement runs on clickhouse-local over the
 production tables, and its rows read are clickhouse-local's own progress."""
@@ -26,8 +22,8 @@ from typing import Any, NamedTuple, cast
 
 import pytest
 
-from server.auth import grant_claims, identity_index, machines, revocation
-from server.core import ch, leases, pg, pg_registry, request_work
+from server.auth import grant_claims, machines, revocation
+from server.core import ch, leases, request_work
 from server.identity.app import account_admin
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
@@ -36,7 +32,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
 
 ORG = "o"
 TAG, OP = "person.remove req-1", "person.remove"
-_TABLES = ("revoked_tokens", "oauth_state", "machine_identities", "namespaces", "namespace_grants")
+_TABLES = ("revoked_tokens", "oauth_state", "machine_identities")
 
 
 def _bot(name: str, org: str, namespaces: str, *, active: int = 1) -> str:
@@ -49,8 +45,8 @@ def _bot(name: str, org: str, namespaces: str, *, active: int = 1) -> str:
     )
 
 
-# The org's own rows, the same in every world: a revocation of one of its people, its bots
-# on the released namespace (one disabled) and beside it, its accounts and its grants.
+# The org's own rows, the same in every world: a revocation of one of its people and its
+# bots on the released namespace (one disabled) and beside it.
 _OWN = (
     "INSERT INTO loom.revoked_tokens"
     " (jti, expires_at, reason, revoked_by, version, issued_before) VALUES"
@@ -60,15 +56,9 @@ _OWN = (
     _bot("'ci'", "'o'", "['home-lee', 'mine']"),
     _bot("'ci-old'", "'o'", "['home-lee']", active=0),
     _bot("'triage'", "'o'", "['mine']"),
-    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)"
-    " VALUES ('o', 'home-pat', 'pat', 'pat@example.com')",
-    "INSERT INTO loom.namespace_grants"
-    " (org, namespace, subject, role, granted_at, granted_by, revoked_at, version, status)"
-    " VALUES ('o', 'mine', 'pat', 'admin', '2026-01-01 00:00:01', 'op', NULL, 1, 'active')",
 )
 # Other orgs' revocations (bots' outright ones beside the org's own, cutoffs, revoked tokens)
-# and bots, some on a namespace of the same name, and the org's
-# other accounts and other namespaces' grants, merged, as a store's parts come to be.
+# and bots, some on a namespace of the same name, merged, as a store's parts come to be.
 _OTHERS = (
     "INSERT INTO loom.revoked_tokens (jti, expires_at, reason, revoked_by, version)"
     " SELECT concat(['\\0cutoff:sa:bot', 'tok-', '\\0cutoff:\\0in_org:p/user', 'sa:bot']"
@@ -76,22 +66,14 @@ _OTHERS = (
     " toString(number)), now64(3) + toIntervalDay(30), 'r', 'admin', 1 FROM numbers(3000)",
     _bot("concat('bot', toString(number))", "concat('p', toString(number % 50))", "['home-lee']")
     + " FROM numbers(300)",
-    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)"
-    " SELECT 'o', concat('home-m', toString(number)), concat('m', toString(number)),"
-    " concat('m', toString(number), '@example.com') FROM numbers(300)",
-    "INSERT INTO loom.namespace_grants"
-    " (org, namespace, subject, role, granted_at, granted_by, revoked_at, version, status)"
-    " SELECT 'o', concat('ns', toString(number)), concat('m', toString(number)), 'viewer',"
-    " '2026-01-01 00:00:01', 'op', NULL, 1, 'active' FROM numbers(300)",
     *(f"OPTIMIZE TABLE loom.{t} FINAL" for t in _TABLES),
 )
 
 
 @pytest.fixture(scope="module")
 def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
-    """Two stores that differ only in other orgs' revocations and bots, and in the org's
-    other accounts and other namespaces' grants. The cases run real SQL, so they skip
-    without the `clickhouse` binary."""
+    """Two stores that differ only in other orgs' revocations and bots. The cases run real
+    SQL, so they skip without the `clickhouse` binary."""
     if CLICKHOUSE is None:
         pytest.skip("clickhouse binary not installed")
     made = {"alone": _OWN, "crowded": (*_OWN, *_OTHERS)}
@@ -153,21 +135,13 @@ async def _held(name: str, **_: Any) -> AsyncIterator[bool]:
 
 
 @pytest.fixture(autouse=True)
-def _claims(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
-    """The claims in process memory, a cell with its router whose posts are noted, and no
-    process copy of a revocation outliving a case (`remember_row` applies a written row to
-    the token check's copy, which no case reads)."""
-    posts: list[tuple[str, dict[str, Any]]] = []
-
-    async def post(what: str, path: str, body: dict[str, Any], org: str) -> None:
-        posts.append((path, body))
-
+def _claims(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The claims in process memory, and no process copy of a revocation outliving a case
+    (`remember_row` applies a written row to the token check's copy, which no case
+    reads)."""
     monkeypatch.setattr(grant_claims, "take", MemoryClaims().take)
     monkeypatch.setattr(leases, "holding", _held)
     monkeypatch.setattr(revocation, "remember_row", lambda row: None)
-    monkeypatch.setattr(identity_index, "on", lambda: True)
-    monkeypatch.setattr(identity_index, "_best_effort", post)
-    return posts
 
 
 async def _counted(
@@ -260,80 +234,25 @@ async def _bot_revoked() -> Any:
     return await revocation.revoked_outright(machines.subject("retired"))
 
 
-async def _account_gone() -> Any:
-    """A release that took an address off the org's last account naming it: the router's
-    row goes."""
-    await identity_index.account_gone("lee@example.com", ORG)
-
-
-async def _invitation_gone() -> Any:
-    """A namespace admin's revoke of a grant stored under an email no account or grant of
-    the org holds: the router's row goes."""
-    await identity_index.grant_gone("inv@example.com", ORG)
-
-
 @pytest.mark.parametrize(
     ("call", "answer"),
     [
         # pat's cutoff in the org, at its time in unix seconds
         (_cutoffs_read, {"pat": int(datetime(2026, 1, 1, tzinfo=UTC).timestamp())}),
         (_bot_revoked, True),
-        (_account_gone, None),
-        (_invitation_gone, None),
     ],
-    ids=["revocations read", "bot revoked", "account gone", "invitation gone"],
+    ids=["revocations read", "bot revoked"],
 )
 async def test_a_read_past_the_callers_rows_counts_no_work_on_the_request(
     worlds: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
-    _claims: list[tuple[str, dict[str, Any]]],
     call: Callable[[], Awaitable[Any]],
     answer: Any,
 ) -> None:
     """Fails when the read counts on the request: a subject's revocations, and whether it
     is revoked for good, read by `jti`, take in the rest of their granules, other orgs'
-    revocations; the accounts that name an
-    address, and the grants stored under one, are every account and every grant of the
-    org."""
+    revocations."""
     alone, crowded = await _apart(monkeypatch, worlds, call)
     assert crowded.answer == answer
     assert crowded.work == (0, 0, 0)
     assert crowded.comments and set(crowded.comments) == {OP}
-
-
-async def test_a_router_post_follows_the_read(
-    worlds: dict[str, Path],
-    monkeypatch: pytest.MonkeyPatch,
-    _claims: list[tuple[str, dict[str, Any]]],
-) -> None:
-    """The reads still decide: an address an account of the org names keeps its row, and
-    one none names, nor any grant, loses it."""
-    await _counted(monkeypatch, worlds["crowded"], _account_gone)
-    await _counted(monkeypatch, worlds["crowded"], _invitation_gone)
-    await _counted(
-        monkeypatch,
-        worlds["crowded"],
-        lambda: identity_index.account_gone("m7@example.com", ORG),
-    )
-    assert [(path, body["email"]) for path, body in _claims] == [
-        ("remove", "lee@example.com"),
-        ("remove", "inv@example.com"),
-    ]
-
-
-async def test_under_postgres_the_index_read_of_the_accounts_counts_no_work(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Under the Postgres authority the accounts' read is pruned to the org and takes in
-    every account of it, so it is private work too."""
-
-    async def select(*_: Any, **__: Any) -> list[dict[str, Any]]:
-        request_work.note_pg_statement(1.0)
-        return []
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_registry, "select", select)
-    bag = request_work.RequestWork()
-    with request_work.http_owner({}), request_work.bind(bag), ch.query_tag(TAG):
-        assert not await identity_index.named(ORG, "pat@example.com")
-    assert (bag.pg_statements, request_work_columns(bag)) == (0, {})

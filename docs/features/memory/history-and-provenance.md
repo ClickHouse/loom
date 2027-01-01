@@ -797,7 +797,9 @@ recorded, was deleted or is out of reach.
   its derived shadow; `memory.evidence` lists a memory's turn once across the two. It
   counts none of a deleted memory or of another row of the key the caller does not read.
   With `dependents_only` it reads `dependents_total` alone, how many memories rest on the
-  key, and leaves every list empty.
+  key, and leaves every list empty. A key held only by rows the caller does not read
+  answers, in either form, as a key nothing names: `found` false, nothing listed or
+  counted, and, besides the key check, the statements such a key sends.
 
 `memory.delete` retires a consolidated summary whose sources are all gone and downgrades
 one with surviving sources to `conflicted`.
