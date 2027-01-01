@@ -747,12 +747,12 @@ with them, their ranges' conditions and the bitmap check of the namespaces read 
 from the reads where the built statement puts them (`content_search.WordSizes`). What the
 statement's shape leaves open until it is built, such as which ranges short of the setting's
 several namespaces share, is counted at its most, and a part the count leaves out, such as a
-definition's names, keeps its size with every term, which fewer terms never pass. So the
-search builds each shard's statement once more, and it holds the limits; should one still
-pass, the commonest kept term is dropped until it holds. A dropped term is handled as a term
-over the cap is: the leg reads none of its postings and its IDF stays in the statistics, so
-the leg's candidates are those of the plan with the dropped terms over the cap. The search's
-ledger row counts the dropped terms, the query's and a definition's names', in
+definition's names, keeps its size with every term, which fewer terms never pass. So each
+shard's statement, built once more, holds the limits; should one still pass one, the
+commonest kept term is dropped until it holds. A dropped term is handled as a term over the
+cap is: the leg reads none of its postings and its IDF stays in the statistics, so the leg's
+candidates are those of the plan with the dropped terms over the cap. The search's ledger
+row counts the dropped terms, the query's and a definition's names', in
 `out_lexical_words_dropped` and names the limit that bound first, `ast`, `text`, `fields` or
 `value`, in `out_lexical_words_limit`. A shard whose vector leg alone passes the count, or
 whose statement passes a measured limit with no term read, is sent none, as dropping terms
