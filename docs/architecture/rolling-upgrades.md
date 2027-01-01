@@ -38037,7 +38037,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_granule_scans.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1136. **The scans by namespace name of documents, conversations and records, and the scans
+1424. **The scans by namespace name of documents, conversations and records, and the scans
       of `loom.memory` `labels.md` names beside them, hold the request's store figures
       back** (no migration, no setting, no stored form, no wire field;
       `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
@@ -38066,7 +38066,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_granule_scans.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1138. **A namespace assignment's turn counts go only to a caller its labels serve every
+1425. **A namespace assignment's turn counts go only to a caller its labels serve every
       copy, and its copy counts count the copies the caller reads** (no migration, no
       setting, no stored form, no wire field; `source_passes.counts_shown_to`,
       `source_passes.every_copy_served`, `sources.served_copies`). Of a source assigned to
