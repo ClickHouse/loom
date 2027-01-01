@@ -139,9 +139,9 @@ narrowed source's decisions write in no request. Each judges the peers of a row 
 or revises in the label scope of no principal, only the rows every reader of the namespace
 reads, and reads its own rows as any read with no caller reads them ([reading labelled
 rows](labels.md#reading-labelled-rows)). So a decision that carries a removal entry whose
-rule lapsed flags none of their rows `conflicted`, takes none in as a duplicate or a merge
-and refuses none, and a row of their own that carries one is still revised, moved or
-retired.
+rule lapsed flags none of their rows `conflicted` and keeps no candidate of the extractor
+unwritten as a frozen restatement of it, while a row of their own that carries one is
+still revised, moved or retired.
 
 ## The frozen rule
 

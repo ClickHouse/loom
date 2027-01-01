@@ -840,8 +840,9 @@ passes beside it, in a batch too (`pin_guard.written_label`).
 The writes below run in no request too, but rewrite a row they read, held to its hash, so
 they take that scope for their peers alone (`label_scope.peers_judged_as`): the conflict
 check's candidates (the rows a write may merge into, be stored as a duplicate of, be
-refused by, flag in conflict or refine), the other rows of its key, and the rows a
-restored row was a duplicate of or in conflict with (`label_scope.judging_peers`). Every
+refused by, flag in conflict or refine), the other rows of its key, the rows a restored
+row was a duplicate of or in conflict with, and the frozen decisions under other keys that
+the extractor reads a candidate as a restatement of (`label_scope.judging_peers`). Every
 other read, of the write's own row among them, takes the plain filter, as a read with no
 caller does, so a row of their own that carries a lapsed entry is still found and
 rewritten, where the whole scope would answer it as missing and refuse or skip the write.
@@ -858,10 +859,12 @@ rewritten, where the whole scope would answer it as missing and refuse or skip t
 - The close that submits a correction the curator prepared, which revises the reported
   fact ([prepared corrections](curator.md#prepared-corrections)).
 
-So a row whose removal lapsed decides none of their verdicts either. In the scope of no
-principal, a read whose scope was never loaded is refused, as under an installed loader
-(`label_scope.scoped`). A serving replica reports not ready until the loader is
-installed.
+So no row whose removal lapsed is their peer either: it takes none of their writes in,
+refuses none, is flagged in conflict with none, and keeps no candidate of the extractor
+unwritten as one it restates. A pinned row that holds the write's own key is judged as for
+the writes above. In the scope of no principal, a read whose scope was never loaded is
+refused, as under an installed loader (`label_scope.scoped`). A serving replica reports
+not ready until the loader is installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
 fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or
@@ -4118,10 +4121,11 @@ person. Who reads such a decision is the current list of the item it governs fro
 - **Verdicts.** The run writes in no request and judges the peers of each decision it
   writes in the scope of no principal ([reading labelled rows](#reading-labelled-rows)),
   as the cascade, re-derivation and a narrowing's split do: a decision that carries a
-  removal entry whose rule lapsed flags none of the run's decisions `conflicted`, takes
-  none in as a duplicate or a merge, and refuses none. The run's own rows, the placement
-  search and the comparisons above read with the plain filter, as a read with no caller
-  does.
+  removal entry whose rule lapsed flags none of the run's decisions `conflicted`, and,
+  pinned or attested under another key, keeps no candidate unwritten as `already_recorded`
+  (`decision_extract._frozen_restatement`). A key whose rows all carry such an entry takes
+  none of the places that check reads. The run's own rows, the placement search and the
+  comparisons above read with the plain filter, as a read with no caller does.
 - **Refusals.** When the label names a namespace (the document's own label does, or the
   decisions go to another namespace whose readers do not all read the document's),
   nothing is mined and the run reports why: a decision's record is kept only beside its

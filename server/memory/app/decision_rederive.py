@@ -486,38 +486,33 @@ async def run_pass(deadline_s: float) -> PassResult:
     if refused is None:
         return result
     with label_scope.peers_judged_as(namespace_labels.unattended_loader()):
-        await _pass(refused, result, deadline=deadline)
+        now = utc_now()
+        late = [
+            (org, row)
+            for org, row in await store.late(now, PASS_ROWS, refused=refused)
+            if org_registry.takes_work(org, refused)
+        ]
+        await expire(late, result, deadline=deadline)
+        for org, row in await store.due(now, PASS_ROWS, refused=refused):
+            if not org_registry.takes_work(org, refused):
+                continue
+            if deadline - time.monotonic() < call_seconds() or pass_context.stop_requested():
+                break
+            try:
+                outcome = await run_one(org, row, deadline=deadline)
+            except Exception as e:  # noqa: BLE001 — one row's failure must not stop the pass
+                log.warning("%s: %s of %s failed: %s", WORKER, row.record_id, row.key[4], e)
+                result.errors.append(f"{row.key[0]}: {type(e).__name__}")
+                continue
+            if outcome == DONE:
+                result.done += 1
+            elif outcome in (PURGED, MOVED):
+                result.purged += 1
+            elif outcome == WAIT:
+                result.waiting += 1
+            else:
+                result.failed += 1
     return result
-
-
-async def _pass(refused: list[str], result: PassResult, *, deadline: float) -> None:
-    """`run_pass` past its cell check, in its binding, counting into `result`."""
-    now = utc_now()
-    late = [
-        (org, row)
-        for org, row in await store.late(now, PASS_ROWS, refused=refused)
-        if org_registry.takes_work(org, refused)
-    ]
-    await expire(late, result, deadline=deadline)
-    for org, row in await store.due(now, PASS_ROWS, refused=refused):
-        if not org_registry.takes_work(org, refused):
-            continue
-        if deadline - time.monotonic() < call_seconds() or pass_context.stop_requested():
-            break
-        try:
-            outcome = await run_one(org, row, deadline=deadline)
-        except Exception as e:  # noqa: BLE001 — one row's failure must not stop the pass
-            log.warning("%s: %s of %s failed: %s", WORKER, row.record_id, row.key[4], e)
-            result.errors.append(f"{row.key[0]}: {type(e).__name__}")
-            continue
-        if outcome == DONE:
-            result.done += 1
-        elif outcome in (PURGED, MOVED):
-            result.purged += 1
-        elif outcome == WAIT:
-            result.waiting += 1
-        else:
-            result.failed += 1
 
 
 async def run_one(org: str, row: Rederivation, *, deadline: float) -> str:

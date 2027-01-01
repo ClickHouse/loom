@@ -20,6 +20,8 @@ own row is read as it is read outside.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +31,7 @@ import pytest
 from server.auth import namespace_labels
 from server.core import label_scope, org_registry
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import Removal
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryUpdateByIdOutput
 from server.memory.app import conflicts as cf
@@ -143,6 +146,48 @@ async def _in_extractor(monkeypatch: pytest.MonkeyPatch, write: Any) -> None:
     )
 
 
+async def _in_extractor_task(monkeypatch: pytest.MonkeyPatch, write: Any) -> None:
+    """The extractor making `write` as it makes each of its writes, a task of the run's
+    task set (`decision_extract._whole`, `TaskSet.spawn`), in a run cancelled while the
+    write waits: the write goes on after the run has left, until `finish_writes` drains
+    it, as the mining worker drains a cancelled run's writes."""
+    from server.core.background import TaskSet
+    from server.memory.app import decision_extract
+
+    units = TaskSet()
+    started, go = asyncio.Event(), asyncio.Event()
+
+    async def held() -> None:
+        started.set()
+        await go.wait()
+        await write()
+
+    async def read_own(*_: Any, **__: Any) -> tuple[list[Any], str]:
+        await decision_extract._whole(units, held())
+        return [], "stopped"
+
+    monkeypatch.setattr(decision_extract, "_read_own", read_own)
+    source = SimpleNamespace(source_uri="runbook.md", windows=[])
+    run = asyncio.ensure_future(
+        decision_extract.extract_source(
+            ORG,
+            SimpleNamespace(),  # type: ignore[arg-type]
+            source,  # type: ignore[arg-type]
+            dry_run=False,
+            max_per_section=1,
+            read_deadline=None,
+            may_write=None,
+            writes=units,
+        )
+    )
+    await started.wait()
+    run.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await run
+    go.set()
+    await decision_extract.finish_writes(units)
+
+
 async def _in_cascade(monkeypatch: pytest.MonkeyPatch, write: Any) -> None:
     """A pass of the decision cascade making `write` past its cell check, then ending as at
     a shut cell gate."""
@@ -223,6 +268,7 @@ async def _in_owed_split(monkeypatch: pytest.MonkeyPatch, write: Any) -> None:
 
 _WRITERS = {
     "extractor": _in_extractor,
+    "extractor_task": _in_extractor_task,
     "cascade": _in_cascade,
     "rederive": _in_rederive,
     "retirement_split": _in_retirement_split,
@@ -268,6 +314,79 @@ async def test_a_decision_beside_one_every_reader_reads_is_still_judged_beside_i
     for removed in ("", peers.STANDING):
         met = await _written_in(monkeypatch, "extractor", "conflict", removed)
         assert met["answer"][:2] == ("conflict", "conflicted") and met["flagged"]
+
+
+# --- the extractor's frozen restatement --------------------------------------------------
+
+_FROZEN = "design/spilling/final"  # another writer's key, close to the candidate
+
+
+async def _restated(
+    monkeypatch: pytest.MonkeyPatch, removed: str | None, *, behind: bool = False
+) -> tuple[int, list[str], list[str]]:
+    """What the extractor leaves for a candidate close to a decision a person pinned
+    under another key, that decision carrying `removed` (None: no such decision): how many
+    decisions it records, and the action and note each candidate ends with
+    (`decision_extract._frozen_restatement`, over `test_decision_extract`'s run of a
+    document in `ns`). `behind`: a pinned decision every reader reads sits under a third
+    key, less close, and the check reads one key. The search of the decisions reads every
+    row, as a read with no caller does."""
+    from tests.unit import test_decision_extract as extract
+
+    async def removals(org: str) -> namespace_labels._Removals:
+        entries = tuple(Removal("ns", removed, 0, "default_label") for removed in ("s", "q"))
+        return namespace_labels._Removals(entries)
+
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    world = extract._World(monkeypatch, [extract._candidate()])
+    if removed is not None:
+        world.add(_FROZEN, agent="alice-agent", pinned=True, reach_removed=[removed])
+        world.search_hits.append(SimpleNamespace(memory_key=_FROZEN, similarity=0.95))
+    if behind:
+        monkeypatch.setattr(settings, "memory_decision_extract_restatement_top_k", 1)
+        world.add("design/spilling/kept", agent="bob-agent", pinned=True)
+        world.search_hits.append(SimpleNamespace(memory_key="design/spilling/kept", similarity=0.9))
+    report = await extract._run()
+    records = report.records
+    return len(world.recorded), [r.action for r in records], [r.note for r in records]
+
+
+async def test_a_candidate_beside_a_frozen_decision_some_reader_is_not_served_is_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two worlds for the extractor: the namespace holding a pinned decision under another
+    key, close to the candidate and carrying an entry lapsed for some of its readers, and
+    holding none. The candidate is written in both. Fails when the run judges that
+    decision with the plain filter: the candidate reads as already recorded by it and is
+    not written, so a reader not served the pinned decision is served neither."""
+    hidden = await _restated(monkeypatch, LAPSED)
+    missing = await _restated(monkeypatch, None)
+    assert hidden == missing
+    assert missing[:2] == (1, ["written"])
+
+
+async def test_a_frozen_key_some_reader_is_not_served_takes_no_place_among_the_keys_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two worlds for the extractor reading one key for a frozen restatement: the closest
+    key holds a pinned decision that carries a lapsed entry, or no such key, and a less
+    close key holds one every reader reads. The candidate is already recorded by that one
+    in both. Fails when the hidden key takes the one place: the check finds no frozen row
+    there, reads no other key, and the candidate is written."""
+    hidden = await _restated(monkeypatch, LAPSED, behind=True)
+    missing = await _restated(monkeypatch, None, behind=True)
+    assert hidden == missing
+    note = "already recorded by bob-agent under design/spilling/kept"
+    assert missing == (0, ["already_recorded"], [note])
+
+
+async def test_a_candidate_beside_a_frozen_decision_every_reader_reads_is_not_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the binding keeps the run off a frozen decision every reader of the
+    namespace reads: one carrying no entry, or one whose rule holds."""
+    for removed in ("", peers.STANDING):
+        assert (await _restated(monkeypatch, removed))[:2] == (0, ["already_recorded"])
 
 
 # --- the code link worker's revision ------------------------------------------------------
@@ -383,13 +502,15 @@ async def _revised_by_the_link_worker(
     wired: Any,
     verdict: str,
     removed: str | None,
+    *,
+    own: str = "",
 ) -> dict[str, Any]:
     """What `_revised` leaves when the code link worker makes the revision
     (`code_renames.revise`, over the rename plan tests' `world`)."""
     left: list[dict[str, Any]] = []
 
     async def revise_as_pipeline(*_: Any, **__: Any) -> MemoryUpdateByIdOutput:
-        left.append(await _revised(monkeypatch, wired, verdict, removed))
+        left.append(await _revised(monkeypatch, wired, verdict, removed, own=own))
         return MemoryUpdateByIdOutput(updated=True, content_sha256="revised")
 
     monkeypatch.setattr(update_mod, "revise_as_pipeline", revise_as_pipeline)
@@ -422,8 +543,9 @@ async def test_a_code_link_revision_beside_a_row_some_reader_is_not_served_lands
 _FACT_ID = "00000000-0000-0000-0000-0000000000f1"
 
 
-def _reported(removed: str) -> MemoryRow:
-    """The reported fact, at the key the `memory.set` harness writes, carrying `removed`."""
+def _reported(removed: str, memory_type: str = "semantic") -> MemoryRow:
+    """The reported fact, at the key the `memory.set` harness writes, carrying `removed`:
+    a `memory_type` row there."""
     return MemoryRow(
         memory_id=_FACT_ID,
         org=ORG,
@@ -432,7 +554,7 @@ def _reported(removed: str) -> MemoryRow:
         user_id="-",
         session_id="-",
         memory_key="release_day",
-        memory_type="semantic",
+        memory_type=memory_type,
         value="Deploys happen on Thursday",
         confidence=0.9,
         version=1,
@@ -557,20 +679,81 @@ async def test_a_prepared_correction_of_a_fact_that_carries_a_lapsed_entry_ends_
 
 
 async def test_a_revised_row_that_carries_a_lapsed_entry_is_still_rewritten(
-    monkeypatch: pytest.MonkeyPatch, wired: Any, pipeline: Any
+    monkeypatch: pytest.MonkeyPatch, writer: dict[str, Any], wired: Any, pipeline: Any
 ) -> None:
     """The code link worker's revision of a memory whose own row carries a lapsed entry is
-    written over it, with the row's label columns, beside no peer. Fails when the binding
+    written over it, with the row's label columns, beside no peer. Fails when the worker
     reads the row in the scope of no principal (`label_scope.judged_as`), which answers it
     as missing: the revision is skipped and the text stays as it was."""
-    with _unattended():
-        bound = await _revised(monkeypatch, wired, "conflict", None, own=LAPSED)
+    bound = await _revised_by_the_link_worker(
+        monkeypatch, writer, wired, "conflict", None, own=LAPSED
+    )
     assert bound["answer"] == ("written", "clear")
     ((_, rows),) = bound["stored"]
     assert rows[0]["reach_removed"] == [LAPSED]
     with label_scope.judged_as(namespace_labels.unattended_loader()):
-        whole = await _revised(monkeypatch, wired, "conflict", None, own=LAPSED)
+        whole = await _revised_by_the_link_worker(
+            monkeypatch, writer, wired, "conflict", None, own=LAPSED
+        )
     assert whole["answer"] == ("skipped", "") and whole["stored"] == []
+
+
+async def _rewritten_in(
+    monkeypatch: pytest.MonkeyPatch, writer_name: str, *, whole: bool = False
+) -> dict[str, Any]:
+    """What the writer `writer_name` leaves when it rewrites a decision's row of its own
+    that carries the lapsed entry, held to the row's hash, as `decision.write_version`
+    and `copy_version` write one through memory.set, beside no peer (`_set`). The key's
+    heads are read as the store reads them, whatever the scope admits
+    (`memory_repo.live_heads_of_key`), and split by the scope the write runs in
+    (`labels.split_key`). `whole`: the writer runs inside `label_scope.judged_as`, the
+    scope of no principal for every read."""
+    import server.memory.store as memory_repo
+
+    own = _reported(LAPSED, memory_type="decision")
+
+    async def heads(identity: Any, memory_key: str, **_: Any) -> list[MemoryRow]:
+        return [own] if memory_key == own.memory_key else []
+
+    async def rewrite(value: str) -> Any:
+        left: list[Any] = []
+
+        async def write() -> None:
+            sha = served_content_sha256(own.value)
+            row = _input(value=value, memory_type="decision", if_match_sha256=sha)
+            try:
+                left.append(await write_mod.handle_memory_set(row))
+            except Exception as e:  # noqa: BLE001 — a refusal is what the write leaves
+                left.append(e)
+
+        monkeypatch.setattr(memory_repo, "live_heads_of_key", heads)
+        unattended = namespace_labels.unattended_loader()
+        with label_scope.judged_as(unattended) if whole else nullcontext():
+            await _WRITERS[writer_name](monkeypatch, write)
+        (out,) = left
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    return await _set(monkeypatch, "conflict", None, write=rewrite)
+
+
+@pytest.mark.parametrize("writer_name", list(_WRITERS))
+async def test_a_writers_own_decision_that_carries_a_lapsed_entry_is_still_rewritten(
+    monkeypatch: pytest.MonkeyPatch, writer_name: str
+) -> None:
+    """Each decision writer rewrites a decision's row of its own that carries a lapsed
+    entry, held to its hash, over that row, with the row's label columns. Fails when the
+    writer binds the scope of no principal for every read (`label_scope.judged_as`), which
+    answers the row as missing: the write is refused as one over a row changed since."""
+    bound = await _rewritten_in(monkeypatch, writer_name)
+    assert bound["answer"][:2] == ("clear", "active")
+    ((_, rows),) = [(t, r) for t, r in bound["stored"] if t == "loom.memory"]
+    assert rows[0]["reach_removed"] == [LAPSED]
+    whole = await _rewritten_in(monkeypatch, writer_name, whole=True)
+    assert whole["answer"][:2] == ("refused", "HTTPException")
+    assert "PRECONDITION_FAILED" in whole["answer"][2]
+    assert [t for t, _ in whole["stored"] if t == "loom.memory"] == []
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
