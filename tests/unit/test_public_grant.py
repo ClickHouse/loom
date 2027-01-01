@@ -161,7 +161,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return []
 
     @asynccontextmanager
-    async def published_reads(org: str, names: Sequence[str], *_: Any) -> AsyncIterator[None]:
+    async def published_reads(
+        org: str, names: Sequence[str], *_: Any, **_kw: object
+    ) -> AsyncIterator[None]:
         yield
 
     async def memory_tally(org: str, namespace: str, *, stored_only: bool) -> tuple[int, None]:

@@ -123,6 +123,7 @@ from server.knowledge.store import (
     document_marks,
     document_parses,
     held_items,
+    pg_documents,
 )
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import DocIdentity
@@ -537,7 +538,9 @@ def _world(
     """The documents in memory, under either authority, a removal that lands, and the
     seam; `_counting` is the caller's, once its own fakes are in. Under Postgres the
     label sets are Postgres's: a read of some by id is one statement there, and finds
-    none."""
+    none. So is a read of the heads a label read of an address takes first
+    (`pg_documents.heads`): as `DocumentWrites.head_versions`, no head stands above the
+    rows ClickHouse holds."""
     _anchoring_reads(monkeypatch)
     docs = DocumentWrites(monkeypatch, postgres=postgres)
     _removal_runs(monkeypatch, postgres=postgres)
@@ -547,7 +550,12 @@ def _world(
             request_work.note_pg_statement(0.0)
             return {}
 
+        async def heads(org: str, namespace: str, uris: Any, **_: Any) -> dict[str, Any]:
+            request_work.note_pg_statement(0.0)
+            return {}
+
         monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+        monkeypatch.setattr(pg_documents, "heads", heads)
     return docs, _seam(monkeypatch)
 
 

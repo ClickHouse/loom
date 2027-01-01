@@ -384,13 +384,13 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
     current = True
     if pg.enabled():
         names = label_scope.read_names(scope)
-        if await pg_validation.admit_review_rows(input.org, names, check_markers=True):
+        # Of a name whose rows the scope may leave out, the revisions it admits alone.
+        if await pg_validation.admit_review_rows(input.org, names, check_markers=True, scope=scope):
             # A later rewrite can arrive during the wait. Keep the rows readable,
             # but withhold bulk cleanup until the newer write is confirmed.
-            seen = await pg_memory.barrier(
-                input.org, names, pg_memory.MEMORY_ROW, parked="history", marked=True
+            current = not await pg_validation.unsettled(
+                input.org, names, pg_memory.MEMORY_ROW, parked="history", scope=scope
             )
-            current = not (seen.behind or seen.parked or seen.marked)
     # The preview can feed a delete. A lagging replica can return an older version as a hit.
     with sequential_reads(), decision_reads():
         rows = await memory_repo.find_duplicate_clusters(

@@ -674,11 +674,13 @@ def test_run_list_caps_its_wait_for_postgres_short_of_what_is_left_of_its_budget
 def test_run_list_records_a_wait_for_postgres_that_ends_at_its_cap(ledger, monkeypatch) -> None:
     """Fails when a wait for Postgres that ClickHouse never catches up with runs on to the
     request's deadline, which cuts it unrecorded, rather than ending at its cap: past the
-    barrier's statement, which saw a revision of the namespace owed, `admit_seen` runs as
-    it is and records the wait in `loom.pg.search_wait_ms` as "deadline", and the page
-    answers its lists unread with one note. The reserve is widened here, so a loaded
-    machine's late timer cannot let the deadline cut first; its own size is a timing bound
-    a unit test cannot prove."""
+    barrier's statement, which saw a revision of the namespace owed, `admit_seen` runs as it
+    is and records the wait in `loom.pg.search_wait_ms` as "deadline", and the page answers
+    its lists unread with one note. The cap and the record are the barrier's part alone: a
+    name the scope reads in part waits through `admit_readable`, which records nothing and
+    moves its end on, so the deadline bounds it. The reserve is widened here, so a loaded
+    machine's late timer cannot let the deadline cut first; its own size is a timing bound a
+    unit test cannot prove."""
     from server.core import request_work
     from server.memory.app import pg_delivery
     from server.memory.app.search import pg_validation
