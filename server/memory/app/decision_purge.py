@@ -267,16 +267,21 @@ async def purge_other_name(
     *,
     vectors: Literal["now", "window"],
     due_by: datetime | None = None,
+    held_at: Mapping[str, int] | None = None,
 ) -> list[MemoryKey]:
     """The rows of these extractor decisions under each key's other name alone
     (`_purge_other_name`: the derived shadow, where a labelled write stored a decision),
     in groups of at most `GROUP_KEYS` keys: what a privacy removal's version plan takes
     there, the row the cascade found beside a key's row under the namespace's name and the
-    memory versions of any row there. The rows, records, edges and lineage links under the
+    memory versions of any row there, or the rows a purge of the namespace's name alone
+    left there (`decision_residue`). The rows, records, edges and lineage links under the
     namespace's name stay the decision's, and no label is recorded: no edge is written. The
     org's cached answers and precedents that cite a key with rows there go first
-    (`_drop_cited`). Answers the keys with nothing left there, a key with nothing there at
-    once; the caller calls again with the rest."""
+    (`_drop_cited`). `held_at`: the version of each key's head there as its caller read
+    and judged it; a group deletes only while each head there still stands at that
+    version or is gone (`purge_keys`' `held_at`), else HeadsMoved names the keys that
+    moved and the group deletes nothing. Answers the keys with nothing left there, a key
+    with nothing there at once; the caller calls again with the rest."""
     confirmed: list[MemoryKey] = []
     for namespace, names in _groups(keys, store.EXTRACTOR).items():
         for start in range(0, len(names), store.GROUP_KEYS):
@@ -292,6 +297,7 @@ async def purge_other_name(
                     saga="",
                     tag="",
                     cited=True,
+                    held_at=held_at,
                 )
             confirmed += [(namespace, *store.EXTRACTOR, k) for k in done]
     return confirmed
@@ -909,6 +915,7 @@ async def _purge_other_name(
     saga: str,
     tag: str,
     cited: bool = False,
+    held_at: Mapping[str, int] | None = None,
 ) -> list[str]:
     """Of `keys`, whose rows under `namespace` read clean, those with nothing left under the
     key's other name either (`proposal_review.other_name`: the derived shadow, where a
@@ -920,7 +927,8 @@ async def _purge_other_name(
     was read from. A key whose rows there are not all gone yet is the caller's next
     call's. `cited`: before the group's steps there, the org's cached answers and
     precedents that cite a key with rows there go (`_drop_cited`), for a caller whose
-    purge under `namespace` deletes none of them."""
+    purge under `namespace` deletes none of them. `held_at`: the head version there of
+    each key its caller judged, which the group's steps there check (`_purge_group`)."""
     others = [other_name((org, namespace, *identity, k)) for k in keys]
     other = others[0][1]
     parts = list(ch_params.chunks_multi(keys, widths=_widths({}, {})))
@@ -932,7 +940,15 @@ async def _purge_other_name(
         await _drop_cited(org, namespace, held)
     gone = set(
         await _purge_group(
-            org, other, identity, held, vectors=vectors, due_by=due_by, saga=saga, tag=tag
+            org,
+            other,
+            identity,
+            held,
+            vectors=vectors,
+            due_by=due_by,
+            saga=saga,
+            tag=tag,
+            held_at=held_at,
         )
     )
     return [k for k in keys if k in clean or k in gone]

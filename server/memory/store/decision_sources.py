@@ -27,11 +27,11 @@ from datetime import datetime
 from typing import Any, Final, Literal
 
 from server.core import ch_params, governance_journal, label_scope, request_work
-from server.core.ch import own_write_reads
+from server.core.ch import decision_reads, own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import to_naive_utc
 from server.core.errors import PreconditionFailedError
-from server.core.naming import key_names
+from server.core.naming import key_names, shadow_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain.decision_filters import edge_rows_sql
@@ -1716,6 +1716,78 @@ async def unbacked_keys(
         params,
     )
     return [str(r["memory_key"]) for r in rows]
+
+
+@dataclass(frozen=True, slots=True)
+class ShadowKey:
+    """An extractor key's history under a namespace's derived shadow, as `shadow_keys`
+    reads it beside the key's edges under the namespace: its newest version's memory id
+    and version, how many of the edges are not `deleted`, and the memory id and cause of
+    each `deleted` one, the address-less row a purge's confirm writes."""
+
+    memory_key: str
+    memory_id: str
+    version: int
+    standing_edges: int
+    purges: tuple[tuple[str, str], ...]
+
+
+async def shadow_keys(
+    org: str, namespace: str, limit: int, *, after: str = "", ch: _CHClient | None = None
+) -> list[ShadowKey]:
+    """The extractor's keys after `after` that hold a version under `namespace`'s derived
+    shadow, at most `limit` in key order, each with its edges under `namespace`: where a
+    purge that took the namespace's name alone left the rows a labelled write stored
+    there. The history names a key until the purge's history mutation ends, so a key whose
+    head went and whose versions wait is read again. Both reads bind the sort key's prefix,
+    the history's aggregated in key order, so a page reads about `limit` keys' versions
+    wherever the cursor stands, and the edges' read takes the page's keys alone. What it
+    answers decides what the lineage worker purges, so it is a decision read."""
+    where = f"""org = {{org:String}} AND namespace = {{shadow:String}} AND {EXTRACTOR_ROWS_SQL}
+              AND memory_key > {{after:String}}"""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"""SELECT p.memory_key AS memory_key, p.newest_id AS memory_id, p.newest AS newest,
+                e.standing AS standing, e.purges AS purges
+            FROM (
+                SELECT memory_key, toString(argMax(memory_id, version)) AS newest_id,
+                    max(version) AS newest
+                FROM loom.memory_versions
+                WHERE {where}
+                GROUP BY memory_key
+                ORDER BY memory_key
+                LIMIT {{limit:UInt32}}
+            ) AS p
+            LEFT JOIN (
+                SELECT memory_key, countIf(state != 'deleted') AS standing,
+                    groupArrayIf((toString(memory_id), toString(cause)), state = 'deleted')
+                        AS purges
+                FROM loom.decision_sources FINAL
+                WHERE {_PREFIX} AND memory_key > {{after:String}} AND memory_key IN (
+                    SELECT DISTINCT memory_key FROM loom.memory_versions WHERE {where}
+                    ORDER BY memory_key LIMIT {{limit:UInt32}})
+                GROUP BY memory_key
+            ) AS e ON e.memory_key = p.memory_key
+            ORDER BY memory_key
+            SETTINGS optimize_aggregation_in_order = 1""",
+            {
+                "org": org,
+                "ns": namespace,
+                "shadow": shadow_of(namespace),
+                "after": after,
+                "limit": limit,
+            },
+        )
+    return [
+        ShadowKey(
+            memory_key=str(r["memory_key"]),
+            memory_id=str(r["memory_id"]),
+            version=int(r["newest"]),
+            standing_edges=int(r["standing"]),
+            purges=tuple((str(i), str(c)) for i, c in r["purges"]),
+        )
+        for r in rows
+    ]
 
 
 async def content_authors(

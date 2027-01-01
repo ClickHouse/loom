@@ -1078,6 +1078,24 @@ async def test_a_purge_under_the_other_name_alone_deletes_the_answers_citing_a_k
     assert world.cited == [] and world.log.count("after_graph@fence") == 2
 
 
+async def test_a_purge_under_the_other_name_over_a_head_written_since_deletes_nothing(
+    world: _World,
+) -> None:
+    """The lineage worker judged a decision's row in the derived shadow at the version it
+    read, and purges what a purge of the namespace's name alone left there over that
+    version (`purge_other_name`'s `held_at`). Fails when the purge there deletes a row
+    written since that read: a pin or an edit may mean a person stands behind it now."""
+    shadow = shadow_of("team")
+    a = _stored_apart(world)
+    world.instant = True
+    with pytest.raises(app.HeadsMoved) as moved:
+        await app.purge_other_name(ORG, [a], vectors="now", held_at={"decision:a": 6})
+    assert moved.value.keys == ("decision:a",)
+    assert world.deleted_under == [] and world.fences == []
+    assert await app.purge_other_name(ORG, [a], vectors="now", held_at={"decision:a": 7}) == [a]
+    assert world.deleted_under and all(ns == shadow for _, ns in world.deleted_under)
+
+
 async def _a_decision_move(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     _stored_apart(world)
     confirmed, stale = await decision_moves._purge(
