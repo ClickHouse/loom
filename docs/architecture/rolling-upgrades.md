@@ -37655,19 +37655,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       numbers, booleans and nulls as written. A table of that shape with no row is read
       the same way, whatever op answers it, and N's MCP reply keeps the empty `rows` of
       one below the top of an answer, which N-1's leaves out. A name is fenced exactly as
-      written, its links kept. The rows, their order and `row_ids` are the same on both
-      builds, and so is the HTTP reply, which neither build fences. Under an MCP reply
-      budget N measures the reply with those names and cells fenced and, of the rows that
-      fit as the op answers them, keeps the most whose reply fits, so a `knowledge.query`
-      page or a cut `insights.query` answer of N can hold fewer rows than one of N-1 under
-      the same budget, or a few more, and a composite read's entry can leave out a part's
-      result that N-1 keeps; the `next` of a `knowledge.query` page names the row it reads
-      on from the same way on both builds, so either build reads on from the other's page.
-      Nothing is stored and no field is added or removed: the fence is applied when the
-      reply is written. So during the upgrade the same call holds those markers or not by
-      the build that serves it. A rollback needs no step.
-      `tests/unit/test_untrusted_fence.py` and `tests/unit/test_composite_run.py` check
-      N's side; the mixed-version gate does not check this rule.
+      written but for text shaped like a fence marker. The rows, their order and `row_ids`
+      are the same on both builds, and so is the HTTP reply, which neither build fences.
+      Under an MCP reply budget N measures the reply with those names and cells fenced
+      and, of the rows that fit as the op answers them, keeps the most whose reply fits,
+      so a `knowledge.query` page or a cut `insights.query` answer of N can hold fewer
+      rows than one of N-1 under the same budget, or a few more, and a composite read's
+      entry can leave out a part's result that N-1 keeps; the `next` of a
+      `knowledge.query` page names the row it reads on from the same way on both builds,
+      so either build reads on from the other's page. Nothing is stored and no field is
+      added or removed: the fence is applied when the reply is written. So during the
+      upgrade the same call holds those markers or not by the build that serves it. A
+      rollback needs no step. `tests/unit/test_untrusted_fence.py` and
+      `tests/unit/test_composite_run.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

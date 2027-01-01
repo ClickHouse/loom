@@ -77,10 +77,10 @@ cannot hold both: a reply that cannot is refused with `ReplyBudgetTooSmallError`
 names the least budget that serves one with its continuation. Fitting measures the skeleton
 once (twice when a reply holds stored and live items), each item once, in both of its forms
 for a client that is sent them apart (`Measure.also_unfenced`), and a text by the escaped
-length of its slices. A query result's rows are measured as far as the budget reaches: as
-their list alone holds them, which gives the rows the fit counts over the skeleton, then
-those rows as the reply holds them, each string cell fenced (`Measure.entries`); of the rows
-that fit as written, the reply keeps the most that fit as it is measured whole
+length of its slices. A query result's rows are measured twice: each as written, which
+gives the rows the fit counts over the skeleton, then those among them within the budget as
+the reply holds them, each string cell fenced beside the columns (`Measure.entries`); of the
+rows that fit as written, the reply keeps the most that fit as it is measured whole
 (`_most_whole`). It measures the whole reply only to find it over, to confirm the result, to
 step back from a count of items that does not fit or on from one that does (`_StepBack`), to
 size the least reply that keeps a range's text, which bounds the cut, to size a page of the
@@ -384,8 +384,9 @@ class Floor(NamedTuple):
 class Reach(NamedTuple):
     """How far `Measure.entries` fences a list sent as it is: the items, in order, whose
     sizes as written stay within `chars` in sum, fenced beside `beside`, what the fence
-    reads beside the list to fence its items (`prompt_fence.rows_head`; None for the
-    list as it alone holds them)."""
+    reads beside the list to fence its items (`prompt_fence.rows_head`). With `beside`
+    None the list is measured as it alone holds it, each item as written, whatever
+    `chars`."""
 
     chars: int
     beside: Mapping[str, Any] | None = None
@@ -1341,7 +1342,7 @@ async def _most_whole(
         if best is not None and parking and fit.park_error is not None:
             return best
         if best is None or k <= top:
-            size = fit.measure.whole(payload)
+            size = await _whole(fit.measure, payload, fit.chars)
         else:
             # A count past `top` is tried after one that fits, so its size is compared
             # and never returned: a reply its floor shows over the budget is not

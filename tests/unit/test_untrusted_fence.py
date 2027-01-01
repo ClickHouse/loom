@@ -6536,6 +6536,14 @@ def test_a_column_s_name_is_fenced_as_the_caller_names_the_column(
     assert fenced["rows"] == [[_cell(link_text(cell)) for cell in row] for row in rows]
 
 
+def test_a_query_result_s_labels_name_no_field_the_fence_reads() -> None:
+    """A column's name is fenced exactly as written by its label. Fails when one of the
+    fence's field tables names a field after a query result's labels, whose text would
+    then take the rule of a column's name or of a cell without a decision."""
+    labels = {prompt_fence.QUERY_CELL_LABEL, prompt_fence.QUERY_COLUMN_LABEL}
+    assert labels.isdisjoint(_fence_fields())
+
+
 def test_a_column_s_name_that_is_no_string_has_each_of_its_strings_fenced() -> None:
     """No op writes a column's name as a list or an object. A table that does has each
     string of such a name that is not blank fenced under the column's label, an object's
@@ -9313,8 +9321,8 @@ def test_a_query_result_s_column_names_reach_claude_code_fenced(
     result: at its top, in a calculation of `knowledge.synthesize` and in a `query` part
     of a composite read, and whether the result read rows or none, which the reply says
     with an empty `rows`. A name that holds text shaped like its block's closing marker
-    has that marker's code written `_`, and its link is written as text. A column's type
-    is served as written, and a client that parses `structuredContent` is sent it as the
+    has that marker's code written `_`, and is otherwise fenced exactly as written. A
+    column's type is served as written, and a client that parses `structuredContent` is sent it as the
     op answers it. Fails when a column's name reaches the model as written in any of
     them."""
     answer, result_of = _held_result(held, [_MARKED_COLUMN, "n"], rows)

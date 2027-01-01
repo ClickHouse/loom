@@ -365,7 +365,7 @@ def test_a_floor_and_the_measure_after_it_shape_a_payload_once(fenced: bool) -> 
     floor = sent.floor(first)
     assert floor == (reply_chars(first), True) and rendered == []
     assert sent.measure(first) >= floor.chars
-    assert sent.floor(first) is floor and sent.blocks(first) == ("text", first)
+    assert sent.floor(first) == floor and sent.blocks(first) == ("text", first)
     assert shaped == [first] and rendered == [first]
     longer: dict[str, Any] = {"results": ["a", "b"]}
     assert sent.floor(longer).chars == reply_chars(longer)

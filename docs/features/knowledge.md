@@ -13906,7 +13906,10 @@ the `type` its values are held as, what the extractor `inferred`, and `stored`),
 of them and why, `complete` (false unless the extraction kept every value of the table:
 [datasets](../architecture/document-extraction.md#datasets)), the `snapshot_id` serving it
 and, with `sample_rows` (up to 50), its first rows: those of the first 20 datasets of the
-source, so a workbook of more sheets reads the others by `dataset_id`.
+source, so a workbook of more sheets reads the others by `dataset_id`. Over MCP a dataset
+that holds no sample row, in this answer or in `knowledge.dataset_approve`'s, keeps its empty
+`rows` and has each column's `name` fenced as a query result's is
+([copied text](provenance.md#copied-text-reaching-a-model)).
 
 | `schema_state`        | Means                                                               |
 | --------------------- | ------------------------------------------------------------------- |
@@ -13974,10 +13977,10 @@ reads it, and in the tool results the assistant reads, each column's name and ev
 non-blank string of `rows` are fenced as data, whatever the column: the rows are stored
 text of every class, and the result names no class of them
 ([copied text](provenance.md#copied-text-reaching-a-model)). A name is fenced exactly as
-written, so the text between its markers names the column in the next plan. A column's
-other fields, numbers, booleans and nulls are served as written, and an HTTP reply holds
-no fence. A date, a time and a number the answer writes as text (an integer past 2^53, a
-fraction a double cannot hold) are string cells, fenced as any other.
+written but for text shaped like a fence marker, since a caller names the column by it in
+its next plan. A column's other fields, numbers, booleans and nulls are served as written,
+and an HTTP reply holds no fence. A date, a time and a number the answer writes as text (an
+integer past 2^53, a fraction a double cannot hold) are string cells, fenced as any other.
 
 ## Where originals are stored
 
