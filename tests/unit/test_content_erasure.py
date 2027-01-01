@@ -564,13 +564,14 @@ async def test_a_move_abort_waits_out_each_take_or_leaves_the_move_to_a_later_ca
     land after the drop's mark, at the same generation, and keep the copy for good. Fails
     too when an org deletion whose time left is shorter than the takes may run takes the
     leases at all, or aborts the move: its next pass does it. That is a take's wait and,
-    before it, a lease TTL for the rows of a run that stopped to go stale."""
+    before it, a lease TTL for the rows of a run that stopped to go stale; and a run that
+    stops as the tries end is taken then and waited for a take's wait more."""
     moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": (ShardRange(0, 1, 2),)})
     fakes.entries = [moving]
     fakes.aborted = _aborted()
     take_s = content_writer.take_wait_s(None)
-    wait_s = content_writer.operation_take_bound_s()
-    for short in (take_s, wait_s - 1):
+    wait_s = content_writer.operation_wait_bound_s()
+    for short in (take_s, content_writer.operation_take_bound_s(), wait_s - 1):
         with pytest.raises(content_move_abort.StillSending):
             await ce.stop_move(moving, left_s=lambda short=short: short)
     assert fakes.calls == [] and fakes.waited == []

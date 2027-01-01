@@ -172,6 +172,13 @@ def operation_take_bound_s() -> float:
     return _ttl() + take_wait_s(None)
 
 
+def operation_wait_bound_s() -> float:
+    """How long `take_for_operation` can run in all: its tries (`operation_take_bound_s`),
+    then the wait a take owes (`take_wait_s`), which a take made as the tries end, of a row
+    whose live holder stopped just before, only starts then."""
+    return operation_take_bound_s() + take_wait_s(None)
+
+
 # Not a setting: the sends, one after another, around a bucket's last batch and in its
 # release: the wait for an unanswered one before each; then the close of a batch that did
 # not land, its mark, log, heads and second mark, the wait for them, and the closing record.

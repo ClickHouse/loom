@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import asyncpg
@@ -2791,6 +2792,53 @@ async def test_an_operation_asks_each_holder_the_row_names_once(
     monkeypatch.setattr(writer_client, "ask_hand_over", hands_over)
     lease = await cw.take_for_operation("acme", "team", 1)
     assert asked == [write.nonce] * 2 and lease.token == 44
+
+
+async def test_an_operations_take_of_a_row_that_goes_stale_as_its_tries_end_waits_a_take_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live holder that answers no handover keeps its row renewed until it stops just
+    before the operation's tries end: the last try takes the stale row and waits a take's
+    wait from there. So the take runs past `operation_take_bound_s`, up to
+    `operation_wait_bound_s`, the bound a move abort's admission reads."""
+    now = [1000.0]
+    start = now[0]
+    holder = leases.WriterRow("h:2:w", uuid.uuid4(), HOLDER_ADDRESS, 30.0)
+    stopped = replace(holder, expires_in_s=-1.0)
+    asked: list[uuid.UUID] = []
+
+    async def writer_row(_name: str) -> leases.WriterRow:
+        live = now[0] - start < cw.operation_take_bound_s() - 2
+        return holder if live else stopped
+
+    async def take_row(lease: leases.RowLease, found: Any, _address: str) -> bool:
+        assert found is stopped
+        lease.token = 45
+        return True
+
+    async def ask_hand_over(
+        _address: str, _lease: leases.RowLease, _own: str
+    ) -> tuple[int, float] | None:
+        asked.append(holder.nonce)
+        return None
+
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay: float, *a: Any) -> None:
+        now[0] += delay
+        await real_sleep(0, *a)
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", _directory)
+    monkeypatch.setattr(leases, "writer_row", writer_row)
+    monkeypatch.setattr(leases, "take_writer_row", take_row)
+    monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
+    monkeypatch.setattr(cw, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    # No renewal runs: its ticks would move the clock.
+    monkeypatch.setattr(cw, "_start_renewer", lambda: None)
+    lease = await cw.take_for_operation("acme", "team", 0)
+    assert lease.token == 45 and asked == [holder.nonce]
+    assert cw.operation_take_bound_s() < now[0] - start <= cw.operation_wait_bound_s()
 
 
 async def test_a_bulk_write_starts_every_bucket_it_runs_before_it_writes_any(
