@@ -37000,12 +37000,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       carries one; a revision N-1's code link worker makes can be refused beside one, and
       the memory keeps its old name; and a correction N-1's curator prepares can be
       cancelled `already_stated` or `pinned_conflict`, where N judges each as beside no
-      such row. Beside a pinned row of the key under another name that carries one, a write
-      of these writers that N-1 makes of the row's own text lands, and one of another text
-      is refused naming the row, where N refuses both and names no row. A row N-1 judged so
-      keeps its status and links after the upgrade. Neither build stores anything new, so
-      a rollback needs no step. `tests/unit/test_peer_judged_writes.py` checks N's side;
-      the mixed-version gate does not check this rule.
+      such row. Beside a pinned row of the key under another agent, user or session that
+      carries one, a write of these writers that N-1 makes of the row's own text lands, and
+      one of another text is refused naming the row, where N refuses both and names no
+      row. A row N-1 judged so keeps its status and links after the upgrade. Neither build
+      stores anything new, so a rollback needs no step.
+      `tests/unit/test_peer_judged_writes.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

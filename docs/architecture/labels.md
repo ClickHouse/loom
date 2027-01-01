@@ -842,12 +842,13 @@ The writes below run in no request too, but rewrite a row they read, held to its
 they take that scope for their peers alone (`label_scope.peers_judged_as`): the conflict
 check's candidates (the rows a write may merge into, be stored as a duplicate of, be
 refused by, flag in conflict or refine), the other rows of its key, a pinned row that
-holds its key under another name, the rows a restored row was a duplicate of or in
-conflict with, and the frozen decisions under other keys that the extractor reads a
-candidate as a restatement of (`label_scope.judging_peers`). Every other read, of the
-write's own row among them, takes the plain filter, as a read with no caller does, so a
-row of their own that carries a lapsed entry is still found and rewritten, where the
-whole scope would answer it as missing and refuse or skip the write.
+holds its key under another agent, user or session, the rows a restored row was a
+duplicate of or in conflict with, and the frozen decisions under other keys that the
+extractor reads a candidate as a restatement of (`label_scope.judging_peers`). Every
+other read, of the write's own row among them, takes the plain filter, as a read with no
+caller does, so a row of their own that carries a lapsed entry is still found and
+rewritten, where the whole scope would answer it as missing and refuse or skip the
+write.
 
 - The decision extractor: the `decision_mining` and `code_pr_decisions` workers,
   `loom decisions extract` and `loom decisions extract-pr`
@@ -4181,8 +4182,11 @@ person. Who reads such a decision is the current list of the item it governs fro
   removal entry whose rule lapsed flags none of the run's decisions `conflicted`, and,
   pinned or attested under another key, keeps no candidate unwritten as `already_recorded`
   (`decision_extract._frozen_restatement`). A key whose rows all carry such an entry takes
-  none of the places that check reads. The run's own rows, the placement search and the
-  comparisons above read with the plain filter, as a read with no caller does.
+  none of the places that check reads, but the search that proposes the keys is a plain
+  read and still counts its rows in its fetch: where several such decisions rank above the
+  conflict threshold, a frozen decision every reader reads that ranks past the fetch is not
+  read. The run's own rows, the placement search and the comparisons above read with the
+  plain filter, as a read with no caller does.
 - **Refusals.** When the label names a namespace (the document's own label does, or the
   decisions go to another namespace whose readers do not all read the document's),
   nothing is mined and the run reports why: a decision's record is kept only beside its

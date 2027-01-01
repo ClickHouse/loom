@@ -14,9 +14,9 @@ Each of them rewrites a row it read, held to its hash, so the scope of no princi
 bind all its reads (`label_scope.judged_as`): its own row would read as missing when it
 carries such an entry. It binds that scope for its peers alone
 (`label_scope.peers_judged_as`): the conflict check's peer reads, the other rows of its
-key, a pinned row of its key under another name, a restored row's duplicate original and
-conflict peers and the frozen decisions the extractor weighs a candidate against answer
-through it, and its own row is read as it is read outside.
+key, a pinned row of its key under another agent, user or session, a restored row's
+duplicate original and conflict peers and the frozen decisions the extractor weighs a
+candidate against answer through it, and its own row is read as it is read outside.
 """
 
 from __future__ import annotations

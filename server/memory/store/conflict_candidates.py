@@ -392,9 +392,9 @@ async def pinned_key_holders(
     one judged as no principal (`label_scope.judging`): the rows that scope leaves out are
     hidden from it, as from a request that cannot read them, so it is refused beside a
     hidden row's own text too and learns nothing of it. One that judges only its peers so
-    (`label_scope.judging_peers`) takes a row under another name as such a peer, and its
-    own row as a write with no caller reads it. Where the request's label sets
-    could not be read whole (`shadows_unread`) and its scope does not read a labelled
+    (`label_scope.judging_peers`) takes a row under another agent, user or session as such
+    a peer, and its own row as a write with no caller reads it. Where the request's label
+    sets could not be read whole (`shadows_unread`) and its scope does not read a labelled
     write's set, or a write keeps its row's set that carries items whose check could not
     be verified, or the gate could not answer for an entry of the set
     (`_reads_unseen`), whether the caller reads that set is unknown: the write is refused,

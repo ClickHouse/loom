@@ -179,8 +179,6 @@ async def revise(
         org, namespace=namespace, subject=writer, user_id=str(head.get("user_id") or "")
     )
     try:
-        # The link worker runs in no request: the revision judges its peers as no
-        # principal, and reads the memory's own row, held to its hash, as it is.
         unattended = label_scope.peers_judged_as(namespace_labels.unattended_loader())
         with attribution, pipeline_actor(ACTOR), unattended:
             out = await update.revise_as_pipeline(
