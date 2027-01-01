@@ -305,11 +305,10 @@ async def _gap(
 ) -> tuple[int, list[dict[str, Any]]] | None:
     """(the generation (org, ns)'s gap ends at, every row it committed): from its captured
     generation through the one `moved` holds for it, an empty range where it did not move.
-    None when a policy scope or a scope the capture lacks moved, the gap is too long to read
-    or reaches below its journal floor. A seq missing from it was erased, or was an
-    erasure's or a redaction's own advance: nothing of it is left to be a peer."""
-    if any(s[1] in pg_memory.POLICY_SCOPE_NAMES or s not in captured for s in moved):
-        return None
+    None when the gap is too long to read or reaches below its journal floor. A seq missing
+    from it was erased, or was an erasure's or a redaction's own advance: nothing of it is
+    left to be a peer. `moved` holds captured namespaces alone: a policy move restarted the
+    write before (`restart_on_policy`)."""
     after = captured[(org, ns)]
     through = moved.get((org, ns), after)
     if through - after > settings.pg_admission_gap_rows:
@@ -408,8 +407,8 @@ def set_gap_check(
     process's copy. One could be a peer when it counts as one, of the write's scope key,
     same type, another key, not the key a move renames, and `label`, the scope the peers
     were read under (`peer_scope`), keeps it (`conflicts.admits_peer`). A revision of a peer
-    the scope leaves out
-    still sends the write back, as the peer's delete does: the peer is no longer one."""
+    the scope leaves out still sends the write back, as the peer's delete does: the peer is
+    no longer one."""
     from server.memory.app.conflicts import _own_keys, admits_peer, could_be_peer
 
     own = set(_own_keys(memory_key).values())
@@ -482,10 +481,9 @@ async def absorb(
     and not absorbed: a revision there that changes one of the peers, or that could be a
     peer, sends the write to read its peers anew, and a revision the scope leaves out
     changes nothing. None when the write must read its peers anew: for such a shadow
-    revision, a policy change, a long gap, or a peer dropped from a full list (a farther
-    row may take its place). A key to measure whose vectors are neither staged nor
-    published at the write's admission `deadline` raises ProjectionBehindError
-    (`_measure`)."""
+    revision, a long gap, or a peer dropped from a full list (a farther row may take its
+    place). A key to measure whose vectors are neither staged nor published at the write's
+    admission `deadline` raises ProjectionBehindError (`_measure`)."""
     from server.memory.app.conflicts import (
         _own_keys,
         admits_peer,
@@ -522,10 +520,11 @@ async def absorb(
         ):
             return None
     through, rows = gaps[namespace]
-    newest = _newest_by_key(rows, key_in_namespace)
+    newest = _newest_by_key(rows, _named_key)
     # Every peer the gap wrote is replaced by its newest row, a delete, a retirement or
-    # an unpin included; only a row that is still a peer joins again.
-    kept = [p for p in peers if key_in_namespace(p) not in newest]
+    # an unpin included; only a row that is still a peer joins again. A peer under the
+    # shadow at the same key (a person's kept version) is not one the target's gap wrote.
+    kept = [p for p in peers if _named_key(p) not in newest]
     if len(peers) >= PEER_LIMIT and len(kept) < len(peers):
         return None
     candidates = [r for r in newest.values() if may_join(r)]
@@ -569,8 +568,6 @@ async def gap_is_clear(
     verdicts read their peers under (`peer_scope`), leaves out: it is not measured. The
     wait to measure a key on ClickHouse's copy covers every gap revision of that key, one
     `label` leaves out under a newer one it keeps included (`_measure`)."""
-    if set(moved) - {(org, namespace)}:
-        return None
     gap = await _gap(captured, moved, org, namespace)
     if gap is None:
         return None

@@ -1546,7 +1546,6 @@ async def test_a_gap_longer_than_a_commit_reads_goes_back_to_the_check(
     monkeypatch.setattr(settings, "pg_admission_gap_rows", 5)
     captured = {("o", "*"): 0, ("o", "n"): 10}
     assert await pg_admission._gap(captured, {("o", "n"): 16}, "o", "n") is None
-    assert await pg_admission._gap(captured, {("o", "*"): 1}, "o", "n") is None
 
 
 @pytest.mark.asyncio

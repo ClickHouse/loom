@@ -1915,11 +1915,15 @@ reads its peers anew when the shadow's gap holds a revision of one of its peers 
 that could be one.
 
 A revision the label scope leaves out sends the write back only as a change to one of the
-verdict's peers, and is never measured. Two things still depend on it:
+verdict's peers, and is never measured. Three things still depend on it:
 
 - it moves its namespace's generation as every commit does, so the commit reads that
   namespace's gap, one statement in its transaction whose time grows with the gap's
   rows, where with nothing committed there since the capture it reads none;
+- it counts toward the gap's length limit (`LOOM_PG_ADMISSION_GAP_ROWS`) as every commit
+  does: past it the gap is not read, so a `memory.set` reads its peers anew and a
+  `memory.bulk_set` starts over, and the extra round can end in 503
+  `ADMISSION_CONTENDED`;
 - when a readable revision of a key is measured on ClickHouse's copy, the wait for that
   key's search documents covers every gap revision of the key, one the scope leaves out
   under the readable one included, so the wait can be longer for it.

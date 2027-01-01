@@ -4506,19 +4506,20 @@ same way (`pg_admission.absorb`), and so are a batch entry's keepers. Under Post
 a labelled write's verdict is reached at the generations of both the target and the
 shadow, and its commit judges both, so what either committed since is checked as
 commits to a written namespace are (`write._verdict_generations`,
-`pg_memory._judged_scopes`). The commit's gap checks judge its revisions under the
-scope its peers are read under too (`pg_admission.peer_scope`), by the rule the peer read
-judges a head by (`conflicts.admits_peer`), so a revision that scope leaves out, near the
-write or not, sends a `memory.set` back to its verdict, has it read its peers anew, or
-starts a `memory.bulk_set` over or has it measured, no more than a missing row does. A
-revision of one of the verdict's peers that the scope leaves out still sends the write
-back, as the peer's delete does, and its next verdict is reached without that peer. Such
-a revision moves its namespace's generation as every commit does, so the commit reads
-that namespace's gap where it would read none, and a wait to measure a readable revision
+`pg_memory._judged_scopes`). The commit's gap checks judge its revisions under the scope
+its peers are read under too (`pg_admission.peer_scope`), by the rule the peer read judges
+a head by (`conflicts.admits_peer`), so a revision that scope leaves out, near the write
+or not, is neither measured nor added to the peers. It sends the write back only as a
+change to one of the verdict's peers, as the peer's delete does, and the next verdict is
+reached without that peer. Such a revision still moves its namespace's generation and
+counts toward the gap's length limit as every commit does: the commit reads that
+namespace's gap where it would read none, a gap past the limit has a `memory.set` read its
+peers anew and starts a `memory.bulk_set` over, and a wait to measure a readable revision
 of the same key on ClickHouse's copy waits for its search document too
-([admission](./storage-authority.md#admission-under-concurrency)). A `knowledge.upsert` is judged by the target's review rules
-and required suites, and keeps the source tags the target's legal holds cover
-(`legal_holds.assert_tags_kept` with `holds_of`). What would derive from the row in the
+([admission](./storage-authority.md#admission-under-concurrency)). A `knowledge.upsert` is
+judged by the target's review rules and required suites, and keeps the source tags the
+target's legal holds cover (`legal_holds.assert_tags_kept` with `holds_of`). What would
+derive from the row in the
 target's own tables is not written: a row in a shadow flags, retires and refines no row of
 the target, projects no entity edge, stated relation or entity type, and runs no restate
 probe; the write answers no `ontology_notes`, since it stores none of the facts they are

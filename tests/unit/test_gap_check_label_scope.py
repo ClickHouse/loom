@@ -10,7 +10,8 @@ copy. Each test compares the world that holds such a revision with the one that 
 A gap row is judged by the rule stage B judges a head by (`conflicts.admits_peer`), the
 writer's own rows of a set read on those rows alone included. The fake commit models only
 the gap check's verdict: a real commit reads the gap of each namespace whose generation
-moved, which every commit advances, hidden or not.
+moved, which every commit advances, hidden or not, and counts every commit toward the gap's
+length limit (`LOOM_PG_ADMISSION_GAP_ROWS`).
 """
 
 from __future__ import annotations
@@ -303,6 +304,27 @@ async def test_a_version_under_the_other_name_of_a_peers_memory_is_no_change_to_
     hidden = await _set(monkeypatch, [kept], peers=peers, label_set_id=OWN_SET)
     assert hidden == await _set(monkeypatch, None, peers=peers, label_set_id=OWN_SET)
     assert hidden == ("committed", ["commit"], ["deploy_day"])
+
+
+async def test_a_change_to_a_target_peer_keeps_the_kept_version_peer_under_the_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a change to a peer under the target drops, from the peers the next verdict
+    is reached on, the person's kept version of that memory under the shadow, in the write's
+    own set: it is unchanged and still read, and a fresh peer read weighs it. The target's
+    revision moves out of reach, so the kept version is the one peer left at that key."""
+    _reads(monkeypatch, holds=True, sets=(OWN_SET, OTHER_SET))
+    shared = _rev("deploy_day", vector=FAR)
+    kept = _rev("deploy_day", namespace=SHADOW, label_set_id=OWN_SET, vector=FAR)
+    kept["memory_id"] = shared["memory_id"]
+    changed = _rev("deploy_day", vector=FAR, version=4, seq=12, memory_id=shared["memory_id"])
+    peers = [_peer(shared), _peer(kept)]
+    out = await _set(monkeypatch, [changed], peers=peers, label_set_id=OWN_SET)
+    assert out == (
+        "sent back to its verdict",
+        ["commit", f"gap of {NS}", f"gap of {SHADOW}"],
+        ["deploy_day"],
+    )
 
 
 @pytest.mark.parametrize("holds", [True, False], ids=["holder", "non-holder"])
