@@ -1213,6 +1213,14 @@ token when the endpoint reads it only from the path. Add an endpoint live
 older one does not adopt the override and refuses the name
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 624).
 
+## The self-signup org
+
+`LOOM_SELF_SIGNUP_ORG` (or the settings file's `self_signup_org`) set to `*` or `-`, spaces
+around it included, stops the server, `loom migrate` and the CLI at settings load with
+`LOOM_SELF_SIGNUP_ORG: name an org; '-' and '*' name none`, since neither names an org
+anyone can administer. Before upgrading, set it to a real org name, or leave it blank or
+unset to take the default, `dev`.
+
 ## Credentials in a repository remote
 
 An entry of `LOOM_CODE_REPOS_JSON` whose `git_remote` holds a user name under
