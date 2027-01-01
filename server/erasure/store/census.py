@@ -190,6 +190,13 @@ _OBJECT_OWNER = "documents.tombstone"
 # The same for the parts of the scope's compiler-tier uploads kept there.
 PART_RESIDUE = "objects.code_scip_parts"
 _PART_OWNER = "code_index.purge"
+# The prefix of a namespace scope's census keys of the rows other namespaces hold that an
+# erasure of one of its label names reaches and its plan admits, each followed by its table
+# (`label_reach.residue`), and the step that erases them: a row stored after the step read
+# what the name reaches, by a write that computed its label before the name's new
+# incarnation, or carries such a label as stored.
+REACHED_RESIDUE = "label_reached:"
+_REACHED_OWNER = "label_reached.erase"
 
 # A user scope's count of the memory versions of any writer that name the user as the
 # principal of an act on the memory (`steps_memory.count_principals`), by census key
@@ -1727,8 +1734,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Writes each erased namespace's new incarnation (loom.namespace_incarnations, which
     # holds no memory content); erases no table.
     "namespace_incarnations.bump": (),
-    # Erases a label namespace's reached rows in other namespaces, whose own census rows
-    # count them; the residue census counts the scope only.
+    # Erases a label namespace's reached rows in other namespaces, outside the scope: the
+    # namespace census counts those its plan admits under `REACHED_RESIDUE` keys, and a row
+    # the plan leaves stays outside it.
     "label_reached.erase": (),
     # Captures again what the removed deliveries landed; erases no table.
     "memory.refusals.delivered": (),
@@ -2849,7 +2857,8 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
     steps are count-first and idempotent, so re-running one over a clean
     table costs a single count(). `residue` is the ledger's per-table map
     (`parse_residue`); `OBJECT_RESIDUE` re-opens `documents.tombstone`, `PART_RESIDUE`
-    `code_index.purge`, and other keys the registry does not know are ignored:
+    `code_index.purge`, a `REACHED_RESIDUE` key `label_reached.erase`, and other keys the
+    registry does not know are ignored:
     `NONCURRENT_RESIDUE` among them, since no step can delete a noncurrent version (a
     lifecycle rule the operator adds expires it)."""
     hot = {t for t, n in parse_residue(residue).items() if n > 0}
@@ -2860,6 +2869,8 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
     reopen = {_OBJECT_OWNER} if OBJECT_RESIDUE in hot else set()
     if PART_RESIDUE in hot:
         reopen.add(_PART_OWNER)
+    if any(t.startswith(REACHED_RESIDUE) for t in hot):
+        reopen.add(_REACHED_OWNER)
     # A pre-copy's rows, counted only while it exists (`authority_copy.residue`).
     if hot & set(authority_copy.residue_tables()):
         reopen.add("authority_copy.forget")

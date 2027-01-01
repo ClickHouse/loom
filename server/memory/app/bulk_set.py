@@ -377,11 +377,9 @@ async def _bulk_identity_dupes(
             }
             # Under own_session the keeper must be in the caller's session too.
             in_scope = scope_and(request_scope(), params)
-            # A row the caller's label scope leaves out is no keeper, as it is no peer of
-            # memory.set's conflict check: the entry lands and names no hidden key. Nor is
-            # a version a publication request lets in, which no write is judged beside.
-            label = label_scope.without_requested(
-                await label_scope.scope(input.org, [input.namespace])
+            # A keeper is a row the entry is judged beside (`label_scope.beside_write`).
+            label = label_scope.beside_write(
+                await label_scope.scope(input.org, [input.namespace]), 0
             )
             # The reads below judge rows after reading them, the authority's check of the
             # keepers found too (`_keepers_on_the_authority`): the scope decides first.
@@ -429,15 +427,11 @@ async def _bulk_identity_dupes(
                 ORDER BY head_sha, memory_key, session_id
                 SETTINGS select_sequential_consistency = 1
                 """
-            # A keeper is a row of the batch's own namespace: the entry is reinforced
-            # there, and a readable shadow's row carries labels the entry would not.
-            _rows = [
-                r
-                for r in await ch.query_all(
-                    label_scope.fill(sql, label, params, table="loom.memory"), params=params
-                )
-                if r["namespace"] == input.namespace
-            ]
+            # The condition reads the batch's own namespace alone, where the entry is
+            # reinforced: a shadow's row carries labels the entry would not.
+            _rows = await ch.query_all(
+                label_scope.fill(sql, label, params, table="loom.memory"), params=params
+            )
             if pg.enabled():
                 # Every keeper found is checked against its head on the authority; the
                 # same keeper wins whichever read found it (ClickHouse's order).

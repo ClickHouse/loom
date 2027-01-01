@@ -155,7 +155,9 @@ async def record_carried_removals(*, actor: str) -> int:
     for org, namespace, entry in await label_sets.carried_removals():
         by_target[(org, naming.target_of(namespace))].add(entry)
     for (org, target), entries in sorted(by_target.items()):
-        await labels.record_write(org, target, snapshot_rows.removals(entries), actor=actor)
+        # Stored rows carry them, an earlier incarnation's too.
+        label = snapshot_rows.removals(entries)
+        await labels.record_write(org, target, label, actor=actor, as_stored=True)
     return sum(len(entries) for entries in by_target.values())
 
 

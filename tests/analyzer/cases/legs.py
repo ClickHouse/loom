@@ -1630,12 +1630,13 @@ async def _stored_session_digest(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _served_sums(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The served sums of `namespace.summary` and the Flow summary."""
+    """The served sums of `namespace.worklist`, `namespace.summary` and the Flow summary,
+    one namespace's and several's."""
     from server.memory.store import served
 
     since = datetime(2026, 1, 1, tzinfo=UTC).date()
-    await served.served_sum(ORG, NS, since, ch=ch)
-    await served.served_sums(ORG, [NS], since, ch=ch)
+    await served.read_sum(ORG, NS, since, ch=ch)
+    await served.read_sums(ORG, [NS, "other"], since, ch=ch)
 
 
 async def _item_lost_at(ch: RecordingCH, c: dict[str, Any]) -> None:

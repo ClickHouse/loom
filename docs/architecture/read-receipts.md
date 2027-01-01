@@ -516,13 +516,14 @@ namespace that holds the item, so one read over several namespaces writes under 
 
 Bloom filters on the lower-cased `person`, `actor`, `user_id` and `audience` entries
 (`*_lc_bloom_idx`) serve a search for one person's receipts and the erasure predicates.
-Those compare a lower-cased column with `IN` of the bound spellings, or with `has`
-(`hasAny` for the audience entries) of an array built from them, such as a person
-erasure's `has(SPEAKER_NAMES, lowerUTF8(actor))`: forms the indexes serve, where `IN` of
-an array built in the query, or a term on the raw column, reads every granule. Filters on
-`bot` and `source_id` serve those filters. Neither table carries a projection: their
-erasure deletes are lightweight, which a projection would refuse. Parts written before the
-indexes existed are not indexed; they are read whole until retention drops them.
+Those compare a lower-cased column with `has` (`hasAny` for the audience entries) of the
+bound spellings, each folded with `lowerUTF8` in the query too (`ch_params.spelled`), or
+of an array built from them, such as a person erasure's `has(SPEAKER_NAMES,
+lowerUTF8(actor))`: forms the indexes serve, where `IN` of an array built in the query, or
+a term on the raw column, reads every granule. Filters on `bot` and `source_id` serve
+those filters. Neither table carries a projection: their erasure deletes are lightweight,
+which a projection would refuse. Parts written before the indexes existed are not indexed;
+they are read whole until retention drops them.
 
 | Column                              | Meaning                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2023,10 +2024,10 @@ flowchart LR
   (`person`) or a member of its audience (`user:<spelling>` in `audience`), under any
   spelling the directory ties to the user that their account alone holds, all compared
   lower-cased (`RECEIPT_READER` in `server/erasure/store/predicates.py`). Each term
-  compares a lower-cased column with `IN` of the bound spellings, or the lower-cased
-  audience entries with `hasAny`, forms the `*_lc_bloom_idx` indexes serve. An unmapped
-  person is erased as the user `unmapped:<id>`. It fails closed when the directory cannot
-  be read.
+  compares a column folded with `lowerUTF8` with `has` of the bound spellings folded
+  alike, or the folded audience entries with `hasAny`, forms the `*_lc_bloom_idx` indexes
+  serve. An unmapped person is erased as the user `unmapped:<id>`. It fails closed when
+  the directory cannot be read.
 - A receipt filed under a token's subject with user `-`
   ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)) names no
   end user and holds none of a user's content, so the erasure of an end user served
@@ -2158,19 +2159,24 @@ end-user token for them carries the subject `user:<id>`, which a row stores as i
   not), an account whose verified contact email it is, a grant written under it (revoked
   included), or a `request` row of the op ledger whose subject it is with no
   `impersonated_by`, the trace an operator-minted user token leaves
-  (`aliases.held_by_loom_principal`). The grant and the `request` row are matched by the
-  bare address: a grant written under `user:<address>` and the `request` rows of an
-  end-user token (`subject` = `user:<address>`) do not make the address a Loom principal,
-  so a person erasure deletes that end user's read records and scrubs its ledger rows,
-  while its `user:<address>` grants stay until a user erasure of the address. Under the
-  Postgres authority the grants, the accounts
-  and their links are read from their Postgres heads, which hold every grant written and
-  every link made or dropped since the copy, and a non-ASCII capital folds there as it does
-  in ClickHouse. Until the grants' and the links' copies have passed the check cannot be
-  read. The check runs once per address in a run of the saga, before any statement, and the
-  run's census reuses the answers; a census in a run that did not run the step (a resume
-  past it, the census after a failed step, or `loom erasure-re-verify`) checks each address
-  again. When it cannot be read the step fails with nothing sent and the saga runs it again.
+  (`aliases.held_by_loom_principal`). Each column and the address are folded with
+  `lowerUTF8`, as the erasure predicates fold a stored name and the person's spellings. The
+  grant and the `request` row are matched by the bare address: a grant written under
+  `user:<address>` and the `request` rows of an end-user token (`subject` =
+  `user:<address>`) do not make the address a Loom principal, so a person erasure deletes
+  that end user's read records and scrubs its ledger rows, while its `user:<address>` grants
+  stay until a user erasure of the address. Under the Postgres authority the grants, the
+  accounts and their links are read from their Postgres heads, which hold every grant
+  written and every link made or dropped since the copy. Those reads lower ASCII letters
+  alone and read back every name wider than ASCII; a name that `str.lower()` lowers to the
+  address holds it, and a statement folds the others with `lowerUTF8`, so a name the person
+  terms fold onto the address holds it too, such as an account stored with U+019B for an
+  address spelled with U+A7DC, which `lowerUTF8` lowers to U+019B and Python keeps. Until
+  the grants' and the links' copies have passed the check cannot be read. The check runs
+  once per address in a run of the saga, before any statement, and the run's census reuses
+  the answers; a census in a run that did not run the step (a resume past it, the census
+  after a failed step, or `loom erasure-re-verify`) checks each address again. When it
+  cannot be read the step fails with nothing sent and the saga runs it again.
 - **What stays.** A row that also names a Loom user id (another `actor`, `user_id` or
   `person`, or another `user:` audience entry; in the ledger another `subject`, `user_id`
   or `user:` audience) stays: a user erasure or the retention window takes it. An
