@@ -359,6 +359,7 @@ class HoldsWorld:
         waiting_only: bool = False,
         gone: Sequence[str] | None = None,
         scope: Any = None,
+        deleted_heads: bool = False,
     ) -> list[dict[str, Any]]:
         row = self.head(no, ns)
         if gone is None:
@@ -471,6 +472,12 @@ class HoldsWorld:
         missing, as `sources.document_addresses_in` answers for it."""
         return {v: self.resolved.get(v) for v in values}
 
+    async def judged_document_addresses(
+        self, org: str, ns: str, values: Sequence[str], **_: Any
+    ) -> tuple[dict[str, str | None], set[str]]:
+        """`document_addresses_in`, and no form a label hides."""
+        return await self.document_addresses_in(org, ns, values), set()
+
     async def removal_effects(
         self, org: str, ns: str, uris: Sequence[str]
     ) -> dict[str, tuple[int, int]]:
@@ -554,8 +561,11 @@ class HoldsWorld:
                 out[(ns, uri)] = got
         return out
 
-    async def on_hold_by_source(self, org: str, ns: str, *, scope: Any = None) -> dict[str, int]:
-        """Per source tag, the held heads that carry it, those `scope` keeps."""
+    async def on_hold_by_source(
+        self, org: str, ns: str, *, scope: Any = None, deleted_heads: bool = False
+    ) -> dict[str, int]:
+        """Per source tag, the held heads that carry it, those `scope` keeps (a shadow row
+        outranks no head here: `deleted_heads` is the statement's)."""
         self._check()
         held: set[str] = set()
         for r in self.heads(ns).values():
@@ -653,11 +663,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
     monkeypatch.setattr(
         decision_lineage, "removal_effects", _counted(w, "removal_effects", w.removal_effects)
     )
-    monkeypatch.setattr(
-        sources_app,
-        "document_addresses_in",
-        _counted(w, "document_addresses_in", w.document_addresses_in),
-    )
+    for name in ("document_addresses_in", "judged_document_addresses"):
+        monkeypatch.setattr(sources_app, name, _counted(w, name, getattr(w, name)))
     monkeypatch.setattr(documents_repo, "_newest", _counted(w, "label_rows", w.label_rows))
     monkeypatch.setattr(store, "record", w.record)  # not a statement of its own count
     monkeypatch.setattr(leases, "cluster_lease", w.cluster_lease)

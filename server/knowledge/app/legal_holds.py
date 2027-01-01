@@ -29,7 +29,7 @@ from server.auth import context as auth_context
 from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
-from server.core import ch, ch_params, label_scope, leases, pg, request_work
+from server.core import ch, label_scope, leases, pg, request_work
 from server.core.ch import decision_reads, sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import naive_utc_now_ms
@@ -50,7 +50,7 @@ from server.core.errors import (
 from server.core.field_classes import MASKED
 from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
-from server.core.naming import is_mirror_name, target_of
+from server.core.naming import is_mirror_name, shadow_of, target_of
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
 from server.knowledge.api.models_legal_holds import (
     HeldDocument,
@@ -237,27 +237,6 @@ async def held_set(org: str, namespace: str) -> HeldSet:
 def _admits(scope: LabelScope | None) -> Callable[[Mapping[str, Any]], bool] | None:
     """The label condition of one stored head under `scope`; None without a scope."""
     return None if scope is None else functools.partial(label_scope.admits, scope=scope)
-
-
-async def _label_hidden(
-    org: str, namespace: str, uris: Sequence[str], scope: LabelScope
-) -> set[str]:
-    """The addresses among `uris` that answer as holding nothing to the caller whose label
-    scope of the namespace is `scope` (`documents.label_hidden` with `deleted_heads`): a
-    newest row the scope leaves out, and a tombstone a labelled write left under the
-    namespace when it moved the document into the derived shadow under a set the scope
-    does not read, which the shadow's row outranks. A person's kept version the scope does
-    not read hides nothing: a shared document deleted beside it is still a deleted one.
-    The labels are read under both names whatever the addresses hold, one statement for
-    each list a parameter carries under each; in an org that may hold no labelled row,
-    under the namespace alone while the scope leaves rows of it out, else under neither."""
-    hidden: set[str] = set()
-    with sequential_reads():  # where the last write is, as the heads are read
-        for part in ch_params.chunks(list(dict.fromkeys(uris))):
-            hidden |= await documents_repo.label_hidden(
-                org, namespace, part, scope=scope, deleted_heads=True
-            )
-    return hidden
 
 
 async def _stored_heads(
@@ -740,6 +719,44 @@ class _Counted:
         is that of a head it is served."""
         return None if self.whole.issuperset(namespaces) else _admits(self.scope)
 
+    def judged(self, namespace: str) -> LabelScope | None:
+        """The scope a document of `namespace` a hold names is judged under by its rows
+        under the namespace and its derived shadow (`documents.label_hidden` with
+        `deleted_heads`), or None where no such judgement is read: in an org that may hold
+        no labelled row (`labelled`), for a caller who reads every row of both (`whole`),
+        and for a request with no caller, which has no reader to hide a row from and whose
+        plain scope reads no shadow set."""
+        plain = not self.labelled or namespace in self.whole or self.waits is None
+        return None if plain else self.scope
+
+    def narrowed(self, namespace: str) -> bool:
+        """Whether a document value of `namespace` is taken as every address it may name a
+        document by, no document read (`_forms`): for a caller whose scope leaves rows of
+        the namespace out, and for one judged (`judged`) under a scope that cannot tell
+        which rows of the shadow they read (`_judges_shadow`), which would hide a moved
+        document they read. A hold errs toward holding more: it is kept past the request,
+        where a read under such a scope serves fewer rows."""
+        if self.scope.leaves_out(namespace):
+            return True
+        return self.judged(namespace) is not None and not _judges_shadow(self.scope, namespace)
+
+
+def _judges_shadow(scope: LabelScope, namespace: str) -> bool:
+    """Whether `scope` tells which rows of `namespace`'s derived shadow its caller reads:
+    its label sets were read (not `shadows_unread`), and a capped shadow's sets are judged
+    by what the request holds (`admit`), not by the ids the loader read alone, as a scope
+    under the Postgres memory authority keeps them."""
+    capped = shadow_of(namespace) in scope.capped
+    return not scope.shadows_unread and not (capped and scope.admit is None)
+
+
+def _judged_by_shadow(scope: LabelScope, namespace: str) -> bool:
+    """`_Counted.judged` for a read of `namespace`'s held documents under `scope` that
+    builds no `_Counted` (`documents_on_hold`): a caller who may not read every row of the
+    namespace and its derived shadow."""
+    has_caller = auth_context.current_auth() is not None
+    return has_caller and not label_scope.keeps_every_row(scope, namespace)
+
 
 async def _counted(org: str, namespaces: Iterable[str], *, labelled: bool = True) -> _Counted:
     """`_Counted` of `namespaces` under the request's label scope, decided by the label
@@ -772,20 +789,20 @@ async def _counting(org: str, namespaces: Iterable[str]) -> _Counted:
 
 
 async def coverage(
-    org: str, namespace: str, holds: Sequence[Hold], counted: _Counted
+    org: str, namespace: str, holds: Sequence[Hold], counted: _Counted, *, written: bool = False
 ) -> dict[int, Coverage]:
     """What holds of one namespace, stored or not, cover: one combination read over their
     source targets and one count over their repository targets where `counted` answers
     the namespace's counts, one presence read over their document targets, which names
-    their titles from the heads the caller is served (`_hidden_targets`), and one source
-    list."""
+    their titles from the heads the caller is served (`_hidden_targets`, `written` as it
+    takes it), and one source list."""
     names = sorted({t.value for h in holds for t in h.targets if t.kind == "source"})
     docs = list(dict.fromkeys(t.value for h in holds for t in h.targets if t.kind == "document"))
     rids = sorted({t.value for h in holds for t in h.targets if t.kind == "repository"})
     whole = namespace in counted.whole
     combos = await store.source_combos(org, namespace, names) if whole else {}
     presence = await store.source_tags_of(org, namespace, docs, admits=counted.admits([namespace]))
-    hidden = await _hidden_targets(org, holds, counted)
+    hidden = await _hidden_targets(org, holds, counted, written=written)
     presence = {u: p for u, p in presence.items() if (namespace, u) not in hidden}
     repos = await store.repository_counts(org, namespace, rids) if whole else {}
     sources = _Sources.of(await sources_store.list_sources(org, namespace))
@@ -831,29 +848,37 @@ async def page_coverage(
 
 
 async def _hidden_targets(
-    org: str, holds: Sequence[Hold], counted: _Counted
+    org: str, holds: Sequence[Hold], counted: _Counted, *, written: bool = False
 ) -> set[tuple[str, str]]:
     """The document targets of `holds`, by namespace and address, that answer as an
-    address holding nothing to the caller (`_label_hidden`): beside a head the presence
-    read leaves out, the tombstone a labelled write left under the namespace when it moved
-    the document into the derived shadow under a set the caller does not read, which that
-    read would title. Read for each namespace whose counts `counted` withholds, under its
-    scope, whatever the addresses hold; none for one whose counts it answers, whose caller
-    reads every row there and in its shadow, and none in an org that may hold no labelled
-    row, where no shadow row outranks a tombstone and the presence read leaves out each
-    head the scope leaves out."""
-    if not counted.labelled:
-        return set()
+    address holding nothing to the caller: beside a head the presence read leaves out, the
+    tombstone a labelled write left under the namespace when it moved the document into
+    the derived shadow under a set the caller does not read, which that read would title
+    (`documents.label_hidden` with `deleted_heads`). Read for each namespace `counted`
+    judges (`_Counted.judged`), under its scope, whatever the addresses hold; none in an
+    org that may hold no labelled row, where no shadow row outranks a tombstone and the
+    presence read leaves out each head the scope leaves out. `written` for the answer of a
+    hold this call stored, which a refusal would say failed: a label read that fails
+    takes every document target it was to judge as hidden, untitled whatever is stored,
+    and `degraded` says so."""
     docs: dict[str, list[str]] = {}
     for h in holds:
-        if h.namespace not in counted.whole:
-            named = [t.value for t in h.targets if t.kind == "document"]
+        named = [t.value for t in h.targets if t.kind == "document"]
+        if named and counted.judged(h.namespace) is not None:
             docs.setdefault(h.namespace, []).extend(named)
     hidden: set[tuple[str, str]] = set()
-    for namespace, uris in sorted(docs.items()):
-        if uris:
-            found = await _label_hidden(org, namespace, uris, counted.scope)
-            hidden |= {(namespace, u) for u in found}
+    try:
+        with sequential_reads():  # where the last write is, as the heads are read
+            for namespace, uris in sorted(docs.items()):
+                found = await documents_repo.label_hidden(
+                    org, namespace, uris, scope=counted.scope, deleted_heads=True
+                )
+                hidden |= {(namespace, u) for u in found}
+    except Exception as e:  # a stored hold's answer withholds titles, never refuses
+        if not written:
+            raise
+        degradations.partial("knowledge", "hold_titles_unread", error_summary(e))
+        return {(namespace, u) for namespace, uris in docs.items() for u in uris}
     return hidden
 
 
@@ -1149,13 +1174,14 @@ def _targets(raw: Sequence[HoldTargetInput]) -> tuple[Target, ...]:
 
 
 async def _addresses(
-    org: str, namespace: str, values: Sequence[str], scope: LabelScope
+    org: str, namespace: str, values: Sequence[str], scope: LabelScope | None
 ) -> dict[str, str | None]:
     """The address of the stored document each of `values` names (a Slack or Drive link,
     another form of its address), or None (`sources.document_addresses_in`), for a
-    caller whose label scope `scope` leaves no row of the namespace out: a form whose
-    document a labelled write moved into the derived shadow under a set the scope does not
-    read holds nothing, so a link moves on to its next form."""
+    caller who is not narrowed (`_Counted.narrowed`). With `scope` (`_Counted.judged`), a
+    form whose document a labelled write moved into the derived shadow under a set the
+    scope does not read holds nothing, so a link moves on to its next form; None reads
+    every row."""
     # in-body: sources imports this module
     from server.knowledge.app import sources
 
@@ -1201,21 +1227,22 @@ def _readdressed(targets: Sequence[Target], found: Mapping[str, str | None]) -> 
 
 
 async def _of_hold(
-    org: str, namespace: str, hold: Hold, targets: Sequence[Target], scope: LabelScope
+    org: str, namespace: str, hold: Hold, targets: Sequence[Target], counted: _Counted
 ) -> tuple[Target, ...]:
     """Targets to remove from `hold` (or asked what removing them lets go). A document
-    value the hold names is that target alone. For a caller whose label scope `scope`
-    leaves no row of the namespace out, each other document value is taken as the address
-    of the stored document it names that the caller is served (`_addresses`). For a caller
-    whose scope leaves rows of it out, each other document value is taken as every form of
-    it the hold names (`_forms`), as placing it held every form, less any form a document
-    target the removal keeps also gives, so a channel-day two links share stays held; no
-    document is read. A value that names none stays as given, and is refused as no target
-    of the hold."""
+    value the hold names is that target alone. For a caller who is not narrowed
+    (`_Counted.narrowed`), each other document value is taken as the address of the
+    stored document it names that the caller is served (`_addresses`, under
+    `_Counted.judged`). For a narrowed caller, each other document value is taken as every
+    form of it the hold names (`_forms`), as placing it held every form, less any form a
+    document target the removal keeps also gives, so a channel-day two links share stays
+    held; no document is read. A value that names none stays as given, and is refused as
+    no target of the hold."""
     named = {t.value for t in hold.targets if t.kind == "document"}
     asked = [t.value for t in targets if t.kind == "document" and t.value not in named]
-    if not scope.leaves_out(namespace):
-        return _readdressed(targets, await _addresses(org, namespace, asked, scope))
+    if not counted.narrowed(namespace):
+        judged = counted.judged(namespace)
+        return _readdressed(targets, await _addresses(org, namespace, asked, judged))
     if not asked:
         return tuple(targets)
     forms = await _forms(org, namespace, [*asked, *sorted(named)])
@@ -1231,7 +1258,7 @@ async def _validated(
     org: str,
     namespace: str,
     targets: Sequence[Target],
-    scope: LabelScope,
+    counted: _Counted,
     *,
     write: bool,
     taken: bool = False,
@@ -1240,21 +1267,21 @@ async def _validated(
     every repository has a document in the namespace. A `write` naming a mirrored source
     or a repository waits until every server of the fleet keeps what such a hold covers.
 
-    For a caller whose label scope `scope` leaves no row of the namespace out, every
-    document names a stored one of the namespace the caller is served: an address with a
-    row, or a link or another form of a stored document's address, taken as that address;
-    an address with no row is refused (`unknown_document`, the refusal a mistyped address
-    gets). An address whose row the caller is not served, the tombstone a labelled write
-    left when it moved the document into the derived shadow under a set the caller does
-    not read among them (`_label_hidden`), is taken as one with no row, and the labels are
-    read for every document whatever it holds. For a caller whose label scope `scope`
-    leaves rows of the namespace out (`_counting`), each document value is taken as every
-    address it may name a document by (`_forms`: the value as typed, then its other forms,
-    among them any address it resolves to), and no document is read: a copy at any form
-    is held whether or not the caller is served it, and the answer does not depend on what
-    is stored. `taken` when the documents are the targets an earlier pass took (an update
-    under its lease): a narrowed caller's documents are kept as given, since a form of a
-    link can have forms of its own."""
+    For a caller who is not narrowed (`_Counted.narrowed`), every document names a stored
+    one of the namespace the caller is served: an address with a row, or a link or
+    another form of a stored document's address, taken as that address; an address with
+    no row is refused (`unknown_document`, the refusal a mistyped address gets). Where
+    the caller is judged (`_Counted.judged`), an address whose row they are not served,
+    the tombstone a labelled write left when it moved the document into the derived
+    shadow under a set they do not read among them, is taken as one with no row: every
+    form of every document is read with its labels, whatever it holds
+    (`sources.judged_document_addresses`). For a narrowed caller each document value is
+    taken as every address it may name a document by (`_forms`: the value as typed, then
+    its other forms, among them any address it resolves to), and no document is read: a
+    copy at any form is held whether or not the caller is served it, and the answer does
+    not depend on what is stored. `taken` when the documents are the targets an earlier
+    pass took (an update under its lease): a narrowed caller's documents are kept as
+    given, since a form of a link can have forms of its own."""
     sources = {s.name: s for s in await sources_store.list_sources(org, namespace)}
     repos = await store.repository_counts(
         org, namespace, [t.value for t in targets if t.kind == "repository"]
@@ -1290,18 +1317,28 @@ async def _validated(
     docs = [t.value for t in out if t.kind == "document"]
     if not docs:
         return tuple(out)
-    if scope.leaves_out(namespace):
+    if counted.narrowed(namespace):
         return tuple(out) if taken else _every_form(out, await _forms(org, namespace, docs))
     present = await store.source_tags_of(org, namespace, docs)
-    held = present.keys() - await _label_hidden(org, namespace, docs, scope)
-    found = await _addresses(org, namespace, [u for u in docs if u not in held], scope)
-    if missing := [u for u in docs if u not in held and found.get(u) is None]:
+    if (judged := counted.judged(namespace)) is None:
+        held = set(present)
+        found = await _addresses(org, namespace, [u for u in docs if u not in held], None)
+    else:
+        # in-body: sources imports this module
+        from server.knowledge.app import sources as sources_app
+
+        found, hidden = await sources_app.judged_document_addresses(
+            org, namespace, docs, scope=judged
+        )
+        held = present.keys() - hidden
+    taken_as = {u: None if u in held else found.get(u) for u in docs}
+    if missing := [u for u in docs if u not in held and taken_as[u] is None]:
         raise BadConfigError(
             f"no document {quoted_name(missing[0])} in {quoted_name(namespace)}",
             reason="unknown_document",
             missing=missing[:20],
         )
-    return _readdressed(out, found)
+    return _readdressed(out, taken_as)
 
 
 async def _require_targets_fleet() -> None:
@@ -1372,7 +1409,7 @@ async def handle_knowledge_legal_hold_place(
     if len(targets) > MAX_TARGETS:
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     await _refuse_table_ttl(org, ns)
-    targets = await _validated(org, ns, targets, counted.scope, write=not input.dry_run)
+    targets = await _validated(org, ns, targets, counted, write=not input.dry_run)
     if len(targets) > MAX_TARGETS:  # a narrowed caller's link holds each of its forms
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     if input.dry_run:
@@ -1408,7 +1445,8 @@ async def _answered(hold: Hold, counted: _Counted, *, written: bool) -> HoldOut:
     cannot be read withhold its titles and never refuse the answer (`_titles_hidden`).
     No count is read where `counted` withholds the namespace's."""
     hidden = await _titles_hidden(hold.org, [hold.namespace], written=written)
-    cov = (await coverage(hold.org, hold.namespace, [hold], counted))[hold.hold_no]
+    covered = await coverage(hold.org, hold.namespace, [hold], counted, written=written)
+    cov = covered[hold.hold_no]
     counts = [hold] if hold.namespace in counted.whole else []
     out = _hold_out(
         hold,
@@ -1560,7 +1598,7 @@ async def _change(
     add: tuple[Target, ...],
     remove: tuple[Target, ...],
     reason: str | None,
-    scope: LabelScope,
+    counted: _Counted,
     *,
     write: bool,
     taken: bool = False,
@@ -1583,11 +1621,11 @@ async def _change(
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     # A narrowed caller's document value holds each of its forms, so one the hold names
     # is taken again for the forms the hold lacks.
-    narrowed = scope.leaves_out(hold.namespace)
+    narrowed = counted.narrowed(hold.namespace)
     asked = [t for t in add if t.key() not in named or (narrowed and t.kind == "document")]
     added = [t for t in add if t not in asked]
     if asked:
-        added += await _validated(org, hold.namespace, asked, scope, write=write, taken=taken)
+        added += await _validated(org, hold.namespace, asked, counted, write=write, taken=taken)
         # A link to a document the hold already names is that target again.
         fresh = [t for t in added if t.key() not in named]
         if len(kept) + len(fresh) > MAX_TARGETS:  # a narrowed caller's link holds its forms
@@ -1830,10 +1868,9 @@ async def handle_knowledge_legal_hold_update(
     if input.add_targets and not input.dry_run:
         _refuse_placement(await placement())
     add, to_remove = _targets(input.add_targets), _targets(input.remove_targets)
-    scope = counted.scope  # how a document target is taken (`_validated`, `_of_hold`)
     hold = await _stored_hold(org, ns, no)
-    remove = await _of_hold(org, ns, hold, to_remove, scope)
-    change = await _change(org, hold, add, remove, input.reason, scope, write=not input.dry_run)
+    remove = await _of_hold(org, ns, hold, to_remove, counted)
+    change = await _change(org, hold, add, remove, input.reason, counted, write=not input.dry_run)
     # Added links are taken once, before the lease: under it the targets taken are sent.
     add = change.added
     _reason_changed.set(change.reason != hold.reason)
@@ -1862,8 +1899,10 @@ async def handle_knowledge_legal_hold_update(
             # What a removal names depends on the hold's other targets: a value written
             # since the first pass is that target alone, and a link added keeps the forms
             # it shares with a narrowed caller's removal.
-            remove = await _of_hold(org, ns, hold, to_remove, scope)
-        change = await _change(org, hold, add, remove, input.reason, scope, write=True, taken=True)
+            remove = await _of_hold(org, ns, hold, to_remove, counted)
+        change = await _change(
+            org, hold, add, remove, input.reason, counted, write=True, taken=True
+        )
         _reason_changed.set(change.reason != hold.reason)
         wr, digest = await would_run(org, ns, hold, change.removed, counted)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
@@ -2096,7 +2135,7 @@ async def handle_knowledge_legal_hold_list(
     """The holds of the named namespaces (the transport checked admin on `namespace`), or
     with ["*"] of every namespace the org-wide view may read, filtered before the LIMIT."""
     org = input.org
-    await _held_back(org)
+    labelled = await _held_back(org)
     if "*" in input.namespaces:
         if input.namespaces != ["*"]:
             raise ValidationError('namespaces: ["*"] alone, or up to 50 names')
@@ -2120,7 +2159,7 @@ async def handle_knowledge_legal_hold_list(
     except Exception as e:  # an unread hold is refused, never listed as none
         raise _unreadable(e) from e
     names = list(dict.fromkeys(h.namespace for h in holds))
-    counted = await _counted(org, names)
+    counted = await _counted(org, names, labelled=labelled)
     # Only a namespace whose counts the page answers reads them, and bounds the page.
     bounded = [ns for ns in names if ns in counted.whole]
     sizes = await store.document_rows(org, bounded) if bounded else {}
@@ -2171,16 +2210,16 @@ def _target_of(keys: AbstractSet[str], tags: Sequence[str], uri: str) -> str:
 
 
 async def _if_removed(
-    hold: Hold, raw: Sequence[HoldTargetInput], scope: LabelScope
+    hold: Hold, raw: Sequence[HoldTargetInput], counted: _Counted
 ) -> list[str] | None:
     """The `target_key`s of get's `if_removed`, validated and resolved as update's
-    `remove_targets` under the request's label scope `scope`; None when none is sent."""
+    `remove_targets` under the request's `counted`; None when none is sent."""
     if not raw:
         return None
     if hold.state != "active":
         raise BadConfigError(f"{hold.label} was released; place a new hold", reason="hold_released")
     keys = {t.key() for t in hold.targets}
-    asked = await _of_hold(hold.org, hold.namespace, hold, _targets(raw), scope)
+    asked = await _of_hold(hold.org, hold.namespace, hold, _targets(raw), counted)
     if unknown := [t for t in asked if t.key() not in keys]:
         raise _not_a_target(unknown[0], hold)
     return sorted({target_key(t) for t in asked})
@@ -2207,7 +2246,7 @@ async def handle_knowledge_legal_hold_get(
     org, ns, no = input.org, input.namespace, parse_hold_label(input.hold_id)
     counted = await _counting(org, [ns])
     hold = await _stored_hold(org, ns, no)
-    gone = await _if_removed(hold, input.if_removed, counted.scope)
+    gone = await _if_removed(hold, input.if_removed, counted)
     out = KnowledgeLegalHoldGetOutput(hold=await _answered_stored(hold, counted))
     if not (input.documents or input.waiting_only or gone is not None):
         return out
@@ -2224,6 +2263,7 @@ async def handle_knowledge_legal_hold_get(
         waiting_only=input.waiting_only,
         gone=gone,
         scope=counted.scope,
+        deleted_heads=counted.judged(ns) is not None,
     )
     page = rows[: input.limit]
     uris = [str(r["source_uri"]) for r in page]
@@ -2414,13 +2454,16 @@ async def documents_on_hold(
     org: str, namespace: str, held: HeldSet, scope: LabelScope
 ) -> dict[str, int] | None:
     """Per source tag, the namespace's held documents carrying the tag that `scope`, the
-    request's label scope of the namespace, keeps: {} unread when it holds nothing; None
-    on a failed read, noted in `degraded`, which leaves the counts out rather than
-    answering 0."""
+    request's label scope of the namespace, keeps, a deleted one judged by its rows under
+    the derived shadow too where the caller may not read every row (`_judged_by_shadow`):
+    {} unread when it holds nothing; None on a failed read, noted in `degraded`, which
+    leaves the counts out rather than answering 0."""
     if held.empty():
         return {}
     try:
-        return await store.on_hold_by_source(org, namespace, scope=scope)
+        return await store.on_hold_by_source(
+            org, namespace, scope=scope, deleted_heads=_judged_by_shadow(scope, namespace)
+        )
     except Exception as e:  # noqa: BLE001 — a read never fails on holds
         log.warning("documents on hold unread: %s", type(e).__name__)
         degradations.partial("knowledge", "hold_counts_unread", e)

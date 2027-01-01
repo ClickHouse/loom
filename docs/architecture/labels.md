@@ -5178,9 +5178,11 @@ leaves it out when either judgement hides it (`documents.label_hidden` with
 report's targets and a worklist know (`documents.known_uris`), the facts a decision's
 other documents are counted by (`document_state.admitted_head_facts`), a held item's
 release or purge, a links read's replacers, the email thread parts an exclusion
-retires and a legal hold's document targets (`legal_holds._label_hidden`). For such a
-reader a form whose document was moved holds nothing, as a form that never held one, and
-a link moves on to its next form. A reader of the set still finds the tombstone. A
+retires, a legal hold's document targets (`legal_holds._hidden_targets`,
+`sources.judged_document_addresses`) and a hold's page of documents and its counts per
+source (`documents.deleted_heads_and`, in the statement). For such a reader a form whose
+document was moved holds nothing, as a form that never held one, and a link moves on to
+its next form. A reader of the set still finds the tombstone. A
 person's kept version the reader does not read decides nothing, as a
 restore judges it: a shared document deleted beside another person's kept version is
 still a deleted document to that reader, as when no one kept a version. Each of those
@@ -5209,10 +5211,12 @@ for them, though the move left a tombstone under the namespace: the value is ref
 one at an empty address and a link moves on to its next form, in a placement, an added
 or removed target and get's `if_removed`. A document target of a hold whose counts the
 caller is not answered is judged the same way for its title. Each of those reads sends
-the label read under the namespace and its shadow whatever the addresses hold; in an
-org that holds no labelled row, a caller whose scope leaves no row of the namespace out
-sends neither, and a hold's titles need none
-([who sees a hold](legal-holds.md#who-sees-a-hold)).
+the label read under the namespace and its shadow whatever the addresses hold; a caller
+who reads every row of the namespace and its shadow, a request with no caller and an org
+that holds no labelled row send neither. A caller whose scope cannot tell which rows of
+the shadow it reads (`shadows_unread`, or a capped shadow with no `admit`) has a
+document target taken as every address it may name, as a caller whose scope leaves rows
+of the namespace out does ([who sees a hold](legal-holds.md#who-sees-a-hold)).
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

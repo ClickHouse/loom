@@ -592,21 +592,28 @@ change. What a caller reads in a hold's answers is judged with their own label s
 document list of `get` (`documents_page` takes the caller's removal condition) and a
 document target's title (`page_document_presence`), so a document they cannot read is
 neither listed nor titled. For a caller whose counts are withheld, in an org that may
-hold a labelled row, a document target is also judged by its rows under the namespace
-and its derived shadow (`documents.label_hidden` with `deleted_heads`): a labelled write
-over a document of the namespace stores it in the shadow and leaves a tombstone under
-the namespace that carries no label, and a target at such an address, moved under a set
-the caller does not read, answers as an address that holds nothing, with no title. A
-person's kept version the caller does not read hides nothing: a shared document deleted
-beside it is titled as a deleted document. The labels of each document target are read
-under both names whatever the addresses hold; a caller whose counts are answered reads
-every set of the shadow, and sends no such read.
+hold a labelled row, a deleted head is also judged by its rows under the namespace and
+its derived shadow. A labelled write over a document of the namespace stores it in the
+shadow and leaves a tombstone under the namespace that carries no label: the tombstone
+of a document moved under a set the caller does not read is neither listed by `get` nor
+counted (`documents.deleted_heads_and`), and a document target at its address answers as
+an address that holds nothing, with no title (`documents.label_hidden` with
+`deleted_heads`). A person's kept version the caller does not read hides nothing: a
+shared document deleted beside it is listed and titled as a deleted document. The labels
+of the document targets are read under both names whatever the addresses hold, and the
+page reads the shadow's rows at every address it holds in its one statement. A caller
+whose counts are answered reads every set of the shadow, and a request with no caller
+has no reader to hide a row from: neither sends such a read. A label read that fails
+refuses a dry run and a `get`; a placement, an update or a release that stored its
+change answers its document targets untitled, and `degraded` names
+`hold_titles_unread`.
 
 `knowledge.source.list` and `knowledge.source.inspect` count `documents_on_hold` over the
 documents the caller is served (`on_hold_by_source` takes the caller's removal
-condition). A source's `deferred_deletions` counts the deferred records of every document,
-so a caller whose labels may hide a document of the namespace gets none, and
-`hold_counts_withheld: true`.
+condition, and the shadow's judgement of a deleted head for a caller who may not read
+every row of the namespace and its shadow). A source's `deferred_deletions` counts the
+deferred records of every document, so a caller whose labels may hide a document of the
+namespace gets none, and `hold_counts_withheld: true`.
 
 A hold op's audit row is the record of what a placement covered and of what a change let
 run, so its subject records its counts over every document they cover, whoever sent the
@@ -677,14 +684,20 @@ still not served a document a labelled write moved into the derived shadow under
 they do not read, so its address, where the move left a tombstone, holds nothing for
 them: a value at it is refused as one at an empty address, and a link moves on to its
 next form, in a placement, an added or removed target and get's `if_removed` alike
-(`_label_hidden`). Another person's kept version they do not read hides nothing: a
-shared document deleted beside it is held as a deleted document. In an org that may hold
-a labelled row, each document value is so judged under the namespace and its shadow
-whatever the addresses hold; an admin who reads the set is held the address as before,
-and an org that holds no labelled row sends no label read. An admin whose labels may hide a row of the namespace is answered
-every count null
-([counts and labels](#counts-and-labels)), and a document target's title as they are
-served its head, so a copy they cannot read answers as an address that holds nothing.
+(`_Counted.judged`, `sources.judged_document_addresses`). Another person's kept version
+they do not read hides nothing: a shared document deleted beside it is held as a
+deleted document. In an org that may hold a labelled row, each form of each document
+value is so judged under the namespace and its shadow whatever the addresses hold, and
+an admin who reads the set is held the address as before. An admin who reads every set
+of the shadow, an org that holds no labelled row and a request with no caller send no
+label read. An admin whose scope cannot tell which rows of the shadow they read, as its
+label sets or a grant one names could not be read, or a capped shadow's term binds only
+the set ids the loader read, has each document value taken as every form, no document
+read, as an admin whose labels hide a row of the namespace does (`_Counted.narrowed`): a
+hold errs toward holding more. An admin whose labels may hide a row of the namespace is
+answered every count null ([counts and labels](#counts-and-labels)), and a document
+target's title as they are served its head, so a copy they cannot read answers as an
+address that holds nothing.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform
