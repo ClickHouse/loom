@@ -97,7 +97,7 @@ from server.memory.domain.decision_people import (
     read_people,
     without_fields,
 )
-from server.memory.domain.decision_rederive import stripped
+from server.memory.domain.decision_rederive import states_nothing, stripped
 from server.memory.domain.decision_removal import VersionPlan
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.labels import left_by_a_move
@@ -312,10 +312,12 @@ class Stated(NamedTuple):
 
 async def stated_by_key(org: str, key: MemoryKey) -> Stated:
     """Every record of the decision `key`, whatever its status, as the content hashes its
-    statement can carry (`redaction_lineage.statement_hashes`), and the key's memory
-    versions under the namespace's name: the texts a delete of the whole decision takes,
-    read from what only its purge deletes. The tombstone of the delete's first phase closes
-    the active record, which `decision_versions_read.versions` needs, and leaves these."""
+    statement can carry (`redaction_lineage.statement_hashes`), none for a stripped one,
+    which states nothing (`decision_rederive.states_nothing`, as
+    `decision_versions_read.versions` reads it), and the key's memory versions under the
+    namespace's name: the texts a delete of the whole decision takes, read from what only
+    its purge deletes. The tombstone of the delete's first phase closes the active record,
+    which `decision_versions_read.versions` needs, and leaves these."""
     namespace, agent, user_id, session_id, memory_key = key
     writer = (agent, user_id, session_id)
     with decision_reads():
@@ -323,7 +325,11 @@ async def stated_by_key(org: str, key: MemoryKey) -> Stated:
         held = await records.key_records(org, namespace, memory_key, "", ids) if ids else []
         history = await records.writer_versions(org, namespace, [(*writer, memory_key)])
     return Stated(
-        [frozenset(statement_hashes(r.record_json, SCHEMA_NAME)) for r in held],
+        [
+            frozenset(statement_hashes(r.record_json, SCHEMA_NAME))
+            for r in held
+            if not states_nothing(parse_record_json(r.record_json))
+        ],
         sorted({v.version for v in history.get((*writer, memory_key), [])}),
     )
 

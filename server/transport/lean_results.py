@@ -202,6 +202,13 @@ def _rows_of_constants(payload: dict[str, Any], key: str, value: Any) -> bool:
     return key == "rows" and value == [] and bool(payload.get("constants"))
 
 
+def _rows_of_result(payload: dict[str, Any], key: str, value: Any) -> bool:
+    """Whether `value` is the empty `rows` of a query result (`prompt_fence.rows_head`):
+    one that read no row. Its `rows` is what says its columns are a query result's, which
+    the fence reads them by, so it stays."""
+    return value == [] and prompt_fence.rows_head(payload, key) is not None
+
+
 def _has_memory_address(row: dict[str, Any]) -> bool:
     """A projected memory.get can omit the ID. A miss or unchanged read has no writer."""
     if row.get("unchanged"):
@@ -221,7 +228,8 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     and the copy holds the payload's own object there: a column the source names as a
     diagnostic key is the source's, and a table's row is read by the columns that
     `constants` does not hold, so a constant left out would shift every cell after it.
-    A result set's empty `rows` stays beside its constants (`_rows_of_constants`).
+    A result set's empty `rows` stays beside its constants (`_rows_of_constants`), and a
+    query result's beside its columns (`_rows_of_result`).
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
     "broken". A non-empty `degraded` is kept at the top only: a section's copy
@@ -247,6 +255,7 @@ def lean(payload: Any, *, top: bool = False) -> Any:
                 and k not in KEEP_EMPTY
                 and not (top and isinstance(v, list))
                 and not (k in whole and _rows_of_constants(payload, k, v))
+                and not _rows_of_result(payload, k, v)
             ):
                 continue
             out[k] = lv

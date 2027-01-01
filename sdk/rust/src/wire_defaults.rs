@@ -7334,6 +7334,9 @@ fn default_conflicts_list_output_next_before_version() -> Option<Integer> {
 fn default_conflicts_list_output_next_version_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_conflicts_list_output_next_row_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_conflicts_list_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -22259,6 +22262,9 @@ fn default_export_partial_code_refs_hidden() -> Integer {
 }
 fn default_export_partial_unreadable() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_findings_history_output_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_namespace_get_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

@@ -22,27 +22,25 @@ An erasure of a label namespace reaches the rows of other namespaces labelled wi
 carrying a removal entry naming it (`labels.label_reached_rows`): `erase_reached` deletes
 those its plan admits from every table that carries the label columns but the document
 tables, whose rows go with their documents (`reached_documents`), and the document drafts,
-which stay. It also deletes the change requests' asks, judged as rows of their label
-(`requests_reached_where`); `count_outside` counts the rest. A draft whose label carries a
-removal of the erased name stays with its text; its publish stores that removal of the
-erased incarnation, which no reader holds, and a later erasure of the name reaches the
-row. A key whose latest version it takes goes whole, every version in its head, history
-and dependent tables, and so does a skill, whose reads fold every act (`FAMILIES`), so no
-older version is served again. A thread keeps its row and loses its title
-(`_untitle_threads`). A document whose latest version it takes goes whole through the
-document steps; one whose latest version stays loses its taken versions alone: their
-chunks and postings (`delete_version_chunks`), their vector copies (`version_copies`), the
-rows of the revisions only they hold (`taken_revisions`), and last their rows of
-`loom.documents` (`delete_version_documents`), with the originals only they name
-(`taken_originals`). In a derived shadow the turns a capture stored apart there, which
-carry no label column, go before the rows that name them (`reached_turns`): those that the
-links of a memory key it takes, or a raw-turn chunk it reaches, name, and that no row it
-leaves names: a link of a memory it does not take, a chunk it leaves, or a link held for
-retry (`label_reach._turns`). In a derived shadow its episodes then go, each with its open
-row and every version: those with a reached version the plan admits whose label no version
-left at their address carries (`reached_episodes`, `delete_episodes`), and at a release,
-before the taken versions go and again after, those of a taken version's label that no
-other version carries (`labelled_episodes`).
+each of which goes whole with a reached version (`reached_drafts`, `delete_drafts`). It
+also deletes the change requests' asks, judged as rows of their label
+(`requests_reached_where`); `count_outside` counts the rest. A key whose latest version it
+takes goes whole, every version in its head, history and dependent tables, and so does a
+skill, whose reads fold every act (`FAMILIES`), so no older version is served again. A
+thread keeps its row and loses its title (`_untitle_threads`). A document whose latest
+version it takes goes whole through the document steps; one whose latest version stays
+loses its taken versions alone: their chunks and postings (`delete_version_chunks`), their
+vector copies (`version_copies`), the rows of the revisions only they hold
+(`taken_revisions`), and last their rows of `loom.documents` (`delete_version_documents`),
+with the originals only they name (`taken_originals`). In a derived shadow the turns a
+capture stored apart there, which carry no label column, go before the rows that name them
+(`reached_turns`): those that the links of a memory key it takes, or a raw-turn chunk it
+reaches, name, and that no row it leaves names: a link of a memory it does not take, a
+chunk it leaves, or a link held for retry (`label_reach._turns`). In a derived shadow its
+episodes then go, each with its open row and every version: those with a reached version
+the plan admits whose label no version left at their address carries (`reached_episodes`,
+`delete_episodes`), and at a release, before the taken versions go and again after, those
+of a taken version's label that no other version carries (`labelled_episodes`).
 
 A publication request (`loom.publication_requests`) names the shadow of the row it asks
 about, its person and the people it asks: it goes with the shadow's namespace, and with any
@@ -72,6 +70,7 @@ from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.marks import EpisodeKey
 from server.knowledge.domain.vector_copy import CopyRows
 from server.memory.domain.change_requests import TABLE as CHANGE_REQUESTS
+from server.memory.domain.link_rows import TIE_TO_LIVE
 
 LABEL_SETS: Final = "loom.label_sets"
 LABEL_REMOVALS: Final = "loom.label_removals"
@@ -134,7 +133,7 @@ async def delete_label_settings_by_namespace(
 
 # Every table whose rows carry the label columns, but the document tables, as a reached
 # document goes with its chunks, vectors, terms and original through the document steps,
-# and the document drafts (`label_sets.CARRYING_TABLES` names them), which stay.
+# and the document drafts, each of which goes whole by its id (`reached_drafts`).
 REACH_TABLES: Final = tuple(
     sorted(
         {
@@ -147,13 +146,15 @@ REACH_TABLES: Final = tuple(
     )
 )
 DOCUMENTS: Final = "loom.documents"
+DRAFTS: Final = "loom.document_drafts"
 THREADS: Final = "loom.conversation_threads"
 EPISODES: Final = "loom.document_marks"
 OPEN_MARKS: Final = "loom.document_open_marks"
-# The head and derived tables `count_outside` counts: the link ends are the links again,
-# by end, written by their view, so each link is counted once, in `item_links`.
+# The head and derived tables `count_outside` counts, with the document drafts, which a
+# derived shadow stores none of: the link ends are the links again, by end, written by
+# their view, so each link is counted once, in `item_links`.
 _OUTSIDE_TABLES: Final = tuple(
-    sorted({*label_scope.LABELLED_TABLES, *label_scope.CARRYING_DERIVED} - {ENDS_TABLE})
+    sorted({*label_scope.LABELLED_TABLES, *label_scope.CARRYING_DERIVED, DRAFTS} - {ENDS_TABLE})
 )
 # The reach and the plan's admission, each parameter's name after a prefix: none for the
 # namespace a step reads, `TARGET` for the target of a derived shadow it reads beside it.
@@ -523,18 +524,19 @@ def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
     the turn, which is its capture's shadow label, so a plan that admits some sets of the
     shadow reads none of them, and the turns only they name stay. A named turn stays while
     another row names it: a live link of the shadow or its target (`{target_ns}`), one whose
-    newest version is no tombstone, by a memory the step does not take in the link's
-    namespace (`_taken_ids`, with the target's keys that the plan's pass there takes,
-    `target_hit`, None when the plan does not reach the target), such as a memory of another
-    label, a key whose newest version stays, the shared row beside a person's kept version
-    the step takes, which can hold its memory id, or a memory whose copy has not reached
-    ClickHouse; or a chunk the step leaves under its own user and agent. A chunk the step
-    leaves is neither a hit nor a dependent the step takes with its key, which it takes only
-    with a key that also holds a version that is no hit (`_whole_keys`). The links of the
-    named turns and their chunk sources are read by an `IN` subquery over them, whatever
-    their number (`_left_turns`). A retired link keeps no turn: a write that stores a
-    memory's id under a label that reads its links wider than the label their turns were
-    read under tombstones them (`apart_turns.retire_links_of`), and no reader follows them.
+    newest version is no tombstone, a tie of one second reading as live, by a memory
+    the step does not take in the link's namespace (`_taken_ids`, with the target's keys
+    that the plan's pass there takes, `target_hit`, None when the plan does not reach the
+    target), such as a memory of another label, a key whose newest version stays, the shared
+    row beside a person's kept version the step takes, which can hold its memory id, or a
+    memory whose copy has not reached ClickHouse; or a chunk the step leaves under its own
+    user and agent. A chunk the step leaves is neither a hit nor a dependent the step takes
+    with its key, which it takes only with a key that also holds a version that is no hit
+    (`_whole_keys`). The links of the named turns and their chunk sources are read by an
+    `IN` subquery over them, whatever their number (`_left_turns`). A retired link keeps no
+    turn: a write that stores a memory's id under a label that reads its links wider than
+    the label their turns were read under tombstones them (`apart_turns.retire_links_of`),
+    and no reader follows them.
     A memory id of a key the step takes can be held by a key it leaves too, which the caller
     tells from the ids each turn carries (`shared_ids`)."""
     at = f"org = {{org:String}} AND {NS_EQ}"
@@ -558,14 +560,18 @@ def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
     if org_wide and target_hit is not None:
         named += f" UNION ALL {_target_key_turns(at, target_hit)}"
     named_ids = f"SELECT evidence_id FROM ({named})"
-    # Each link of a named turn whose newest version is live, as `apart_turns._LIVE_LINKS`
-    # reads it: `argMax` over the tombstone itself would skip its NULL.
+    # Each link of a named turn whose newest version is live: `argMax` over the tombstone
+    # itself would skip its NULL. A live row and a tombstone of one second read as live
+    # (`TIE_TO_LIVE`), so a link written again in its retirement's second keeps its turn,
+    # since a turn erased cannot come back. If a merge then keeps the tombstone, neither the
+    # census nor a rerun finds the turn again; an erasure that reaches the link's memory, by
+    # its writer or its label, or an erasure of the namespace takes it.
     live = f"""
         SELECT namespace, memory_id, evidence_id FROM loom.memory_belief_sources
         WHERE org = {{org:String}} AND namespace IN ({{ns:String}}, {{{TARGET}ns:String}})
           AND evidence_id IN ({named_ids})
         GROUP BY namespace, memory_key, memory_id, evidence_id
-        HAVING argMax(tombstoned_at IS NULL, created_at)
+        HAVING argMax(tombstoned_at IS NULL, {TIE_TO_LIVE})
     """
     linked = f"""
         SELECT evidence_id, groupUniqArray((toString(namespace), toString(memory_id))) AS ids,
@@ -843,6 +849,49 @@ async def reached_documents(
         )
         for r in rows
     ]
+
+
+async def reached_drafts(
+    org: str,
+    namespace: str,
+    sets: Sequence[int],
+    entries: Sequence[str],
+    admitted: Sequence[int] | None,
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """address -> the ids of the namespace's document drafts with a version that is a
+    reached one the plan admits (`admitted` None: every reached one). Read sequentially
+    consistent: a version another replica holds is one the erasure takes."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT source_uri, toString(draft_id) AS draft_id FROM {DRAFTS} "
+            f"WHERE org = {{org:String}} AND {NS_EQ} AND {_hit(admitted)} "
+            "ORDER BY source_uri, draft_id",
+            {"org": org, **_reach_params(namespace, sets, entries, admitted)},
+        )
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        out.setdefault(str(r["source_uri"]), []).append(str(r["draft_id"]))
+    return out
+
+
+async def delete_drafts(
+    org: str, namespace: str, ids: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of each of the namespace's document drafts `ids`, as many drafts a
+    statement as one parameter binds: a draft goes whole, since deleting its reached
+    versions alone would let FINAL serve an older one. The rows deleted."""
+    n = 0
+    for part in chunks(sorted(ids)):
+        n += await delete_scoped(
+            DRAFTS,
+            org=org,
+            scope_where=f"{NS_EQ} AND draft_id IN {{ids:Array(UUID)}}",
+            params={"ns": namespace, "ids": list(part)},
+            ch=ch,
+        )
+    return n
 
 
 async def stored_versions(
@@ -1155,7 +1204,8 @@ async def count_outside(
     ch: _CHClient | None = None,
 ) -> int:
     """The namespace's reached rows of the head and derived tables the step leaves under a
-    scoped plan, and the change requests' asks judged as its rows
+    scoped plan, its document drafts outside a derived shadow, which stores none and is
+    not read for them, and the change requests' asks judged as its rows
     (`requests_reached_where`), each version the table's merges keep counted
     (`_AS_MERGED`), so a rerun counts the same rows whatever merged since: each one whose
     `label_set_id` is not in `admitted`, less the versions a held document's wait row names
@@ -1169,6 +1219,8 @@ async def count_outside(
     outside = f"org = {{org:String}} AND {NS_EQ} AND {_REACHED} AND NOT {_ADMITTED}"
     n = 0
     for table in _OUTSIDE_TABLES:
+        if table == DRAFTS and naming.is_shadow(namespace):
+            continue
         n += await _count(client, f"SELECT count() AS n FROM {table} WHERE {outside}", query)
     asked, asked_params = requests_reached_where(namespace, sets, entries, None)
     n += await _count(

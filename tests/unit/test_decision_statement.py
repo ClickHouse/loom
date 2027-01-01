@@ -190,6 +190,24 @@ def test_unproposed() -> None:
     assert stmt.unproposed("Decided postgres.") == "Decided postgres."
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"outcome": "postgres"},
+        {"outcome": "postgres", "reasoning": "it is there"},
+        {"scenario": "Which store? Decided by whom?", "outcome": "postgres"},
+        {"outcome": "postgres", "alternatives": ["Proposed mysql — rejected: slow"]},
+    ],
+)
+def test_stage_forms_read_both_stages_from_either(record: dict[str, str]) -> None:
+    """Fails when the other stage's statement is not recovered from one statement alone,
+    wherever `memory_value` puts the verb."""
+    made, proposed = stmt.memory_value(record), stmt.memory_value(record, proposed=True)
+    assert {made, proposed} <= stmt.stage_forms(made)
+    assert {made, proposed} <= stmt.stage_forms(proposed)
+    assert stmt.stage_forms("Rejected: postgres.") == {"Rejected: postgres."}
+
+
 def test_premise_text_leaves_out_the_realized_outcome() -> None:
     record = {"scenario": "Which queue?", "outcome": "SQS", "reasoning": "It is managed."}
     made = stmt.memory_value(record)
