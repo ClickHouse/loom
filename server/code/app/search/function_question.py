@@ -253,7 +253,8 @@ _REQUEST = re.compile(
     r"\b(?:how|what|which|where|who|why|when(?=\s+(?:do|does|will|would|are|is)\b))\b"
     r"|(?:^|,\s*)(?:is|are|does|do|can|will|would)\b"
     r"|^(?:(?:please|also|then)\s+)*(?:find|locate|list|show|name|identify|give|"
-    r"cite|include|provide|write|add)\b",
+    r"cite|include|provide|write|add|point|link|trace|direct|check|open|read|see|"
+    r"walk|summarize|explain|describe)\b",
     re.I,
 )
 _OBSERVATION = re.compile(
@@ -287,10 +288,7 @@ def _source_lookup(text: str) -> bool:
         or re.fullmatch(r"what is an? [\w-]+\??", subject, re.I)
         or not _implementation_request(subject)
         or re.search(
-            r"\b(?:definitions?|declarations?|line numbers?|responsible for|"
-            r"called|invoked|referenced|used)\b",
-            subject,
-            re.I,
+            r"\b(?:definitions?|declarations?|line numbers?|responsible for)\b", subject, re.I
         )
     ):
         return True
@@ -302,11 +300,22 @@ def _source_lookup(text: str) -> bool:
         _OUTPUT_SUBJECT.sub("result", subject),
         flags=re.I,
     )
+    # "Which services call pop?" and "Which services call it?" ask for
+    # the same locations. Keep conditional calls as example inputs.
+    if re.search(
+        _SUBJECT_REQUEST
+        + r"(?:(?!(?:when|does|do|will|would|can|get|receive|I|we)\b)[\w-]+ +){1,5}"
+        r"(?:calls?|calling|uses?|invokes?|references?|implements?)\s+(?!(?:and|or)\b)\w",
+        target,
+        re.I,
+    ):
+        return True
     # Check the original wording too. Replacing "the call" with "it" hides
     # an explicit request for "the call sites".
     pronouns = _pronouns(target)
     return bool(
         _LOOKUP.search(target)
+        or re.search(r"\b(?:called|invoked|referenced|used)\b", target, re.I)
         or _LOCATION.search(target)
         or _OTHER_SUBJECT.search(target)
         or re.search(_SUBJECT_REQUEST + r"class(?:es)?\b", target, re.I)
