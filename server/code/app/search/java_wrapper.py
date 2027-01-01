@@ -46,14 +46,14 @@ def wrapper_request(query: str) -> str:
 
 
 def _assignment_types(text: str, before: str, wrapper: str, source: str) -> set[str] | None:
-    # A typed declaration constrains the owner even when the factory on
-    # that class was absent from retrieval. Do not infer from casts.
-    # Type information can follow the assignment in the explanation.
-    # Only its own declaration must immediately precede the binding.
-    text = text.replace("`", "")
+    # A type can appear anywhere in the explanation. The end of an
+    # inline code span can delimit it just as a semicolon would.
     clause = re.split(r"[.;?!] +", before.replace("`", ""))[-1].strip()
     variable = rf"(?:{wrapper}|{source})"
-    names = set(re.findall(rf"\b([A-Z]\w*)(?:<[\w, ]+>)? {variable} *(?=[;.,](?: |$))", text))
+    typed = rf"\b([A-Z]\w*)(?:<[\w, ]+>)? {variable}\b"
+    names = set(re.findall(rf"{typed} *(?=`)", text))
+    text = text.replace("`", "")
+    names.update(re.findall(rf"{typed} *(?=[;.,](?: |$)|as\b)", text))
     description = r"(?: is (?:an? |of type |an instance of )?| has type | of type | *: *)"
     names.update(re.findall(rf"\b{variable}{description}([A-Z]\w*)\b", text))
     if not clause or re.fullmatch(r"(?:I|we) (?:set|assign|have)|(?:final )?var", clause, re.I):

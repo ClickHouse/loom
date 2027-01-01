@@ -331,11 +331,15 @@ async def test_another_declared_type_can_own_the_missing_factory(declaration: st
         "My source is an instance of Library.",
         "The `source` has type `Library`.",
         "Library source;",
+        "I have `Library source` as input.",
+        "I keep `final Library<T> ready` for later.",
+        "I have Library source as input.",
         "My ready is a Library.",
     ],
 )
 async def test_explicit_types_apply_on_both_sides_of_the_assignment(where: str, kind: str) -> None:
     rows, state = _rows(), _state(0)
+    rows[0].body = "class Library extends ExternalFactory {}\n"
     state.java_methods["buffered"] = (rows[7].path, rows[7].symbol)
     setup = f"{kind} {_SETUP}" if where == "before" else f"{_SETUP} {kind}"
     query = f"{setup} {_QUESTIONS}"
