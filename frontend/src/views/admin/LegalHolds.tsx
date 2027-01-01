@@ -51,7 +51,7 @@ import {
 } from "../../lib/legalHolds";
 import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
 import { oneOf } from "../../lib/oneOf";
-import { hasOrgAdminClaim } from "../../lib/role";
+import { orgWideAdmin } from "../../lib/namespaceUpdate";
 import { useIdentity, useStore } from "../../lib/state";
 import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
@@ -113,7 +113,7 @@ export function LegalHolds() {
   if (hold && holdNamespace) return <HoldPanel holdId={hold} namespace={holdNamespace} all={all} />;
   // The erasures are the org's; the holds are the namespace's, or every namespace's for an
   // org admin who asked for all.
-  const wide = tab === "erasures" || (all && hasOrgAdminClaim(whoami));
+  const wide = tab === "erasures" || (all && orgWideAdmin(whoami, identity.org));
   return (
     <PageContainer>
       <PageHeader
@@ -159,7 +159,8 @@ function HoldList({ all }: { all: boolean }) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const navigate = useStore((s) => s.navigate);
-  const orgAdmin = hasOrgAdminClaim(whoami);
+  // Every namespace's holds take the org-wide view (`legal_holds._org_wide_scope`).
+  const orgAdmin = orgWideAdmin(whoami, identity.org);
   const wide = all && orgAdmin;
   const [released, setReleased] = useState(false);
   const [page, setPage] = useState<LegalHoldList | null>(null);

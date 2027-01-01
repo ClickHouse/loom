@@ -88,6 +88,7 @@ class WhoamiAnswer(_Answer):
     is_service_account: bool = False
     delegated: bool = False
     reads_org: bool = False
+    org_reach: bool = False
     kid: str | None = None
     # The token's claims as signed: a verified token's `exp` and `iat` are any JSON number.
     exp: int | float | None = None

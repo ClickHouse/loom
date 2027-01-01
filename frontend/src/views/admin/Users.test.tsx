@@ -87,7 +87,14 @@ beforeEach(() => {
   localStorage.clear();
   useStore.setState({
     identity: { org: "acme", namespace: "team", agent: "loom-ui" },
-    whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["org_admin"], namespaces: [] },
+    whoami: {
+      authenticated: true,
+      subject: "op@example.com",
+      org: "acme",
+      roles: ["org_admin"],
+      namespaces: [],
+      org_reach: true,
+    },
   });
 });
 afterEach(() => {
@@ -784,7 +791,7 @@ describe("Users, org admins", () => {
   // The server lets an org admin change only its own org's org admins.
   it("offers no change to an org admin of another org, nor where the server does not say or keeps none", async () => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"] },
+      whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"], org_reach: true },
     });
     adminListUsers.mockResolvedValue(result([member(1)]));
     const { unmount } = render(<Users />);
@@ -792,12 +799,26 @@ describe("Users, org admins", () => {
     expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();
     unmount();
     useStore.setState({
-      whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["org_admin"] },
+      whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["org_admin"], org_reach: true },
     });
     adminListUsers.mockResolvedValue(result([user(1), { ...user(2), is_org_admin: null }]));
     render(<Users />);
     await screen.findByText("user-1@example.com");
     expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();
+  });
+
+  // Fails when an org admin's sign-in in a third-party client is offered what the server
+  // refuses it: org.admin.* and person.remove take an org admin's own reach
+  // (`org_admin.own_authority`), which whoami answers as `org_reach`.
+  it("offers an org admin's third-party session no change of org admins and no removal", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["org_admin"], org_reach: false },
+    });
+    adminListUsers.mockResolvedValue(result([admin(1), member(2)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove person:/ })).toBeNull();
   });
 
   // person.remove takes no service account, operator or public principal, and an org admin
@@ -819,7 +840,7 @@ describe("Users, org admins", () => {
     }
     unmount();
     useStore.setState({
-      whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"] },
+      whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"], org_reach: true },
     });
     adminListUsers.mockResolvedValue(result([member(1)]));
     render(<Users />);
@@ -984,7 +1005,13 @@ describe("Users tabs", () => {
 });
 
 describe("Users, Operator access", () => {
-  const orgAdmin: WhoAmI = { authenticated: true, subject: "op@example.com", org: "acme", roles: ["org_admin"] };
+  const orgAdmin: WhoAmI = {
+    authenticated: true,
+    subject: "op@example.com",
+    org: "acme",
+    roles: ["org_admin"],
+    org_reach: true,
+  };
   beforeEach(() => {
     window.history.replaceState(null, "", "/?tab=operators");
     getOrgOwner.mockReset().mockResolvedValue({ org: "acme", owner_email: "ann@x.com" });
@@ -1009,10 +1036,12 @@ describe("Users, Operator access", () => {
     expect(screen.getByRole("button", { name: "Delete org…" })).toBeInTheDocument();
   });
 
-  // org.owner.get, org.platform_grants and the changes refuse each of these tokens.
+  // org.platform_grants and the changes refuse each of these tokens, and org.owner.get the
+  // delegated and scoped ones. whoami answers `org_reach` for the token's own org.
   it.each([
-    ["a delegated org admin token", { ...orgAdmin, delegated: true }],
-    ["a scoped org admin token", { ...orgAdmin, ns_roles: { team: "admin" } }],
+    ["a delegated org admin token", { ...orgAdmin, delegated: true, org_reach: false }],
+    ["a scoped org admin token", { ...orgAdmin, ns_roles: { team: "admin" }, org_reach: false }],
+    ["an org admin's sign-in in a third-party client", { ...orgAdmin, org_reach: false }],
     ["an org admin token of another org", { ...orgAdmin, org: "other" }],
   ])("reads nothing for %s and says who sees the tab", async (_, whoami: WhoAmI) => {
     useStore.setState({ whoami });

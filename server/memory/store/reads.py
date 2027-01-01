@@ -14,6 +14,8 @@ from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 from uuid import UUID
 
+from clickhouse_connect.driver.external import ExternalData
+
 from server.core import audit_label, ch_params, label_scope, pg, request_work, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
 from server.core.ch_params import chunks
@@ -1036,6 +1038,16 @@ _LOCATE_IDS_SQL = """
           AND org = {org:String} AND /*names*/
         """
 
+# `_LOCATE_IDS_SQL` over the ids of the external table `ids`: one statement for any number
+# of ids, where a parameter carries a slice of them per statement, each reading the
+# granules the `memory_id` skip index passes, which past a few hundred ids is nearly all.
+_LOCATE_ID_TABLE_SQL = """
+        SELECT DISTINCT namespace, agent, user_id, session_id, memory_key
+        FROM loom.memory
+        WHERE memory_id IN (SELECT memory_id FROM ids)
+          AND org = {org:String} AND /*names*/
+        """
+
 
 async def heads_by_ids(
     org: str,
@@ -1310,6 +1322,55 @@ async def _heads_by_ids(
     return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
 
 
+async def heads_of_ids_for_write(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+    strong: bool = False,
+    include_tombstoned: bool = False,
+) -> dict[str, list[MemoryRow]]:
+    """Every head that holds each id in the namespace, one per identity and key, keyed by
+    each spelling of the id given: `heads_by_ids_for_write` keeps the newest of them. A
+    restore keeps a row's id when it writes the row at another agent or files it under its
+    person, so an id can head a key at more than one identity. Read as
+    `heads_by_ids_for_write` reads, its store figures held back alike, except that on
+    ClickHouse one statement locates the keys of every id, sent as an external table, for
+    a restore that reads the heads of all its ids at once."""
+    await request_work.withhold_store_parts_in(org)
+    canonical = _canonical_ids(memory_ids)
+    ids = sorted(set(canonical.values()))
+    if not ids:
+        return {}
+    if pg.enabled():
+        found = await pg_memory.heads_of_ids(
+            org, namespace, ids, include_tombstoned=include_tombstoned
+        )
+        rows = [_hydrate(row) for row in found]
+    else:
+        names, params = "namespace = {ns:String}", {"ns": namespace}
+        wanted = set(ids)
+        rows = [
+            row
+            for row in await _clickhouse_rows_by_ids(
+                org,
+                ids,
+                names,
+                params,
+                ch=ch,
+                strong=strong,
+                include_tombstoned=include_tombstoned,
+                id_table=True,
+            )
+            if str(row.memory_id) in wanted
+        ]
+    held: dict[str, list[MemoryRow]] = {}
+    for row in sorted(rows, key=lambda r: identity_key(r)):
+        held.setdefault(str(row.memory_id), []).append(row)
+    return {given: held[mid] for given, mid in canonical.items() if mid in held}
+
+
 def _canonical_ids(memory_ids: Sequence[str]) -> dict[str, str]:
     """Each spelling of `memory_ids` that is a UUID -> the id."""
     canonical: dict[str, str] = {}
@@ -1345,24 +1406,44 @@ async def _clickhouse_rows_by_ids(
     *,
     ch: _CHClient | None,
     strong: bool,
+    include_tombstoned: bool = False,
+    id_table: bool = False,
 ) -> list[MemoryRow]:
     """The head of each identity key any version of `ids` was written under in the
-    namespaces `names` holds (a term over `namespace`, its values bound in `params`)."""
+    namespaces `names` holds (a term over `namespace`, its values bound in `params`), a
+    deleted one too with `include_tombstoned`. With `id_table`, the keys are located in one
+    statement, the ids sent as an external table (`_LOCATE_ID_TABLE_SQL`)."""
     ch = ch or _default_client()
     sequential = strong and read_your_writes_enabled()
-    located = await query_all_sliced(
-        ch,
-        _LOCATE_IDS_SQL.replace("/*names*/", names) + (_SEQUENTIAL if sequential else ""),
-        {"ids": ids, "org": org, **params},
-        "ids",
-    )
+    suffix = _SEQUENTIAL if sequential else ""
+    if id_table:
+        located = await ch.query_all(
+            _LOCATE_ID_TABLE_SQL.replace("/*names*/", names) + suffix,
+            {"org": org, **params},
+            external_data=ExternalData(
+                file_name="ids",
+                data="\n".join(ids).encode(),
+                fmt="TSV",
+                structure=["memory_id UUID"],
+            ),
+        )
+    else:
+        located = await query_all_sliced(
+            ch,
+            _LOCATE_IDS_SQL.replace("/*names*/", names) + suffix,
+            {"ids": ids, "org": org, **params},
+            "ids",
+        )
     keys = sorted(
         {
             (org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
             for r in located
         }
     )
-    return list((await memory_rows_by_identity_keys(keys, ch=ch, sequential=sequential)).values())
+    rows = await memory_rows_by_identity_keys(
+        keys, ch=ch, sequential=sequential, include_tombstoned=include_tombstoned
+    )
+    return list(rows.values())
 
 
 async def memory_rows_by_identity_keys(

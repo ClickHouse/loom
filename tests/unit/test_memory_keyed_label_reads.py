@@ -873,6 +873,7 @@ async def test_a_gap_revision_the_scope_hides_joins_no_verdict(
         user_id="-",
         write_scope=EVERYWHERE_KEY,
         deadline=1234.5,
+        label=await pg_admission.peer_scope(ORG, NS, 0),
     )
     assert out is not None and [r["memory_key"] for r in out[1]] == ["shown"]
     assert hiding == [(ORG, (NS,))]
