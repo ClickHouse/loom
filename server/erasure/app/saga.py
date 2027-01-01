@@ -49,7 +49,7 @@ from server.erasure.api.erasure import (
     _ErasureStepResult,
 )
 from server.erasure.app import backends as erasure_backends
-from server.erasure.app import import_guard, label_reach, owner_notices, speaker_saga
+from server.erasure.app import count_state, import_guard, label_reach, owner_notices, speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
     DOCUMENT_PEOPLE_STEP,
@@ -987,6 +987,11 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     except GovernanceOutboxUnavailable as e:
         return await _receipt_refused(run, e)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
+    # The count state the request recorded, read again now its steps ran and stamped with
+    # this completion: what decides which counts each reader is told.
+    row["detail"] = await count_state.recorded_again(
+        row["detail"], input.org, input.scope_type, input.scope_value, completed_at=completed_at
+    )
     # Before the completed row: a read or the write of the waiting rows that fails here
     # leaves this erasure open, and its next run ends the waits. After that row no run
     # would.
@@ -1177,9 +1182,11 @@ async def _audit_completed(
     census: dict[str, int] | None,
     reach: Sequence[receipts.CopyReached] | None,
 ) -> None:
-    """The durable receipt is safe for the namespace administrator who reads it. The
-    census is in it already, so of the stores reached it adds only those that are no
-    census key: the noncurrent versions, the process caches and the mirrors."""
+    """The durable receipt: written whole (`receipts.audit_subject`) and cut for each
+    caller who reads it (`failure_reason.caller_audit_subject`), since its counts take rows
+    not every reader is served. The census is in it already, so of the stores reached it
+    adds only those that are no census key: the noncurrent versions, the process caches
+    and the mirrors."""
     extra = [
         receipts.reach_entry(r)
         for r in reach or ()
@@ -1198,7 +1205,7 @@ async def _audit_completed(
                 "scope_value": shown_scope(input.scope_type, input.scope_value),
                 "requester": input.requester,
                 "steps": [s.model_dump() for s in steps],
-                # Counts only: a copy of the receipt that outlives the ledger row.
+                # The copy of the receipt's counts that outlives the ledger row.
                 "census": census,
                 "reach_extra": extra,
             },

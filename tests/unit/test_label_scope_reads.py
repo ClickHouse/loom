@@ -523,7 +523,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.search.evidence_support:_key_support_sql",
             "server.memory.app.search.evidence_support:_served_sql",
             "server.memory.app.search.evidence_support:_support_sql",
-            "server.memory.app.search.named_memories:links_of",
             "server.memory.app.search.named_memories:memories_sql",
             "server.memory.app.search.payload:_source_links_sql",
             "server.memory.app.search.payload:_usage_rows_sql",
@@ -601,7 +600,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:kept_head_count",
             "server.memory.store.profile_sources:sources_digest",
             "server.memory.store.reads:kept_row_count",
-            "server.memory.store.reads:namespace_version",
             "server.memory.store.record_query:shared_record_count",
             "server.memory.store.vector_index:kept_count",
         ),
@@ -801,7 +799,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:assigned_stored_at",
             "server.knowledge.store.sources:container_counts",
             "server.knowledge.store.sources:copies_at",
-            "server.knowledge.store.sources:copies_named",
             "server.knowledge.store.sources:count_assigned_copies",
             "server.knowledge.store.sources:count_assigned_documents_by_partition",
             "server.knowledge.store.sources:count_documents",
@@ -847,6 +844,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "who administers both collections: it names an address of a copy read per item only "
         "where the item check admits the caller, and of one read collection-wide only where "
         "the label condition keeps its row (`label_hidden`)"
+    ),
+    "server.knowledge.store.sources:_named_copy_rows": (
+        "a source's live copies at named addresses: `copies_named` applies the request's label "
+        "test (`label_scope.admits`) to its rows for a namespace source's exclusion, and keeps "
+        "every copy for a retention plan, which acts on each whatever a reader may see, and "
+        "for a mirrored source's exclusion, whose mirror copies carry no label column"
     ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "
@@ -1111,6 +1114,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "returns no row, and a set it reads past the reader's condition is still checked "
         "against the caller's items, so it lets in no set that check refuses"
     ),
+    "server.memory.store.reads:namespace_version": (
+        "the newest version among a namespace's rows inside the request's read scope, less "
+        "those its removal entries leave out (`removals_and`) under the label scope its "
+        "caller must name, as the change watermark a list serves does; with `label=None` "
+        "and the whole namespace, of every row, for the private notes' cache key, which no "
+        "reply serves"
+    ),
     "server.memory.store.reads:shadow_set_rows": (
         "counts a shadow's rows per label set, less those the request's removal entries "
         "leave out (`removals_and`), which its caller sums over the sets its request's "
@@ -1348,6 +1358,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a narrowing's read of every memory version of an extractor's decision key, whatever "
         "its labels, which tells a writer's own edit from the extractor's text: it serves no row"
     ),
+    "server.memory.store.decision_moves:key_citations": (
+        "a narrowing's read of what every memory version of an extractor's decision key at "
+        "the mirror cites, whatever its labels, which tells a mining's review records from a "
+        "copy's: it serves no row"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.decision_moves:keys_of_ids",
@@ -1475,8 +1490,9 @@ PLAIN_SCOPE: dict[str, str] = {
         "every experiment that may assess it, whoever asked"
     ),
     "server.memory.store.conflict_candidates:pinned_key_holders": (
-        "a write's guard of a pinned key: the pin of a row the caller's label scope leaves "
-        "out still guards its key, and the holder is returned marked `hidden`"
+        "a write's guard of a pinned key: every row of the target and of the write's own "
+        "label set in the shadow (`beside_write`), since the pin of a row the caller's label "
+        "scope leaves out still guards its key, and the holder is returned marked `hidden`"
     ),
     "server.memory.store.reads:_judged": (
         "which keys, or writers' keys, the typed links and chunks a read serves name that the "

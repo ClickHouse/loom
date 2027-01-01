@@ -5,7 +5,9 @@ chunks with its hidden passages kept, its vector of record cut from the provider
 its head's plain columns and sealed metadata, main's content hash, and the verify's
 checksum. Then an org's cutover (server/knowledge/app/content_cutover.py): every namespace
 tried, each refusal logged as it is found and the refused namespaces counted and listed
-within a bound in one error, and a copy started again logged by the quoted namespace."""
+within a bound in one error, a copy started again logged by the quoted namespace, and a
+directory row a stopped copy made that names anything but the run's model alone set to the
+run's model alone, or the run ended when another writer changed the row."""
 
 from __future__ import annotations
 
@@ -13,13 +15,15 @@ import hashlib
 import logging
 import math
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 
-from server.core import content_directory
+from server.core import content_directory, content_placement, pg
 from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
 from server.core.listed_names import LISTED_BYTES, quoted_scope
@@ -29,6 +33,7 @@ from server.knowledge.domain import segments
 from server.knowledge.domain.content_seal import DIRECT
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
+from server.settings import settings
 
 AT = datetime(2026, 3, 4, 5, 6, 7)
 
@@ -332,22 +337,33 @@ async def test_a_refusal_before_a_failure_that_ends_the_run_is_logged(
     assert _logged(caplog) == [f"content cutover: {refusal}"]
 
 
-async def test_a_restarted_copy_logs_its_namespace_quoted(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Fails when the line of a copy started again from the start names the namespace and
-    org bare, where a quote mark or a line break in the name reads as other text."""
-    namespace = "it's\nteam"
-    entry = Entry(
+# -- a directory row a stopped copy made --------------------------------------------------
+
+RUN_MODEL = "prefix:1024:new"
+
+
+def _row(models: tuple[str, ...], retired: tuple[str, ...] = ()) -> Entry:
+    return Entry(
         "acme",
-        namespace,
+        "it's\nteam",
         org_id=7,
         ns_id=11,
         shards=content_directory.one_entry(3, 1),
         state="active",
         generation=1,
         writer_buckets=1,
+        models=models,
+        retired=retired,
     )
+
+
+async def test_a_restarted_copy_logs_its_namespace_quoted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the line of a copy started again from the start names the namespace and
+    org bare, where a quote mark or a line break in the name reads as other text."""
+    entry = _row(())
+    namespace = entry.namespace
 
     class Stop(Exception):
         pass
@@ -375,3 +391,95 @@ async def test_a_restarted_copy_logs_its_namespace_quoted(
     assert _logged(caplog) == [
         "content cutover: copying 'acme/it\\x27s\\nteam' again from the start"
     ]
+
+
+def _made_before(
+    monkeypatch: pytest.MonkeyPatch, row: Entry, written: Entry | None
+) -> dict[str, list[Any]]:
+    """A namespace whose directory row `row` a stopped copy made, which `set_models` answers
+    with `written`; the calls `_place` makes to `set_models` and `insert_placement`."""
+    calls: dict[str, list[Any]] = {"set_models": [], "insert_placement": []}
+    w = object()
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[object]:
+        yield object()
+
+    @asynccontextmanager
+    async def writing() -> AsyncIterator[object]:
+        yield w
+
+    async def place(_conn: object, org: str, names: list[str], *, models: Any) -> list[Entry]:
+        assert (org, names, models) == ("acme", [row.namespace], (RUN_MODEL,))
+        return []
+
+    async def read_for_write(org: str, namespace: str) -> Entry:
+        assert (org, namespace) == ("acme", row.namespace)
+        return row
+
+    async def set_models(
+        at: object, entry: Entry, models: list[str], retired: list[str]
+    ) -> Entry | None:
+        assert at is w
+        calls["set_models"].append((entry, models, retired))
+        return written
+
+    async def insert_placement(entries: list[Entry]) -> None:
+        calls["insert_placement"].append(entries)
+
+    monkeypatch.setattr(type(settings), "content_provider_model", lambda _self: RUN_MODEL)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(content_directory, "place", place)
+    monkeypatch.setattr(content_directory, "read_for_write", read_for_write)
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "set_models", set_models)
+    monkeypatch.setattr(content_placement, "insert_placement", insert_placement)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("models", "retired"),
+    [
+        (("prefix:1024:old",), ()),
+        ((RUN_MODEL,), ("prefix:1024:old",)),
+        ((RUN_MODEL, "prefix:1024:old"), ()),
+    ],
+    ids=("another model", "retires one", "switches to another"),
+)
+async def test_a_stopped_copys_row_is_set_to_the_runs_model_alone(
+    monkeypatch: pytest.MonkeyPatch, models: tuple[str, ...], retired: tuple[str, ...]
+) -> None:
+    """Fails when a namespace refused under one served model keeps that model in its
+    directory row once the served embedder changes, so every later run reads main under
+    the old model and refuses again: a row under another model, one under the run's that
+    retires another, and one switching to another are each set to the run's model alone."""
+    row = _row(models, retired)
+    written = replace(row, models=(RUN_MODEL,), retired=(), generation=2)
+    calls = _made_before(monkeypatch, row, written)
+    assert await content_cutover._place("acme", row.namespace) == (written, False)
+    assert calls == {"set_models": [(row, [RUN_MODEL], [])], "insert_placement": [[written]]}
+
+
+async def test_a_row_under_the_runs_model_is_not_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a row that already names the run's model alone is written again, which
+    tells every reader of the org's directory to read it again for nothing."""
+    row = _row((RUN_MODEL,))
+    calls = _made_before(monkeypatch, row, None)
+    assert await content_cutover._place("acme", row.namespace) == (row, False)
+    assert calls == {"set_models": [], "insert_placement": [[row]]}
+
+
+async def test_a_row_another_writer_changed_ends_the_cutover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row another writer changed since the cutover read it is copied under
+    the model it read, or placed: the compare-and-set's refusal ends the run."""
+    row = _row(("prefix:1024:old",))
+    calls = _made_before(monkeypatch, row, None)
+    with pytest.raises(RuntimeError) as changed:
+        await content_cutover._place("acme", row.namespace)
+    assert not isinstance(changed.value, content_cutover.CutoverMismatch)
+    assert str(changed.value) == (
+        "'acme/it\\x27s\\nteam': its directory row changed since the cutover read it"
+    )
+    assert calls == {"set_models": [(row, [RUN_MODEL], [])], "insert_placement": []}

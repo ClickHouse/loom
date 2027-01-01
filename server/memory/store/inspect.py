@@ -18,6 +18,7 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain.decision_schema import TAGS_WITHOUT_VALUE_SQL
 from server.memory.store.lifecycle import served_rows
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -81,14 +82,19 @@ async def view_tags(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The view's most used tags, (tag, rows)."""
+    """The view's most used tags, (tag, rows). A `high` row counts under no people tag:
+    the view serves no value, and those tags name a decision's owner and decision maker
+    as its value does."""
     params = _params(org, subject_id, lim=int(limit))
     label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     live = _live(label, params)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT tag, count() AS rows
-        FROM (SELECT arrayJoin(tags) AS tag {live} AND {_view(subject, view, scope, params)})
+        FROM (
+            SELECT arrayJoin({TAGS_WITHOUT_VALUE_SQL}) AS tag
+            {live} AND {_view(subject, view, scope, params)}
+        )
         GROUP BY tag ORDER BY rows DESC, tag LIMIT {{lim:UInt32}}
         """,
         params=params,

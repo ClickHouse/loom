@@ -2310,6 +2310,74 @@ async def test_a_check_reads_the_declarations_once_and_only_with_a_passage_to_cu
     assert reads == []
 
 
+# What a passage cut with no stored words reads once a mask of a field class reads it.
+_ACCOUNT = "ACME Corp"
+# Names the account, and differs from its compared form in a tab and a run of spaces alone.
+_ACCOUNT_TEXT = f"Billing for {_ACCOUNT}:\tthe plan   is the annual one. It renews in March."
+# By name: the namespaces that declare a class for the field `customer`, the value the
+# document holds under the field, whether the request reads the class in `NS`, and
+# whether the passage reads `masked` whole.
+_UNKNOWN_WORDS: dict[str, tuple[tuple[str, ...], str, bool, bool]] = {
+    "a value the passage spells": ((NS,), _ACCOUNT, False, True),
+    "a value the passage does not spell": ((NS,), "Kite Ltd", False, True),
+    "no value": ((NS,), "", False, False),
+    "a class the request reads": ((NS,), _ACCOUNT, True, False),
+    "a class of another namespace": (("b",), _ACCOUNT, False, False),
+    "no class": ((), _ACCOUNT, False, False),
+}
+
+
+@pytest.mark.parametrize("reader", ["corrections", "curator"])
+@pytest.mark.parametrize("situation", list(_UNKNOWN_WORDS))
+async def test_a_passage_cut_with_no_stored_words_reads_masked_whole_where_its_document_holds_a_hidden_value(
+    reader: str, situation: str, docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check of an org that declares no field class keeps no stored words of a
+    passage, and the mask of the passage reads the org's declarations itself. Fails
+    when such a passage, masked for a corrections read (`citation_passage.masked`) or
+    for a curator draft check (`curator_draft_status.evidence`, then
+    `citation_passage.masked_joined`), does not read `masked` whole, its quote's span
+    the mask, counted once under the class, where the namespace that stores its
+    document declares a field class the request does not read and the document holds
+    a value under the field, whether or not the passage spells the value. Fails also
+    when it is not served as cut where the document holds no value under the field,
+    where the request reads the class, where only another namespace of the org
+    declares it, or where the org declares none."""
+    from server.core.field_classes import MASKED, Declaration, Held
+    from server.knowledge.app import citation_passage
+    from server.memory.app import curator_draft_status
+    from tests.unit._field_class_world import classed_world
+
+    declaring, value, read, whole = _UNKNOWN_WORDS[situation]
+    # Cut while the org declares no field class: the check keeps no stored words.
+    answer, _, _ = await _passage_check("token", _ACCOUNT_TEXT, docs, monkeypatch)
+    cut = citation_passage.Passage(answer, answer._passage, answer._quote_spans)
+    assert answer._passage_source is None and _ACCOUNT in cut.passage
+    # The mask reads the declarations itself, and the values the document holds.
+    declared = [
+        Declaration(ns, "customer", "customer_id", "facet:plans/customer") for ns in declaring
+    ]
+    world = classed_world(monkeypatch, declared)
+    if value:
+        world.value("doc", value, ns=NS)
+    if read:
+        world.held[NS] = Held(False, frozenset({"customer_id"}))
+
+    if reader == "corrections":
+        ((shown,),) = await citation_passage.masked(ORG, [[cut]], written=False)
+    else:
+        evidence, cuts = curator_draft_status.evidence({"recheck": [answer.recheck]}, [cut])
+        assert cuts == [(0, len(cut.passage), None)]
+        joined = citation_passage.Joined(
+            answer._stored_at, evidence.passage, evidence.quote_spans, cuts
+        )
+        (shown,) = await citation_passage.masked_joined(ORG, [joined])
+
+    served = (MASKED, [[0, len(MASKED)]]) if whole else (cut.passage, cut.quote_spans)
+    assert (shown.passage, shown.quote_spans) == served
+    assert world.counted == ([("customer_id", "corrections", 1)] if whole else [])
+
+
 def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
     """`_cited_span` records the stored address, revision and served link and date of a
     found meeting quote, and nothing when the check passes no discussion kind."""

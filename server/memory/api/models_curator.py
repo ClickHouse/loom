@@ -202,7 +202,8 @@ class CuratorFinding(BaseModel):
     # candidate it carries the content hash memory.get serves for the fact, and leaves
     # the value to the person. Null for such a fact whose hash a report does not cite: a
     # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
-    # carries no hash and is complete.
+    # carries no hash and is complete; it is null when another copy a write could reach
+    # holds the pin's id, such as a person's kept version beside the shared row.
     apply: TuneApply | None = None
     # For `problem_reported`, the correction that changed last among those that name
     # the report in `ref`, whoever opened it. Null when no correction names the report,
@@ -356,6 +357,10 @@ class CuratorRequest(BaseModel):
     model: str = ""
     # The words for `model`, the same on every surface. "" with "".
     model_title: str = ""
+    # True when your labels may hide a row of the namespace or of its shadow, or the org
+    # may hold a labelled row: the request counts the proposals its filer named, so
+    # `asked`, `answered` and `calls` are 0, `usd` null and `model` "", not counted.
+    counts_withheld: bool = False
 
 
 class CuratorOpinions(BaseModel):
@@ -702,6 +707,13 @@ class CuratorLastPass(BaseModel):
     # reported facts: a count for each code that holds a fact. No fact, report or
     # correction is named. Empty for a pass that took up no reported fact.
     corrections: list[CuratorCorrectionCount] = Field(default_factory=list)
+    # True when your labels may hide a row of the namespace or of its shadow (the rule a
+    # hold's audit row applies to its documents count, so also when you miss only a set
+    # of the shadow, which the pass does not read): the pass reads every row of the
+    # namespace, so `outcome` and `model` are "", `duration_ms`, `llm_calls` and
+    # `spend_usd` 0, and `counts`, `maintenance`, `questions` and `corrections` empty,
+    # not counted.
+    counts_withheld: bool = False
 
 
 class CuratorStatusOutput(AudienceEcho):

@@ -1,14 +1,15 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
 counts, a search's candidate legs, a count of a namespace's rows, the worklist's citing
-read, ranking and served sum), prunes by the namespace names alone and applies the label
-condition after it reads, so the rows and bytes it reads grow with a row the caller is not
-served: another label set's row in the derived shadow, or a row of the namespace carrying a
-removal the caller does not hold. Those figures reach the caller in the `ch` and `pg` parts
-of `Server-Timing` and the request's ledger row. So a request whose label scope can leave
-such a row out holds its store figures back (`request_work.withhold_store_parts_under`),
-decided by the scope and the org before the read. The plain filter holds them back too where
-the org may hold a labelled row: a namespace's merged granule holds its shadow's first rows
-beside its own last. In an org that holds none, a scan under the plain filter keeps them.
+read, ranking and served sum, the review queue's key pages, the summaries' served sums),
+prunes by the namespace names alone and applies the label condition after it reads, so the
+rows and bytes it reads grow with a row the caller is not served: another label set's row in
+the derived shadow, or a row of the namespace carrying a removal the caller does not hold.
+Those figures reach the caller in the `ch` and `pg` parts of `Server-Timing` and the
+request's ledger row. So a request whose label scope can leave such a row out holds its
+store figures back (`request_work.withhold_store_parts_under`), decided by the scope and the
+org before the read. The plain filter holds them back too where the org may hold a labelled
+row: a namespace's merged granule holds its shadow's first rows beside its own last. In an
+org that holds none, a scan under the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
@@ -51,6 +52,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import query, recent_seeds, retrieval, type_filter, worklist
 from server.memory.app.past_time import SharedCopy, SharedSet
 from server.memory.app.retrieval import derived, summaries
+from server.memory.app.review_queue import default_view
 from server.memory.app.search import (
     audience_count,
     overlay,
@@ -66,6 +68,7 @@ from server.memory.app.search.key_match import _key_match_rows
 from server.memory.domain.search_types import Looked, SearchQuery
 from server.memory.domain.worklist import EVIDENCE_CHANGED, Caller
 from server.memory.store import pg_memory, reads, served
+from server.memory.store import review_queue as review_queue_store
 from server.memory.store import worklist as worklist_store
 from server.memory.store.entities import held_entity_spellings
 from server.observability.event_args import request_work_columns
@@ -256,6 +259,8 @@ READERS: dict[str, Read] = {
         ORG, NS, SINCE, 5, scope=WHOLE_NAMESPACE, ch=ch
     ),
     "worklist served sum": lambda ch: served.read_sum(ORG, NS, SINCE, ch=ch),
+    # namespace.summary's and the sharing summary's served figures
+    "summaries' served sums": lambda ch: served.read_sums(ORG, [NS], SINCE, ch=ch),
     "namespace.worklist, count_only": lambda ch: _worklist_count(),
     # memory.search's legs
     "vector legs": lambda ch: retrieval.vector_search(
@@ -334,6 +339,13 @@ READERS: dict[str, Read] = {
     "audience user rows, a namespace the legs never reached": lambda ch: _audience_user_rows(
         _ctx(), [NS]
     ),
+    # decision.review_queue's key pages; the worklist's decision kind reads the waiting one
+    "review queue waiting page": lambda ch: review_queue_store.queue_keys(
+        ORG, NS, default_view(since=None), aliases=(), after=None, limit=10, ch=ch
+    ),
+    "review queue marked page": lambda ch: review_queue_store.marked_keys(
+        ORG, NS, memory_key="", after=None, limit=10, ch=ch
+    ),
 }
 
 
@@ -348,7 +360,7 @@ async def _audience_user_rows(ctx: Any, namespaces: list[str]) -> Any:
 
 async def _readable_shadow_version(ch: Any) -> int:
     label = await label_scope.scope(ORG, [NS])
-    return await memory_repo.readable_shadow_version(ORG, label, ch=ch)
+    return await memory_repo.readable_shadow_version(ORG, label, scope=WHOLE_NAMESPACE, ch=ch)
 
 
 def _list_input(**extra: Any) -> MemoryListInput:
@@ -647,21 +659,6 @@ async def test_an_audience_search_that_leaves_a_namespace_unreached_keeps_no_fig
     alone = await _figures(search, SERVED, monkeypatch)
     beside = await _figures(search, [*SERVED, ("other", 0, ("x",))], monkeypatch)
     assert alone[1] == beside[1]
-
-
-async def test_the_shadow_version_a_list_count_is_kept_under_holds_its_figures_back(
-    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The newest version of the namespace's whole shadow, which a list's counts are kept
-    under (`query._shadow_version`), reads the versions of every set there."""
-    scope_of(READS_A_SET)
-
-    async def version(ch: Any) -> int:
-        label = await label_scope.scope(ORG, [NS])
-        return await query._shadow_version(_list_input(), label)
-
-    alone = await _figures(version, SERVED, monkeypatch)
-    assert alone == await _figures(version, [*SERVED, HIDDEN["reads a set"]], monkeypatch)
 
 
 def _insert(*rows: tuple[str, int, str, int]) -> str:

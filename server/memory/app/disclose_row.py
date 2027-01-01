@@ -10,15 +10,19 @@ that the call names, else the row's own (`disclosure.own_target`), else the newe
 request's. A caller who reads the row through requests alone and names another target is
 answered as for a missing row, and the requests stay open. A kept row's disclosure, once
 recorded, closes its open requests to the target. A labelled row is rewritten in place
-without its items (`declassify.drop_items`); a kept row is copied into the target as a write
-of its key over memory.set's path, which stores the copy's label without the items or the
-kept entry once it is settled over the version it revises, and retires no kept row, so the
-kept row stays as it was; a copy the target already states in another row stores nothing and
-is refused (409 `already_stated`). A kind's row the disclosure would store apart, a kept
-row's copy or a labelled row rewritten in its shadow, is refused (422 `label_too_wide`), at
-the preview too. The call publishes the row as it is: a change to the row beside the
-disclosure is refused, and `dry_run` previews a disclosure, or a share (`share.asks_share`),
-never a revision.
+without its items (`declassify.drop_items`), once no pinned row of another identity holds
+its key against the readers the rewrite adds (`_refuse_beside_pin`, at its preview too); a
+kept row is copied into the target as a write of its key over memory.set's path, which
+judges the copy against the pins and stores the copy's label without the items or the kept
+entry once it is settled over the version it revises, and retires no kept row, so the kept
+row stays as it was; a copy the target already states in another row stores nothing and
+is refused (409 `already_stated`). A kept row's preview is judged as its copy where
+memory.set is served that row: its person's disclosure to its own target, while no newer
+version of the key is served to them (`_confirm_serves_row`). A kind's row the
+disclosure would store apart, a kept row's copy or a labelled row rewritten in its shadow,
+is refused (422 `label_too_wide`), at the preview too. The call publishes the row as it is:
+a change to the row beside the disclosure is refused, and `dry_run` previews a disclosure,
+or a share (`share.asks_share`), never a revision.
 """
 
 from __future__ import annotations
@@ -29,13 +33,14 @@ from typing import Any, Final
 import server.memory.store as memory_repo
 from server.auth import namespace_labels
 from server.core import label_scope, naming, request_work
+from server.core.ch import get_client
 from server.core.errors import LabelTooWideError, PreconditionFailedError, ValidationError
 from server.core.label_scope import ItemRef
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemoryUpdateByIdInput, MemoryUpdateByIdOutput
 from server.memory.api.models_labels import Disclosure
-from server.memory.app import declassify, disclosure, labels, publish_requests, share
+from server.memory.app import declassify, disclosure, labels, pin_guard, publish_requests, share
 from server.memory.app.get_output import set_input_from_row
 from server.memory.app.id_namespace import (
     checking_id,
@@ -53,7 +58,7 @@ from server.memory.domain.provenance import (
     is_declarable,
 )
 from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE
-from server.memory.store.rows import MemoryRow, serves_unread_text
+from server.memory.store.rows import MemoryRow, identity_of, serves_unread_text
 from server.operations.base import Role
 
 OP: Final = "memory.update_by_id"
@@ -120,12 +125,16 @@ async def handle_disclosure_by_id(
     # text the read did not carry cannot be; and a kind's row the disclosure would store
     # apart, a kept row's copy as memory.set's dry run refuses it, a labelled row rewritten
     # in place in its shadow. A kept row's copy judges again the version it is served, for
-    # one that moved since this read.
+    # one that moved since this read, and meets the pin guard on memory.set's path at the
+    # confirm, so only its preview is judged here, and only where memory.set is served the
+    # kept row (`_confirm_serves_row`).
     if revised.kept and serves_unread_text(row):
         raise nested_value_refusal()
     refused = disclosure.kind_disclosure_refusal(row.memory_type, row.tags, entries)
     if refused is not None:
         raise refused
+    if not revised.kept or (preview is not None and await _confirm_serves_row(read, target)):
+        await _refuse_beside_pin(row, target)
     if preview is not None:
         return MemoryUpdateByIdOutput(updated=False, dry_run=True, disclosure_preview=preview)
     subject = await disclosure.with_item_set(subject)
@@ -144,6 +153,40 @@ async def handle_disclosure_by_id(
     if revised.kept:
         await publish_requests.close_on_disclosure(input.org, str(row.memory_id), target)
     return MemoryUpdateByIdOutput(updated=True)
+
+
+async def _refuse_beside_pin(row: MemoryRow, target: str) -> None:
+    """Refuse a disclosure as `pin_guard.refuse_relabelled` refuses the version it would
+    store: the row without its items or a kept entry (`disclosure.copy_label`; a labelled
+    row's rewrite also keeps the row's run, `declassify.drop_items_label`, which no pin
+    check reads), in the target's shadow while that label stores it apart, else in the
+    target. Its text reaches readers the items or the kept entry left out, so a pinned row
+    of another identity among the rows that label is judged beside holds the key against
+    it, as against a new text (`pin_guard.reaches_past`): a labelled row's disclosure and
+    its preview, and a kept row's preview where its confirm's memory.set is served that
+    row and judges the copy so over it (`_confirm_serves_row`)."""
+    label = disclosure.copy_label(*label_rules.row_label(row))
+    stored = naming.shadow_of(target) if label.stored_apart else target
+    columns = {"namespace": stored, **labels.label_columns(label)}
+    await pin_guard.refuse_relabelled(row, columns, ch=get_client())
+
+
+async def _confirm_serves_row(read: _Read, target: str) -> bool:
+    """Whether memory.set, writing the copy of a kept row's disclosure to `target`, is
+    served that row, the version it judges the copy over (`labels.key_pair`, read only
+    then): for the row's person disclosing to its own target, while no newer version of the
+    key is served to them. memory.set serves a kept version to its person alone, so a holder
+    through a publication request is served another version of the key or none; so is a
+    person disclosing to a target their own request names, which does not hold the kept
+    row. Those previews are not judged beside pins, so they can pass where their confirm is
+    refused."""
+    if target != read.own:
+        return False
+    row = read.row
+    writer = identity_of(row).model_copy(update={"namespace": target})
+    served = (await labels.key_pair(writer, row.memory_key, scope=request_scope())).served
+    at = (row.memory_id, row.namespace, row.version)
+    return served is not None and (served.memory_id, served.namespace, served.version) == at
 
 
 @dataclass(frozen=True, slots=True)
