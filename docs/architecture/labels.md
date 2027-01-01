@@ -1476,8 +1476,8 @@ reads of the served-read log and of the pins' `used` labels by name and id
 and hold the figures back where the org may hold a labelled row, and their scans of the
 namespace and its history hold them back by the request's scope: `curator.rows_tagged`,
 `pinned_rows` and `citing_rows` (the worklist's changed-evidence kind also reads
-`citing_rows`), the proposal counts `proposal_queue` and `proposals_filed`, the proposals a
-model may be asked about (`opinion_rows`) and the pass's `publication_keys`. The
+`citing_rows`), the proposal counts `proposal_queue` and `proposals_filed` and the
+proposals a model may be asked about (`opinion_rows`). The
 reads of a namespace's event refs decide the same way
 (`event_refs.cued_in_namespace`, `code_namespaces_of`, `has_cued_refs`, through
 `event_refs._shown`): a ref holds no label column, so where the scope leaves out rows of the
@@ -1627,11 +1627,12 @@ type, digests and profile, and the rule scans of `namespace.audit` and `namespac
 decide under the scope they load (`request_work.scope_and_withhold`), and their answers
 count only the rows the condition admits. The audit's scan-ceiling check counts every vector
 row of the namespace, as the write's flag does, so under a scope that leaves rows of the
-namespace out it does not run and is named in `skipped` as `label_scoped`. The setup
-checks' read of the namespace's documents, in `curator.status`, reads labelled rows by the
-names and holds nothing on its own; the queue's counts and the rows `opinions` lists hold
-by the scope, as each read of the findings does. The scope and the org decide the store
-figures once, before the first read, whichever sections a call asks for
+namespace out it does not run and is named in `skipped` as `label_scoped`. In
+`curator.status`, the setup checks' read of the namespace's documents and the `stale`
+section's read of code links (`code_links.stale_of_served`) read labelled rows by the names
+and hold nothing on their own; the queue's counts and the rows `opinions` lists hold by the
+scope, as the curator store's reads do. The scope and the org decide the store figures
+once, before the first read, whichever sections a call asks for
 (`curator_status.handle_curator_status`).
 `curator.opinions_request` reads the chosen proposals under the scope with `FINAL` across
 the namespace and decides the same way before its first read
