@@ -37305,46 +37305,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       checks N's side; the mixed-version gate does not check this rule.
 
 1399. **The scans by namespace name of documents, conversation and evidence turns and
-      records, the `loom.memory` scans of a namespace's tuning and taxonomy, of a run's
-      derivations and the others `labels.md` names beside them, the `loom.working_memory`
-      and `loom.memory_embeddings` scans it names and the keyed reads of
-      `loom.memory_usage_events`, hold the request's store figures back as rule 1169's
-      reads do** (no migration, no setting, no stored form, no wire field;
+      records, and the `loom.memory` scans of a namespace's tuning and taxonomy and of a
+      run's derivations, hold the request's store figures back as rule 1169's reads do**
+      (no migration, no setting, no stored form, no wire field;
       `request_work.decided_scope`, `request_work.decided_terms`,
       `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
       From N, these reads also hold back the statement count, rows and bytes read of their
       request, under either memory authority: a scan by namespace name of the documents,
       chunks, document copies, parses, marks or links other than rule 1394's list, folder,
       stale-page and repository reads, a conversation import's turns, the evidence turns,
-      the records or the record fields, the namespace tuning reads, the taxonomy's counts,
-      the run derivations and report key read, the precedents' evidence read, the conflict,
-      pending proposal and duplicate reads and the served-reads and credit pick over
-      `loom.memory`, the scratchpad block reads over `loom.working_memory` and the key
-      reads over `loom.memory_embeddings`, each under a scope whose condition reads a label
-      column, or under any scope in an org that may hold a labelled row (the merged granule
-      that holds a target's last rows can hold a shadow's first rows), and a read of a
-      row's usage events by its stored name and id in such an org: `knowledge.search`,
-      `knowledge.inspect`, `knowledge.grep`, `knowledge.dedup_list`,
-      `knowledge.source.inspect`, the duplicate checks of `knowledge.add`,
-      `conversation.undo_import`, `memory.recall`, `memory.ask`, `namespace.taxonomy`,
-      `namespace.tune`, `run.complete`, `run.get`, `conflicts.list`,
-      `conflicts.propose_revision`, `memory.proposals`, `memory.dedup_list`,
-      `memory.dedup_collapse`, `memory.health`, `procedure.match`, `memory.outcome`,
-      `session.receipt`, the pick of the served-reads step of `memory.stack`,
-      `context.pack`, `search.query` and `memory.for_file` when the step ends before the
-      figures are reported, and an import's `memory.set` and `memory.bulk_set` among them;
-      `memory.for_file`'s own scans hold by a rule of their own. Such a request's
-      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
-      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 holds the figures
-      back for these reads only where another read of the same request does, so while both
-      builds serve, a request N-1 serves whose other reads hold nothing keeps those
-      figures, which grow with a row the caller is not served, and the same request served
-      by N reports none. `namespace.summary` also decides before its type counts, its
-      first reads, on N; on both builds its served sum decides before its own statement
-      (`served.read_sum`), so a summary that completes reports the same figures on either.
-      Both builds answer the same body and write the same rows. A rollback needs no step.
-      `tests/unit/test_shadow_granule_scans.py` and
-      `tests/unit/test_memory_scan_store_figures.py` check N's side; the mixed-version gate
+      the records or the record fields, and the namespace tuning reads, the taxonomy's
+      counts, the run derivations and the precedents' evidence read over `loom.memory`,
+      each under a scope whose condition reads a label column, or under any scope in an
+      org that may hold a labelled row (the merged granule that holds a target's last rows
+      can hold a shadow's first rows): `knowledge.search`, `knowledge.inspect`,
+      `knowledge.grep`, `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate
+      checks of `knowledge.add`, `conversation.undo_import`, `memory.recall`,
+      `memory.ask`, `namespace.taxonomy`, `namespace.tune`, `run.complete` and `run.get`
+      among them. Such a request's `Server-Timing` carries no `ch` or `pg` part and its
+      ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. N-1 holds the figures back for these reads only where another
+      read of the same request does, so while both builds serve, a request N-1 serves
+      whose other reads hold nothing keeps those figures, which grow with a row the caller
+      is not served, and the same request served by N reports none. `namespace.summary`
+      also decides before its type counts, its first reads, on N; on both builds its
+      served sum decides before its own statement (`served.read_sum`), so a summary that
+      completes reports the same figures on either. Both builds answer the same body and
+      write the same rows. A rollback needs no step.
+      `tests/unit/test_shadow_granule_scans.py` checks N's side; the mixed-version gate
       does not check this rule.
 
 1400. **`profile.structured` counts only the facts a profile is built from, waits only for
@@ -37492,6 +37480,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_legal_hold_ops.py` and
       `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
       does not check this rule.
+
+1405. **The `loom.memory` scans of conflicts, pending proposals, duplicates and the
+      served-reads and credit pick, the `loom.working_memory` scratchpad reads, the
+      `loom.memory_embeddings` key reads and the keyed reads of `loom.memory_usage_events`
+      hold the request's store figures back as rule 1399's reads do** (no migration, no
+      setting, no stored form, no wire field; `request_work.decided_scope`,
+      `request_work.decided_terms`, `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). From N, these reads also hold back the
+      statement count, rows and bytes read of their request, under either memory
+      authority: the run report key read, the conflict, pending proposal and duplicate
+      reads and the served-reads and credit pick over `loom.memory`, the scratchpad block
+      reads over `loom.working_memory` and the key reads over `loom.memory_embeddings`,
+      each under a scope whose condition reads a label column, or under any scope in an
+      org that may hold a labelled row (the merged granule that holds a target's last rows
+      can hold a shadow's first rows), and a read of a row's usage events by its stored
+      name and id in such an org: `conflicts.list`, `conflicts.propose_revision`,
+      `memory.proposals`, `memory.dedup_list`, `memory.dedup_collapse`, `memory.health`,
+      `procedure.match`, `memory.outcome`, `session.receipt`, the pick of the served-reads
+      step of `memory.stack`, `context.pack`, `search.query` and `memory.for_file` when
+      the step ends before the figures are reported, and an import's `memory.set` and
+      `memory.bulk_set` among them; `memory.for_file`'s own scans hold by a rule of their
+      own. Such a request's `Server-Timing` carries no `ch` or `pg` part and its ledger
+      row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      holds the figures back for these reads only where another read of the same request
+      does, so while both builds serve, a request N-1 serves whose other reads hold
+      nothing keeps those figures, which grow with a row the caller is not served, and the
+      same request served by N reports none. Both builds answer the same body and write
+      the same rows. A rollback needs no step.
+      `tests/unit/test_memory_scan_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 
