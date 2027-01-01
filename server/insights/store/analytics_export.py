@@ -17,7 +17,7 @@ from typing import Any
 from server.core import pg_registry
 from server.core.ch import CHClient
 from server.core.event_source import ALL_EVENTS, not_egress_sql
-from server.core.naming import not_reserved_sql
+from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED, not_reserved_sql
 
 # One row per (org, namespace, agent, operation, kind, transport, traffic
 # class) of UTC day {day:Date}. `kind` is 'request', 'worker' (a worker pass),
@@ -142,6 +142,8 @@ STATEMENT_SETTINGS = (
     + ", read_overflow_mode_leaf = 'throw', timeout_overflow_mode_leaf = 'throw'"
     # FINAL merges every version before the tombstone filter reads it.
     + ", optimize_move_to_prewhere_if_final = 0, do_not_merge_across_partitions_select_final = 0"
+    # The namespaces' FINAL read of loom.memory skips the reserved names' granules by its index.
+    + "".join(f", {name} = {value!r}" for name, value in MEMORY_FINAL_SKIPS_RESERVED.items())
     + ", aggregate_functions_null_for_empty = 0, "
     "output_format_parquet_string_as_string = 1, output_format_parquet_date_as_uint16 = 0"
 )

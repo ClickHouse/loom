@@ -1,8 +1,9 @@
 """Work for a registered source books to it. A sync turn tags its statements
-`worker.<name>.turn st_<32 hex>` and writes one worker row of that operation under that
-turn id with the source in `args['source_id']`, whatever it spent, holding its own spend
-alone; a mirror's turn writes none. A request that proved a source carries it on its own row, and an MCP call
-starts with no source. `cost.summary` joins the query-log CPU to the rows by those ids."""
+`worker.<name>.turn st_<32 hex> <call tag>` and writes one worker row of that operation
+under that turn id and call tag with the source in `args['source_id']`, whatever it spent,
+holding its own spend alone; a mirror's turn writes none. A request that proved a source
+carries it on its own row, and an MCP call starts with no source. `cost.summary` joins the
+query-log CPU to the rows by the call tag."""
 
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ SOURCE_ID = "5f0c1d2e-0000-4000-8000-000000000001"
 OTHER_SOURCE_ID = "5f0c1d2e-0000-4000-8000-000000000002"
 IDENTITY = {"org": ORG, "namespace": NS, "agent": "agent-a", "user_id": "-", "session_id": "-"}
 TURN_ID = re.compile(r"st_[0-9a-f]{32}")
+CALL_TAG = re.compile(r"[0-9a-f]{32}")
 
 
 @pytest.fixture
@@ -74,7 +76,8 @@ def test_a_turn_tags_its_statements_with_the_operation_and_its_own_id() -> None:
     tag, booked, t = _isolated(turn)
     assert TURN_ID.fullmatch(t.turn_id)
     assert t.turn_id.startswith(source_context.TURN_ID_PREFIX)
-    assert tag == f"worker.knowledge_source_sync {t.turn_id}"
+    assert CALL_TAG.fullmatch(t.call_tag)
+    assert tag == f"worker.knowledge_source_sync {t.turn_id} {t.call_tag}"
     assert booked == SOURCE_ID
     assert source_context.current() is None
 
@@ -82,7 +85,7 @@ def test_a_turn_tags_its_statements_with_the_operation_and_its_own_id() -> None:
 def test_a_worker_row_inside_a_turn_carries_the_turn_id_and_the_source(
     worker_rows: list[AgentEvent],
 ) -> None:
-    def turn() -> str:
+    def turn() -> source_context.SourceTurn:
         with source_context.for_source(SOURCE_ID, operation="worker.knowledge_source_sync") as t:
             cost_accumulator.begin_op().add_embed("text-embedding-3-small", 500)
             emit_worker_cost_event_for(
@@ -91,11 +94,12 @@ def test_a_worker_row_inside_a_turn_carries_the_turn_id_and_the_source(
                 operation="worker.knowledge_source_sync",
                 started=time.monotonic(),
             )
-            return t.turn_id
+            return t
 
-    turn_id = _isolated(turn)
+    t = _isolated(turn)
     (row,) = worker_rows
-    assert (row.kind, row.request_id, row.args["source_id"]) == ("worker", turn_id, SOURCE_ID)
+    assert (row.kind, row.request_id, row.args["source_id"]) == ("worker", t.turn_id, SOURCE_ID)
+    assert row.call_tag == t.call_tag
     assert row.embedding_tokens == 500
 
 
@@ -108,7 +112,7 @@ def test_a_worker_row_outside_a_turn_names_no_source(worker_rows: list[AgentEven
 
     _isolated(work)
     (row,) = worker_rows
-    assert row.request_id == ""
+    assert (row.request_id, row.call_tag) == ("", "")
     assert "source_id" not in row.args
 
 
@@ -117,19 +121,23 @@ def test_a_sync_turn_writes_one_row_with_its_source_and_turn_id_when_it_spent_no
 ) -> None:
     src = KnowledgeSource(org=ORG, namespace=NS, name="docs", kind="notion", source_id=SOURCE_ID)
 
-    def turn() -> tuple[str, str]:
+    def turn() -> tuple[source_context.SourceTurn, str]:
         with source_sync._turn_row(src, source_sync.WORKER):
             t = source_context.current()
             assert t is not None
-            return t.turn_id, ch.current_query_tag()
+            return t, ch.current_query_tag()
 
-    turn_id, tag = _isolated(turn)
+    t, tag = _isolated(turn)
     (row,) = worker_rows
     # An operation of its own: the mining calls' share of the cap does not read it.
     operation = "worker.knowledge_source_sync.turn"
     assert (row.org, row.namespace, row.operation) == (ORG, NS, operation)
-    assert (row.request_id, row.args["source_id"]) == (turn_id, SOURCE_ID)
-    assert tag == f"{operation} {turn_id}"
+    assert (row.request_id, row.call_tag, row.args["source_id"]) == (
+        t.turn_id,
+        t.call_tag,
+        SOURCE_ID,
+    )
+    assert tag == f"{operation} {t.turn_id} {t.call_tag}"
     assert (row.upstream_cost_usd, row.embedding_tokens, row.llm_calls) == (0.0, 0, 0)
 
 

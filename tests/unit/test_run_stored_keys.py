@@ -93,7 +93,7 @@ def _may_hide(monkeypatch: pytest.MonkeyPatch) -> None:
     scope = LabelScope(
         targets=("n",), shadows={"n~derived": (7,)}, loaded={"n~derived": frozenset({7, 9})}
     )
-    assert not scope.hides_none_of("n")
+    assert not label_scope.keeps_every_row(scope, "n")
 
     async def load(org: str, targets: Any) -> LabelScope:
         return scope
@@ -872,20 +872,21 @@ def test_run_list_folds_counts_and_orders_by_the_lists_the_caller_is_served(
     lists hold only keys hidden from it would sit under `with`, be counted there and rank
     first by `relied_on_desc`, telling of those keys, where its rows answer it empty. Such a
     caller's page, count and order read every run's lists as empty; any other caller's read
-    them as stored. Whether the scope is read at all follows the request's filter and
-    order alone."""
+    them as stored. Whether the rule for every key of the namespace is asked at all
+    (`key_holders.names_served`) follows the request's filter and order alone."""
+    from server.memory.app import key_holders
+
     fake, _, h = ledger
     if hides:
         _may_hide(monkeypatch)
     asked: list[str] = []
-    judge = LabelScope.hides_none_of
+    judge = key_holders.names_served
 
-    def hides_none_of(self: LabelScope, target: str, sets: Any = None) -> bool:
-        if sets is None:
-            asked.append(target)
-        return judge(self, target, sets)
+    async def names_served(org: str, namespace: str) -> bool:
+        asked.append(namespace)
+        return await judge(org, namespace)
 
-    monkeypatch.setattr(LabelScope, "hides_none_of", hides_none_of)
+    monkeypatch.setattr(key_holders, "names_served", names_served)
     expected = {
         "with": runs_store.MEMORY_ACTIVE_UNSERVED if hides else runs_store.MEMORY_ACTIVE,
         "without": runs_store.HOLLOW_UNSERVED if hides else runs_store.HOLLOW,
@@ -906,7 +907,7 @@ def test_run_list_folds_counts_and_orders_by_the_lists_the_caller_is_served(
         used = runs_store.LIST_ORDERS[fallen if hides else order]
         assert f"ORDER BY {used}" in " ".join(_page_statement(fake).split())
     assert asked == ["n"] * 4
-    # A request whose filter, order and fields read no list reads nothing of the scope.
+    # A request whose filter, order and fields read no list asks nothing of the rule.
     asked.clear()
     _page(fake, [])
     asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n", fields=["run_id"])))
@@ -995,7 +996,15 @@ def test_a_run_storing_only_hidden_keys_folds_and_ranks_as_one_storing_none() ->
     def listed(fold: str, order: str = "started_desc") -> tuple[list[str], int]:
         page = asyncio.run(
             runs_store.list_runs(
-                ch, "o", "n", where=[fold], params={}, limit=10, offset=0, order_by=order
+                ch,
+                "o",
+                "n",
+                where=[fold],
+                params={},
+                limit=10,
+                offset=0,
+                order_by=order,
+                pass_figures=True,
             )
         )
         n = asyncio.run(runs_store.count_runs(ch, "o", "n", where=[fold], params={}))

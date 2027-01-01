@@ -19,8 +19,9 @@ ORG = "acme"
 
 class _Reads:
     """A grant read that counts its calls and answers each with the next rank, holding each
-    answer until `go` is set; it raises while `fail` is set. `tags` and `bags`: each call's
-    query tag and request work bag."""
+    answer until `go` is set; it raises while `fail` is set. `tags`, `comments` and `bags`:
+    each call's query tag, the `log_comment` its statement would send and its request work
+    bag, on which it notes one statement of 500 rows, as the client notes a summary."""
 
     def __init__(self) -> None:
         self.calls = 0
@@ -28,12 +29,15 @@ class _Reads:
         self.go.set()
         self.fail = False
         self.tags: list[str] = []
+        self.comments: list[str] = []
         self.bags: list[request_work.RequestWork | None] = []
 
     async def __call__(self, org: str, subject: str) -> grant_cache.GrantMap:
         self.calls += 1
         self.tags.append(ch.current_query_tag())
+        self.comments.append(str(ch.query_settings().get("log_comment", "")))
         self.bags.append(request_work.current())
+        request_work.note_ch_summary({"read_rows": 500, "read_bytes": 500, "elapsed_ns": 1})
         rank = self.calls
         await self.go.wait()
         if self.fail:
@@ -270,6 +274,52 @@ async def test_a_read_ahead_carries_its_step_and_no_requests_work_bag(
     await _settled()
     assert reads.tags == ["memory.get req-1", "memory.get req-1 grant_cache.read_ahead"]
     assert reads.bags == [bag, None]
+
+
+@pytest.mark.asyncio
+async def test_inside_a_request_a_read_and_its_read_ahead_send_the_op_alone(
+    reads: _Reads, clock: ManualClock
+) -> None:
+    """Inside a request every read is private work (`grant_cache._uncounted`): the miss's
+    statement and the read-ahead's send the op alone as `log_comment`, with no request id
+    and no step, and count on no work bag."""
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag), ch.query_tag("memory.get req-1"):
+        assert await _rank() == 1
+        clock.advance(5.0)
+        assert await _rank() == 1
+    await _settled()
+    assert reads.calls == 2
+    assert reads.comments == ["memory.get", "memory.get"]
+    assert reads.bags == [None, None]
+    assert (bag.ch_statements, bag.ch_read_rows) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_joins_a_read_another_started_counts_nothing(
+    reads: _Reads,
+) -> None:
+    """Two requests that miss together share one read: neither the one that started it nor
+    the one that joined it counts any of it."""
+    reads.go.clear()
+    first, second = request_work.RequestWork(), request_work.RequestWork()
+
+    async def asks(bag: request_work.RequestWork, request_id: str) -> int | None:
+        with (
+            request_work.http_owner({}),
+            request_work.bind(bag),
+            ch.query_tag(f"memory.get {request_id}"),
+        ):
+            return await _rank()
+
+    started = asyncio.create_task(asks(first, "req-1"))
+    await asyncio.sleep(0)
+    joined = asyncio.create_task(asks(second, "req-2"))
+    await asyncio.sleep(0)
+    reads.go.set()
+    assert list(await asyncio.gather(started, joined)) == [1, 1]
+    assert reads.calls == 1
+    assert [(b.ch_statements, b.ch_read_rows) for b in (first, second)] == [(0, 0), (0, 0)]
 
 
 @pytest.mark.asyncio

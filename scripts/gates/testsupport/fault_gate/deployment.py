@@ -16,7 +16,8 @@ content     The postgres deployment with its content shards: two pooled shards a
             shard keeps its data on a local object store behind a filesystem cache
             (dev/clickhouse-shard/), the layout ClickHouse Cloud uses, so the oracle reads
             each search's reads from the object store (cold_reads.py, I4). The workers back
-            the shards up to an S3 store of the run's own.
+            the shards up to an S3 store of the run's own, where the oracle reads each
+            shard's backups (shard_backups.py, I5).
 
 Each has the stub embedder, the reference extractor and the test end-user issuer. Every
 container, network and process carries the run id and is removed by exact name when the run
@@ -51,9 +52,10 @@ from typing import Any, TypeVar
 
 import httpx
 
-from scripts.gates.testsupport.fault_gate import cold_reads, schedule
+from scripts.gates.testsupport.fault_gate import cold_reads, schedule, shard_backups
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
 from scripts.gates.testsupport.fault_gate.object_store import S3_ENV, S3_IMAGE
+from scripts.gates.testsupport.fault_gate.oracle import Report
 from server.cli.cell import new_credential
 from server.core.election_fence import ELECTION
 from tests.integration._fault_proxy import FaultProxy
@@ -598,6 +600,14 @@ class Deployment:
     def plant_cold_read(self) -> str:
         """The self-check's I4 plant on a content shard: the query id of a search statement
         that read a scanned table from the object store; '' without shards."""
+        return ""
+
+    def judge_backups(self, report: Report) -> None:
+        """I5 over the content shards' backups, read now; nothing without shards."""
+
+    def plant_failed_backup(self) -> str:
+        """The self-check's I5 plant: the content shard one of whose backups failed; ''
+        without shards."""
         return ""
 
     # -- memory -----------------------------------------------------------------------------
@@ -1225,6 +1235,8 @@ class ContentDeployment(PostgresDeployment):
         super().__init__(run_id, out)
         self.shard_ports: dict[str, int] = {}
         self.backup_destination = ""
+        # Each shard's newest complete backup at the last oracle: the next one needs another.
+        self._backed_up: dict[str, str] = {}
         # The search statements I4 has judged, and when the shards were last read.
         self._judged: set[str] = set()
         self._read_at = 0
@@ -1339,6 +1351,20 @@ class ContentDeployment(PostgresDeployment):
         sql = "SELECT count() FROM fg_plant.vector_codes WHERE NOT ignore(b)"
         self.shard_query(shard, sql, settings)
         return query_id
+
+    def judge_backups(self, report: Report) -> None:
+        payload = {"shards": self.shard_ports, "over": self._backed_up}
+        found = shard_backups.loaded(self.child("backups", payload))
+        self._backed_up |= {f.shard: f.newest for f in found if f.newest}
+        shard_backups.judge(SHARDS, found, report)
+
+    def plant_failed_backup(self) -> str:
+        shard = SHARDS[1]
+        target = f"S3('{self.backup_destination}/fg-plant-{self.run_id}/')"
+        # Sent async, as the worker sends one: the statement answers, and the failure is
+        # left in `system.backups` alone.
+        self.shard_query(shard, f"BACKUP DATABASE fg_missing TO {target} ASYNC")
+        return shard
 
 
 PROFILES: dict[str, type[Deployment]] = {

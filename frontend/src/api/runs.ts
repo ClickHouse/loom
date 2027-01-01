@@ -44,6 +44,10 @@ export interface RunRow {
   metadata: Record<string, unknown>;
   budget_usd: number; // 0 = none
   budget_seconds: number;
+  /** True on a curator pass whose figures the server withholds, since the caller's labels
+   *  may hide a row of the namespace: `completed_at` is "", `duration_ms` 0 and `metadata`
+   *  holds only `mode`, not counted. Absent on every other row and from an earlier build. */
+  counts_withheld?: boolean;
   /** `pass`, `fail`, or "" when not graded; the source, reason and time come with it. */
   grade: string;
   grade_source: string;

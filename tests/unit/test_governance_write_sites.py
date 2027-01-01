@@ -48,6 +48,9 @@ JOURNALLED_ELSEWHERE = {
     "server.cli.instance_import._narrow": _IMPORT,
     "server.cli.instance_import._links": _IMPORT,
     "server.cli.instance_import._insert_admitted": _IMPORT,
+    "server.erasure.store.org_scope._drop_partitions": (
+        "org_delete._recorded journals org.delete before the first erase step"
+    ),
     "server.erasure.store.steps_ledgers.scrub_released_holds_by_namespace": _ERASURE,
     "server.knowledge.store.source_rules.delete_namespaces": _ERASURE,
     "server.knowledge.store.sources.erase_connected_owner": _ERASURE,

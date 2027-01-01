@@ -618,6 +618,8 @@ async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: La
         if not body.dry_run:
             count_write("error")  # the write below, which counts its own, is not reached
         raise
+    # A kind's row is refused a label stored apart, as memory.set refuses it.
+    body._kind_row = labels.is_kind_row(body.memory_type, body.tags)
     try:
         with protection.unanswered():
             return await write.handle_memory_set(body, op=body._audited_as)
@@ -641,7 +643,8 @@ def _answer_alone(
     in `out` where the batch lists its verdict; a 4xx refusal of the write, and the one a
     dry run's pinned rejection stands for, as the batch answers it. Its `next` names the
     call options (`skipped`) and the entry fields, set off their defaults, that the write
-    alone did not apply."""
+    alone did not apply. A stored row's label columns ride it too, off the wire
+    (`_BulkSetResult._stored_label`)."""
     if isinstance(done, _BulkSetResult):
         return done
     if isinstance(done, HTTPException | LoomServerError):
@@ -664,6 +667,8 @@ def _answer_alone(
     )
     if version:
         result._set_chunks = done._set_chunks
+        if done._row:
+            result._stored_label = label_rules.label_ids(done._row)
     return result
 
 

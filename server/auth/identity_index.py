@@ -12,10 +12,10 @@ within CLAIM_TTL_S of it (`bounded`), so a failure between them leaves at most a
 no account, which only misroutes a sign-in to an org that refuses it, never an account
 with no row; a failed `add` fails its write (503). Under `fixed` nothing reads the index
 for sign-in, so every post is best effort and runs on its own: the write never waits for
-the router. A best-effort post (every post under `fixed`; a `remove` and a grant writer's
-post, which follow a write already stored, under `personal` too) that fails is logged at
-most once a minute, counted on `loom.identity_index.posts_skipped` and left to the daily
-reconcile.
+the router. Under `personal` only an add posted before its account write fails that write:
+every post that follows a write already stored is best effort too. A best-effort post that
+fails is logged at most once a minute, counted on `loom.identity_index.posts_skipped` and
+left to the daily reconcile.
 """
 
 from __future__ import annotations
@@ -132,40 +132,38 @@ async def invited(email: str, org: str) -> None:
         await _best_effort("index add", "add", {"rows": [row]}, org)
 
 
-async def removed(email: str, org: str) -> None:
-    """`email`'s row of `org` (best effort; the reconcile deletes what this misses)."""
+async def removed(email: str, org: str, *, settled: bool = False) -> None:
+    """`email`'s row of `org` (best effort; the reconcile deletes what this misses). With
+    `settled` the router keeps a row an add refreshed within `identity.SETTLED_GRACE_S`."""
     if on() and email:
-        body = {"email": index_email(email), "org": org}
+        body: dict[str, Any] = {"email": index_email(email), "org": org}
+        if settled:
+            body["settled"] = True
         await _best_effort("index remove", "remove", body, org)
 
 
 async def named(org: str, email: str) -> bool:
     """Whether an active account of `org` names `email`, as the router keys an address
-    (`hashing.index_email`), read past every write that landed."""
-    from server.core.ch import get_client, own_write_reads
+    (`hashing.index_email`), read past every write that landed. Only a cell keeps the index
+    (`on`), and a cell runs under the Postgres authority (`cell.settings_problem`), so this
+    and `granted` read the heads alone. Private work inside a request
+    (`ch.uncounted_in_request`): the read takes in other active accounts of the org too."""
+    from server.core.ch import uncounted_in_request
 
-    if pg.enabled():
-        # Compared here, as the router keys an address: Postgres's lower() folds by the
-        # database's locale. A release, a delete, a relink, a deactivation and each email
-        # grant's revoke ask, so the head narrows the rows first: after NFKC only an ASCII
-        # character lower-cases to ASCII, so an ASCII key is part of every address it
-        # matches once that is NFKC'd with its ASCII letters lowered.
-        key = index_email(email)
-        where, args = "org = $1 AND active AND contact_email <> ''", [org]
-        if key.isascii():
-            address = pg_registry.folded("normalize(contact_email, NFKC)")
-            where += f" AND strpos({address}, $2) > 0"
-            args.append(key)
+    key = index_email(email)
+    # Compared here, as the router keys an address: Postgres's lower() folds by the
+    # database's locale. Every write that takes an address off an account or a grant asks,
+    # so the head narrows the rows first: after NFKC only an ASCII character lower-cases to
+    # ASCII, so an ASCII key is part of every address it matches once that is NFKC'd with
+    # its ASCII letters lowered.
+    where, args = "org = $1 AND active AND contact_email <> ''", [org]
+    if key.isascii():
+        address = pg_registry.folded("normalize(contact_email, NFKC)")
+        where += f" AND strpos({address}, $2) > 0"
+        args.append(key)
+    with uncounted_in_request():
         rows = await pg_registry.select(("contact_email",), where, *args)
-        return any(index_email(str(r["contact_email"])) == key for r in rows)
-    with own_write_reads():
-        row = await get_client().query_one(
-            "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
-            "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(contact_email))) = {email:String} "
-            "AND active = 1 LIMIT 1",
-            params={"org": org, "email": index_email(email)},
-        )
-    return row is not None
+    return any(index_email(str(r["contact_email"])) == key for r in rows)
 
 
 async def holds_registry_rows(org: str) -> bool:
@@ -186,18 +184,63 @@ async def holds_registry_rows(org: str) -> bool:
     return row is not None
 
 
+async def granted(org: str, email: str) -> bool:
+    """Whether a live grant of `org` is stored under `email`, read past every write that
+    landed, and compared as the router keys an address. Private work inside a request, as
+    `named` is."""
+    from server.core import pg_grants
+    from server.core.ch import uncounted_in_request
+    from server.core.grant_sql import LIVE_GRANT
+
+    key = index_email(email)
+    # A subject of ASCII alone is compared by its lower(), as the grant reads compare one
+    # (`namespace_grants_by_subject`). One past ASCII may key as the address only once
+    # NFKC'd, so it is read back (`namespace_grants_wide_subjects`) to be compared here, and
+    # only when it holds an ASCII '@': the grant write and the reconcile post an invited row
+    # for no other subject.
+    where = (
+        f"org = $1 AND {LIVE_GRANT} AND (lower(subject) = $2"
+        " OR (octet_length(subject) > length(subject) AND strpos(subject, '@') > 0))"
+    )
+    with uncounted_in_request():
+        subjects = await pg_grants.subjects(where, org, key)
+    return any(index_email(s) == key for s in subjects)
+
+
 async def account_gone(email: str, org: str) -> None:
     """After an account write that took `email` off an active account of `org` (a release,
-    a delete, a relink): its row goes unless another active account still names it."""
+    a delete, a relink): its row goes unless another active account still names it, and
+    comes back invited while a live grant of the org is stored under it, as the reconcile
+    writes it (an add never lowers a row). Another writer's add of `email` may land before
+    the remove while its account write, which these reads did not see, is in flight. That
+    write lands within CLAIM_TTL_S of its add (`bounded`), so the remove is `settled`: the
+    router keeps a row seen within twice that (`identity.SETTLED_GRACE_S`)."""
     if not on() or not email:
         return
     try:
-        still = await named(org, email)
+        if await named(org, email):
+            return
+        held = await granted(org, email)
     except Exception as e:  # noqa: BLE001 — the account write stands; the reconcile repairs
         _skipped("index remove", e)
         return
-    if not still:
-        await removed(email, org)
+    await removed(email, org, settled=True)
+    if held:
+        await invited(email, org)
+
+
+async def grant_gone(email: str, org: str) -> None:
+    """After a revoke of a grant of `org` stored under `email`: its row goes unless another
+    live grant of the org is stored under it or an active account names it."""
+    if not on():
+        return
+    try:
+        if await granted(org, email) or await named(org, email):
+            return
+    except Exception as e:  # noqa: BLE001 — the revoke stands; the reconcile repairs
+        _skipped("index remove", e)
+        return
+    await removed(email, org)
 
 
 async def account_reactivated(row: dict[str, Any], org: str) -> None:

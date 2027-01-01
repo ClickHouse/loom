@@ -52,4 +52,6 @@ async def run_pass() -> dict[str, Any]:
         round_id, started = await app.start_or_attach(org)
     except app.OrgElsewhere:  # the org's state changed between the two reads
         return {"skipped": "org_not_taken", **last}
+    except app.OrgAbsorbing:  # its passes would delete the round's rows
+        return {"skipped": "absorb_unlanded", **last}
     return {"started" if started else "attached": round_id, **last}

@@ -1,5 +1,4 @@
-// What the bell's list shows per inbox. Apart from `lib/taskBell.ts`, which the shell
-// carries: this loads with the list, on the bell's first open.
+// Per-inbox counts load with the list on the bell's first open.
 import type { InboxCount } from "../api/tasks";
 import { isQuestionInbox, waitsOnPerson } from "./taskBell";
 

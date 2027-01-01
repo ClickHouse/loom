@@ -15,7 +15,7 @@ import logging
 from collections import Counter
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.auth.context import org_quota_key
+from server.auth.context import set_org_keys
 from server.code.api.models_common import DECISION_LINE_CHARS, CodeDecisionRef
 from server.code.api.models_conventions import CONVENTIONS_FILES_MAX
 from server.code.app.index import pr_overlay as po
@@ -24,7 +24,7 @@ from server.code.app.index import review_brief_build
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.reading_order import Node, reading_order
 from server.core.background import detached_task, register_deferred_task
-from server.core.ch import set_query_tag, set_quota_key
+from server.core.ch import set_query_tag
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations, roots
 from server.settings import settings
@@ -234,13 +234,14 @@ async def _read_conventions(
     key: _ConventionsKey, body: dict[str, Any]
 ) -> tuple[_Conventions, list[Any]]:
     """(the call's answer, the notes it made), the answer kept in `_CONVENTIONS` when the
-    call noted nothing. Its statements are charged to the org, as every read shares them."""
+    call noted nothing. Its statements are charged to the org and counted under its key in
+    the pools' tenant reserve, as every read shares them."""
     from server.code.app.review_brief import call_code_op
     from server.code.domain.index.conventions import UNKNOWN
     from server.code.domain.index.conventions_rules import break_lines
 
     set_query_tag("code.review_brief.conventions")
-    set_quota_key(org_quota_key(key[0]))
+    set_org_keys(key[0])
     # A read every caller shares: a trace root of its own.
     with roots.background("review_brief_conventions"), degradations.scoped() as noted:
         out = await call_code_op("code.conventions", body)

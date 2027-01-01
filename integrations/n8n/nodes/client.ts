@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { Agent, type Body, type Scope, ValidationError } from "@clickhouse/loom";
-import type { FunctionsBase, IExecuteFunctions, INodeProperties, ISupplyDataFunctions } from "n8n-workflow";
+import {
+  NodeOperationError,
+  type FunctionsBase,
+  type IExecuteFunctions,
+  type INode,
+  type INodeProperties,
+  type ISupplyDataFunctions,
+} from "n8n-workflow";
 
 export const identityProperties: INodeProperties[] = [
   { displayName: "Organization", name: "org", type: "string", default: "", required: true },
@@ -78,19 +85,29 @@ export async function memoryClient(context: ISupplyDataFunctions, item: number) 
  * goes once more declaring `labels: []`, content from outside Loom; a server that never
  * refuses it is never sent the field.
  */
-export async function remember(agent: Agent, body: Body<"memory.set">, scope: Scope) {
-  try {
-    return await agent.call("memory.set", body, scope);
-  } catch (error) {
-    if (!(error instanceof ValidationError)) throw error;
-    const { reason, namespaces, setting } = error.detail;
-    if (reason !== "derivation_required" || (Array.isArray(namespaces) && namespaces.length > 0) || setting) {
-      throw error;
+export async function remember(
+  agent: Agent,
+  body: Body<"memory.set"> & { wait_for_verdict?: boolean },
+  scope: Scope,
+  origin: { node: INode; itemIndex: number },
+) {
+  let request = body;
+  for (;;) {
+    try {
+      return await agent.call("memory.set", request, scope);
+    } catch (error) {
+      if (request === body && error instanceof ValidationError) {
+        const { reason, namespaces, setting } = error.detail;
+        if (reason === "derivation_required" && !(Array.isArray(namespaces) && namespaces.length) && !setting) {
+          const declared = { ...body, labels: [] as string[] };
+          request = declared;
+          continue;
+        }
+      }
+      const failure = error instanceof Error ? error : new Error(String(error));
+      throw new NodeOperationError(origin.node, failure, { itemIndex: origin.itemIndex });
     }
   }
-  // Built apart: the SDK's types name `labels` only from the release whose server labels writes.
-  const declared = { ...body, labels: [] as string[] };
-  return agent.call("memory.set", declared, scope);
 }
 
 /**

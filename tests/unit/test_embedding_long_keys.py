@@ -12,6 +12,7 @@ import pytest
 
 from server.core import ch as ch_module
 from server.core.ch_params import FIELD_BYTES, format_bind_value
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.store import bm25_stats, dedup, embeddings, sweeps
@@ -154,6 +155,7 @@ async def test_the_reindex_reads_its_rows_newest_versions_a_form_field_at_a_time
         embedding_model="m",
         force=True,
         limit=2000,
+        label=LabelScope(("n",)),
         ch=ch,  # type: ignore[arg-type]
     )
     assert _fits(ch.sent) and sum(len(p) for p in ch.sent) == 2000

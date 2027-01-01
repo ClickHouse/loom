@@ -86,7 +86,7 @@ def _ch(
         RecordingCH()
         .on("FROM loom.namespaces FINAL", retention_rows)
         .on("GROUP BY memory_type, status, source_class", counts)
-        .on("arrayJoin(tags)", tags or [{"tag": "deploy", "rows": 2}])
+        .on("GROUP BY tag ORDER BY rows DESC", tags or [{"tag": "deploy", "rows": 2}])
         .on("AS item_count", [{"category_id": "c1", "item_count": 1}])
         .on("FROM loom.memory_categories FINAL", [{"category_id": "c1", "rows": 1}])
         .on("ORDER BY updated_at DESC", newest)
@@ -808,7 +808,7 @@ async def test_a_row_revised_between_reads_is_listed_without_a_hash(
     ("read", "needle", "extra"),
     [
         ("view_counts", "GROUP BY memory_type, status, source_class", {}),
-        ("view_tags", "arrayJoin(tags)", {"limit": 5}),
+        ("view_tags", "GROUP BY tag ORDER BY rows DESC", {"limit": 5}),
         ("view_categories", "FROM loom.memory_categories FINAL", {}),
         ("view_newest", "ORDER BY updated_at DESC", {"limit": 5}),
     ],

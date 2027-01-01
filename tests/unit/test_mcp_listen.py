@@ -314,6 +314,30 @@ def test_one_notice_per_toolset_change_and_none_for_the_same_value_or_another_se
     assert frames[1:] == [changed, changed, _FINAL]
 
 
+def test_prompt_and_tool_changes_send_only_the_notice_of_the_list_that_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_listen, "_tick_s", lambda: 1.0)
+    values = {"promptsListChanged": "p1", "toolsListChanged": "t1"}
+
+    async def digest(name: str) -> str:
+        return values[name]
+
+    clock = _Clock(
+        [
+            lambda: values.update(promptsListChanged="p2"),
+            lambda: None,
+            lambda: values.update(toolsListChanged="t2"),
+        ]
+    )
+    frames = _frames(dict.fromkeys(values, True), clock, digest)
+    assert frames[1:] == [
+        _notice("notifications/prompts/list_changed"),
+        _notice("notifications/tools/list_changed"),
+        _FINAL,
+    ]
+
+
 def test_a_quiet_stream_sends_a_keepalive_comment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mcp_listen, "_tick_s", lambda: 1.0)
 

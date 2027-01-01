@@ -177,8 +177,13 @@ def test_a_bulk_entry_whose_head_the_mirror_took_is_refused_under_the_claims(
     assert "writer text" not in store.live_text(PLAIN)
 
 
+@pytest.mark.parametrize(
+    "bulk_delete",
+    [kh.handle_knowledge_bulk_delete, kh.handle_knowledge_bulk_delete_op],
+    ids=["in-process", "op"],
+)
 def test_a_bulk_delete_the_review_refuses_writes_no_governance_record(
-    store: _Claimed, monkeypatch: pytest.MonkeyPatch
+    store: _Claimed, monkeypatch: pytest.MonkeyPatch, bulk_delete: Any
 ) -> None:
     """Fails when a bulk delete records its removal before the review refused it whole:
     replaying the record would delete the documents the call kept."""
@@ -198,9 +203,9 @@ def test_a_bulk_delete_the_review_refuses_writes_no_governance_record(
     monkeypatch.setattr(kh.document_rules, "judge_all", refuse)
     body = KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=[PLAIN, "absent"])
     with pytest.raises(DocumentLockedError):
-        asyncio.run(kh.handle_knowledge_bulk_delete(body))
+        asyncio.run(bulk_delete(body))
     assert recorded == [] and store.documents[PLAIN].superseded_at is None
     monkeypatch.setattr(kh.document_rules, "judge_all", allow)
-    asyncio.run(kh.handle_knowledge_bulk_delete(body))
+    asyncio.run(bulk_delete(body))
     assert recorded == ["knowledge.bulk_delete"]
     assert store.documents[PLAIN].superseded_at is not None

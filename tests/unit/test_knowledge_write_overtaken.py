@@ -205,7 +205,7 @@ def test_a_write_at_an_address_that_holds_a_document_retires_the_older_version(
     assert store.live(URI) == {store.documents[URI].version}
     assert store.live_text(URI) == {"second text"}
     # Retired by the row's publication, not as the write's own chunks.
-    assert (URI, first) in store.retired and store.own_retirements == []
+    assert ("n", URI, first) in store.retired and store.own_retirements == []
 
 
 @WRITES

@@ -178,7 +178,7 @@ async def test_same_versions_are_answered_from_the_memo(monkeypatch: pytest.Monk
     assert [t.value for t in second.tags] == ["ops"]
     # one version read per call, one scan
     assert ns.scans == 1 and len(ns.ch.statements("max(version) FROM loom.memory")) == 2
-    assert list(ns.published) == ["taxonomy.v3@41:7:0:50:50:0"]
+    assert list(ns.published) == ["taxonomy.v4@41:7:0:50:50:0"]
 
 
 async def test_a_new_version_or_other_arguments_recompute(monkeypatch: pytest.MonkeyPatch) -> None:
