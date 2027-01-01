@@ -94,6 +94,7 @@ _TABLES = (
     "vectors",
     "embed_queue",
     "postings",
+    "pair_postings",
     "chunk_terms",
     "access_groups",
     "access_members",

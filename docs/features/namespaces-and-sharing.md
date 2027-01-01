@@ -980,7 +980,7 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `noop`        | `deferred`         | The rule already holds 25 undecided proposals. A run after some are decided proposes it.     |
 | `noop`        | `stopped_matching` | The destination holds a copy the rule proposed, and the rule no longer selects its source.   |
 | `noop`        | `diverged`         | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
-| `refused`     | `collision`        | Another memory in the destination, or an earlier memory of this preview, holds the same key. |
+| `refused`     | `collision`        | Another memory you read in the destination, or an earlier one of this preview, uses the key. |
 | `refused`     | `removed`          | Someone deleted the copy from the destination, and the source has not changed since.         |
 | `refused`     | `rejected`         | A reviewer rejected this text in the destination.                                            |
 | `refused`     | `pending_review`   | The source memory is itself a proposal, or a rejected one.                                   |
@@ -991,7 +991,14 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `refused`     | `is_a_copy`        | The source memory is itself a copy from another namespace.                                   |
 
 A memory the destination already holds an unchanged copy of is counted in `already_copied`
-and not listed. A copy made with `memory.copy_to` counts as the rule's own. The answer
+and not listed. A copy made with `memory.copy_to` counts as the rule's own. A memory you
+are not served at the key, such as one stored under a label you do not read, is no memory
+there for your preview or run: the source is judged as with nothing at its key. A run
+proposes it under a new id over a copy you are not served, and beside any other memory
+you are not served, which it leaves as it is. A run never replaces another memory, so one
+filed at the key with no agent, user or session, where the proposal would be stored,
+refuses the run as `collision` whether you read it or not. A service account's preview and
+run, and a scheduled run, judge every memory at the key. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
 the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
 do not read too.
@@ -1059,7 +1066,7 @@ One memory's refusal does not fail the run. A memory whose source changed betwee
 evaluation and the write is `refused` with `changed`, one whose copy's label names more
 namespaces than `write_label_max_namespaces` or an access mirror is `refused` with
 `label_too_wide` or `derived_from_mirror`, a text on the destination's blacklist is
-`refused` with `blacklisted`, a locked key is `refused` with `held`, and a write that
+`refused` with `blacklisted`, a locked or pinned copy is `refused` with `held`, and a write that
 failed for another reason is `failed` with the error code. A later run tries a `failed`
 memory again.
 
@@ -2288,7 +2295,9 @@ milliseconds, so one that slow means the window's statements, sent one after ano
 would not answer in time either. A count that failed is null, and so is `upstream_edges`
 when its read failed or was cut short. `memory.backlinks` answers `dependents_total`:
 the counted links into its key whose source key holds a live memory the reader can see,
-one per resting key and relation.
+one per resting key and relation. With `dependents_only` it reads that count alone:
+the key check, the links into the key and, when one is counted and the caller is served the
+key, the versions at the source keys.
 
 #### Names of a replaced decision in the worklist
 

@@ -796,6 +796,10 @@ recorded, was deleted or is out of reach.
   reads. It counts each turn once, however many memories link it, under the namespace or
   its derived shadow; `memory.evidence` lists a memory's turn once across the two. It
   counts none of a deleted memory or of another row of the key the caller does not read.
+  With `dependents_only` it reads `dependents_total` alone, how many memories rest on the
+  key, and leaves every list empty. A key held only by rows the caller does not read
+  answers, in either form, as a key nothing names: `found` false, nothing listed or
+  counted, and, besides the key check, the statements such a key sends.
 
 `memory.delete` retires a consolidated summary whose sources are all gone and downgrades
 one with surviving sources to `conflicted`.
@@ -1261,7 +1265,11 @@ call's audit row names the memory, the version and `redacted_by` as sent and kee
 length of the `reason`; where the deployment keeps a governance journal, the call's record
 in it names the token's actor, the memory and the version; and under the Postgres memory
 authority the `loom.memory_redactions` row of the version the call names holds both for
-the journal's horizon after the call. `memory.history` and `run.reliance` answer an
+the journal's horizon after the call. After a restore of the Postgres memory authority,
+`loom reconcile` runs that redaction again where ClickHouse records it after the restore
+point, with no reason and no actor ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)), and the row then
+holds the time of the replay and neither. `memory.history` and `run.reliance` answer an
 earlier version the expiry's version redacts with the `redacted_at` of the key's newest
 version whose reason starts with the marker, so with the call's time once that version is
 scrubbed; `memory.get`, `memory.bulk_get` and `memory.list` at another time answer each

@@ -1511,11 +1511,12 @@ _CENSUS: tuple[Substrate, ...] = (
 # with its shards' drop of the namespace (`content.drop`), which the masking pass finishes;
 # a user's versions are deleted by key by the masking pass (`content.mask`,
 # `CONTENT_MASKS`). A user's rows of a table keyed by version are those of the user's heads,
-# read within the org's range of them, since tenants share a shard: postings, vectors and
-# vector codes carry no identity, and a read of segments names the versions it reads, as its
-# key leads with them. Term counts, centres and access bitmaps hold no document, so no user
-# count finds one in them. A posting names its document by the first 8 bytes of the key
-# (`content_postings.doc_key8`), so postings are read by the user's heads' keys cut to them.
+# read within the org's range of them, since tenants share a shard: postings, pairs, vectors
+# and vector codes carry no identity, and a read of segments names the versions it reads, as
+# its key leads with them. Term counts, centres and access bitmaps hold no document, so no
+# user count finds one in them. A posting or a pair names its document by the first 8 bytes
+# of the key (`content_postings.doc_key8`), so both are read by the user's heads' keys cut
+# to them.
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
@@ -1589,6 +1590,8 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
         for t in ("segments", "vectors", "vector_codes", "vector_codes_org")
     ),
     _content_row("postings", _OF_USER_HEADS_KEY8),
+    # Each chunk's kept-term pairs, keyed as its postings are.
+    _content_row("pair_postings", _OF_USER_HEADS_KEY8),
     # Each chunk version's term ids and counts, derived from its text, as its vectors are.
     _content_row("chunk_terms", _OF_USER_HEADS),
     # Sealed originals, whose rows every upload of the same bytes shares, so no user
@@ -1656,6 +1659,7 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
             "content.vector_codes",
             "content.chunk_terms",
             "content.postings",
+            "content.pair_postings",
             "content.embed_queue",
         ),
         _ENDED,
@@ -2215,7 +2219,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "to a reader the decision is served to. A row keeps no `source_resource_id` that "
         "cites a document (`audit_label.stored_subject`), and a write's row whose label "
         "carries per-item items no document reference of its `derived_from` "
-        "(`labels.audited_refs`): a citation can name a per-item item by its address."
+        "(`labels.audited_refs`): a citation can name a per-item item by its address. A "
+        "source removal's, a retention change's and an exclusion rule's row names the lapsed "
+        "removal entries its counts were decided under by a truncated hash keyed by the "
+        "root secret and bound to the row's org and namespace (`served_counts.label_hmac`), "
+        "never the entries, which name namespaces."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",
