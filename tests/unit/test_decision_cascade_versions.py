@@ -37,6 +37,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.core import audit_label
 from server.core.errors import OverloadedError
 from server.core.hashing import sha256_value
 from server.core.naming import shadow_of
@@ -1276,9 +1277,12 @@ class _Shadow:
     """The key under the shadow's name as the cascade reads and redacts it: its newest
     row there, each memory version's content hash there and whether a redaction took it,
     the namespace's memory versions by number (1 and 2 hold v1's and v2's texts), the
-    version of a live head there, which a redaction refuses, and whether a redaction's
-    mutation lands before its call returns (`mutations_sync`). A tombstone there copies
-    the row's text to a new version."""
+    version of a live head there, which a redaction refuses, whether a redaction's
+    mutation lands before its call returns (`mutations_sync`), and the versions whose
+    write has not reached ClickHouse's history, which no read finds and a redaction cannot
+    name (under the Postgres authority, a commit's publication the lanes finish later). A
+    tombstone there copies the row's text to a new version, published at once unless
+    `publishes` is False."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, row: Any, history: dict[int, str]):
         self.row = row
@@ -1286,6 +1290,8 @@ class _Shadow:
         self.namespace = {1: _text("v1"), 2: _text("v2")}
         self.live_head: int | None = None if row.tombstoned_at is not None else int(row.version)
         self.lands = True
+        self.publishes = True
+        self.unpublished: set[int] = set()
         self.redacted: list[list[int]] = []
         self.tombstones: list[tuple[str, str]] = []
         self.failures: list[str] = []
@@ -1309,22 +1315,25 @@ class _Shadow:
             return {
                 v: sha
                 for v, (sha, gone) in sorted(self.history.items())
-                if sha in wanted and not gone
+                if sha in wanted and not gone and v not in self.unpublished
             }
 
-        async def redact(org: str, key: Any, versions: Any, **kw: Any) -> int:
+        async def redact(org: str, key: Any, versions: Any, **kw: Any) -> Any:
             assert key == (SHADOW, *MKEY[1:])
             self.redacted.append(sorted(versions))
-            refused = [v for v in versions if v == self.live_head]
-            for v in versions:
+            named = [v for v in versions if v not in self.unpublished]
+            refused = [v for v in named if v == self.live_head]
+            for v in named:
                 if self.lands and v not in refused:
                     self.history[v][1] = True
-            return len(refused)
+            return dc.decision_purge._Redacted(len(refused), len(versions) - len(named))
 
         async def tombstone(row: Any, trace: str, *, keep_runs: bool = False) -> int:
             version = max(self.history) + 1
             self.tombstones.append((row.namespace, trace))
             self.history[version] = [row.content_sha256, False]
+            if not self.publishes:
+                self.unpublished.add(version)
             self.row = _row(SHADOW, tombstoned_at=T0, source_trace=trace, version=version)
             self.live_head = None
             return version
@@ -1337,19 +1346,21 @@ class _Shadow:
 
         monkeypatch.setattr(dc.decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
         monkeypatch.setattr(dc.decision_purge.store, "versions_stating", versions_stating)
-        monkeypatch.setattr(dc.decision_purge, "redact_decision_versions", redact)
+        monkeypatch.setattr(dc.decision_purge, "_redact_versions", redact)
         monkeypatch.setattr(acts, "_tombstone", tombstone)
         monkeypatch.setattr(acts.pass_context, "note_failure", note_failure)
         monkeypatch.setattr(acts.log, "warning", warning)
 
-    async def batch(self, head: Any, edges: list[LineageEdge] = EDGES) -> acts.Batch:
-        """A batch of the key as the cascade reads it, m.md removed for privacy, with the
-        row under the shadow's name beside the head or no verdict judging it, as
+    async def batch(
+        self, head: Any, edges: list[LineageEdge] = EDGES, *, gone: str = "m.md"
+    ) -> acts.Batch:
+        """A batch of the key as the cascade reads it, `gone` removed for privacy, with
+        the row under the shadow's name beside the head or no verdict judging it, as
         `_where_stored` reads it."""
         ident = ("acme", *MKEY)
         stored = await dc._where_stored([ident], {ident: head})
         assert {**stored.beside, **stored.unjudged} == {ident: self.row}
-        batch = _batch(head, edges, gone={"m.md": "retention"})
+        batch = _batch(head, edges, gone={gone: "retention"})
         batch.beside = {k[5]: row for k, row in stored.beside.items()}
         batch.beside_authors = {k[5]: EXTRACTOR_WRITER for k in stored.beside}
         batch.unjudged_there = {k[5]: row for k, row in stored.unjudged.items()}
@@ -1501,6 +1512,12 @@ async def test_a_row_stating_a_text_the_plan_scrubs_is_taken_as_one_its_versions
         assert [(s["memory_id"], s["reason"]) for s in retired] == [
             (MID_APART, "source_removed:retention")
         ]
+        # The subject naming the shadow's row, and the plan's, carry that row's label, so
+        # only a reader of it is served them.
+        by_action = {s["action"]: s for s in batch.subjects}
+        for action in ("retired", "versions"):
+            stored = audit_label.stored_subject("acme", NS, by_action[action])
+            assert SHADOW in [e["namespace"] for e in stored.get(audit_label.FIELD, [])]
     else:
         assert shadow.tombstones == [(SHADOW, "decision_cascade:privacy:retention")]
         assert world.other_purges == [[MKEY]] and shadow.redacted == []
@@ -1593,3 +1610,90 @@ async def test_a_live_head_under_the_other_name_never_holds_the_plan_for_good(
         assert shadow.logged == [
             f"decision_cascade: 1 version(s) of {KEY} in acme/{NS} refused under the other name"
         ]
+
+
+async def test_a_tombstone_not_yet_in_clickhouse_holds_the_plan_until_it_is_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a write returns once its commit is in, and the
+    commit's publication may reach ClickHouse later. A live `rejected` row under the
+    shadow's name states v2, which the plan purges: the cascade tombstones it with its
+    retire trace, and the tombstone's version, which states v2 too, has not reached
+    ClickHouse's history when the redaction runs, so the redaction cannot name it. The
+    plan's purge and edges wait. Once the publication lands, the next pass redacts that
+    version, retires nothing again and completes the plan. Fails when the plan completes
+    over a version it could not redact, which leaves v2's text in the shadow's history."""
+    head = _row(NS)
+    world = _World(monkeypatch, head, STATED)
+    row = _row(SHADOW, status="rejected", memory_id=MID_APART)
+    shadow = _Shadow(monkeypatch, row, {3: _text("v1"), 5: _text("v2"), 9: _text("v2")})
+    shadow.publishes = False
+    batch = await shadow.batch(head)
+    assert await _versions_pass(batch) is None and batch.purge_waits == {KEY}
+    assert shadow.tombstones == [(SHADOW, acts.cascade_trace("retention"))]
+    assert shadow.redacted == [[5, 9, 10]] and shadow.left() == [3, 10]
+    assert batch.counts["retired"] == 1 and batch.counts["other_name_refused"] == 0
+    assert world.named("purge_versions") == [] and world.named("drop_edges") == []
+
+    shadow.unpublished.clear()  # the publication landed
+    batch = await shadow.batch(head)
+    assert await _versions_pass(batch) == Verdict("none") and batch.purge_waits == set()
+    assert shadow.redacted == [[5, 9, 10], [10]] and shadow.left() == [3]
+    assert len(shadow.tombstones) == 1 and batch.counts["retired"] == 0
+    assert world.named("purge_versions") == [("v2",)]
+
+
+async def test_a_row_a_person_keeps_beside_loses_the_taken_text_from_its_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both names serve the decision, and a person pinned the shadow's row, which an
+    earlier build revised there from v1 to v2. A privacy removal took a.md, the one source
+    of v1, which the plan purges. The pinned row stays served and is not purged, and the
+    memory version of its history stating v1 is redacted; its own version, which states
+    the kept v2, is never asked for, so no redaction is refused. Fails when a row a person
+    keeps there leaves v1's text in the history `memory.history` serves."""
+    head = _row(NS)
+    world = _World(monkeypatch, head, STATED)
+    row = _row(SHADOW, pinned=True, memory_id=MID_APART)
+    shadow = _Shadow(monkeypatch, row, {3: _text("v1"), 9: _text("v2")})
+    batch = await shadow.batch(head, gone="a.md")
+    assert batch.beside == {KEY: row}
+    assert await _versions_pass(batch) == Verdict("none") and batch.purge_waits == set()
+    assert shadow.tombstones == [] and world.other_purges == [] and batch.taken == set()
+    assert shadow.redacted == [[3]] and shadow.left() == [9]
+    assert batch.counts["other_name_refused"] == 0
+    assert world.named("purge_versions") == [("v1",)]
+
+
+async def test_a_decision_kept_by_its_row_stored_apart_loses_the_taken_text_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The decision is stored in the derived shadow, where a person pinned its row after
+    an earlier build revised it there from v1 to v2, and a privacy removal took a.md, the
+    one source of v1. The pin keeps the key, and the plan's steps that leave the row
+    redact the memory version of its history there stating v1 before v1's purge; the
+    row's own version, stating the kept v2, is never asked for. While that redaction's
+    mutation runs past its call, v1's purge waits and the key is left for the next pass.
+    Fails when the keep leaves v1's text in the history the row's `memory.history`
+    serves."""
+    head = _row(SHADOW, pinned=True)
+    world = _World(monkeypatch, head, STATED)
+    await _open_gates(monkeypatch)
+    shadow = _Shadow(monkeypatch, head, {3: _text("v1"), 9: _text("v2")})
+    row = dc.Candidate(memory_key=KEY, memory_id=MID, edges=(), fresh=False)
+    batch = _batch(head, EDGES, gone={"a.md": "retention"})
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {KEY: EXTRACTOR_WRITER}, set(), res)
+    assert world.named("settle_versions") == [(("v1",), "v2")]
+    assert shadow.redacted == [[3]] and shadow.left() == [9]
+    assert world.named("purge_versions") == [("v1",)] and res.left == 0
+    assert batch.counts["other_name_refused"] == 0
+
+    world = _World(monkeypatch, head, STATED)
+    shadow = _Shadow(monkeypatch, head, {3: _text("v1"), 9: _text("v2")})
+    shadow.lands = False
+    batch = _batch(head, EDGES, gone={"a.md": "retention"})
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {KEY: EXTRACTOR_WRITER}, set(), res)
+    assert shadow.redacted == [[3]] and shadow.left() == [3, 9]
+    assert world.named("purge_versions") == [] and res.left == 1

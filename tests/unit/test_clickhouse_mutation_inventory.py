@@ -352,8 +352,10 @@ _UNREAD_MUTATIONS = Counter(
         # A memory expiry's tombstone of the embedding rows no protected memory shares,
         # `loom.memory_embeddings`, which its one caller passes.
         ("server/memory/store/lifecycle.py", "_tombstone_where", "UPDATE"): 1,
-        # memory.redact's caches that quoted the key (`loom.llm_response_cache`,
-        # `loom.memory_ask_precedents`) and a deleted procedure's run ledger
+        # The caches that quoted a key (`loom.llm_response_cache`,
+        # `loom.memory_ask_precedents`), which memory.redact deletes and the decision
+        # cascade's purge under a key's other name alone deletes too
+        # (`decision_purge._drop_cited`), and a deleted procedure's run ledger
         # (`loom.procedure_runs`), each the table its caller passes.
         ("server/memory/store/redaction.py", "delete_by_key", "DELETE"): 1,
         # A corpus-statistics rebuild's aggregate table of one namespace (`_REBUILD_SQL`,
