@@ -1700,19 +1700,39 @@ async def versions_stating(
     *,
     scrubbed: Collection[int] = (),
     scrubbed_in: str = "",
+    scrubbed_key: str = "",
     keeping: Collection[str] = (),
+    written_by: Collection[str] = (),
     ch: _CHClient | None = None,
 ) -> dict[int, str]:
     """The versions of the decision `key` in `loom.memory_versions`, of every incarnation,
-    that are not redacted and whose stored content hash is one of `texts`, or that of one
-    of the memory versions `scrubbed` of the same writer and key under the name
-    `scrubbed_in` (a real hash; a redaction keeps it), and none of `keeping`, each with
-    that hash, ascending: the memory versions a purge of those texts redacts, which the
-    redaction's mutation leaves out of this read once it finishes. A decision read,
+    that are not redacted and whose stored content hash is one of `texts`, that of one
+    of the memory versions `scrubbed` of the same writer under the name `scrubbed_in` at
+    `scrubbed_key` (the key's own for ''; a real hash, which a redaction keeps) or that of
+    a version of the key one of the actors `written_by` wrote, and none of `keeping`, each
+    with that hash, ascending: the memory versions a purge of those texts redacts, which
+    the redaction's mutation leaves out of this read once it finishes. A decision read,
     sequential."""
-    if not texts and not scrubbed:
+    if not texts and not scrubbed and not written_by:
         return {}
     namespace, agent, user_id, session_id, memory_key = key
+    params = {
+        **_scope(org, namespace, [memory_key], (agent, user_id, session_id)),
+        "texts": sorted(set(texts)),
+        "scrubbed": sorted(set(scrubbed)),
+        "scrubbed_in": scrubbed_in,
+        "scrubbed_key": scrubbed_key or memory_key,
+        "keeping": sorted(set(keeping)),
+    }
+    by = ""
+    if written_by:
+        # A redaction keeps the hash, so a text an actor wrote is found once redacted too.
+        by = (
+            " OR content_sha256 IN (SELECT content_sha256 FROM loom.memory_versions"
+            f" WHERE {_MINE} AND actor IN {{written_by:Array(String)}}"
+            " AND match(toStringCutToZero(content_sha256), '^[0-9a-f]{64}$'))"
+        )
+        params["written_by"] = sorted(set(written_by))
     with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT DISTINCT version, toStringCutToZero(content_sha256) AS sha"
@@ -1722,16 +1742,11 @@ async def versions_stating(
             " OR content_sha256 IN (SELECT content_sha256 FROM loom.memory_versions"
             " WHERE org = {org:String} AND namespace = {scrubbed_in:String}"
             " AND agent = {agent:String} AND user_id = {user:String}"
-            f" AND session_id = {{session:String}}{_KEYS}"
+            " AND session_id = {session:String} AND memory_key = {scrubbed_key:String}"
             " AND version IN {scrubbed:Array(UInt64)}"
-            " AND match(toStringCutToZero(content_sha256), '^[0-9a-f]{64}$')))"
+            " AND match(toStringCutToZero(content_sha256), '^[0-9a-f]{64}$'))"
+            f"{by})"
             " ORDER BY version",
-            {
-                **_scope(org, namespace, [memory_key], (agent, user_id, session_id)),
-                "texts": sorted(set(texts)),
-                "scrubbed": sorted(set(scrubbed)),
-                "scrubbed_in": scrubbed_in,
-                "keeping": sorted(set(keeping)),
-            },
+            params,
         )
     return {int(r["version"]): str(r["sha"]) for r in rows}

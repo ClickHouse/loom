@@ -4,6 +4,7 @@ seen-set, per-symbol diversity and per-file saturation."""
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable
 from itertools import chain
 
@@ -212,6 +213,8 @@ def _spread_files(
             query=query,
             head=distinct if refillable else ranked[:top_k] + resolved,
         )
+        if not skip and _calls_initialism(query, distinct):
+            skip = "named_symbol"
         # A reranked repeat fixes every distinct hit even before a later page includes it.
         fixed = _fixed_prefix(st.reranked, chain(distinct, duplicates) if refillable else ranked)
         if not skip and fixed and fixed >= len(ranked):
@@ -438,6 +441,20 @@ def _same_path_in_window(ranked: list[CodeUnit], top_k: int) -> int:
             n += 1
         seen.add(u.path)
     return n
+
+
+# A leading initialism has no lower-to-upper transition. Require a call
+# and an exact match in code so words such as "URLs" stay ordinary prose.
+_INITIAL_CALL = re.compile(r"\b([A-Z]{2,}[a-z]{2}[a-zA-Z0-9]*)\((?!e?s\))")
+
+
+def _calls_initialism(query: str, distinct: list[CodeUnit]) -> bool:
+    # A retry can ask for more hits. Check the same distinct prefix at every depth.
+    calls = set(_INITIAL_CALL.findall(query))
+    return bool(calls) and any(
+        u.kind in {"function", "class_skeleton"} and not calls.isdisjoint(u.symbol.split("::"))
+        for u in distinct[:_FIRST_PAGE]
+    )
 
 
 def _saturation_skip_reason(
