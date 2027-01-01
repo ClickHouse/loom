@@ -1320,5 +1320,6 @@ async def test_the_earliest_version_of_the_namespace_judges_each_version_by_its_
     now = datetime.now(UTC)
     for scope, oldest in ((HIDES, 9), (READS_MINE, 5)):
         monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
-        found = await memory_rollback.earliest_version("o", NS, retention_days=None, now=now, ch=ch)
+        windows = dict.fromkeys(memory_rollback.names(NS))
+        found = await memory_rollback.earliest_version("o", NS, windows=windows, now=now, ch=ch)
         assert found == oldest

@@ -719,6 +719,26 @@ def _cmd_lexical_stats_rebuild(args: argparse.Namespace) -> int:
 
 
 # ----------------------------------------------------------------------
+# loom document-label-heads-fill — copy the documents' rows into their label heads
+# ----------------------------------------------------------------------
+
+
+def _cmd_document_label_heads_fill(args: argparse.Namespace) -> int:
+    """Copy the rows of `loom.documents` into `loom.document_label_heads` where the copy
+    migration refused to at boot (`prechecks.label_heads_copy_fits`), a batch of
+    namespaces or a month of a large one at a time, and write the mark that migration
+    reads."""
+    from server.knowledge.store import document_label_heads
+
+    async def _fill(ch: Any) -> int:
+        n = await document_label_heads.fill(ch)
+        print(f"label heads: copied {n:,} document row(s); migrate again")
+        return 0
+
+    return run_connected(_fill, org_free=writes("label heads of every org's documents"))
+
+
+# ----------------------------------------------------------------------
 # loom lexical-postings-status / lexical-postings-reset — a namespace's postings
 # ----------------------------------------------------------------------
 

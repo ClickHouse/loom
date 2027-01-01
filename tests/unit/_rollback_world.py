@@ -380,6 +380,9 @@ class World:
         async def _no_window(org: str, namespace: str) -> None:
             return None
 
+        async def _no_days(table: str, scopes: Any) -> dict[Any, int]:
+            return dict.fromkeys(scopes, 0)
+
         async def _published(org: str, namespace: str, *, documents: bool) -> None:
             # The wait for the publication of what the caller reads, a read of the authority.
             note("published", namespace)
@@ -404,6 +407,7 @@ class World:
         monkeypatch.setattr(memory_rollback, "apply_rollback", _apply)
         monkeypatch.setattr(memory_rollback, "wait_published", _published)
         monkeypatch.setattr(handler.past_time, "window_days", _no_window)
+        monkeypatch.setattr(handler.retention_stamp, "index_ttl_days", _no_days)
         monkeypatch.setattr(handler, "get_client", lambda: object())
         monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
         monkeypatch.setattr("server.observability.audit.emit", _emit)

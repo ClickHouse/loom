@@ -58,6 +58,11 @@ _PLAIN_PRIVATE: dict[tuple[str, str], tuple[int, str]] = {
         "no check: the model call over turns already read (`_quotes`), whose endpoint "
         "posture read notes a failed read, never the request's mark",
     ),
+    ("server/memory/app/labels.py", "privately"): (
+        1,
+        "link retirement compares stored heads and label sets and retires evidence links "
+        "without checking the caller's grants or building a read condition",
+    ),
     ("server/memory/app/read_receipts.py", "holding.release"): (
         1,
         "files the receipts of an answer made under private work: rows built in memory "

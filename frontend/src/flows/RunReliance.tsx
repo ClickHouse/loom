@@ -13,6 +13,7 @@ import {
   type RunRelianceItem,
   type RunRelianceResponse,
   type RunRelianceRevision,
+  relianceMemoriesUnread,
 } from "../api";
 import { Alert, Chip, ListTime, Loading, Panel, SectionHeading } from "../components/ui";
 import { errorLine } from "../lib/errorWords";
@@ -315,6 +316,14 @@ function Answer({
   sessionReads: boolean;
   reach: Reach;
 }) {
+  // The memories were not judged: an empty or short list says nothing of what the run read
+  // or reported of them. Past a bound another try reads none either.
+  const memories = relianceMemoriesUnread(answer);
+  const unread = memories && (
+    <p role="status" className="m-0 text-xs text-text-muted">
+      {memories === "retry" ? `${words.MEMORIES_UNREAD} ${words.MEMORIES_RETRY}` : words.MEMORIES_UNREAD}
+    </p>
+  );
   // One state for a request of another namespace, one that never was, one that served
   // nothing here and one whose receipts are not the reader's to list: the server answers
   // them alike.
@@ -322,6 +331,7 @@ function Answer({
     return (
       <div className="space-y-2">
         <p className="m-0 text-sm">{words.REQUEST_NOTHING}</p>
+        {unread}
         <CoverageLine coverage={answer.coverage} />
       </div>
     );
@@ -330,10 +340,12 @@ function Answer({
   if (answer.items.length === 0) {
     return (
       <div className="space-y-2">
-        <p className="text-sm">
-          No read is on record for this run, and the agent reported no memory it used. A read is listed when its request
-          names this run, as the coding-agent plugins and the SDK's run scope do.
-        </p>
+        {unread || (
+          <p className="text-sm">
+            No read is on record for this run, and the agent reported no memory it used. A read is listed when its
+            request names this run, as the coding-agent plugins and the SDK's run scope do.
+          </p>
+        )}
         <Covers sessionReads={sessionReads} reach={reach} />
         <CoverageLine coverage={answer.coverage} />
       </div>
@@ -341,6 +353,7 @@ function Answer({
   }
   return (
     <div className="space-y-2">
+      {unread}
       {!listing.request && <p className="m-0 text-sm">{relianceCounts(answer.items, answer.truncated)}</p>}
       <Items
         items={answer.items}

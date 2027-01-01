@@ -1387,11 +1387,11 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a taken version of a document whose latest version stays leaves its
-    chunks, postings, vector copies or parse behind, or when the delete takes a row of the
-    latest version or a copy of another namespace at the same address and version.
-    `moved_on`'s version 1 (revision 1) carries a removal of the erased name; its version
-    2 (revision 2) stays. Each version is ingested in its own month, so each stays in its
-    own partition."""
+    chunks, postings, vector copies, parse or label head behind, or when the delete takes
+    a row of the latest version or a copy of another namespace at the same address and
+    version. `moved_on`'s version 1 (revision 1) carries a removal of the erased name; its
+    version 2 (revision 2) stays. Each version is ingested in its own month, so each stays
+    in its own partition."""
     from server.erasure.store import steps_memory
     from server.knowledge.app import speaker_documents
     from server.knowledge.store import document_purge
@@ -1402,6 +1402,8 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
     local = clickhouse_local.KeptCH(
         tmp_path,
         clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_label_heads"),
+        clickhouse_local.view("document_label_heads_mv"),
         clickhouse_local.ddl_less_vector_codec("chunks"),
         clickhouse_local.ddl("chunk_terms"),
         clickhouse_local.view("chunk_terms_mv"),
@@ -1493,6 +1495,7 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
         ]
         for table, version in (
             ("documents", "version"),
+            ("document_label_heads", "version"),
             ("chunks", "doc_version"),
             ("chunk_ivf", "doc_version"),
             ("document_parses", "doc_version"),
@@ -1500,6 +1503,7 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
     }
     assert left == {
         "documents": [("d", 2)],
+        "document_label_heads": [("d", 2)],
         "chunks": [("d", 2)],
         "chunk_ivf": [("d", 2), ("e", 1)],
         "document_parses": [("d", 2)],
