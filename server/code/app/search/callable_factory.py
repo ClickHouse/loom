@@ -10,7 +10,7 @@ from symtable import SymbolTable, symtable
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path
 from server.code.app.search.public_import import RankedSources, _changes_export, _ranked_export
-from server.code.app.search.python_bindings import binding_counts
+from server.code.app.search.python_bindings import binding_counts, writes_attribute
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name
 from server.code.domain.extract import py_member_reads
@@ -153,6 +153,38 @@ def _declares(tree: ast.Module, unit: CodeUnit, source: str) -> bool:
     )
 
 
+def _replaces_call(tree: ast.Module, owners: set[str]) -> bool:
+    """An unrelated constructor can store a callback on its own instance."""
+    if not writes_attribute(ast.walk(tree), {"__call__"}, dynamic=False):
+        return False
+    local: set[ast.AST] = set()
+    for cls in tree.body:
+        if not isinstance(cls, ast.ClassDef) or cls.name in owners:
+            continue
+        for fn in cls.body:
+            if (
+                not isinstance(fn, ast.FunctionDef)
+                or fn.name != "__init__"
+                or fn.decorator_list
+                or not fn.args.args
+                or fn.args.posonlyargs
+                or fn.args.args[0].arg != "self"
+                or binding_counts(ast.walk(fn))["self"] != 1
+            ):
+                continue
+            scope = py_member_reads._binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
+            local.update(
+                n
+                for n in scope
+                if isinstance(n, ast.Attribute)
+                and isinstance(n.value, ast.Name)
+                and n.value.id == "self"
+            )
+    return writes_attribute(
+        (n for n in ast.walk(tree) if n not in local), {"__call__"}, dynamic=False
+    )
+
+
 @dataclass(frozen=True)
 class _Factory:
     entry: str
@@ -174,7 +206,9 @@ class _Factory:
         for path, text in texts.items():
             tree = ast.parse(text)
             scope = py_member_reads._binding_nodes(tree)
-            if _changes_export(tree, names, bindings=scope, related=True):
+            if _changes_export(
+                tree, names - {"__call__"}, bindings=scope, related=True
+            ) or _replaces_call(tree, owners):
                 return None
             if source != self.entry and any(
                 isinstance(n, ast.Attribute) and n.attr == "__all__" for n in ast.walk(tree)

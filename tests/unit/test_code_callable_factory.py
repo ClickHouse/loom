@@ -114,6 +114,17 @@ async def test_follow_a_direct_wrapper_without_requiring_a_second_object(
     assert _HELPER not in repo.file_rows_for_paths.await_args.args[2]
 
 
+async def test_an_unrelated_instance_can_store_its_own_callback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    texts = _sources()
+    texts[_HELPER] += (
+        "class Converter:\n    def __init__(self, convert):\n        self.__call__ = convert\n"
+    )
+    rows = await _window(_state(), _rows(), _QUERY, repo=_index(monkeypatch, texts))
+    assert [u.unit_id for u in rows[1:4]] == ["wrap", "Guard::__call__", "Sequence::__call__"]
+
+
 @pytest.mark.parametrize(
     "case",
     [
