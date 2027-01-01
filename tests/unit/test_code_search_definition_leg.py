@@ -2304,6 +2304,63 @@ def test_a_name_behind_an_unrecorded_owner_adds_no_definition() -> None:
     assert "named_definitions" not in res.retrieval_work
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("What does the generated status_hook do on a second yield?", {"factory", "direct"}),
+        ("How does Builder.install.status_hook handle a second yield?", {"factory"}),
+        ("How does Client.status_hook handle a second yield?", {"direct"}),
+        ("How does Other.status_hook handle a second yield?", set()),
+    ],
+)
+def test_the_enclosing_function_holds_a_nested_definition(query: str, expected: set[str]) -> None:
+    path, factory = "pkg/hooks.py", "pkg.hooks::Builder::install"
+    direct = "pkg.hooks::Client::status_hook"
+    body = (
+        "    def install(self):\n"
+        "        def status_hook(obj, value):\n"
+        "            return self.run(obj, value)\n"
+        "        return status_hook\n"
+    )
+
+    class Hooks(_Repo):
+        async def symbols_named(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+            return [_sym("status_hook", s, path) for s in (factory + "::status_hook", direct)]
+
+        async def definition_chunks(
+            self, org: str, ns: str, model: str, definitions: list[tuple[str, str]], **kw: Any
+        ) -> list[dict[str, Any]]:
+            return [
+                dict(_UNIT, chunk_id=key, path=path, scope=s, content=body, end_line=4)
+                for key, s in (("factory", factory), ("direct", direct))
+                if (path, s) in definitions
+            ]
+
+    result = _search(Hooks(), query)
+    assert {u.unit_id for u in result.units if u.via == "definition"} == expected
+    assert all(u.symbol == factory for u in result.units if u.unit_id == "factory")
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("async def fetch_value():\n        return 1", True),
+        ('"def fetch_value(): pass"', False),
+        ("def fetch_value(): pass\n    def fetch_value(): pass", False),
+        ("def other():\n        def fetch_value(): pass", False),
+        ("def fetch_value():", False),
+    ],
+)
+def test_the_parent_must_define_the_function_directly(source: str, expected: bool) -> None:
+    from server.code.app.search.definitions import _defines_inner
+
+    body = f"def factory():\n    {source}\n"
+    row = dict(_UNIT, scope="pkg::factory", content=body, end_line=body.count("\n"))
+    assert _defines_inner(row, "pkg::factory::fetch_value") is expected
+    assert not _defines_inner(row, "pkg::factory::other::fetch_value")
+    assert not _defines_inner(dict(row, kind="class_skeleton"), "pkg::factory::fetch_value")
+
+
 def test_the_leg_serves_the_definitions_of_the_first_name_that_has_a_chunk() -> None:
     class _Many(_Repo):
         async def symbols_named(self, *a: Any, **k: Any) -> list[dict[str, Any]]:

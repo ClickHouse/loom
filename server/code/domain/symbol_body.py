@@ -2,11 +2,27 @@
 
 from __future__ import annotations
 
+import ast
+from textwrap import dedent
 from typing import Any
 
 UNMAPPABLE_SOURCE_ENDINGS = ("\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\u0085", "\u2028", "\u2029")
 CONTINUED_LINE_PREFIX = "… continued at line "
 CONTINUED_LINE_SUFFIX = " … line continues"
+
+
+def python_function(source: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    if len(source) > 16384:
+        return None
+    try:
+        tree = ast.parse(dedent(source))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if len(tree.body) == 1 and isinstance(
+        fn := tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)
+    ):
+        return fn
+    return None
 
 
 def has_continuation_note(row: dict[str, Any], text: str) -> bool:

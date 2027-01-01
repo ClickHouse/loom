@@ -15,6 +15,7 @@ named after one (`_nouns`)."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import logging
 import re
@@ -33,6 +34,7 @@ from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS, root_pyth
 from server.code.domain.idents import marked_literals, spelled_names
 from server.code.domain.python_names import import_forms
 from server.code.domain.search_scope import SearchScope
+from server.code.domain.symbol_body import python_function, retained_source_lines
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo, is_noise_path
 from server.core.ch import statement_timeout
@@ -353,6 +355,40 @@ async def _frame_leg(
     return frame_definitions(traces, chunks, asks_tests=asks_tests)
 
 
+def _enclosing_functions(
+    wanted: list[tuple[str, str]], symbols: list[dict[str, Any]]
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """Nested Python functions have symbol rows but share their enclosing chunk."""
+    functions = {
+        (str(s["path"]), str(s["qualified_name"])) for s in symbols if s["kind"] == "function"
+    }
+    parents = {}
+    for path, name in wanted:
+        if path.endswith(".py") and name.count("::") >= 2 and (path, name) in functions:
+            parents[path, name] = path, name.rpartition("::")[0]
+            if len(parents) == _MAX_PLACES:
+                break
+    return parents
+
+
+def _defines_inner(row: dict[str, Any], qualified: str) -> bool:
+    scope, _, name = qualified.rpartition("::")
+    if row["scope"] != scope:
+        return False
+    if row["kind"] != "function" or not (lines := retained_source_lines(row)):
+        return False
+    outer = python_function("".join(lines))
+    if outer is None or outer.name != scope.rpartition("::")[2]:
+        return False
+    return (
+        sum(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
+            for node in outer.body
+        )
+        == 1
+    )
+
+
 async def _name_leg(
     repo: CodeRepo,
     org: str,
@@ -401,10 +437,13 @@ async def _name_leg(
     if long_report:
         nouns = _nouns(symbols)
         bare = [[d for d in name if d not in nouns] for name in bare]
-    found = await repo.definition_chunks(
-        org, ns, model, [d for name in owned + bare for d in name], scope=scope
-    )
+    keys = [d for name in owned + bare for d in name]
+    parents = _enclosing_functions(keys, symbols)
+    found = await repo.definition_chunks(org, ns, model, keys + list(parents.values()), scope=scope)
     chunk = {(str(r["path"]), str(r["scope"])): r for r in found}
+    for key, parent in parents.items():
+        if key not in chunk and parent in chunk and _defines_inner(chunk[parent], key[1]):
+            chunk[key] = chunk[parent]
 
     def hits(wanted_names: list[list[tuple[str, str]]]) -> list[list[dict[str, Any]]]:
         return [[chunk[d] for d in name if d in chunk] for name in wanted_names]
