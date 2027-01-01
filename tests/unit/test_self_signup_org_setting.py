@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from server.core import cell
 from server.settings import Settings
+from server.settings._file import SettingsFileError
 
 
 @pytest.fixture(autouse=True)
@@ -26,11 +27,17 @@ def test_a_name_that_names_no_org_is_refused(monkeypatch: pytest.MonkeyPatch, va
         Settings(_env_file=None)
 
 
-def test_the_settings_file_is_checked_too(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+# Shadowed by the environment too, so removing the variable later cannot stop a start.
+@pytest.mark.parametrize("env", [None, "acme"])
+def test_the_settings_file_is_checked_too(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, env: str | None
+) -> None:
     path = tmp_path / "loom.yaml"
     path.write_text("version: 1\nsettings:\n  self_signup_org: '*'\n", encoding="utf-8")
     monkeypatch.setenv("LOOM_SETTINGS_FILE", str(path))
-    with pytest.raises(ValidationError, match="LOOM_SELF_SIGNUP_ORG"):
+    if env is not None:
+        monkeypatch.setenv("LOOM_SELF_SIGNUP_ORG", env)
+    with pytest.raises(SettingsFileError, match="self_signup_org .*LOOM_SELF_SIGNUP_ORG"):
         Settings(_env_file=None)
 
 

@@ -1223,15 +1223,15 @@ unset to take the default, `dev`.
 
 On a cell with `LOOM_SELF_SIGNUP=open`, the self-signup org is one of the cell's
 configured orgs, so the configuration fingerprint changes when a blank value, which now
-names `dev`, is kept and no other setting names `dev`, or when `*` or `-` is replaced.
-Before the rollout, reserve the new configuration with the new release's
-`loom cell update --config`, and run its `--finish` once every replica runs the new
-release ([update a cell's configuration](cell-update.md)): a replica whose fingerprint
-matches neither of the cell's values answers 503 to every request but its health probes.
-An org another cell holds refuses the reservation, and a serving later cell adds only an
-org placed on it: where `dev` is held elsewhere or the cell is a later one, name an org
-the cell already holds. An attaching later cell takes no change to its configured orgs, so
-finish its attach first.
+names `dev`, is kept and no other setting names `dev`, or when `*` or `-` with spaces
+around it is replaced: no fingerprint a cell serves names either one bare. Before the
+rollout, reserve the new configuration with the new release's `loom cell update --config`,
+and run its `--finish` once every replica runs the new release ([update a cell's
+configuration](cell-update.md)): a replica whose fingerprint matches neither of the cell's
+values answers 503 to every request but its health probes. An org another cell holds
+refuses the reservation, and a serving later cell adds only an org placed on it: where
+`dev` is held elsewhere or the cell is a later one, name an org the cell already holds. An
+attaching later cell takes no change to its configured orgs, so finish its attach first.
 
 ## Credentials in a repository remote
 
