@@ -3060,7 +3060,9 @@ reader still reads, so it is split by version rather than moved whole.
   removed under the decision's review lease, as a move's copy left behind is
   ([path changes](#path-changes), Copies left behind; `decision_moves.remove_moved`),
   the move's stamp read once before any key is cleared and deleted once all are clear,
-  and no part is copied onto it. The decision is left `busy` while any of it is left,
+  and no part is copied onto it. With no key to clear the stamp is neither read nor
+  deleted, so a move going on at the copy an earlier move landed keeps it
+  (`decision_moves._move_stamps`). The decision is left `busy` while any of it is left,
   and `refused` while a write made at its key since keeps it, those rows staying, or
   `edited` either way when its split would lose a writer's own edit (below); otherwise
   no row of the mirror keeps the decision's memory id while the collection holds it. A

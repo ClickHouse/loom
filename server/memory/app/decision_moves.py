@@ -1076,8 +1076,8 @@ async def _remove_strays(
     at the target since keeps. A change request filed on a copy since the stamp the move
     that made it stored (`_stamps`) is carried to the source first; with none stored none
     is carried, and a copy holding one the source lacks is left. The stamp is deleted once
-    the copy is no longer left, but for `copies`, the decision's as a caller that clears
-    its other copies too read them (`copies_of`): the removal checks and carries the
+    the copy is no longer left. With `copies` (the decision and its stamp as a caller that
+    clears its other copies read them, `copies_of`), the removal checks and carries the
     requests of every one of its ids with that stamp, a carry raises it in place, and the
     caller deletes it once every copy is clear (`drop_move_stamp`)."""
     try:

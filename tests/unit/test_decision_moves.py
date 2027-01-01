@@ -1130,17 +1130,29 @@ def test_a_removal_carries_the_asks_of_every_id_its_caller_names(
     Fails when the removal's check counts only the copy's own id: its purge then carries
     nothing, and a carry the caller makes at another key raises the stamp past that ask,
     which the clearing of that key, counting from the raised stamp, deletes uncarried.
-    The real check (`decision_purge._asks_held`) finds the ask missing from the
-    collection, where the decision stays; the removal carries it there at the decision's
-    key, raises the stamp's raise for the mirror, stored and in the caller's value, and
-    then removes the copy."""
+    Another ask, on the copy, is versioned above the stamp the first carry draws, as one
+    filed between that draw and its copy. Fails too when a carry copies a request above
+    the stamp it drew: the raise would then stand for a request whose write may not have
+    landed. The real check (`decision_purge._asks_held`) finds the asks missing from the
+    collection, where the decision stays; the removal carries the first there at the
+    decision's key up to the stamp it drew, raises the stamp's raise for the mirror to
+    that one, finds the second missing above it, carries that one up to the next stamp it
+    draws, raises the raise again, stored and in the caller's value, and then removes the
+    copy."""
     left_copy.there = _row(NEW_KEY, version=42)
     key = f"decision_move_stamp:{ORG}/{ID}"
     body = {"from": COLLECTION, "since": STAMP}
     control.keys[key] = control_state.Versioned(key, 1, "g", "", body)
     asked = ("asked at another key", EARLIER_INCARNATION)
-    asks: dict[str, dict[tuple[str, str], int]] = {MIRROR: {asked: AFTER}, COLLECTION: {}}
+    during = ("asked on the copy during the carry", ID)
+    asks: dict[str, dict[tuple[str, str], int]] = {
+        MIRROR: {asked: AFTER, during: DURING},
+        COLLECTION: {},
+    }
     carried: list[tuple[Any, ...]] = []
+    # The stamps the carries draw, in order: the second above the ask filed during the first.
+    later = DURING + 50
+    drawn = iter([RAISED, later])
     purge = decision_purge.purge_keys
 
     async def not_held_in(
@@ -1161,10 +1173,11 @@ def test_a_removal_carries_the_asks_of_every_id_its_caller_names(
 
     async def copy_asks(org: str, ids: Any, **kw: Any) -> bool:
         since, until = kw["since"], kw["until"]
-        carried.append((kw["to_key"], sorted(ids), since))
-        asks[COLLECTION] |= {
+        copied = {
             (a, i): v for (a, i), v in asks[MIRROR].items() if i in ids and since < v <= until
         }
+        carried.append((kw["to_key"], sorted(ids), since, sorted(a for a, _ in copied)))
+        asks[COLLECTION] |= copied
         return True
 
     async def no_labels(*_a: Any) -> list[AskLabel]:
@@ -1172,7 +1185,7 @@ def test_a_removal_carries_the_asks_of_every_id_its_caller_names(
 
     async def request_stamp(org: str, namespace: str) -> int:
         assert namespace == MIRROR
-        return RAISED
+        return next(drawn)
 
     async def removed() -> tuple[str, Any]:
         copies = await decision_moves.copies_of(
@@ -1188,10 +1201,11 @@ def test_a_removal_carries_the_asks_of_every_id_its_caller_names(
     monkeypatch.setattr(decision_moves.change_requests, "labelled_asks", no_labels)
     got, copies = asyncio.run(removed())
     assert got == ""
-    assert asks[COLLECTION] == {asked: AFTER}
-    assert carried == [(KEY, sorted([ID, EARLIER_INCARNATION]), STAMP)]
-    assert copies.stamps.stored == {ID: decision_moves._Stamp(STAMP, {MIRROR: RAISED})}
-    raised = {"from": COLLECTION, "since": STAMP, "raised": {MIRROR: RAISED}}
+    assert asks[COLLECTION] == {asked: AFTER, during: DURING}
+    ids = sorted([ID, EARLIER_INCARNATION])
+    assert carried == [(KEY, ids, STAMP, [asked[0]]), (KEY, ids, RAISED, [during[0]])]
+    assert copies.stamps.stored == {ID: decision_moves._Stamp(STAMP, {MIRROR: later})}
+    raised = {"from": COLLECTION, "since": STAMP, "raised": {MIRROR: later}}
     assert [v.body for v in control.keys.values()] == [raised]
 
 

@@ -1592,26 +1592,41 @@ async def test_a_keeper_purges_what_another_decision_left_at_its_key_then_moves(
 
 
 @pytest.mark.parametrize(
-    ("stamp", "last", "beside"),
-    [(70, "", True), (70, "busy", True), (None, "", True), (70, "", False)],
-    ids=["a stamp, every key clear", "a stamp, a key left", "no stamp", "no key beside"],
+    ("stamp", "last", "layout"),
+    [
+        (70, "", "beside"),
+        (70, "busy", "beside"),
+        (None, "", "beside"),
+        (70, "", "alone"),
+        (70, "", "none"),
+    ],
+    ids=[
+        "a stamp, every key clear",
+        "a stamp, a key left",
+        "no stamp",
+        "no key beside",
+        "no key to clear",
+    ],
 )
 async def test_the_copies_a_move_left_are_cleared_with_its_stamp_read_once_and_dropped_last(
-    monkeypatch: pytest.MonkeyPatch, control: _Control, stamp: int | None, last: str, beside: bool
+    monkeypatch: pytest.MonkeyPatch, control: _Control, stamp: int | None, last: str, layout: str
 ) -> None:
     """Moves of the decision whole stopped and left copies at three keys of the mirror, two
     beside another decision's leftovers, purged whole (`decision_moves.purge_left`), and one
     of its own between them, removed (`decision_moves.remove_moved`). Fails when a purge or
     a removal is not given every memory id the collection's key holds, read here already,
     whichever the key holds; when one is not given the one stamp read before any key is
-    cleared (`decision_moves.copies_of`), whose raise by one carry the next must see; or
-    when the stamp is deleted before every key is clear: a key left `busy`
-    would then find none at the next run and carry no ask filed on its copy. The stamp is
-    deleted, as read, once every key is clear, after a lone removal too, and stays while a
-    key is left."""
+    cleared (`decision_moves.copies_of`), whose raise by one carry the next must see; when
+    the stamp is deleted before every key is clear: a key left `busy` would then find none
+    at the next run and carry no ask filed on its copy; or when a call with no key to clear
+    reads or deletes it: a move going on at the copy an earlier move landed keeps that
+    stamp (`decision_moves._move_stamps`), and with none it would copy again a request a
+    redaction of that copy deleted. The stamp is deleted, as read, once every key is clear,
+    after a lone removal too, stays while a key is left, and stays untouched with no key
+    to clear."""
     first, own, second = "decision:a", "decision:b", "decision:c"
-    keys = [first, own, second] if beside else [own]
-    other = {first: {"m-x"}, second: {"m-y"}} if beside else {}
+    keys = {"beside": [first, own, second], "alone": [own], "none": []}[layout]
+    other = {first: {"m-x"}, second: {"m-y"}} if layout == "beside" else {}
     found = dn._AtKeys(
         set(keys), other, {"m-1", "m-0"}, {k: {"m-1", *other.get(k, ())} for k in keys}
     )
@@ -1658,14 +1673,16 @@ async def test_the_copies_a_move_left_are_cleared_with_its_stamp_read_once_and_d
     read = _read(SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a"))
     assert await dn._remove_moved(CHANGE, read, keys, found) == last
     since = {} if stamp is None else {"m-1": dn.decision_moves._Stamp(stamp)}
-    cleared = (
-        [("purge", first, since), ("remove", own, since), ("purge", second, since)]
-        if beside
-        else [("remove", own, since)]
-    )
-    assert steps == [("stamp",), *cleared, *([] if last else [("drop",)])]
+    cleared = {
+        "beside": [("purge", first, since), ("remove", own, since), ("purge", second, since)],
+        "alone": [("remove", own, since)],
+        "none": [],
+    }[layout]
+    read_once = [("stamp",)] if keys else []
+    dropped = [("drop",)] if keys and not last else []
+    assert steps == [*read_once, *cleared, *dropped]
     assert all(stamps is seen[0] for stamps in seen)
-    assert control.keys == ({} if not last else stored)
+    assert control.keys == (stored if last or not keys else {})
 
 
 async def test_a_key_left_busy_carries_at_the_next_run_with_the_stamp_a_removal_kept(

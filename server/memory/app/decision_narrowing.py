@@ -1555,8 +1555,10 @@ async def _remove_moved(change: _Change, read: _Read, keys: Collection[str], fou
     once before any key is cleared (`decision_moves.copies_of`), passed to each, whose
     carries raise it in place, and deleted here alone, once every key is clear: a removal
     leaves it stored, so each key after it, or one left `busy` for a later run, carries
-    with it. '' once none is left; `busy` while one is, or `refused` for one a write made
-    at its key since keeps."""
+    with it. With no key to clear it neither reads nor deletes the stamp, so a move going
+    on at the copy an earlier move landed keeps it (`decision_moves._move_stamps`). '' once
+    none is left; `busy` while one is, or `refused` for one a write made at its key since
+    keeps."""
     if not keys:
         return ""
     org = change.org
