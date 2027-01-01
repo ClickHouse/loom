@@ -35,6 +35,7 @@ from server.core.background import create_deferred_task
 from server.core.datetimes import iso_utc_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
+    BackendUnavailableError,
     ErasureUnfinished,
     GovernanceOutboxUnavailable,
     HoldsUnreadableError,
@@ -134,7 +135,9 @@ def _gives_back_attempt(e: BaseException) -> bool:
     while the erasure's ledger row is open every intake send of its scope refuses at its
     policy read, so no new one appears. Nor does a step that could not read the legal
     holds of its scope (`HoldsUnreadableError`): an outage never abandons a deletion. Nor
-    does a user saga's hypothesis status step that waits for another unfinished erasure
+    does a step refused while a namespace is being restored (`namespace_restoring`): a
+    restore ends, or waits for an operator, so it never abandons a deletion. Nor does a
+    user saga's hypothesis status step that waits for another unfinished erasure
     (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
     does a step whose write another unfinished erasure holds back (`ErasureUnfinished`, a
     speaker rewrite in a namespace under erasure): no namespace, list or session step
@@ -151,6 +154,11 @@ def _gives_back_attempt(e: BaseException) -> bool:
     if isinstance(cause, (WaitsForErasure, ErasureUnfinished)):
         return True
     if isinstance(e, HoldsUnreadableError) or isinstance(cause, HoldsUnreadableError):
+        return True
+    if (
+        isinstance(cause, BackendUnavailableError)
+        and cause.extra.get("reason") == "namespace_restoring"
+    ):
         return True
     if isinstance(cause, CleanupProgressed):
         return True
