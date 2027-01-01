@@ -58,6 +58,22 @@ def _repeat() -> list[CodeUnit]:
     ]
 
 
+@pytest.mark.parametrize("indices", [(), (1, 2, 3)])
+async def test_helper_keeps_both_named_implementations(indices: tuple[int, ...]) -> None:
+    from tests.unit.test_code_java_members import _QUERY
+    from tests.unit.test_code_java_members import _rows as comparison_rows
+
+    rows = comparison_rows()
+    rows[4] = _function(
+        5, "weight", "public int weight() { return leaf() + leaf(); }", "TreeBranch"
+    )
+    rows.append(_function(9, "leaf", "private int leaf() { return 1; }", "TreeBranch"))
+    st = _state(*indices)
+    ordered = await _order(st, rows, _QUERY)
+    assert [u.unit_id for u in ordered[:5]] == ["1", "2", "3", "5", "7"]
+    assert st.body_group == ("5", "7")
+
+
 @pytest.mark.parametrize("decay", [0.0, 0.3])
 @pytest.mark.parametrize("visible", [True, False])
 async def test_both_receiver_methods_survive_file_decay_and_fit_beside_the_cards(

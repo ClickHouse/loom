@@ -187,7 +187,11 @@ def _calls(
     if not members:
         # A bare invocation can identify a method on the named lead type.
         owner = ranked[0].symbol.rpartition("::")[2]
-        if not re.search(rf"\b{re.escape(owner)}\b", text):
+        named = set(re.findall(r"\b[A-Z]\w*\b", text))
+        # Leave comparisons to the selector that keeps both implementations.
+        owners = {u.symbol.rpartition("::")[2] for u in ranked if u.kind == "class_skeleton"}
+        owners.update(m.owner for m in methods if m.name in calls)
+        if named & owners != {owner}:
             return ()
         if len(calls) != 1:
             return ()
