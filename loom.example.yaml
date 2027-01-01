@@ -139,8 +139,8 @@ settings:
   # modes, facts.traverse and identity decisions read that way, and under Postgres so do
   # the conversation reads after a tombstone of its turns landed. Under Postgres a
   # memory search reads no window: its gap read decides, and it reads sequentially only
-  # when an unconfirmed marker stands or it waited for a namespace past the overlay's
-  # cap. 0 turns the window off; the empty-pool retry stays. See
+  # when an unconfirmed marker stands or it waited for a write it did not overlay. 0
+  # turns the window off; the empty-pool retry stays. See
   # docs/architecture/clickhouse.md#read-your-writes. [restart]
   # ch_read_your_writes_window_s: 20.0
 
@@ -9388,8 +9388,9 @@ settings:
   # pg_admission_gap_rows: 200
 
   # Revisions per namespace ClickHouse may not hold yet that a memory.search scores from
-  # Postgres beside its legs; a search of a namespace with more waits for the
-  # publication of those not parked. [restart]
+  # Postgres beside its legs, in a namespace its caller's label scope reads whole; a
+  # search of such a namespace with more waits for the publication of those not parked.
+  # [restart]
   # pg_search_overlay_rows: 64
 
   # Vectors of this process's recent writes kept to rule out a commit landing in another

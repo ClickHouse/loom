@@ -3,28 +3,36 @@
 A read at the barrier (`admit`: every revision through each namespace's generation is in
 ClickHouse, or 503 PROJECTION_BEHIND) waits for what is owed; one made for a caller waits,
 in a name whose rows the caller's label scope may leave out, for the revisions it reads
-alone (`admit_readable`). A `memory.search` reads its namespaces' gap from Postgres instead
-(`server.memory.app.search.overlay`) and waits here only for a namespace past the overlay's
-cap that holds an owed delivery and the markers its overlay does not stand for
-(`admit_seen`). Each memory hit is served only while the head of its own key still shows
+alone (`admit_readable`). A `memory.search` reads from Postgres instead the gap of each
+namespace its caller reads whole (`server.memory.app.search.overlay`) and waits here only
+for a namespace past the overlay's cap that holds an owed delivery and the markers its
+overlay does not stand for (`admit_seen`), and, in a namespace whose rows the caller's
+scope may leave out, which it does not overlay, for the revisions the caller reads
+(`admit_readable`). Each memory hit is served only while the head of its own key still shows
 what its document was built from (`validate`, `stale_flags`); a page is refilled once from
-the ranked remainder and counts what it dropped (`stale_dropped`). What is checked and what
-is not: docs/architecture/storage-authority.md, "Search".
+the ranked remainder and counts what it dropped (`stale_dropped`). A hit whose key's head
+the caller's label scope leaves out answers as one of a key with no head, as a read by key
+answers it: it is dropped and counted nowhere, and a page reads on for its place only as
+private work. What is checked and what is not: docs/architecture/storage-authority.md,
+"Search".
 """
 
 from __future__ import annotations
 
 import asyncio
+import enum
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from server.auth import namespace_labels
 from server.core import label_scope, naming, pg, unconfirmed
 from server.core.ch import op_named, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.hashing import hash_text
+from server.knowledge.app import coverage_tally
 from server.memory.app import provenance
 from server.memory.app.pg_admission import (
     ProjectionBehindError,
@@ -94,10 +102,10 @@ async def admit(
     namespace of the org (`namespaces` None) waits at the barrier under any scope."""
     if not pg.enabled():
         return False
-    split = _apart(namespaces, scope)
+    split = split_by_scope(namespaces, scope)
     if scope is None or (not split.apart and not split.own):
         return await _admit_whole(org, split.whole, cap_s, owed, parked=parked, deadline=deadline)
-    deadline = _deadline(deadline, cap_s)
+    deadline = wait_deadline(deadline, cap_s)
     sequential = False
     if split.whole:
         sequential = await _admit_whole(
@@ -142,14 +150,14 @@ async def caller_scope(org: str, namespaces: Sequence[str]) -> LabelScope | None
 
 
 class _Split(NamedTuple):
-    """The names of a wait as `_apart` splits them."""
+    """The names of a wait as `split_by_scope` splits them."""
 
     whole: Sequence[str] | None
     apart: list[str]
     own: Sequence[str]
 
 
-def _apart(namespaces: Sequence[str] | None, scope: LabelScope | None) -> _Split:
+def split_by_scope(namespaces: Sequence[str] | None, scope: LabelScope | None) -> _Split:
     """`namespaces` (every namespace of the org when None) as a wait under `scope` takes
     them: those it reads whole, waited for at their barrier; those whose rows it may leave
     out, waited for by the revisions it admits (`admit_readable`); and the derived shadow of
@@ -170,7 +178,7 @@ def _apart(namespaces: Sequence[str] | None, scope: LabelScope | None) -> _Split
     )
 
 
-def _deadline(deadline: float | None, cap_s: float | None) -> float:
+def wait_deadline(deadline: float | None, cap_s: float | None) -> float:
     """The monotonic instant a wait ends: `deadline` when given, else
     LOOM_PG_PROJECTION_WAIT_MS from now, no later than `cap_s` from now."""
     if deadline is not None:
@@ -212,18 +220,28 @@ async def admit_readable(
     `admit` names one; with `published_history` as well (`admit_review_rows`), either
     answers 503 instead. Those reads' conditions pass over every revision of `namespaces`,
     so the wait runs as private work: it counts in no `Server-Timing` and leaves no span,
-    metric or log record of its own until it ends (`diagnostics.private_work`)."""
+    metric or log record of its own until it ends (`diagnostics.private_work`). Once it
+    ends, a wait that waited records its time and outcome in `loom.pg.search_wait_ms`, as
+    `admit_seen` records a wait at the barrier (`_Waited` says when it waited)."""
     if not pg.enabled() or not namespaces:
         return False
-    return await _admit_found(
-        org,
-        _readable_find(org, namespaces, owed, scope=scope, parked=parked),
-        owed=owed,
-        deadline=deadline,
-        parked=parked,
-        published_history=published_history,
-        marked=marked,
-    )
+    waited = _Waited()
+    try:
+        found = await _admit_found(
+            org,
+            _readable_find(org, namespaces, owed, scope=scope, parked=parked),
+            owed=owed,
+            deadline=deadline,
+            parked=parked,
+            published_history=published_history,
+            marked=marked,
+            waited=waited,
+        )
+    except ProjectionBehindError:
+        waited.record(waited.failure)
+        raise
+    waited.record("passed")
+    return found
 
 
 async def _admit_own(
@@ -237,14 +255,15 @@ async def _admit_own(
     marked: bool = False,
 ) -> bool:
     """`admit_readable`'s wait over the caller's own revisions of `namespaces` alone, the
-    derived shadows a read serves but does not list (`_apart`): those its writer
+    derived shadows a read serves but does not list (`split_by_scope`): those its writer
     (`provenance.writer_actor`, the writer the label scope's own-row term names) wrote, by
     the writer each delivery and delivery marker carries (`pg_memory.own_unpublished`), so
     a read right after the caller's labelled write reads it. Another writer's revision there
     holds no wait, costs no read and names no parked write, whoever may read it: the read
     serves what ClickHouse held before it. More of the caller's own than
     `pg_memory.UNPUBLISHED_MAX` hold the read to its deadline. Nothing without a writer,
-    whose writes carry none."""
+    whose writes carry none. It records no `loom.pg.search_wait_ms` sample: the private
+    work it runs as drops one, and it records none after (`_Waited`)."""
     find = _own_find(org, namespaces, owed, parked=parked)
     if not pg.enabled() or find is None:
         return False
@@ -256,6 +275,7 @@ async def _admit_own(
         parked=parked,
         published_history=published_history,
         marked=marked,
+        waited=_Waited(),
     )
 
 
@@ -307,9 +327,11 @@ async def _admit_found(
     parked: pg_memory.Parked | None,
     published_history: bool,
     marked: bool,
+    waited: _Waited,
 ) -> bool:
     """The wait of `admit_readable` and `_admit_own` over the revisions `find` finds, as
-    private work, and whether the rest of the read goes sequentially."""
+    private work, and whether the rest of the read goes sequentially. `waited` begins
+    where it waits."""
     with private_work(logs_after=True), op_named():
         found, held = await _wait_readable(
             org,
@@ -319,10 +341,38 @@ async def _admit_found(
             parked=parked,
             published_history=published_history,
             marked=marked,
+            waited=waited,
         )
     if held:
         note_parked()
     return found
+
+
+class _Waited:
+    """When `admit_readable`'s wait began to wait, if it did, and the outcome it records if
+    it fails: `unpublished` when a delivery it waited for parked under `published_history`,
+    else `deadline`. Recorded once the private work ends, which drops a metric recorded
+    inside it. It begins at a revision it keeps that is owed or unconfirmed, or at a read
+    again of a name holding more than one read takes (`pg_memory.UNPUBLISHED_MAX`),
+    whoever's revisions those are, within the bound `admit_readable` states. A wait that
+    found nothing to wait for records nothing, and neither does a refusal of a parked
+    delivery, as at the barrier."""
+
+    def __init__(self) -> None:
+        self.since: float | None = None
+        self.failure = "deadline"
+
+    def begin(self) -> None:
+        if self.since is None:
+            self.since = time.monotonic()
+
+    def refuse(self) -> None:
+        """A refusal of a parked delivery, which records nothing."""
+        self.since = None
+
+    def record(self, outcome: str) -> None:
+        if self.since is not None:
+            pg_pipeline.record_search_wait(outcome, _ms_since(self.since))
 
 
 async def _wait_readable(
@@ -334,26 +384,32 @@ async def _wait_readable(
     parked: pg_memory.Parked | None,
     published_history: bool,
     marked: bool,
+    waited: _Waited,
 ) -> tuple[bool, bool]:
     """The wait of `_admit_found`: whether it found a revision, and whether one of them
-    holds a parked delivery."""
+    holds a parked delivery. `waited` begins where it waits."""
     listing = await unconfirmed.listing()
     confirming = listing if listing is not None and not listing.shared else None
-    found, deadline = await _readable(find, marked=marked or listing is not None, deadline=deadline)
+    found, deadline = await _readable(
+        find, marked=marked or listing is not None, deadline=deadline, waited=waited
+    )
     held = found.parked
     if held and published_history:
+        waited.refuse()
         raise ProjectionBehindError(_PARKED)
     owing: dict[str, list[int]] = {}
     for u in found.revisions:
         if not u.marker:
             owing.setdefault(u.namespace, []).append(u.seq)
     for namespace, seqs in sorted(owing.items()):
+        waited.begin()
         await wait_searchable(org, namespace, max(seqs), deadline=deadline, owed=owed, seqs=seqs)
         # A wait ends without a delivery that parked while it ran.
         if published_history:
             if await pg_memory.search_backlog(
                 org, namespace, max(seqs), owed, seqs=seqs, include_parked_history=True
             ):
+                waited.failure = "unpublished"
                 raise ProjectionBehindError(_BEHIND)
         elif parked and not held:
             held = await pg_memory.parked_among(org, namespace, seqs, owed, parked)
@@ -366,17 +422,18 @@ async def _wait_readable(
             {namespace: frozenset(marks) for namespace, marks in ids.items()},
             {namespace: frozenset(seqs) for namespace, seqs in owing.items()},
         )
+        waited.begin()
         await wait_kept(org, kept, confirming, deadline=deadline)
     return bool(found.revisions), held
 
 
 async def _readable(
-    find: _Find, *, marked: bool, deadline: float
+    find: _Find, *, marked: bool, deadline: float, waited: _Waited
 ) -> tuple[pg_memory.Pending, float]:
     """What `find` finds, read again until `deadline` while a name holds more owed
     deliveries or markers than it reads, or there are more than it reads in all, and
     `deadline` moved on by the time those reads took. 503 PROJECTION_BEHIND at the
-    deadline."""
+    deadline. A read again is a wait (`waited`)."""
     pause = 0.005
     while True:
         started = time.monotonic()
@@ -384,6 +441,7 @@ async def _readable(
         deadline += time.monotonic() - started
         if found is not None:
             return found, deadline
+        waited.begin()
         if time.monotonic() >= deadline:
             raise ProjectionBehindError(
                 "Too many earlier writes are still being published. Try again shortly."
@@ -432,9 +490,9 @@ async def admit_review_rows(
     the read serves but does not list, the caller's own alone (`_admit_own`), on the
     deadline of the others. `check_markers` reads the markers without a replicated
     ClickHouse too."""
-    split = _apart(namespaces, scope)
+    split = split_by_scope(namespaces, scope)
     rest = bool(split.apart or split.own)
-    deadline = _deadline(None, None)
+    deadline = wait_deadline(None, None)
     sequential = False
     if split.whole or not rest:
         listing = await unconfirmed.listing()
@@ -497,7 +555,7 @@ async def unsettled(
     a derived shadow the read serves but does not list, of the caller's own alone
     (`pg_memory.own_unpublished`, `_admit_own`). For a read that withholds what a write it
     waited past may change."""
-    split = _apart(namespaces, scope)
+    split = split_by_scope(namespaces, scope)
     if split.whole:
         seen = await pg_memory.barrier(org, split.whole, owed, parked=parked, marked=True)
         if seen.behind or seen.parked or seen.marked:
@@ -538,7 +596,7 @@ async def admit_seen(
     if not seen.behind and not (confirming and seen.marked):
         return bool(seen.marked)
     started = time.monotonic()
-    deadline = _deadline(deadline, cap_s)
+    deadline = wait_deadline(deadline, cap_s)
     failure = "deadline"
     try:
         for namespace, through in sorted(seen.behind.items()):
@@ -657,7 +715,7 @@ async def published_reads(
             if skip is None:
                 raise
             skip(f"{e.code}: {_UNPUBLISHED[e.code]}")
-    left_out = _apart(namespaces, scope).apart
+    left_out = split_by_scope(namespaces, scope).apart
     waited = _Covered(org, whole.union(namespaces).difference(left_out), apart.union(left_out))
     token = _published.set(_Covered(org, None, frozenset()) if down else waited)
     try:
@@ -760,11 +818,22 @@ def doc_sha256(h: Any) -> str:
     return sha if h._row_chunk is None and is_content_hash(sha) else ""
 
 
-async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
-    """For each hit, whether the authority no longer serves it; none without the
+class Verdict(enum.IntEnum):
+    """What the authority says of a search hit (`stale_flags`). A truthy one drops it."""
+
+    SERVED = 0
+    # Its key's head no longer shows what its document was built from: counted.
+    STALE = 1
+    # Its key's head is one the caller's label scope leaves out, whatever that head holds:
+    # the hit answers as one of a key with no head, counted nowhere (`validate`).
+    HIDDEN = 2
+
+
+async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[Verdict]:
+    """For each hit, what the authority says of it (`Verdict`); each served without the
     Postgres authority."""
     if not pg.enabled() or not hits:
-        return [False] * len(hits)
+        return [Verdict.SERVED] * len(hits)
     judged = [_judged_by_authority(h) for h in hits]
     # A chunk made into its row's hit shows the chunk's type: its row is checked by any type.
     full = {
@@ -788,22 +857,22 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
         for i, h in enumerate(hits)
         if judged[i] and h._row_chunk is not None
     }
-    live, heads = await asyncio.gather(
+    (live, hidden), (heads, apart) = await asyncio.gather(
         pg_memory.live_versions(org, list(set(full.values()))),
         pg_memory.chunk_heads(org, list(set(chunked.values()))),
     )
     # Cut each writer's heads once, as far as the furthest chunk the page shows, so a chunk
     # written before the chunk cap was lowered still matches.
-    reach: dict[tuple[str, str, str, str], int] = {}
+    furthest: dict[tuple[str, str, str, str], int] = {}
     for i, key in chunked.items():
         _, _, index, _ = hits[i]._row_chunk
-        reach[key] = max(reach.get(key, 0), index + 1)
+        furthest[key] = max(furthest.get(key, 0), index + 1)
     cut: dict[tuple[str, str, str, str], set[tuple[int, str]]] = {
         key: {
             identity
             for value, memory_type in versions
             for identity in set_chunk_identities(
-                value, memory_type, key[3], at_least=reach.get(key, 0)
+                value, memory_type, key[3], at_least=furthest.get(key, 0)
             )
         }
         for key, versions in heads.items()
@@ -811,21 +880,31 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
     out = []
     for i, h in enumerate(hits):
         if not judged[i]:
-            out.append(False)
+            out.append(Verdict.SERVED)
         elif i not in full and i not in chunked:
-            out.append(True)  # its identity was not read: fail closed
+            out.append(Verdict.STALE)  # its identity was not read: fail closed
+        elif full.get(i) in hidden:
+            out.append(Verdict.HIDDEN)
+        elif i in full and full[i] not in live:
+            out.append(Verdict.STALE)
+        elif i in chunked and tuple(h._row_chunk[2:]) not in cut.get(chunked[i], set()):
+            # A passage whose row the hit names is judged by that row's head, which the
+            # checks above found live and admitted. Of one it does not name, a head of its
+            # writer the scope leaves out, in any session, may be the one that cuts it.
+            unnamed = i not in full and chunked[i] in apart
+            out.append(Verdict.HIDDEN if unnamed else Verdict.STALE)
         else:
-            ok = i not in full or full[i] in live
-            if i in chunked:
-                _, _, index, sha = h._row_chunk
-                ok = ok and (index, sha) in cut.get(chunked[i], set())
-            out.append(not ok)
+            out.append(Verdict.SERVED)
     return out
 
 
+# A refill's dropped hits, the page's kept ones, the remainder left and the hits added.
+_Refilled = tuple[list[Any], list[Any], list[Any], list[Any]]
+
+
 def _refill(
-    ctx: SearchContext, page: list[Any], tail: list[Any], stale: list[bool], *, named: bool
-) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
+    ctx: SearchContext, page: list[Any], tail: list[Any], stale: Sequence[int], *, named: bool
+) -> _Refilled:
     """Select from checked candidates before deciding if another read is needed."""
     gone_hits = [h for h, s in zip(page + tail, stale, strict=True) if s]
     gone_ids = {id(h) for h in gone_hits}
@@ -850,60 +929,138 @@ def _refill(
     return gone_hits, kept, rest, added
 
 
+def _reads_on(
+    ctx: SearchContext,
+    page: list[Any],
+    tail: list[Any],
+    refilled: _Refilled,
+    *,
+    named: bool,
+) -> bool:
+    """Whether a page that holds a name checks the rest of the ranked remainder: a page hit
+    went stale and the checked part cannot fill its place, or a speaker or a fact that
+    displaces a chunk can occur anywhere in the pool."""
+    _, kept, _, added = refilled
+    rebalance = getattr(ctx.input, "per_speaker_quota", None) or getattr(
+        ctx.input, "chunk_cap_share", None
+    )
+    return (
+        named
+        and len(tail) < len(ctx.page_tail)
+        and len(kept) < len(page)
+        and (len(kept) + len(added) < len(page) or bool(rebalance))
+    )
+
+
+def _held(refilled: _Refilled) -> int:
+    """How many hits a refilled page holds."""
+    _, kept, _, added = refilled
+    return len(kept) + len(added)
+
+
+async def _read_apart[T](read: Coroutine[Any, Any, T]) -> T:
+    """`read`'s answer, read as private work that leaves on the request only the mark of a
+    check it could not verify (`namespace_labels.judged_apart`), with a tally of its own."""
+    with (
+        namespace_labels.judged_apart(seeded=True, logs_after=True),
+        op_named(),
+        coverage_tally.collect(),
+    ):
+        return await read
+
+
+async def _filled_apart(
+    ctx: SearchContext,
+    org: str,
+    namespace: str,
+    page: list[Any],
+    checked: int,
+    filled: _Refilled,
+    verdicts: list[Verdict],
+    *,
+    places: int,
+    named: bool,
+) -> _Refilled:
+    """`filled` with up to `places` hits on its page, chosen from the whole remainder past
+    the `checked` part too, for a page whose hidden hits alone leave it short or send it on
+    to the rest. That read leaves nothing on the request (`_read_apart`). A hit it drops is
+    not served and stays in the remainder, as one no read judged."""
+    more = await _read_apart(stale_flags(org, namespace, ctx.page_tail[checked:]))
+    gone_hits, kept, rest, _ = filled
+    _, _, _, added = _refill(ctx, page, ctx.page_tail, [*verdicts, *more], named=named)
+    return gone_hits, kept, rest, added[: places - len(kept)]
+
+
 async def validate(ctx: SearchContext) -> list[Any]:
     """Drop the stale memory hits from the page and refill it from the remainder,
     updating `final_hits`, `page_tail`, `candidates_total`, `candidate_notes`,
     `stale_dropped` and `stale_versions` on `ctx`. A replaced row whose text its key still
-    holds fills no place and stays in the remainder. The page as it is without the Postgres
-    authority."""
+    holds fills no place and stays in the remainder. A hidden hit (`Verdict.HIDDEN`) leaves
+    as a row no leg found and its place is filled as a stale hit's is; the page's counts,
+    names and reads are decided as if it were served, and a read on for its place alone is
+    private (`_filled_apart`). The page as it is without the Postgres authority."""
     page: list[Any] = ctx.final_hits
     if not pg.enabled():
         return page
+    org, namespace = ctx.input.org, ctx.input.namespace
     # Rejected versions of the same named fact can fill an entire page.
     # Check the other matches and leave room for ordinary replacements.
     named = any(map(is_named_match, page))
     extra = sum(is_replaced(h) or (named and is_named_match(h)) for h in ctx.page_tail)
     tail = ctx.page_tail[: len(page) + extra]
-    checked = page + tail
-    stale = await stale_flags(ctx.input.org, ctx.input.namespace, checked)
-    lost = sum(is_named_match(h) and s for h, s in zip(page, stale[: len(page)], strict=True))
-    gone_hits, kept, rest, added = _refill(ctx, page, tail, stale, named=named)
-    # A speaker or a fact that displaces a chunk can occur anywhere in the pool.
-    rebalance = (
-        named
-        and len(kept) < len(page)
-        and (
-            getattr(ctx.input, "per_speaker_quota", None)
-            or getattr(ctx.input, "chunk_cap_share", None)
-        )
+    verdicts = await stale_flags(org, namespace, page + tail)
+    lost = sum(
+        is_named_match(h) and v == Verdict.STALE
+        for h, v in zip(page, verdicts[: len(page)], strict=True)
     )
-    if (
-        named
-        and len(tail) < len(ctx.page_tail)
-        and (len(kept) + len(added) < len(page) or rebalance)
+
+    def refill(checked: list[Any]) -> tuple[_Refilled, _Refilled]:
+        """The page refilled from `checked`, and as it is if the hidden hits were served."""
+        filled = _refill(ctx, page, checked, verdicts, named=named)
+        if Verdict.HIDDEN not in verdicts:
+            return filled, filled
+        stale = [v == Verdict.STALE for v in verdicts]
+        return filled, _refill(ctx, page, checked, stale, named=named)
+
+    filled, as_served = refill(tail)
+    if _reads_on(ctx, page, tail, as_served, named=named):
+        verdicts.extend(await stale_flags(org, namespace, ctx.page_tail[len(tail) :]))
+        filled, as_served = refill(ctx.page_tail)
+    elif _reads_on(ctx, page, tail, filled, named=named) or (
+        len(tail) < len(ctx.page_tail) and _held(filled) < _held(as_served)
     ):
-        remaining = ctx.page_tail[len(tail) :]
-        stale.extend(await stale_flags(ctx.input.org, ctx.input.namespace, remaining))
-        gone_hits, kept, rest, added = _refill(ctx, page, ctx.page_tail, stale, named=named)
-    if named and len(kept) < len(page):
+        # Only the hidden hits' places send the page on, or leave it shorter than it is
+        # if they were served.
+        filled = await _filled_apart(
+            ctx,
+            org,
+            namespace,
+            page,
+            len(tail),
+            filled,
+            verdicts,
+            places=_held(as_served),
+            named=named,
+        )
+    gone_hits, kept, rest, added = filled
+    stale_hits, served_kept, _, served_added = as_served
+    if named and len(served_kept) < len(page):
         ctx.name_rejected = bool(lost)
         # A replacement that is itself a name already gets the same checks.
-        ctx.named_replacements = {id(h) for h in added if not is_named_match(h)}
+        ctx.named_replacements = {id(h) for h in served_added if not is_named_match(h)}
     kept += added
     used = {id(h) for h in kept}
-    # The remainder a next page serves: the rows neither used nor found stale.
+    # The remainder a next page serves: the rows neither used nor dropped.
     ctx.page_tail = [h for h in rest if id(h) not in used]
     ctx.final_hits = kept
-    ctx.stale_dropped += len(gone_hits)
+    ctx.stale_dropped += len(stale_hits)
     # `candidates_total` counts distinct rows: a row goes when none of its hits is left.
     gone = {hit_row_key(h) for h in gone_hits}
     gone -= {hit_row_key(h) for h in kept} | {hit_row_key(h) for h in ctx.page_tail}
     ctx.candidates_total = max(0, ctx.candidates_total - len(gone))
     ctx.candidate_notes -= gone
     ctx.stale_versions = {
-        doc_key(h, ctx.input.namespace): doc_version(h)
-        for h in gone_hits
-        if h._row_identity is not None
+        doc_key(h, namespace): doc_version(h) for h in stale_hits if h._row_identity is not None
     }
     record_page(ctx)  # the page as validated, before the tiers and the floor
     return kept

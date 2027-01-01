@@ -28,6 +28,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { removeDir } from "../hook-sandbox.mjs";
 import { hostEnv } from "../host-env.mjs";
 import { codexManifest, runHook, wired } from "../mode-session.mjs";
 
@@ -315,7 +316,7 @@ async function main() {
       opts.report,
       JSON.stringify({ session_id: sid, off_ms: offMs, on_ms: onMs, requests: rec.requests, holds }),
     );
-    fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await removeDir(box.dir);
   }
 }
 

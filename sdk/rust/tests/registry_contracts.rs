@@ -12032,6 +12032,11 @@ fn erasure_request() {
         "erasure.request:holds_partial"
     );
     assert_eq!(
+        encoded["hold_counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.request:hold_counts_withheld"
+    );
+    assert_eq!(
         encoded["purge"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "erasure.request:purge"
@@ -12201,6 +12206,11 @@ fn erasure_status() {
         encoded["holds_partial"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:holds_partial"
+    );
+    assert_eq!(
+        encoded["hold_counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:hold_counts_withheld"
     );
     assert_eq!(
         encoded["reference"],
