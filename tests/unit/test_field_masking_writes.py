@@ -250,6 +250,34 @@ async def test_a_corrections_passage_reads_a_word_with_the_marks_written_in_it(
     assert world.counted == [("customer_id", "corrections", 1)]
 
 
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param("", id="its own stored words"),
+        pytest.param("\uff21 and ", id="other stored words"),
+    ],
+)
+async def test_a_corrections_passage_reads_a_word_with_a_soft_hyphen_written_in_it(
+    world: ClassedWorld, before: str
+) -> None:
+    """Fails when the passage around a quote does not read `masked` in place of the whole
+    word a value is written in before a soft hyphen, in a passage that is its own stored
+    words and in one that is not, when the quote's span does not select the quote, or
+    when the passage is not counted once."""
+    world.value("t/1", "ACME Corp")
+    word = "ACME Corp\u00adoration"
+    check = _checked("t/1", _document(f"{before}{word}"))
+    assert word in check.passage
+    assert check.answer._passage_source is not None
+    assert (check.answer._passage_source == check.passage) == (not before)
+
+    ((shown,),) = await citation_passage.masked(ORG, [[check]], written=False)
+
+    ((low, high),) = shown.quote_spans
+    assert (shown.passage, shown.passage[low:high]) == (check.passage.replace(word, MASKED), QUOTE)
+    assert world.counted == [("customer_id", "corrections", 1)]
+
+
 async def test_a_corrections_passage_reads_a_word_as_written_in_the_stored_words_it_was_cut_from(
     world: ClassedWorld,
 ) -> None:
