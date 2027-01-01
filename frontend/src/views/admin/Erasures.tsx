@@ -23,8 +23,8 @@ import {
 import { useIdentity, useStore, type SpeakerErasureStart } from "../../lib/state";
 import { collectionTitleOf, useSharedCollections } from "../../lib/collectionPlaces";
 import { kindLabel } from "../../lib/knowledgeSources";
-import { hasAdminClaim, hasOrgAdminClaim } from "../../lib/role";
-import { hasWriterClaim } from "../../lib/namespaceUpdate";
+import { hasAdminClaim } from "../../lib/role";
+import { hasWriterClaim, orgWideAdmin } from "../../lib/namespaceUpdate";
 import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { ACCESS_LOADING, roleGap, rolesUnseen } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -89,9 +89,10 @@ function fromRequest(start: SpeakerErasureStart | null, namespace: string): Spea
  * rule its handler applies: erasing a namespace needs admin there (a grant counts) and a
  * flat claim of writer or above (the op is authorized for the org before the handler
  * reads the grant), exporting one an admin claim (the op is authorized for the org, where
- * only a claim reaches), and either for one user across the org an org admin claim. The
- * preview of one person's words takes what erasing the namespace takes, or an org admin
- * claim, and opens its page in place of the table.
+ * only a claim reaches), and either for one user across the org the org-wide view
+ * (`orgWideAdmin`: an org admin's own token of the org). The preview of one person's words
+ * takes what erasing the namespace takes, or that view, and opens its page in place of the
+ * table.
  */
 export function ErasuresPanel() {
   const identity = useIdentity();
@@ -118,7 +119,7 @@ export function ErasuresPanel() {
   // Namespace admins see the words speaker erasures keep out, under the table.
   const keptOutShown = useOpReason("erasure.suppressions_list", identity.namespace) === null && !!identity.namespace;
 
-  const orgWide: ScopeKind[] = hasOrgAdminClaim(whoami) ? ["user_id"] : [];
+  const orgWide: ScopeKind[] = orgWideAdmin(whoami, identity.org) ? ["user_id"] : [];
   // With no namespace picked there is no namespace to name: only the org-wide scope is left.
   const here: ScopeKind[] = identity.namespace ? ["namespace"] : [];
   const eraseHere: ScopeKind[] = role === "admin" && hasWriterClaim(whoami) ? here : [];
@@ -958,11 +959,11 @@ function userSpeakerStart(userId: string | null | undefined): SpeakerStart {
 
 /** What a speaker erasure did, from its record's counts. Preview again reopens the page
  *  with the erasure's namespaces; the identifiers are typed again, since the record holds
- *  only their hashes. Anyone but an org admin previews the namespace they are on, so they
- *  are told to switch to the erasure's namespace first. */
+ *  only their hashes. Anyone without the org-wide view previews the namespace they are on,
+ *  so they are told to switch to the erasure's namespace first. */
 function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker?: (start: SpeakerStart) => void }) {
   const identity = useIdentity();
-  const orgAdmin = hasOrgAdminClaim(useStore((s) => s.whoami));
+  const orgAdmin = useStore((s) => orgWideAdmin(s.whoami, identity.org));
   const namespaces = speakerScopeNamespaces(status.scope_value ?? "");
   const elsewhere = !orgAdmin && !(namespaces.length === 1 && namespaces[0] === identity.namespace);
   const n = (v: number | null | undefined) => v ?? 0;

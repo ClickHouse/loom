@@ -2195,19 +2195,24 @@ and Loom Lite have no content shard:
    it stopped on its record, and goes on after it at the next pass. So does one whose move's
    abort or drop would wait longer than the pass has left, and a later pass finishes it.
    That bound is the pass's time left, not the org's share: a share can be shorter than an
-   abort's wait at every pass. An abort's wait is the longest its lease takes run for a move
-   run that stopped: a lease TTL for the run's rows to go stale, then a take's wait. A take
-   of a row that a live run still holds fails at the same bound, which counts a round. The
-   first namespace the step reaches in a pass, of whichever org, leads it: its abort or drop
-   has no bound, since a later pass would reach that namespace no earlier. So an abort
-   longer than a whole pass starts there instead of waiting at every pass. The orgs go
-   oldest deletion first, so an org deleted later never takes the lead from one deleted
-   earlier. Then one Postgres transaction deletes the org's source keys, hold keys and held
-   source keys, and records the org's content id and, the first time, the commit's time as
-   the deletion's `unreadable_at`; the job's record takes them only once that transaction
-   committed. From that commit no sealed byte of the org opens, in a shard, a batch log or a
-   backup, held versions included: an org's deletion is outside a hold's scope. The org's
-   wraps go with main's key batch, since they wrap its memory and journal keys too.
+   abort's wait at every pass. An abort's wait is the longest its lease takes can run. They
+   try for a lease TTL and a take's wait, long enough for a stopped run's rows to go stale
+   and be waited out, and a run that stops as the tries end is taken then and waited for a
+   take's wait more. A take of a row that a live run still holds when the tries end fails,
+   which counts a round. The first namespace the step reaches in a pass, of whichever org,
+   leads it: its abort or drop is not held back for its wait, since a later pass would reach
+   that namespace no earlier. It is cut where the pass's time left runs out, which fails the
+   step and counts a round. An abort longer than every pass, such as a take's wait at the
+   longest TTL with a `ch_timeout_write_s` of several minutes, leaves the deletion stuck
+   after its rounds, each logged with both settings, rather than the supervisor cancelling
+   every pass inside the step with no round counted. The orgs go oldest deletion first, so
+   an org deleted later never takes the lead from one deleted earlier. Then one Postgres
+   transaction deletes the org's source keys, hold keys and held source keys, and records
+   the org's content id and, the first time, the commit's time as the deletion's
+   `unreadable_at`; the job's record takes them only once that transaction committed. From
+   that commit no sealed byte of the org opens, in a shard, a batch log or a backup, held
+   versions included: an org's deletion is outside a hold's scope. The org's wraps go with
+   main's key batch, since they wrap its memory and journal keys too.
 2. The content shard step, after the batches. On a pooled shard the masking pass drops the
    org's `dropping` namespaces whole, and the copies their moves left, and turns their
    `placement` rows `dropped`, ids only. The step waits until every `placement` row of the
@@ -2245,16 +2250,16 @@ The org's batch logs on the cell's service go with the job's ClickHouse tables, 
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
 resumes. The key step goes on after the namespace its record keeps; `loom org erase`, which
 runs a deletion again, clears that and starts the step from the first namespace. The shard
-step repeats from the start. A failure runs the deletion's next round; a wait (a step out of
-time in the pass, the masking pass, a pooled shard that does not answer, a backup, a cache,
-a Cloud configuration not read) counts none, leaves the org for the next pass, is logged,
-and counts in the `loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed,
-the `deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated
-warehouse whose services still answer, probing the warehouses side by side: they hold no
-database, and are the operator's to delete. A pooled shard's backups keep the org's
-plaintext rows until they expire; its sealed rows there cannot be opened from step 1 on. The
-deletion's [receipt](cells.md#deleting-an-org) answers `unreadable_at` and
-`backups_expire_at`.
+step repeats from the start. A failure, step 1's leading abort cut at the pass's time left
+among them, runs the deletion's next round; a wait (a step out of time in the pass, the
+masking pass, a pooled shard that does not answer, a backup, a cache, a Cloud configuration
+not read) counts none, leaves the org for the next pass, is logged, and counts in the
+`loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed, the
+`deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated warehouse
+whose services still answer, probing the warehouses side by side: they hold no database, and
+are the operator's to delete. A pooled shard's backups keep the org's plaintext rows until
+they expire; its sealed rows there cannot be opened from step 1 on. The deletion's
+[receipt](cells.md#deleting-an-org) answers `unreadable_at` and `backups_expire_at`.
 
 ## Backups
 
@@ -2291,9 +2296,15 @@ the shard's lease (`content-backup:<shard>`):
 2. With no backup of the shard running and none complete within `content_backup_hours`, it
    sends `BACKUP DATABASE … TO S3(…) ASYNC`: a full backup when the newest full one is
    `content_backup_window_days` old or there is none, else an increment on the newest
-   complete backup. It starts none while `content_backup_concurrency` backups of other
-   shards run on the service, so a warehouse's shards spread over the hours rather than
-   all back up beside its inserts and merges at once.
+   complete backup. The statement carries no time limit (`max_execution_time` 0), which
+   ClickHouse would count over the whole backup. It starts none while
+   `content_backup_concurrency` backups of other shards run on the service, so a
+   warehouse's shards spread over the hours rather than all back up beside its inserts and
+   merges at once. A backup that hangs holds back the later ones of its shard and the
+   deletion, or the removal after a move to another cell, of an organization whose
+   dedicated shard it is, and counts toward that limit, until an operator ends it on the
+   replica that takes it (`KILL QUERY WHERE query_id = '<query_id>'`, the id from
+   `system.backups` there).
 3. It deletes the backups no restore in the window needs: one not running and not complete,
    and every one started before the newest full backup that is a window old, whose chain
    restores any time in the window. A chain is so kept up to two windows, 14 days by
@@ -2797,7 +2808,8 @@ A whole shard restores into a new shard:
    warehouse or `--warehouse`; ClickHouse reads an increment's chain back to its full
    backup. A restore whose `system.backups` row is gone, which a restart of the service or a
    read on another server of it brings about, fails, and the run started again restores
-   anew. On ClickHouse Cloud the operator restores the service backup into a new service,
+   anew, as does one an operator ended with `KILL QUERY`: a restore has no time limit.
+   On ClickHouse Cloud the operator restores the service backup into a new service,
    which `--warehouse` names (`--writer`, `--search` and `--cloud-service` register it): a
    warehouse other than the lost one's, holding no registered shard, whose restore has
    brought the database. The service keeps every database's old name, so a `--database`

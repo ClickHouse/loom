@@ -827,3 +827,50 @@ async def test_a_live_read_writes_no_document_chunk_memory_or_payload(monkeypatc
     recorded = repr(dataclasses.asdict(event))
     for private in (_TEXT, "tidewater-marker", _RESOURCE, _SOURCE):
         assert private not in recorded
+
+
+@pytest.mark.asyncio
+async def test_a_reader_whose_grant_could_not_be_read_marks_the_request(monkeypatch) -> None:
+    """Fails when the private work `knowledge.source.live` runs whole in drops the mark of
+    the reader's standing check (`_ProtectedRead.standing`): the read is denied because the
+    reader's grant could not be read, and the request's ledger row counts the refusal as
+    theirs."""
+    from server.auth.jwt import AuthInfo
+    from server.core import request_tail, request_work
+    from server.knowledge.api.models_source_live import KnowledgeSourceLiveInput
+    from server.knowledge.app import mcp_worker_protected as protected
+    from server.knowledge.app.mcp_worker_live_op import read_source_live
+    from server.operations.base import Role
+    from tests.unit.principals import acting_as
+
+    auth = AuthInfo(
+        subject="alice",
+        org="org",
+        namespaces=("collection",),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+    monkeypatch.setattr(type(protected.settings), "auth_actually_required", lambda _: True)
+    monkeypatch.setattr(protected.settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(protected, "protected_for", lambda _auth: True)
+    monkeypatch.setattr(protected.session_admission, "require", AsyncMock())
+    # The gate's verdict when a read it needed failed; `row_in_scope` runs as it is.
+    reach = AsyncMock(return_value=None)
+    monkeypatch.setattr(protected.authz, "row_reach", reach)
+    # The reader is refused first: no directory read is reached.
+    directory = protected.LiveSourceDirectory(*(AsyncMock() for _ in range(7)))
+    bag = request_work.RequestWork()
+    token = request_tail._tail.set(request_tail._Tail())
+    try:
+        with request_work.bind(bag), acting_as(auth):
+            output = await read_source_live(
+                KnowledgeSourceLiveInput(
+                    org="org", namespace="collection", name=_SOURCE, resource_id=_RESOURCE
+                ),
+                directory,
+            )
+    finally:
+        request_tail._tail.reset(token)
+    assert output.status == "denied"
+    reach.assert_awaited_once_with("org", "collection", Role.VIEWER)
+    assert bag.answered_unverified

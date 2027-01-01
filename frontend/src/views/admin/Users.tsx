@@ -12,7 +12,7 @@ import { useStore, useIdentity } from "../../lib/state";
 import { Credentials } from "./Credentials";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
 import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
-import { canChangeOrgAdmins, holdsOrgAdmin } from "../../lib/namespaceUpdate";
+import { holdsOrgAdmin } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { addAlias, removeAlias, type PersonAlias } from "../../api/aliases";
 import { EmptyState } from "../../components/EmptyState";
@@ -380,7 +380,7 @@ export function Users() {
               <UserListTable
                 rows={pageRows}
                 filter={filter}
-                adminsOf={canChangeOrgAdmins(whoami, identity.org) ? identity.org : null}
+                adminsOf={holdsOrgAdmin(whoami, identity.org) ? identity.org : null}
                 orgAdminCount={data?.org_admin_count ?? null}
                 onUsersChanged={() => setReads((n) => n + 1)}
                 aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
