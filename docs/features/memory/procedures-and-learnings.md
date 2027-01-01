@@ -329,7 +329,11 @@ with `memory.search(memory_type="reflection")`.
   the pass reads past it, at most `reflection_distill_max_pages_per_pass` pages of that
   many sessions. Keep the wait shorter than `reflection_distill_lookback_days`: a session
   still waiting when its digest leaves the lookback is never labelled. It pairs confidently
-  failed sessions with their nearest successful ones and distils the difference.
+  failed sessions with their nearest successful ones and distils the difference. The
+  reflection it writes is a proposal, and the conflict check judges it as any write, in the
+  [label scope](../../architecture/labels.md#reading-labelled-rows) of no principal: beside
+  only the rows every reader of the namespace reads, so a stored reflection that carries a
+  lapsed removal entry neither takes it in nor refuses it as a close pinned peer.
 
 ## Learnings review queue
 
