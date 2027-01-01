@@ -1797,9 +1797,9 @@ def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
     ones, a namespace one posting past one range, 1,000 namespaces of 8 lowered ranges each,
     one statement at a time, a Postgres pool that brings back 7 namespaces at once, a
     recount short of the runbook's vCPU or half a shard: the layout or the compute, not the
-    runbook's procedure, would decide the verdict. Late or in
-    time, its one remedy is the run done again as the runbook says. Its recount's share is
-    still its ranges' seconds over its own concurrency."""
+    runbook's procedure, would decide the verdict. Late or in time, its one remedy is the
+    run done again as the runbook says. Its recount's share is still its ranges' seconds
+    over its own concurrency."""
     results = passing_results()
     _pooled(results, recount_s, **change)
 
