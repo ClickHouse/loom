@@ -117,7 +117,6 @@ def test_predicate_query_is_single_join_not_n_subqueries() -> None:
     assert "FROM loom.memory_records AS r FINAL" in sql
     assert "GROUP BY r.record_id" in sql
     assert sql.count("sumIf(1, f.field_name") == 2  # one HAVING term per predicate
-    assert "IN (SELECT" not in sql
 
 
 def test_zero_predicate_query_has_no_join_or_group_by() -> None:
@@ -301,8 +300,9 @@ def test_a_read_for_an_audience_reads_the_records_of_no_one_user() -> None:
         shared, params = record_query._build_record_query(
             _inp(predicates=predicates), _LABEL, shared=True
         )
-        assert "r.user_id = '-'" in shared and "user_id" not in plain
+        assert "r.user_id = '-'" in shared and "r.user_id = '-'" not in plain
         assert "r.updated_at AS updated_at, r.user_id AS user_id" in shared
+        assert " AS user_id" not in plain
         assert params["ls_t0"] == "n"
     assert "GROUP BY r.record_id, r.memory_key, r.updated_at, r.user_id HAVING" in shared
 

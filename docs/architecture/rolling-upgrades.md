@@ -35775,7 +35775,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1352. **A `memory.record.conflicts` statement that the erasure fence sends over the
       records holds the request's store figures back** (no migration, setting, stored
-      form or wire field; `record_admission.admit_fenced_conflicts`). While the erasure
+      form or wire field; `record_admission.admit_conflicts_read`). While the erasure
       ledger names a user or holds an erasure of a person's words whose decisions reach
       the namespace, the conflict statement judges both records of every row by reading
       the namespace's records. Before it sends that statement, N holds the request's
@@ -35785,10 +35785,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and its ledger row no `out_ch_*`. N-1 holds them back only under a scope that
       leaves out rows of the namespace, so while both serve, the figures N-1 reports for
       such a request grow with a record of the namespace's derived shadow sorted beside
-      its records. A request whose condition leaves out no row of the namespace, while
-      the ledger holds no such erasure, reads the conflict rows alone and keeps its
-      figures. Both builds answer the same body, send the same statements and write the
-      same rows, so a rollback needs no step, and the upgrade needs no operator step.
+      its records. For a request whose condition leaves out no row of the namespace,
+      while the ledger holds no such erasure, N holds them back by the same rule, since
+      its statement reads the namespace's records too. Both builds answer the same body
+      and write the same rows, so a rollback needs no step, and the upgrade needs no
+      operator step.
       `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the
       mixed-version gate does not check this rule.
 
@@ -37666,16 +37667,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1412. **A record read leaves out the typed record of a memory whose row is `high` in any
       version** (no migration, no setting, no wire field; `record_writers.writer_high`,
-      `reads.high_identity_keys`, `pg_records.high_heads`). N's `memory.record.query`
-      (with a time field or none), `memory.record.history`, `memory.record.conflicts`
-      and search records leg test each record that has a key, in their statement,
-      against every version of its writer's memory row at the key, and leave the record
-      out where one is `high`. N's `memory.record.write` over such a record answers an
-      empty `fold`, counts in `field_count` the fields it states, stores no conflict row
-      and, sent by another writer, keeps none of its values. N's `memory.redact` counts
-      no such record in `records_deleted`. No stored value, payload or wire field
-      changes. A request is answered by the build that receives it. A rollback needs no
-      step and no operator step is needed.
+      `reads.high_identity_keys`, `pg_records.high_heads`, `pg_records.high_writers`).
+      N's `memory.record.query` (with a time field or none), `memory.record.history`,
+      `memory.record.conflicts` and search records leg test each record that has a key,
+      in their statement, against every version of its writer's memory row at the key,
+      and leave the record out where one is `high`. N sends each of those
+      `memory.record.*` statements as a decision statement at sequential consistency
+      under every label scope, and the leg's as a decision statement. Under the Postgres
+      memory authority N also tests that row's head there, with a Postgres statement of
+      the read, and waits at no delivery barrier for it. Its `memory.record.conflicts`
+      statement reads the namespace's records under every scope, so N holds that
+      request's store figures back by its scope and the org
+      (`record_admission.admit_conflicts_read`): always under a scope whose condition
+      reads a label column, and under the plain filter in an org that may hold a
+      labelled row. N's `memory.record.write` over such a record answers an empty
+      `fold`, counts in `field_count` the fields it states, stores no conflict row and,
+      sent by another writer, keeps none of its values. N's `memory.redact` counts no
+      such record in `records_deleted`. No stored value, payload or wire field changes.
+      A request is answered by the build that receives it. A rollback needs no step and
+      no operator step is needed.
       `tests/unit/test_record_reads_of_a_high_memory.py` checks N's side; the
       mixed-version gate does not check this rule.
 

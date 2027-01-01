@@ -435,15 +435,21 @@ its statement, before its `LIMIT`, against the versions labelled `high` in
 (`record_writers.writer_high`), so the statement a read sends is the same whether or not
 such a record passes its filters. A statement that names a key, or the record a history
 asks, reads the versions of the writers of the records there by the table's sort key; any
-other reads the versions under those two names with the `sensitivity` test first. The
-statement runs as a decision statement at sequential consistency
-(`record_query._WRITER_SETTINGS`) under every scope. Under the Postgres authority the
-versions judged are the row's head there, which a query's hydration and a record history
-test (`pg_records.heads_by_ids`, `high_heads`), and the versions delivered to ClickHouse; no
-read waits at the delivery barrier for them. A `memory.record.write` over such a record asks
-the same of the record's writer before it folds (`records._unserved`,
-`pg_records.Prior.high`): it answers the fold of a first write, stores no conflict row and,
-sent by another writer, keeps none of the record's values.
+other reads the versions under those two names with the `sensitivity` test first. A
+statement of `memory.record.query`, `memory.record.history` or `memory.record.conflicts`
+runs as a decision statement at sequential consistency (`record_query._WRITER_SETTINGS`)
+under every scope; the records leg's is a decision statement at the consistency of the
+search's other legs. Under the Postgres authority the versions judged are those delivered
+to ClickHouse and the row's head there; no read waits at the delivery barrier for them. A
+query's hydration and a record history test that head for a record that is its key's head
+(`pg_records.heads_by_ids`, `high_heads`), and a record history, a query at a past time,
+the conflict read and the records leg test it after their statement, for the writers of
+the rows it answered (`record_query.served_by_authority`, `pg_records.high_writers`). A
+`memory.record.write` over such a record asks the same of the record's writer before it
+folds (`records._unserved`, `pg_records.Prior.high`): it answers the fold of a first
+write, stores no conflict row and, sent by another writer, keeps none of the record's
+values. `memory.redact` counts no such record in `records_deleted`
+(`curation._key_is_high`).
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -2713,20 +2719,20 @@ The other labelled tables follow the same placement:
   whose decisions reach the namespace the decision extractor's, under any condition:
   while the erasure ledger holds such an erasure, the statement judges both records of
   every row the same way, those records left out
-  ([typed records](../features/memory/writing.md#typed-records)). That statement reads
-  the namespace's records, so the request's store figures are held back before it is
-  sent, by the scope and the org as a read at keys holds them
-  (`record_admission.admit_fenced_conflicts`,
-  `request_work.withhold_store_parts_under`): always under a condition that reads a
-  label column, and under the plain filter in an org that may hold a labelled row, since
-  a merged granule at the edge of the namespace's records can hold records of its derived
-  shadow sorted beside them. A request whose condition leaves out no row of the
-  namespace, while the ledger holds no such erasure, reads the conflict rows alone and
-  keeps its figures: no conflict row carries a label or is stored in a derived shadow, so
-  every viewer of the namespace reads every row that read takes. A record query at a past
-  time leaves the same records out in its statement, before its `LIMIT`, so its page and
-  `truncated` hold none of them either
+  ([typed records](../features/memory/writing.md#typed-records)). A record query at a
+  past time leaves the same records out in its statement, before its `LIMIT`, so its page
+  and `truncated` hold none of them either
   ([typed records and definitions](../features/memory/past-time-reads.md#typed-records-and-definitions)).
+  Under any condition the conflict statement also leaves out a row that quotes the record
+  of a memory whose row is `high` in any version
+  ([columns](#every-rewrite-carries-them)), so every conflict read reads the namespace's
+  records, and the versions of their writers' rows under the namespace's name and its
+  derived shadow's, and holds the request's store figures back before its first
+  statement, by the scope and the org as a read at keys holds them
+  (`record_admission.admit_conflicts_read`, `request_work.withhold_store_parts_under`):
+  always under a condition that reads a label column, and under the plain filter in an
+  org that may hold a labelled row, since a merged granule at the edge of the namespace's
+  records can hold records of its derived shadow sorted beside them.
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision

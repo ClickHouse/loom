@@ -1572,6 +1572,11 @@ async def _no_high_heads(org: str, namespace: str, ids: Any) -> set[str]:
     return set()
 
 
+async def _no_high_writers(org: str, namespace: str, keys: Any) -> set[Any]:
+    """No writer's memory head at a key is `high` (`pg_records.high_writers`)."""
+    return set()
+
+
 async def _history(record_ids: list[str]) -> list[Any]:
     """The versions memory.record.history reads of `record_ids` in namespace `team`, as
     it serves them, before its erasure fence (`records._record_rows`)."""
@@ -1682,6 +1687,7 @@ async def test_a_history_under_postgres_serves_no_version_of_a_record_its_head_h
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
+    monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
     monkeypatch.setattr(h, "get_client", no_client)
     assert await _history([PRIOR]) == []
     assert asked == [("acme", "team", [PRIOR])]
@@ -1698,6 +1704,7 @@ async def test_a_history_under_postgres_drops_only_the_records_whose_heads_hide_
     asked: list[list[str]] = []
     version = {"rid": NEW, "schema_name": "vendor", "memory_key": "vendor:globex"}
     version |= {"mid": "", "record_json": "{}", "status": "active", "version": "5"}
+    version |= {"identity_agent": "bot", "user_id": "-", "session_id": "-"}
 
     async def hidden_heads(org: str, namespace: str, ids: list[str]) -> set[str]:
         return {PRIOR}
@@ -1710,6 +1717,7 @@ async def test_a_history_under_postgres_drops_only_the_records_whose_heads_hide_
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
     monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
+    monkeypatch.setattr(pg_records, "high_writers", _no_high_writers)
     monkeypatch.setattr(h, "get_client", _CH)
     rows = await _history([PRIOR, NEW])
     assert [(r.record_id, r.version) for r in rows] == [(NEW, "5")]
@@ -2100,6 +2108,42 @@ async def test_a_write_asks_of_a_head_stored_since_it_asked_before_it_folds_onto
         assert out.conflicts == 1 and [c["field_name"] for c in conflicts] == ["rating"]
 
 
+@pytest.mark.parametrize(
+    ("schema", "heads", "asked_of"),
+    [
+        ("vendor", [("agent-9", "-", "-")], [("agent-9", "-", "-")]),
+        ("hypothesis", [("agent-9", "-", "-"), WRITER], [WRITER]),
+        ("hypothesis", [("agent-9", "-", "-")], []),
+        ("hypothesis", [], []),
+    ],
+    ids=["the key's head", "the writer's own head", "another writer's head alone", "no head"],
+)
+async def test_a_write_asks_clickhouse_of_the_writers_whose_head_it_may_replace(
+    monkeypatch: pytest.MonkeyPatch, schema: str, heads: list[Any], asked_of: list[Any]
+) -> None:
+    """What a record write under Postgres asks ClickHouse before its transaction
+    (`_high_versions`): the versions of the memory row of each writer whose head it may
+    replace at the key. That is the writer of the key's head, or for a schema that keeps
+    a record for each writer, the writer's own where it holds a head. A first record of
+    such a schema, beside another writer's or at a key with no head, asks of no writer.
+    Fails when a write that replaces no head asks ClickHouse of a writer before its
+    transaction."""
+    asked: list[Any] = []
+
+    async def head_writers(org: str, namespace: str, schema_name: str, keys: Any) -> list[Any]:
+        return [(key, *writer) for key in keys for writer in heads]
+
+    async def no_high_version(org: str, namespace: str, keys: Any) -> set[Any]:
+        asked.extend(keys)
+        return set()
+
+    monkeypatch.setattr(pg_records, "head_writers", head_writers)
+    monkeypatch.setattr(pg_records, "high_identity_keys", no_high_version)
+    versions = await pg_records._high_versions("acme", "team", schema, "k", WRITER)
+    assert asked == [("acme", "team", *writer, "k") for writer in asked_of]
+    assert versions == dict.fromkeys(asked_of, False)
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_written_over(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[Any]
@@ -2149,6 +2193,7 @@ async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_writte
     # Each version judged by its own label alone: no head hides the records here.
     monkeypatch.setattr(pg_records, "hidden_heads", _no_hidden_heads)
     monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
+    monkeypatch.setattr(pg_records, "high_writers", _no_high_writers)
     ids = [first.record_id, second.record_id]
 
     holder = await _history(ids)
@@ -2211,6 +2256,7 @@ async def test_a_record_written_over_after_its_writers_row_lost_a_removal_keeps_
     # Each version judged by its own label alone: no head hides the records here.
     monkeypatch.setattr(pg_records, "hidden_heads", _no_hidden_heads)
     monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
+    monkeypatch.setattr(pg_records, "high_writers", _no_high_writers)
     ids = [first.record_id, second.record_id]
 
     holder = await _history(ids)

@@ -11,6 +11,7 @@ from typing import Any
 
 from server.core import bm25, request_work
 from server.core.background import gather_or_cancel
+from server.core.ch import decision_reads
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
 from server.memory.app.retrieval.fact_rank import eligible_sql, no_priors
@@ -40,6 +41,7 @@ from server.memory.domain.search_types import (
     row_namespace,
 )
 from server.memory.store import lexical_pool
+from server.memory.store.record_query import served_by_authority
 from server.memory.store.rows import key_in_namespace
 from server.observability import degradations
 
@@ -420,9 +422,7 @@ async def _search_memory_records(
         LIMIT {{limit:UInt32}}
     """
     try:
-        rows = await _call_retrying_empty_block(
-            lambda: ch.query_all(sql, params=params), leg="records"
-        )
+        rows = await _judged_record_rows(ch, q, sql, params)
     except Exception as e:  # noqa: BLE001 — the records leg is additive; fail open
         degradations.partial("memory.search", "records_leg_dropped", e)
         log.warning("_search_memory_records failed (fail-open): %s", e)
@@ -430,6 +430,21 @@ async def _search_memory_records(
 
     _note_records(rows)
     return _record_hits(rows)
+
+
+async def _judged_record_rows(
+    ch: _CHClient, q: SearchQuery, sql: str, params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The rows the records leg's statement answers. It judges each record by its
+    writer's memory row, so it is sent as a decision statement. Under the Postgres
+    authority ClickHouse holds the versions of that row delivered to it, so the rows are
+    then judged by their writers' memory heads there (`served_by_authority`); a check
+    that fails drops the leg."""
+    with decision_reads():
+        rows = await _call_retrying_empty_block(
+            lambda: ch.query_all(sql, params=params), leg="records"
+        )
+    return await served_by_authority(q.org, q.namespace, rows, key="parent_memory_key")
 
 
 def _record_rank_terms(q: SearchQuery, params: dict[str, Any]) -> tuple[str, str]:

@@ -1300,6 +1300,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "guard's own read, which serves no row and leaves records out"
         ),
     ),
+    "server.memory.store.record_query:quoting_served": (
+        "the writer and key of the records a page of conflict rows quotes, read under the "
+        "namespace's name and its derived shadow's whatever the request's scope reads, to "
+        "ask the Postgres authority which of those writers' memory heads are `high` "
+        "(`pg_records.high_writers`): a guard's own read, which serves no row and leaves "
+        "conflict rows out"
+    ),
     **dict.fromkeys(
         (
             "server.memory.domain.record_writers:writer_high",
@@ -1307,6 +1314,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:newest_version",
             "server.memory.store.pg_memory:tagged_revisions",
             "server.memory.store.pg_records:high_heads",
+            "server.memory.store.pg_records:high_writers",
             "server.memory.store.reads:evidence_marks",
             "server.memory.store.reads:high_identity_keys",
             "server.memory.store.reads:high_memory_ids",

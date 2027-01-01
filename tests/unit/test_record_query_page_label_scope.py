@@ -507,17 +507,22 @@ async def test_under_postgres_the_query_waits_for_the_writers_rows_first(
     commit, so a reader who lacks a removal waits at the namespace's delivery barrier for
     memory rows before the query's statement, which judges the records by those rows; a
     barrier that refuses answers 503 PROJECTION_BEHIND with no statement sent. A reader who
-    lacks none waits at no barrier. Fails when the statement is sent without the wait: a
-    writer's row whose removal is not published yet leaves its record on the page."""
+    lacks none waits at no barrier. The authority holds no head here, of a record or, as
+    `high`, of a writer's memory row. Fails when the statement is sent without the wait:
+    a writer's row whose removal is not published yet leaves its record on the page."""
     from server.memory.app.pg_admission import ProjectionBehindError
 
     async def no_heads(*_: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         return [], {}
 
+    async def no_high_head(*_: Any) -> set[Any]:
+        return set()
+
     store, reader = await world("pg", hidden="writer's row")
     behind = [False]
     events = _pg_barrier(monkeypatch, behind)
     monkeypatch.setattr(pg_records, "heads_by_ids", no_heads)
+    monkeypatch.setattr(pg_records, "high_writers", no_high_head)
     reader[0] = LACKING
     await _query(read, 2)
     assert events[0] == f"barrier {ORG} {[NS]}"

@@ -1257,15 +1257,17 @@ async def _high_versions(
     org: str, namespace: str, schema_name: str, memory_key: str, writer: tuple[str, str, str]
 ) -> dict[tuple[str, str, str], bool]:
     """Whether a version ClickHouse holds of the memory row at `memory_key` is `high`, by
-    writer, for each writer whose head a write by `writer` may replace there: `writer`
-    alone for a schema of `PER_WRITER`, else the writer of the key's head
-    (`head_writers`). The authority holds a memory row's newest version alone, and a
-    record holds the fields of the row it is written for, so a head is judged by every
-    version ClickHouse holds too (`_versions_of`)."""
-    if schema_name in PER_WRITER:
-        return await _versions_of(org, namespace, memory_key, [writer])
+    writer, for each writer whose head a write by `writer` may replace there
+    (`head_writers`): the writer of the key's head, or for a schema of `PER_WRITER`
+    `writer` where it holds a head. The authority holds a memory row's newest version
+    alone, and a record holds the fields of the row it is written for, so a head is
+    judged by every version ClickHouse holds too (`_versions_of`). A key with no such
+    head asks ClickHouse nothing: a head stored since is asked of once the write reads
+    it (`_Unasked`)."""
     heads = await head_writers(org, namespace, schema_name, [memory_key])
     writers = [(agent, user, session) for _, agent, user, session in heads]
+    if schema_name in PER_WRITER:
+        writers = [w for w in writers if w == writer]
     return await _versions_of(org, namespace, memory_key, writers)
 
 
@@ -1459,6 +1461,30 @@ async def high_heads(org: str, namespace: str, record_ids: Sequence[str]) -> set
         ids,
     )
     return {str(r["rid"]) for r in rows}
+
+
+async def high_writers(
+    org: str, namespace: str, keys: Iterable[str]
+) -> set[tuple[str, str, str, str]]:
+    """The writers (agent, user_id, session_id and memory key each) whose memory head at
+    one of `keys`, deleted or not, is `high` under `namespace` or its derived shadow, the
+    names a key is held under. A read whose statement serves records from ClickHouse
+    drops those writers' records after it (`record_query.served_by_authority`): the
+    authority's head may be ahead of the versions ClickHouse holds, which the statement
+    tests. One statement by the heads' key index, whatever the request's label scope
+    reads."""
+    wanted = sorted({k for k in _storable_only(keys) if k})
+    if not wanted or not _storable(org, namespace):
+        return set()
+    rows = await pg.fetch(
+        "SELECT m.agent, m.user_id, m.session_id, m.memory_key FROM loom.memory_current m "
+        "WHERE m.org = $1 AND m.namespace = ANY($2::text[]) "
+        "AND m.memory_key = ANY($3::text[]) AND m.row->>'sensitivity' = 'high'",
+        org,
+        naming.key_names(namespace),
+        wanted,
+    )
+    return {(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows}
 
 
 async def heads_of_pairs(

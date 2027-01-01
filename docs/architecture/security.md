@@ -5441,19 +5441,24 @@ no search leg returns it. The other reads that could serve its value follow thre
   no conflict that quotes it, and the search records leg returns no hit for it. Each read
   leaves the record out in its statement, before its `LIMIT`, so the record takes no place
   in a page, `truncated` does not count it and a read for an audience counts it nowhere. A
-  read sends the same statements whether or not such a record passes its filters, so the
-  store figures it reports are decided before its first statement. A `memory.record.write`
-  over such a record answers the empty `fold` of a first write, `conflicts: 0` and in
-  `field_count` the fields it states, and stores no conflict row; a write by another writer
-  keeps none of its values in the record it stores, and a write by the record's own writer
-  keeps them in a record these reads leave out. Every version of the row counts at each
-  read: live or deleted, earlier or later, under any memory id of the writer at the key, and
-  under the namespace or its derived shadow. Under the Postgres authority they are the
-  versions delivered to ClickHouse and, for `memory.record.query` with no time field,
-  `memory.record.history` and `memory.record.write`, the row's head there too; no read waits
-  for a delivery. So a row the sweep labels `high` keeps its record out of the next read,
-  and a later version below `high` changes nothing. A record with no key, and one whose
-  writer has no row at the key, is judged by its own label alone.
+  read sends the same statements whether or not such a record passes its filters, and
+  whether it holds its store figures back is decided before its first statement. A
+  `memory.record.write` over such a record answers the empty `fold` of a first write,
+  `conflicts: 0` and in `field_count` the fields it states, and stores no conflict row; a
+  write by another writer keeps none of its values in the record it stores, and a write by
+  the record's own writer keeps them in a record these reads leave out. Every version of the
+  row counts at each read: live or deleted, earlier or later, under any memory id of the
+  writer at the key, and under the namespace or its derived shadow. Under the Postgres
+  authority they are the versions delivered to ClickHouse and the row's head there; no read
+  waits for a delivery. `memory.record.query` with no time field and `memory.record.write`
+  test that head where they read the record's own head; `memory.record.history`, a query at
+  a past time, the conflict read and the search records leg test it with a statement of
+  their own, sent whenever theirs answered a row, so a record only the head hides is dropped
+  from what they read, counted nowhere. Where a query at a past time says the record history
+  starts, and what a read for an audience counts as withheld, follow the delivered versions
+  alone. So a row the sweep labels `high` keeps its record out of the next read, and a later
+  version below `high` changes nothing. A record with no key, and one whose writer has no
+  row at the key, is judged by its own label alone.
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is

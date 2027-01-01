@@ -68,11 +68,7 @@ from server.memory.app import labels, past_time, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
-from server.memory.app.record_admission import (
-    admit_conflicts_read,
-    admit_fenced_conflicts,
-    admit_record_read,
-)
+from server.memory.app.record_admission import admit_conflicts_read, admit_record_read
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import LabelSet, Pair, column, labelled, row_label
@@ -494,9 +490,9 @@ class _RecordFold:
     # Whether the record written keeps values of the superseded one: a field it left
     # empty, or a list it unions.
     kept_prior: bool = False
-    # How many fields the write states, where the superseded record is one no record read
-    # serves: the field count it answers, which counts no row kept from that record. None
-    # where the write answers the rows it wrote.
+    # How many fields the write states (`_stated`), where the superseded record is one no
+    # record read serves: the field count it answers, which counts no field kept from that
+    # record. None where the write answers the rows it wrote.
     stated: int | None = None
 
 
@@ -596,7 +592,7 @@ def _fold_onto_active_record(
     now: datetime,
     label: Mapping[str, Any] | None = None,
     restated: bool = False,
-    unserved: bool = False,
+    stated: int | None = None,
 ) -> _RecordFold:
     """Field-level fold onto `prior_row`, the active record for this key: an empty incoming
     field keeps the survivor's value, spelling variants are agreement, lists union, and a
@@ -610,14 +606,15 @@ def _fold_onto_active_record(
     (`memory.record.conflicts`), so a fold where either record carries a label, `label`
     for the incoming one, records none.
 
-    `unserved`: the survivor's writer's memory row at the key is `high` in some version,
-    so no record read serves the survivor (`record_writers.writer_high`). Another
-    writer's record keeps nothing of it, since reads judge the record written by its own
-    writer's row; its own writer's record keeps what the fold keeps, and no record read
-    serves that one either. Either way the write answers the fold of a first write, empty
-    and in the record's own class, with the count of the fields it states
-    (`_RecordFold.stated`), and records no conflict: the answer sorts no field by how it
-    compares with the survivor and counts none kept from it, whatever the write sent."""
+    `stated` is given where the survivor's writer's memory row at the key is `high` in
+    some version, so no record read serves the survivor (`record_writers.writer_high`):
+    how many fields the write states (`_stated`). Another writer's record keeps nothing
+    of the survivor, since reads judge the record written by its own writer's row; its own
+    writer's record keeps what the fold keeps, and no record read serves that one either.
+    Either way the write answers the fold of a first write, empty and in the record's own
+    class, with that count (`_RecordFold.stated`), and records no conflict: the answer
+    sorts no field by how it compares with the survivor and counts none kept from it,
+    whatever the write sent."""
     own = _record_class(input)
     if prior_row is None:
         return _RecordFold(record_json, {}, "", [], [], source_class=own, fold_class=own)
@@ -630,6 +627,7 @@ def _fold_onto_active_record(
     # A kind's record is one writer's statement, and a decision's survivor may be another
     # writer's: keeping its fields would serve them past their writer's delete, and an
     # emptied field could never clear.
+    unserved = stated is not None
     foreign = restated or (unserved and prior_row.writer != _writer_of(input))
     keeps = not foreign and input.schema_name not in KINDS and _kept_from(input, prior_row)
     combine = fold if keeps else restate
@@ -670,7 +668,7 @@ def _fold_onto_active_record(
         fold_class=own if unserved else both,
         prior_json=prior_json,
         kept_prior=kept,
-        stated=len(record_json) if unserved else None,
+        stated=stated,
     )
 
 
@@ -951,7 +949,7 @@ async def write_record(
     whose writer's memory row at the key is `high` in any version, which no record read
     serves, keeps no value of it when the record is another writer's, answers the empty
     fold of a first write with the count of the fields it states, and stores no conflict
-    row (`_fold_onto_active_record`, `unserved`).
+    row (`_fold_onto_active_record`, `stated`).
     `retire_unless_live` retires the record in that transaction when its writer has no
     live row of the kind at the key, which the output's `_retired` says; the decision and
     kind record ops set it, since they write the record after their row. A send that fails
@@ -1054,6 +1052,8 @@ async def _write_in_clickhouse(
     # Asked of every record the write folds onto, whatever the write sent: the statements
     # a write sends do not follow how its fields compare with that record.
     unserved = prior is not None and await _unserved(input, prior, memory_key, ch)
+    # Counted before the write takes what its writer's record keeps.
+    stated = _stated(input, field_map) if unserved else None
     input = _over_prior(input, prior, field_map)
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
@@ -1071,7 +1071,7 @@ async def _write_in_clickhouse(
         version=version,
         now=now,
         label={"reach_removed": list(removals)},
-        unserved=unserved,
+        stated=stated,
     )
     if prior is not None and fold.kept_prior:
         removals = _joined(removals, prior.reach_removed)
@@ -1299,6 +1299,12 @@ def _over_prior(
     return input
 
 
+def _stated(input: MemoryRecordWriteInput, field_map: dict[str, dict[str, Any]]) -> int:
+    """How many fields the write `input` states: those of the record a first write of it
+    builds (`_over_prior` with no record), which holds none kept from a record."""
+    return len(_over_prior(input, None, field_map).fields)
+
+
 def _record_json(input: MemoryRecordWriteInput) -> dict[str, Any]:
     return {
         name: (field.value if isinstance(field, RecordFieldInput) else field)
@@ -1325,12 +1331,12 @@ async def _write_in_postgres(
     and keeping none of its values when it is filed under another user (`_kept_from`) or
     is another writer's whose row carries a label (`_foreign_label`) or is `high` in any
     version (`pg_records.Prior.high`), then the head replaced; a record with no key
-    commits its rows alone. The rows the commit owes
-    ClickHouse carry their labels: the head's closed version the one the head was
-    published with, the record and its field rows the label of the writer's own row at
-    the key, read in that transaction, with `removals` added, which the new head stores.
-    A write whose own label carries a removal that label lacks (`label_removals`) is
-    refused there (`_refuse_unheld_removals`).
+    commits its rows alone. The rows the commit owes ClickHouse carry their labels: the
+    head's closed version the one the head was published with, the record and its field
+    rows the label of the writer's own row at the key, read in that transaction, with
+    `removals` added, which the new head stores. A write whose own label carries a
+    removal that label lacks (`label_removals`) is refused there
+    (`_refuse_unheld_removals`).
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
@@ -1379,7 +1385,7 @@ async def _write_in_postgres(
             now=now,
             label=label,
             restated=_foreign_label(prior, input),
-            unserved=prior is not None and prior.high,
+            stated=_stated(input, field_map) if prior is not None and prior.high else None,
         )
         if prior is not None and fold.filled_fields:
             carried = [f for f in prior.fields if f["field_name"] in fold.filled_fields]
@@ -2161,18 +2167,22 @@ async def _record_rows(
     names its writer (`identity_agent`, `user_id`, `session_id`). A history serves no
     version of the record of a memory whose row is `high` in any version: its statement
     leaves them out (`record_query.not_high_versions`), sent as a decision statement, and
-    under Postgres so does the authority's head (`pg_records.high_heads`), asked before
-    the statements, which are sent the same whatever it answers."""
+    under Postgres so does the authority's head (`pg_records.high_heads`), asked of
+    every id before the statements, which are sent the same whatever it answers. A
+    record that is no head there, a superseded one, is judged by its versions' writers
+    after the statement (`record_query.served_by_authority`)."""
     high: set[str] = set()
     if history:
         # No version of the key's active record whose writer's row the request may not
         # read. A query's page left those records out in its statement.
         hidden = await record_query.hidden_records(org, namespace, record_ids)
+        if pg.enabled():
+            # Asked of every id, so the authority is sent the same statements whatever
+            # an id's head answers.
+            high = await pg_records.high_heads(org, namespace, record_ids)
         record_ids = [r for r in record_ids if r not in hidden]
         if not record_ids:
             return [], {}
-        if pg.enabled():
-            high = await pg_records.high_heads(org, namespace, record_ids)
     final = "" if history else "FINAL"
     # History reads the mirror of every version: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a
@@ -2224,6 +2234,8 @@ async def _record_rows(
             params=params,
         )
     rec_rows = [r for r in rec_rows if str(r["rid"]) not in high]
+    if history:
+        rec_rows = await record_query.served_by_authority(org, namespace, rec_rows)
     field_rows = await get_client().query_all(
         f"""
         SELECT toString(record_id) AS rid, field_name, value_state
@@ -2521,11 +2533,17 @@ async def handle_memory_record_conflicts(
     (`record_query.record_conflicts`), under the erasure fence (`_unfenced_conflicts`), the
     read admitted under the request's label scope before its statement
     (`admit_conflicts_read`: whether the store figures are held back, and under the
-    Postgres authority the wait at the namespace's delivery barrier)."""
+    Postgres authority the wait at the namespace's delivery barrier). Under that
+    authority the page is then judged by the memory heads there of the writers of the
+    records it quotes (`record_query.quoting_served`)."""
     started_s = int(time.time())
     label = await label_scope.scope(input.org, [input.namespace])
     await admit_conflicts_read(input.org, input.namespace, label)
     rows = await _unfenced_conflicts(input, label, started_s)
+    # Under the Postgres authority the page is judged by its records' writers' heads there.
+    page = await record_query.quoting_served(
+        input.org, input.namespace, rows[: input.limit], get_client()
+    )
 
     def _val(raw: Any) -> Any:
         try:
@@ -2548,7 +2566,7 @@ async def handle_memory_record_conflicts(
             resolved_at=r.get("resolved_at"),
             source_class=copied_class(fenced_class(str(r.get("source_class") or ""))),
         )
-        for r in rows[: input.limit]
+        for r in page
     ]
     return MemoryRecordConflictsOutput(
         rows=served_conflicts(out), truncated=len(rows) > input.limit
@@ -2566,14 +2584,12 @@ async def _unfenced_conflicts(
     person. The statement leaves them out before its `LIMIT`, sent again while the ledger
     read after it holds one it did not leave out (`past_time.unfenced_read`, from
     `started_s`, the request's start), so the page and its `truncated` are those of a
-    namespace that never held them. A statement that leaves them out reads the
-    namespace's records, so it is admitted before it is sent (`admit_fenced_conflicts`,
-    which decides whether the store figures are held back). A fence over the namespace
-    answers as an erased namespace, with no row."""
+    namespace that never held them. Each statement reads the namespace's records, and the
+    read was admitted before its first one (`admit_conflicts_read`, which decides whether
+    the store figures are held back). A fence over the namespace answers as an erased
+    namespace, with no row."""
 
     async def read(users: list[str], extractor: bool) -> list[dict[str, Any]]:
-        if users or extractor:
-            await admit_fenced_conflicts(input.org, label)
         return await record_query.record_conflicts(
             input, label, users, fenced_extractor=extractor, ch=get_client()
         )

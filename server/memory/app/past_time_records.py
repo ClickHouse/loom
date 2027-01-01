@@ -14,7 +14,12 @@ only the records the request reads now (`record_query._read_now`): a record whos
 current row the scope leaves out, or the key's active record when the request may not read
 its writer's memory row, since a version written before that row took a removal lacks it,
 is left out before the statement's LIMIT, so the page is that of a namespace that never
-held the record. A scope whose condition reads no label column leaves out no record.
+held the record. A scope whose condition reads no label column leaves out no record by
+its label. Under any scope the statement leaves out, the same way, the record of a memory
+whose row is `high` in any version (`record_query._not_high`). Under the Postgres
+authority ClickHouse holds the versions delivered to it, so the page's records are then
+judged by their writers' memory heads there (`record_query.served_by_authority`), as the
+head check below drops a record: counted nowhere.
 
 Two checks keep a removed record from coming back. An erasure deletes a record's version
 history, so a finished one leaves nothing to read; one still running, or finished since
@@ -79,6 +84,7 @@ from server.memory.store.record_query import (
     record_field_states,
     record_heads,
     record_history_start,
+    served_by_authority,
 )
 from server.memory.store.rows import version_time
 from server.settings import settings
@@ -219,7 +225,8 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
         org, namespace, started_s, read, what="the records"
     )
     rows = read_rows or []
-    page = rows[: input.limit]
+    # Under the Postgres authority the writers' rows are judged by their heads there too.
+    page = await served_by_authority(org, namespace, rows[: input.limit])
     pairs = [(str(r["memory_key"]), str(r["rid"])) for r in page]
     with sequential_reads():
         heads = await record_heads(org, namespace, schema, pairs) if pairs else {}

@@ -12,16 +12,18 @@ conflict row only when the request reads both of its records, by their own label
 their writers' rows: a reader who lacks the removal, or whose removals could not be read,
 is answered as if the records had never been written, the page, its `truncated` and the
 statements sent alike, with its store figures held back. A reader who holds it is served
-the row as before, with its figures. The conflict read leaves out a record whose user an
-erasure's fence holds, as memory.record.query at a past time does: its conflict rows
-answer as never written to every reader. So does a record the decision extractor wrote
-while an erasure of a person's words whose decisions reach the namespace is unfinished,
-as memory.record.query at a past time and a read of memory at a past time leave out what
-the extractor wrote then: the erasure purges the extractor's decisions that quote the
-person, records and conflict rows with them. A statement that leaves those records out
-reads the namespace's records, whose merged granule can hold records of the derived shadow
-sorted beside them, so it holds the store figures back under a scope whose condition reads
-a label column and, in an org that may hold a labelled row, under the plain filter."""
+the row as before. The conflict read leaves out a record whose user an erasure's fence
+holds, as memory.record.query at a past time does: its conflict rows answer as never
+written to every reader. So does a record the decision extractor wrote while an erasure
+of a person's words whose decisions reach the namespace is unfinished, as
+memory.record.query at a past time and a read of memory at a past time leave out what the
+extractor wrote then: the erasure purges the extractor's decisions that quote the person,
+records and conflict rows with them. Under any scope the statement also leaves out a row
+that quotes the record of a memory whose row is `high` in any version, so every conflict
+read reads the namespace's records, whose merged granule can hold records of the derived
+shadow sorted beside them, and the versions of their writers' rows under the namespace's
+name and its shadow's. It holds the store figures back under a scope whose condition
+reads a label column and, in an org that may hold a labelled row, under the plain filter."""
 
 from __future__ import annotations
 
@@ -366,8 +368,8 @@ async def test_a_reader_who_holds_the_removal_is_served_both_conflicts(
     """The reader of every row is served the hidden key's conflict beside the shown one's,
     newest first and by key, a page of one holds the hidden key's and says more follow,
     and each key's filter keeps its own. The read sends the statement it sends with no
-    label in the namespace, one that reads the conflict rows alone, and keeps the
-    request's store figures."""
+    label in the namespace, which judges no record by a label, and, with no org check
+    installed, keeps the request's store figures."""
     store, _, _ = await world("plain", hidden=how)
     assert await _answers() == [
         (BOTH, False, False),
@@ -376,7 +378,7 @@ async def test_a_reader_who_holds_the_removal_is_served_both_conflicts(
         (BOTH[:1], False, False),
         (SHOWN, False, False),
     ]
-    assert all("loom.memory_records" not in sql for sql, _ in store.sent)
+    assert all(" AND incoming_record_id IN (" not in sql for sql, _ in store.sent)
 
 
 async def test_under_postgres_the_conflicts_wait_for_the_writers_rows_first(
@@ -386,11 +388,14 @@ async def test_under_postgres_the_conflicts_wait_for_the_writers_rows_first(
     commit, so a reader who lacks a removal waits at the namespace's delivery barrier for
     memory rows before the conflict read, which judges the records by those rows; a
     barrier that refuses answers 503 PROJECTION_BEHIND with no statement sent. A reader
-    who lacks none waits at no barrier. Fails when the statement is sent without the wait:
-    a writer's row whose removal is not published yet leaves its record's conflict
+    who lacks none waits at no barrier. The page is then judged by the memory heads the
+    authority holds of the writers of the records it quotes, read by a second statement,
+    none of them `high` here. Fails when the statement is sent without the wait: a
+    writer's row whose removal is not published yet leaves its record's conflict
     served."""
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
+    from server.memory.store import pg_records
 
     store, reader, _ = await world("pg", hidden="writer's row")
     events: list[str] = []
@@ -402,11 +407,16 @@ async def test_under_postgres_the_conflicts_wait_for_the_writers_rows_first(
             raise ProjectionBehindError("a memory row is not in ClickHouse yet")
         return False
 
+    async def no_high_head(org: str, namespace: str, keys: Any) -> set[Any]:
+        return set()
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit_review_rows", admit)
+    monkeypatch.setattr(pg_records, "high_writers", no_high_head)
     reader[0] = LACKING
     assert (await _conflicts(50))[0] == SHOWN
-    assert events == [f"barrier {ORG} {[NS]}"] and len(store.sent) == 1
+    # The conflict rows, then the writers of the records the page quotes.
+    assert events == [f"barrier {ORG} {[NS]}"] and len(store.sent) == 2
     events.clear()
     reader[0] = PLAIN
     assert (await _conflicts(50))[0] == BOTH
@@ -521,9 +531,9 @@ async def test_a_fenced_conflict_read_holds_its_figures_back_beside_a_shadow_rec
     shadow under a set the reader does not read, and the statement reads it with them. In
     an org that may hold a labelled row, the request beside that record answers as beside
     none, the same rows and `truncated`, and holds its store figures back, which the
-    statement's rows read would tell apart. With no fence, the read takes the conflict
-    rows alone, none of which a shadow holds, and keeps its figures. Fails when the fenced
-    read keeps its figures."""
+    statement's rows read would tell apart. With no fence the statement reads the
+    namespace's records too, for those of a `high` memory, and the request holds its
+    figures back the same way. Fails when a conflict read there keeps its figures."""
 
     async def possible(org: str) -> bool:
         return True
@@ -537,7 +547,7 @@ async def test_a_fenced_conflict_read_holds_its_figures_back_beside_a_shadow_rec
             await store.insert("loom.memory_records", [_shadow_record()])
         await store.execute("OPTIMIZE TABLE loom.memory_records FINAL")
         reader[0] = scope
-        assert await _conflicts(50) == (BOTH, False, False)
+        assert await _conflicts(50) == (BOTH, False, True)
         store.fences = [fence]
         store.sent.clear()
         answers[shadowed] = await _conflicts(50)
@@ -553,7 +563,7 @@ async def test_where_the_org_check_finds_no_labelled_row_a_fenced_conflict_read_
 ) -> None:
     """In an org that holds no labelled row no derived shadow holds a row, and every reader
     of the namespace reads every record, so a fenced conflict read under the plain filter
-    keeps its store figures, as the read of the conflict rows alone does. A scope whose
+    keeps its store figures, as a conflict read with no fence does. A scope whose
     condition reads a label column reads the records after `FINAL`, so it holds them back
     whatever the org check answers. Fails when a fenced read holds them back whatever the
     org holds, or decides them by the org check alone."""

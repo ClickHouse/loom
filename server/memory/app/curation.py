@@ -1654,14 +1654,13 @@ async def _purge_kind_records(
 
 async def _key_is_high(key: IdentityKey, heads: Iterable[MemoryRow]) -> bool:
     """Whether the memory row at `key` (org, namespace, agent, user, session and memory
-    key) is `high` in any version: one of its live `heads`, which under the Postgres
-    authority ClickHouse may not hold yet, or a version ClickHouse holds
-    (`high_identity_keys`, one keyed read)."""
+    key) is `high` in any version: a version ClickHouse holds (`high_identity_keys`, one
+    keyed read, sent whatever the heads carry), or one of its live `heads`, which under
+    the Postgres authority ClickHouse may not hold yet."""
     import server.memory.store as memory_repo
 
-    if any(head.sensitivity == "high" for head in heads):
-        return True
-    return key in await memory_repo.high_identity_keys(key[0], key[1], [key])
+    held = key in await memory_repo.high_identity_keys(key[0], key[1], [key])
+    return held or any(head.sensitivity == "high" for head in heads)
 
 
 async def quotes_a_redacted_key(org: str, namespace: str, keys: list[str]) -> bool:

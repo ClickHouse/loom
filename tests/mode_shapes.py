@@ -543,9 +543,14 @@ P_KEPT: tuple[Kept, ...] = (
         _SCAN,
     ),
     *_kept(("knowledge.get",), _seq("knowledge.app.drafts.get_reads", "document_drafts"), _CH_ROWS),
-    # A record query's scan of the projection, and the records it found of a schema with
-    # no key: they have no head and live in ClickHouse alone.
-    *_kept(("memory.record.query",), ["final:memory_records"], _SCAN),
+    # A record query's scan of the projection, which leaves out the record of a memory
+    # whose row is `high` in any version: ClickHouse alone holds a row's versions, and the
+    # scan reads them with the records, sequentially.
+    *_kept(
+        ("memory.record.query",),
+        _seq("memory.app.records._matching", "memory_records", "memory_versions"),
+        _CH_ROWS,
+    ),
     *_kept(
         ("memory.list",),
         _seq("memory.app.query.handle_memory_list", "memory", "memory_usage_totals"),

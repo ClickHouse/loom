@@ -280,11 +280,11 @@ async def test_under_postgres_a_history_by_a_reader_who_lacks_a_removal_holds_it
     world: Build, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under the Postgres authority the history judges the record by its head there
-    (`pg_records.hidden_heads`), one Postgres statement whatever the id. For a record whose
-    head the reader may not read it then sends ClickHouse nothing, and for an id no record
-    holds it reads the versions and their fields. Both requests hold their store figures
-    back, and the answers are the same. Fails when the history keeps its figures, which
-    then tell the two apart by their ClickHouse part."""
+    (`pg_records.hidden_heads`, `high_heads`), the same two Postgres statements whatever
+    the id. For a record whose head the reader may not read it then sends ClickHouse
+    nothing, and for an id no record holds it reads the versions and their fields. Both
+    requests hold their store figures back, and the answers are the same. Fails when the
+    history keeps its figures, which then tell the two apart by their ClickHouse part."""
     answers: dict[bool, Any] = {}
     sent: dict[bool, tuple[int, list[str]]] = {}
     record_id = ""
@@ -296,5 +296,5 @@ async def test_under_postgres_a_history_by_a_reader_who_lacks_a_removal_holds_it
         answers[written] = await _history(record_id)
         sent[written] = (len(postgres), [sql for sql, _ in store.sent])
     assert answers[True] == answers[False] == ([], True)
-    assert sent[True][0] == sent[False][0] == 1
+    assert sent[True][0] == sent[False][0] == 2
     assert sent[True][1] == [] and sent[False][1] != []

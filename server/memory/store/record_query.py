@@ -10,7 +10,7 @@ memory whose row is `high` in any version (`record_writers.writer_high`)."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 from uuid import UUID
@@ -20,7 +20,8 @@ from fastapi import HTTPException
 from server.core import label_scope, pg, request_work
 from server.core.ch import caller_shaped, decision_reads
 from server.core.listed_names import quoted_name
-from server.core.repo_base import _CHClient, _default_client
+from server.core.naming import key_names
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain import decision_schema
 from server.memory.domain.record_kinds import NON_DECISION_KINDS, ends_at_valid_to
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
@@ -84,10 +85,10 @@ def _build_record_query(
     page is that of a namespace that never held it. Under any scope the record of a memory
     whose row is `high` in any version is left out the same way (`_not_high`). The
     statement judges the writers' rows either way: it runs with `_WRITER_SETTINGS`, and a
-    caller sends it as a decision statement.
-    Pure (no I/O) so the predicate logic is unit-testable. Every value is parameterized;
-    field names are validated against FIELD_RE; ops and states come from fixed
-    allowlists, so no caller input is interpolated into SQL."""
+    caller sends it as a decision statement. Pure (no I/O) so the predicate logic is
+    unit-testable. Every value is parameterized; field names are validated against
+    FIELD_RE; ops and states come from fixed allowlists, so no caller input is
+    interpolated into SQL."""
     params = _record_params(input)
     names = label_scope.namespaces_sql(label, params, alias="r")
     if judges_writers(label, input.namespace):
@@ -435,11 +436,11 @@ def _build_record_query_at(
     that never held a record the request may not read. Under any scope the record of a
     memory whose row is `high` in any version is left out too, by the row chosen
     (`_not_high`), so the statement runs with `_WRITER_SETTINGS` and a caller sends it as
-    a decision statement. The records of `fenced_users`, the users an
-    erasure's fence holds, lowercased, and with `fenced_extractor` the decision
-    extractor's are left out before the `LIMIT` (`_unfenced`), by the row chosen, so a page
-    holds the records the fence keeps; as the label condition, a record left out about a
-    world time gives its line to no other."""
+    a decision statement. The records of `fenced_users`, the users an erasure's fence
+    holds, lowercased, and with `fenced_extractor` the decision extractor's are left out
+    before the `LIMIT` (`_unfenced`), by the row chosen, so a page holds the records the
+    fence keeps; as the label condition, a record left out about a world time gives its
+    line to no other."""
     params: dict[str, Any] = {
         "org": input.org,
         "schema": input.schema_name,
@@ -601,6 +602,26 @@ def _high_records(
     writers = _WRITERS_AT_KEY.replace("/*keys*/", keys) if memory_key else ""
     high = writer_high(namespace, params, writers=writers)
     return _HIGH_RECORDS.replace("/*keys*/", keys).replace("/*high*/", high)
+
+
+async def served_by_authority[Row: Mapping[str, Any]](
+    org: str, namespace: str, rows: list[Row], *, key: str = "memory_key"
+) -> list[Row]:
+    """`rows`, each a record's with its writer (`identity_agent`, `user_id`, `session_id`)
+    and its memory key under `key`, less under the Postgres authority those of a record
+    whose writer's memory head at the key is `high` there (`pg_records.high_writers`). A
+    record read's statement tests the versions ClickHouse holds (`_not_high`), which
+    under that authority trail the row's commits, and no read waits at the delivery
+    barrier for them. So a read whose statement serves the records (a record query at a
+    past time, a record history, the search records leg, and the record conflicts through
+    `quoting_served`) tests the head after it: one statement for the rows its own
+    answered, none when it answered no row. A row it drops is counted nowhere. Under
+    ClickHouse the statement tested every version."""
+    if not pg.enabled() or not rows:
+        return rows
+    high = await pg_records.high_writers(org, namespace, {str(r[key]) for r in rows})
+    written = ("identity_agent", "user_id", "session_id", key)
+    return [r for r in rows if tuple(str(r[c]) for c in written) not in high]
 
 
 def _hidden_by_writer(
@@ -881,6 +902,43 @@ ORDER BY detected_at DESC, schema_name, memory_key, field_name
 LIMIT {limit:UInt32}"""
 
 
+# The writer and key of each record a page of conflict rows quotes, named by its schema,
+# key and id, which complete the records' sort key under the namespace's two names. A
+# record's writer and key are the same in every version, so no FINAL.
+_QUOTED_WRITERS = f"""
+SELECT DISTINCT toString(record_id) AS rid, identity_agent, user_id, session_id, memory_key
+FROM loom.memory_records
+WHERE org = {{org:String}} AND namespace IN {{high_names:Array(String)}}
+  AND (schema_name, memory_key, record_id) IN {{quoted:Array(Tuple(String, String, UUID))}}
+{_SEQUENTIAL}"""
+
+
+async def quoting_served(
+    org: str, namespace: str, rows: list[dict[str, Any]], ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """`rows`, a page of the conflict rows `record_conflicts` answers, less under the
+    Postgres authority each that quotes a record whose writer's memory head at the key is
+    `high` there. A conflict row names its two records and not their writers, so those
+    are read first (`_QUOTED_WRITERS`, a decision statement sent for every page that
+    holds a row) and judged as a read's own rows are (`served_by_authority`). A row it
+    drops is counted nowhere: the page is short, and whether more rows follow is what
+    the statement answered."""
+    if not pg.enabled() or not rows:
+        return rows
+    ch = ch or _default_client()
+    quoted = {
+        (str(r["schema_name"]), str(r["memory_key"]), str(r[rid]))
+        for r in rows
+        for rid in ("prid", "irid")
+    }
+    params = {"org": org, "high_names": key_names(namespace), "quoted": sorted(quoted)}
+    with decision_reads():
+        writers = await query_all_sliced(ch, _QUOTED_WRITERS, params, "quoted")
+    served = {str(w["rid"]) for w in await served_by_authority(org, namespace, writers)}
+    hidden = {str(w["rid"]) for w in writers} - served
+    return [r for r in rows if r["prid"] not in hidden and r["irid"] not in hidden]
+
+
 async def record_conflicts(
     input: Any,
     label: label_scope.LabelScope,
@@ -903,7 +961,9 @@ async def record_conflicts(
     held a record the request may not read. It reads the writers' rows as
     `record_history_start` does: a decision statement at sequential consistency, by the
     copy of those rows ClickHouse holds, which under the Postgres authority a caller whose
-    scope leaves out a removal first waits for (`judges_writers`)."""
+    scope leaves out a removal first waits for (`judges_writers`). Under that authority
+    a caller then has the page it serves judged by the memory heads there of its
+    records' writers (`quoting_served`)."""
     params: dict[str, Any] = {"org": input.org, "ns": input.namespace, "limit": input.limit + 1}
     keyed = _record_keys(params, input.schema_name, input.memory_key)
     terms = keyed + (" AND resolved_at IS NULL" if input.open_only else "")
