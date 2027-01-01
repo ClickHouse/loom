@@ -35059,6 +35059,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_mirror_checked_source_inspect.py` check N's side; the
       mixed-version gate does not check this rule.
 
+1331. **`memory.backlinks` counts a turn linked under the namespace and its derived shadow
+      once** (no migration, no setting, no wire field; no stored row changes shape;
+      `evidence_support._key_support_sql`). N's `evidence_count` counts the distinct turns
+      the live links of the key's served memories name, as rule 1190 reads them. N-1
+      counts each link once per name it is stored under, so a turn a memory revised under a
+      label links under both names, or two memories of the key link under one name each,
+      counts twice on N-1 and once on N. The count follows the build that served the
+      request. The count writes nothing, so a rollback needs no step.
+      `tests/unit/test_backlinks_evidence_count.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

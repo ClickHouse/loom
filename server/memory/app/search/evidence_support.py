@@ -66,22 +66,22 @@ _LINKS_OF_SERVED = (
 )
 
 
-def _count_sql(served: Sequence[str], member: str = _SCANNED) -> str:
-    """The count of the live links of the memories `served` selects as `(link_name,
-    memory_key, mid)`, the statements of `served` joined, each link's memory tested by
-    `member`. A key repeats across writers and versions and the link table has no identity
-    or label column, so a link is followed by the memory's id, and a link of another row of
-    a key counts for no memory `served` does not select. The link table keeps one row per
-    key and turn, so each link is judged by its latest row, as a merge keeps it
-    (`named_memories.latest_links_sql`): the memory that row names, and whether that row is
-    a tombstone, which ends the link."""
+def _count_sql(served: Sequence[str], member: str = _SCANNED, counted: str = "count()") -> str:
+    """The count (`counted`) of the live links of the memories `served` selects as
+    `(link_name, memory_key, mid)`, the statements of `served` joined, each link's memory
+    tested by `member`. A key repeats across writers and versions and the link table has no
+    identity or label column, so a link is followed by the memory's id, and a link of
+    another row of a key counts for no memory `served` does not select. The link table
+    keeps one row per key and turn, so each link is judged by its latest row, as a merge
+    keeps it (`named_memories.latest_links_sql`): the memory that row names, and whether
+    that row is a tombstone, which ends the link."""
     return f"""
         WITH (
             SELECT groupUniqArray((link_name, memory_key, mid))
             FROM ({" UNION ALL ".join(served)}
             )
         ) AS served
-        SELECT count() AS n
+        SELECT {counted} AS n
         FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_SERVED)}
         )
         WHERE NOT tombstoned AND {member}
@@ -119,8 +119,12 @@ def _key_support_sql(term: MemoryTerm, in_scope: str) -> str:
     memory's links are read under the shadow and the target (`_served_sql`), where the
     earlier versions of a memory revised under a label keep theirs. The statement is
     filled by `fill_terms`. Every identity of the key is served, so the links' memories
-    are tested against a set (`_SET`)."""
-    return _count_sql([_served_sql([term], in_scope, live=True)], _SET)
+    are tested against a set (`_SET`). It counts turns, each once, as `memory.evidence`
+    lists a turn once: a shadow memory, or two memories of the key, can link one turn
+    under the shadow and under the target."""
+    return _count_sql(
+        [_served_sql([term], in_scope, live=True)], _SET, counted="uniqExact(evidence_id)"
+    )
 
 
 async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any]) -> int:

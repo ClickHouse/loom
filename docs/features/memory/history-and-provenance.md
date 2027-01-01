@@ -792,8 +792,9 @@ recorded, was deleted or is out of reach.
   (`match_confidence` `exact` or `inferred`), and the audit events. `mechanism` is
   `review`, `import`, `auto` or `unknown`.
 - `memory.backlinks` is the inverse: what points at a row. Its `evidence_count` counts
-  the live source links of the key's live memories that the caller reads, and none of a
-  deleted memory or of another row of the key the caller does not read.
+  the turns linked by the live source links of the key's live memories that the caller
+  reads, each turn once, as `memory.evidence` lists one. It counts none of a deleted
+  memory or of another row of the key the caller does not read.
 
 `memory.delete` retires a consolidated summary whose sources are all gone and downgrades
 one with surviving sources to `conflicted`.
