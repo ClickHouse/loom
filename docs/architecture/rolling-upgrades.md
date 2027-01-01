@@ -38246,13 +38246,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       that leave the row: its records under the namespace's name restamped and settled,
       the memory versions of its history in the shadow that state a text the plan takes
       redacted, its own text kept, and the versions a removed source supported purged once
-      none of those is left; only then are its edges written `kept`, after which N's
-      candidates statement leaves the key out, judging that edge by the row a verdict
-      judges under either name, and until then it selects the key on every sweep. N's
-      re-derivation expiry, whose whole purge takes both names,
+      none of those is left; only then are its edges written `kept`, and until then N's
+      candidates statement selects the key on every sweep. That statement judges every
+      key by the head a verdict judges under either name, so it selects a kept decision
+      stored in the shadow again once its row there changed since it was judged (an
+      unpin) or a kept edge's document is live again, and leaves out its `kept` edge under
+      a privacy cause while that row is served; N-1's reads the namespace's row alone,
+      whose move's tombstone never stands, so it never selects such a key for an unpin or
+      a document live again. N's re-derivation expiry, whose whole purge takes both names,
       leaves a served row under the shadow's name that a person stands behind, unless the
       cause is a provider's terms, so the rows N-1 queued from a plan that read the
-      namespace's row alone take no such row. N-1 reads the namespace's name alone: it
+      namespace's row alone take no such row, and before its purge takes the namespace's
+      name alone it redacts that row's history as a delete does, holding the purge while
+      a version is left. N-1 reads the namespace's name alone: it
       drops the edges of a key whose head there is a tombstone and whose document left
       with no privacy cause, and under a privacy cause deletes the rows under the
       namespace's name alone and confirms the key, whatever stands behind the row in the
@@ -38290,6 +38296,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_cascade_versions.py`
       (`test_a_decision_kept_by_its_row_stored_apart_loses_what_a_removal_gave_its_versions`,
       `test_a_decision_kept_by_its_row_stored_apart_settles_under_its_own_lease`,
+      `test_a_settle_that_fails_leaves_no_removed_words_on_the_edges`,
       `test_a_plan_that_takes_the_version_the_row_beside_states_takes_that_row`,
       `test_the_other_name_s_history_holds_the_plan_until_its_purge_confirms`,
       `test_a_row_no_verdict_judged_under_the_other_name_loses_only_the_purged_text`,
@@ -38311,9 +38318,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_versions_read.py`
       (`test_a_version_carries_the_hash_of_each_form_a_row_states_it_in`),
       `tests/unit/test_decision_candidates_sql.py`
-      (`test_a_decision_stored_apart_settles_once_its_gone_document_is_judged`),
+      (`test_a_decision_stored_apart_settles_once_its_gone_document_is_judged`,
+      `test_a_kept_decision_stored_in_the_shadow_is_judged_again_once_its_row_moves`),
       `tests/unit/test_decision_rederive.py`
-      (`test_an_expiry_leaves_the_row_under_the_other_name_a_person_stands_behind`),
+      (`test_an_expiry_leaves_the_row_under_the_other_name_a_person_stands_behind`,
+      `test_an_expiry_under_a_kept_row_redacts_its_history_before_the_purge`),
       `tests/unit/test_cascade_counts_labels.py`
       (`test_a_decision_purged_from_the_shadow_counts_for_no_caller_before_its_confirm`) and
       `tests/unit/test_speaker_decisions_residue.py` check N's side; the mixed-version gate

@@ -525,12 +525,12 @@ authority wrote the tombstone.
 
 ### Candidates
 
-One statement per namespace (`decision_sources.candidates`) selects the keys with work,
-at most 2,001 so a cut page is seen, fresh keys first (an own `live` edge whose document
-is gone) and the rest in an order that changes every five minutes, so a cut never
-starves the same keys. It joins the namespace's edges that are not `deleted` to the
-documents they cite, the key's head and the privacy records of the cited addresses (a
-PR's description reads live), and selects a key when:
+One statement per namespace (`decision_sources.candidates`) selects the keys with work, at
+most 2,001 so a cut page is seen, fresh keys first (an own `live` edge whose document is
+gone) and the rest in an order that changes every five minutes, so a cut never starves the
+same keys. It joins the namespace's edges that are not `deleted` to the documents they
+cite, the key's head (under either name, below) and the privacy records of the cited
+addresses (a PR's description reads live), and selects a key when:
 
 - an own `live` edge cites a gone document;
 - a privacy removal reaches the key: an own `refused`, `retired` or `kept` edge, a `live`
@@ -709,15 +709,18 @@ redaction refuses as the row's live head, which only a head written there since 
 can be, ends the wait: the plan completes, the version stays in the shadow, and the pass
 counts it `other_name_refused`, logs the key and notes a failure.
 
-The candidates statement reads the head under the namespace's name, which for a decision
-kept by its row in the shadow is the move's tombstone. Its privacy arm judges a `kept` edge
-under a privacy cause by the head a verdict judges, read under both names
-(`decision_cascade._where_stored`): the namespace's row, or where that is missing or a
-move's tombstone, the row the move stored in the shadow. A key whose served row is stored
-apart is therefore left out once its keep wrote its edges `kept`, which the keep does only
-once the row's versions settled (`_settle_apart`); until then its edges keep their state,
-emptied of their words, and the key is selected again. One whose document is live again is
-not selected to release its edges.
+The candidates statement judges each key by the head a verdict judges, read under both
+names (`decision_cascade._where_stored`): the namespace's row, or where that is missing or
+a move's tombstone, the row under the shadow's name, unless that is a move's tombstone too.
+So every arm treats a decision kept by its row in the shadow as one stored under the
+namespace's name: its `kept` edge selects the key once that row changed since it was judged
+(an unpin writes a new version) or the edge's document is live again (R11), and under a
+privacy cause it is left out while that row is served. Such a key is left out once its
+keep wrote its edges `kept`, which the keep does only once the row's versions settled
+(`_settle_apart`); until then, and when a step of the settle fails, its edges keep their
+state, emptied of their words, and the key is selected again. A keep that waits for the
+mutation tables or for the row's history is counted as a purge that waits
+(`purge_waiting_since`).
 
 ### Causes
 
@@ -782,11 +785,12 @@ A terms delete also writes one subject per derived row it purged, with
 `worker:decision-cascade`; a restore made by a request (`knowledge.restore`) writes them
 under the caller. Each subject of a pass carries the label of the decision's head as the
 pass read it, so a reader the decision's removal entries hide is not served the row,
-whether or not the act wrote a memory row. A subject of an act that reached the key's row
-under the shadow's name (a take, retire or redaction there, or a delete that purges both
-names or redacts there) carries that row's label too; one of an act on the head alone does
-not, so whether a reader of the namespace is served it does not turn on a row that reader
-may not read (`Batch.labelled`). A subject about a key whose head the pass did
+whether or not the act wrote a memory row. A subject of an act that wrote something of the
+key under the shadow's name (a row there tombstoned or retired, a version there redacted,
+the purge there run while a row stands there, or a delete that purges both names) carries
+that row's label too; one of an act on the head alone does not, a redaction there that
+found nothing to redact included, so whether a reader of the namespace is served it does
+not turn on a row that reader may not read (`Batch.labelled`). A subject about a key whose head the pass did
 not read leaves the document's namespace and address hash out and carries no label, so the
 record of a purge confirmed on a later pass stays listed and names no document ([audit
 rows of labelled rows](labels.md#audit-rows-of-labelled-rows)). A restore's subjects take
