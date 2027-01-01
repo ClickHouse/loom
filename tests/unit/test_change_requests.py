@@ -125,8 +125,8 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     async def ready(_migration: int) -> bool:
         return True
 
-    async def for_change(*_: Any, **__: Any) -> list[dict[str, Any]]:
-        return rows
+    async def for_change(*_: Any, **__: Any) -> tuple[list[dict[str, Any]], list[Any]]:
+        return rows, [domain.AskLabel.of(r) for r in rows if r["requester"]]
 
     async def none_deleted(*_: Any, **__: Any) -> bool:
         return False
@@ -919,6 +919,35 @@ async def test_the_list_and_the_worklist_hold_the_first_cards_and_say_more_wait(
     assert judged == [["f0", "f1"], ["f2", "f3"], ["f-older"]]
     total, capped, entries = await app.waiting_for_worklist("o", "n", 2, None)  # type: ignore[arg-type]
     assert (total, capped, [e.ref for e in entries]) == (3, True, mids[:2])
+
+
+@pytest.mark.parametrize(
+    ("memories", "reads", "truncated"), [(2, 1, False), (3, 2, True)], ids=["held", "one_more"]
+)
+async def test_the_list_reads_further_only_for_a_card_past_the_cap(
+    monkeypatch: pytest.MonkeyPatch, memories: int, reads: int, truncated: bool
+) -> None:
+    """Fails when the list stops at `LISTED_MAX` memories rather than past them: a list of
+    exactly that many would read the older changes of its memories once more and answer
+    none further, and one of a memory more would stop before the batch that finds it and
+    not say that more wait. The first reads one statement; the second two, the older
+    changes of the memories it holds being the second, and answers `truncated`."""
+    monkeypatch.setattr(app, "LISTED_MAX", 2)
+    monkeypatch.setattr(app, "_BATCH", 2)
+    mids = [f"8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7b0{n}" for n in range(memories)]
+    waiting = [_group(m, f"f{n}", _AT - timedelta(hours=n)) for n, m in enumerate(mids)]
+    heads = {m: [_head(memory_id=m, memory_key=f"k{n}")] for n, m in enumerate(mids)}
+    counts: list[ReadFilters] = []
+    _queue(monkeypatch, waiting, heads, counts)
+    monkeypatch.setattr(app, "_decides", lambda: False)
+
+    async def texts(_org: str, _ns: str, shown: Any, **_: Any) -> dict[Any, domain.Asked]:
+        return {pair: _texts(json.dumps(_NEW)) for pair in shown}
+
+    monkeypatch.setattr(store, "texts", texts)
+    listed = await app.list_cards(ChangeRequestsInput(org="o", namespace="n"))
+    assert [c.memory_id for c in listed.cards] == mids[:2]
+    assert (len(counts), listed.total, listed.truncated) == (reads, 2, truncated)
 
 
 @pytest.mark.parametrize(

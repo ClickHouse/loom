@@ -12,13 +12,13 @@ writes with the person's (`_accept`), and a reader is shown a change, its counts
 history only when it is served every ask's label (`_served`); a decision on any other
 answers as one on a change nobody asked for.
 
-The list, its count and the limit a request meets read the open changes the last asked
-first, `OPEN_READ_MAX` a statement, each grouping them, and judge them a batch at a time by
-the memories' current heads, until the limit has counted what refuses or the list holds
-more than `LISTED_MAX` cards; a decision reads the one change it names. A change the memory itself
-settled (`is_settled`) is left out and closed after the response, so the read that found it
-pays for it once; a memory the caller may not read, and a change it is not served, are left
-out and never counted."""
+The list, its count and the limit a request meets read the open changes the caller is
+served the last asked first, `OPEN_READ_MAX` a statement, each grouping them, and judge
+them a batch at a time by the memories' current heads, until the limit has counted what
+refuses or the list holds more than `LISTED_MAX` cards; a decision reads the one change it
+names. A change the memory itself settled (`is_settled`) is left out and closed after the
+response, so the read that found it pays for it once; a memory the caller may not read,
+and a change it is not served, are left out and never counted."""
 
 from __future__ import annotations
 
@@ -80,7 +80,6 @@ from server.memory.domain import protection
 from server.memory.domain.change_requests import (
     CARD_SUGGESTIONS,
     CHANGE_REQUESTS_MIGRATION,
-    DECISION,
     LABEL_MIGRATION,
     LABELS,
     LISTED_MAX,
@@ -265,14 +264,20 @@ async def _readable(org: str, namespace: str) -> Callable[[Any], bool]:
 
 
 async def _served(org: str, namespace: str, asks: Iterable[AskLabel]) -> bool:
-    """Whether the caller is served every ask of `asks`, of a memory of `namespace`: its
-    label scope admits each ask's label as it admits a row that carries it (`_ask_entry`).
-    An ask whose label names nothing, as one a build that records none filed, is served to
-    every reader of the memory, which `_readable` decides."""
-    entries = [e for a in asks if (e := _ask_entry(namespace, a)) is not None]
-    if not entries:
+    """Whether the caller is served every ask of `asks`, of a memory of `namespace`
+    (`_served_by`, under the caller's label scope)."""
+    asks = list(asks)
+    if all(_ask_entry(namespace, a) is None for a in asks):
         return True
-    scope = await label_scope.scope(org, [target_of(namespace)])
+    return _served_by(await label_scope.scope(org, [target_of(namespace)]), namespace, asks)
+
+
+def _served_by(scope: label_scope.LabelScope, namespace: str, asks: Iterable[AskLabel]) -> bool:
+    """Whether `scope` admits the label of every ask of `asks`, of a memory of `namespace`,
+    as it admits a row that carries it (`_ask_entry`). An ask whose label names nothing, as
+    one a build that records none filed, is served to every reader of the memory, which
+    `_readable` decides."""
+    entries = [e for a in asks if (e := _ask_entry(namespace, a)) is not None]
     return all(label_scope.admits(e, scope) for e in entries)
 
 
@@ -383,19 +388,21 @@ async def _batches(
 ) -> AsyncGenerator[list[Group]]:
     """The open changes asked of a memory in the caller's read scope, so a caller bound to
     one user or session reads its own (`store.open_changes`), the last asked first, of
-    those the caller is served every ask of (`_served`), `_BATCH` at a time: the changes
-    whose memories one heads read takes. A change with an ask the caller is not served is
-    never shown to it, so its memory costs no heads read. Settled ones are still in:
-    `_unsettled` judges them. A statement reads `OPEN_READ_MAX`, and while one comes back
-    full the next reads those below its last, so a change the caller is shown is read
-    whatever number of newer ones it is not. Only what the read costs grows with those:
-    each caller holds the store figures of its request back. A caller that has what it
-    needs stops reading."""
+    those the caller is served every ask of, `_BATCH` at a time: the changes whose memories
+    one heads read takes. The statement leaves out a change with an ask the caller's label
+    scope does not admit, so it takes no place in a read and its memory costs no heads
+    read, and each change read is judged again (`_served_by`), so one the statement let in
+    and the scope does not admit is left out. Settled ones are still in: `_unsettled`
+    judges them. A statement reads `OPEN_READ_MAX`, and while one comes back full the next
+    reads those below its last. What each statement costs still grows with the changes the
+    caller is not shown, which it groups: each caller holds the store figures of its
+    request back. A caller that has what it needs stops reading."""
+    label = await label_scope.scope(org, [target_of(namespace)])
     while True:
         window = await store.open_changes(
-            org, namespace, memory_ids=memory_ids, read=request_scope(), below=below
+            org, namespace, memory_ids=memory_ids, read=request_scope(), label=label, below=below
         )
-        served = [g for g in window if await _served(org, namespace, g.labels)]
+        served = [g for g in window if _served_by(label, namespace, g.labels)]
         for start in range(0, len(served), _BATCH):
             yield served[start : start + _BATCH]
         if len(window) < store.OPEN_READ_MAX:
@@ -459,15 +466,17 @@ async def _close(org: str, namespace: str, groups: Collection[Group]) -> None:
 
 
 async def _shown_total(org: str, namespace: str) -> int:
-    """How many changes of the namespace wait of those the caller is shown, up to
-    `MAX_OPEN`: of the memories it may read, with every ask served to it, as `_cards` shows
-    them, so a refusal at the limit tells it nothing of a change it cannot list. It judges
-    a batch at a time until it has counted `MAX_OPEN`, which refuses whatever the rest
-    holds. It serves none of their memories, so it notes none for the request's audit rows
-    (`audit_label.unnoted`). A count at the limit is kept by what decides the changes the
-    caller is shown: its label scope (`LabelScope.cache_key`) and the user and session its
-    read scope keeps rows to (`row_in_read_scope`), for its time from the count's start;
-    one a decision dropped while it was counted is not kept (`TtlCache.generation`)."""
+    """How many changes of the namespace wait of those the caller is shown, counted until
+    the count reaches `MAX_OPEN`: of the memories it may read, with every ask served to it,
+    as `_cards` shows them, so a refusal at the limit tells it nothing of a change it
+    cannot list. It judges a batch at a time and stops after the batch that reaches
+    `MAX_OPEN`, which refuses whatever the rest holds, so a count at the limit may pass it
+    by less than a batch. It serves none of their memories, so it notes none for the
+    request's audit rows (`audit_label.unnoted`). A count at the limit is kept by what
+    decides the changes the caller is shown: its label scope (`LabelScope.cache_key`) and
+    the user and session its read scope keeps rows to (`row_in_read_scope`), for its time
+    from the count's start; one a decision dropped while it was counted is not kept
+    (`TtlCache.generation`)."""
     label, read = await label_scope.scope(org, [target_of(namespace)]), request_scope()
     user = read.user_id if read.narrowed else None
     session = read.session_id if read.scope == "own_session" else None
@@ -530,12 +539,16 @@ async def _cards(org: str, namespace: str) -> tuple[list[Card], bool]:
 
 
 async def _history(org: str, namespace: str, memory_id: str, fingerprint: str) -> History:
-    """What was asked and decided of one change, as the caller may know it: none of it when
-    the caller is not served every ask (`_served`), so a change asked by a reader of what
-    the caller may not read answers as one nobody asked for."""
-    rows = await store.for_change(org, namespace, memory_id, fingerprint)
-    asks = [AskLabel.of(r) for r in rows if r["requester"] != DECISION]
-    return History.of(rows if await _served(org, namespace, asks) else [])
+    """What was asked and decided of one change, as the caller may know it: its asks in the
+    caller's read scope and the decision beside them (`store.for_change`), and none of it
+    when the caller is not served every ask of the change, one under another copy of the
+    memory included (`_served`). So a change asked by a reader of what the caller may not
+    read, or only of a copy of the memory its read scope does not keep, answers as one
+    nobody asked for."""
+    rows, labels = await store.for_change(
+        org, namespace, memory_id, fingerprint, read=request_scope()
+    )
+    return History.of(rows if await _served(org, namespace, labels) else [])
 
 
 # ---------------------------------------------------------------- memory.suggest_change
@@ -912,9 +925,10 @@ async def _not_waiting(input: ChangeRequestDecideInput) -> ChangeRequestDecideOu
 async def _asked_change(input: ChangeRequestDecideInput) -> tuple[Group | None, Asked]:
     """The change a decision names, None when it does not wait or the caller is not served
     every ask of it (`_served`), and for an accept of a new text its last ask, whose text
-    (JSON) and label the accept writes; `NOT_ASKED` for any other decision. Every ask of
-    it is judged, one under another copy of the memory than the caller's read scope keeps
-    too: the decision decides the change for each asker."""
+    (JSON) and label the accept writes; `NOT_ASKED` for any other decision. It waits as the
+    list shows it, by its asks in the caller's read scope (`store.open_change`), and the
+    label of every ask of it is judged, one under another copy of the memory than that
+    scope keeps too: the decision decides the change for each asker."""
     org, namespace = input.org, input.namespace
     group = await _open_change(org, namespace, input.memory_id, input.fingerprint)
     if group is None or not await _served(org, namespace, group.labels):
@@ -922,7 +936,8 @@ async def _asked_change(input: ChangeRequestDecideInput) -> tuple[Group | None, 
     if input.decision == "reject" or group.action != "text":
         return group, NOT_ASKED
     pair = (group.memory_id, group.fingerprint)
-    asked = (await store.texts(org, namespace, [pair])).get(pair, NOT_ASKED)
+    texts = await store.texts(org, namespace, [pair], read=request_scope())
+    asked = texts.get(pair, NOT_ASKED)
     # None: the request was erased since it was listed, or asked again since by a caller
     # whose label this one is not served.
     if not asked.text or not await _served(org, namespace, [asked.label]):
@@ -931,8 +946,8 @@ async def _asked_change(input: ChangeRequestDecideInput) -> tuple[Group | None, 
 
 
 async def _open_change(org: str, namespace: str, memory_id: str, fingerprint: str) -> Group | None:
-    """The change `fingerprint` of `memory_id` when it waits, one of its asks in the
-    caller's read scope, and its memory has not settled it (`_unsettled`)."""
+    """The change `fingerprint` of `memory_id` when it waits by its asks in the caller's
+    read scope and its memory has not settled it (`_unsettled`)."""
     found = await store.open_change(org, namespace, memory_id, fingerprint, read=request_scope())
     if found is None:
         return None

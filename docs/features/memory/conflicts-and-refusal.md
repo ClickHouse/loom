@@ -632,16 +632,18 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
 - **What a read of the queue costs.** The list, the worklist and the limit read the open
   changes of the caller's slice of the queue, the last asked first, 5,000 a statement: a
   caller kept to a user or a session groups only the changes asked of its memories, with
-  every decision on them, and a caller of the whole namespace groups the namespace's. Each
-  statement reads the namespace's change rows whoever calls. The heads of the memories of
-  the changes whose every ask the caller is served are read 400 changes at a time, and
-  while a statement comes back full the next reads the 5,000 below its last: the limit
-  stops once it has counted 200 shown changes, and the list and the worklist once more
-  than 1,000 memories have a card, then read the older changes of the memories they hold.
-  A caller shown fewer than 200 changes reads its whole slice on each request. Changes the
-  caller is not shown add to what a read costs and to nothing it answers: the list, the
-  limit and a decision find a change below any number of newer ones, and the answer leaves
-  out its store figures.
+  every decision on them, and a caller of the whole namespace groups the namespace's. A
+  statement leaves out each change with an ask the caller's labels do not admit. The heads
+  of the memories of the changes read are read 400 changes at a time, and while a
+  statement comes back full the next reads the 5,000 below its last: the limit stops once
+  it has counted 200 shown changes, and the list and the worklist once more than 1,000
+  memories have a card, then read the older changes of the memories they hold. A caller
+  shown fewer than 200 changes reads its whole slice on each request. Each statement reads
+  the namespace's change rows whoever calls, so the changes the caller is not shown add to
+  what each statement costs and to nothing a read answers, and the answer leaves out its
+  store figures. A change of a memory the caller may not read is left out once its head is
+  read, so one whose memory was labelled after its asks were filed still takes a place in
+  a statement.
 - **What the agent read.** A request records the
   [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
   the memory would take from what its run read, and is refused as that write is: 422
@@ -710,11 +712,15 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
   409 `MEMORY_MOVED` with the memory as it is now, and nothing is written. A pin on another
   memory of the key or a lock refuses an accept as it refuses that person's own edit, and
   the request stays open.
-- A decision judges every ask of the change. A person kept to one user or session lists
-  the changes asked of its memories, with the text of the last ask there, and decides one
-  only when it is served every ask of it, one under another copy of the memory included,
-  as a restore can keep a memory's id under another user. One it is not served answers
-  `decided: false` with no `state`, and nothing is written.
+- The list, the limit and a decision judge every ask of a change. A person kept to one
+  user or session is shown, counted and decides the changes asked of its memories, each by
+  its asks there and with the text of the last of them, and only when it is served every
+  ask of the change, one under another copy of the memory included, as a restore can keep
+  a memory's id under another user. A change it is not served, or one asked only of
+  another copy, answers `decided: false` with no `state`, and nothing is written; a
+  request for one asked only of another copy counts none of that copy's askers. A
+  rejected change stays rejected for every copy: a request for a change rejected under
+  another copy alone is recorded and never listed.
 - A change that does not wait answers `decided: false` with its `state`, whichever version
   the call names, and nothing is written. The op keeps no stored answer, so a decision
   sent again with its `Idempotency-Key` is decided again and answers the state the first

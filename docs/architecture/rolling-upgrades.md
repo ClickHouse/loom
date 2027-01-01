@@ -38025,23 +38025,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       200 for each view, a caller's label sets, user and session, not for the namespace. N
       refuses an ask whose label its asker's labels no longer read (422 `label_too_wide`,
       cause `unheld`), so an ask it files is one its own list shows while no other ask of
-      that change is hidden from it, and a caller kept to a user or a session reads only
-      the changes asked of its memories, with the text of the last ask under them. N reads
-      the open changes 5,000 a statement, the next below the last while one comes back
-      full, and its list and worklist hold at most 1,000 cards, with `truncated` on the
-      list and `capped` on the worklist past them. N-1 counts every open change of the
-      namespace, whoever may read it, files the ask N refuses, lists every card with the
-      text of the change's last ask and sends no `truncated`, which a client reads as
-      false. Both builds decide a change only for a caller served every ask of it. So while both builds
-      serve, N-1 can refuse a request that N files, and N files past 200 open changes in a
-      namespace whose readers are shown different changes; N-1 then refuses every new
-      request there until a person decides enough of them, as it does after a rollback. An
-      ask N-1 files that its asker no longer reads is shown to no reader it hides from, on
-      either build. Each build keeps its count of a full queue in its own process, N by
-      namespace and what the caller reads, N-1 by namespace, so neither answers from the
-      other's count. No stored row differs and no step is needed.
-      `tests/unit/test_change_requests.py` and `tests/unit/test_change_request_labels.py`
-      check N's side; the mixed-version gate does not check this rule.
+      that change is hidden from it. A caller kept to a user or a session is shown, counted
+      and decides only the changes asked of its memories, each by its asks there and with
+      the text of the last of them, and is told of a change asked only of another copy of
+      the memory as of one nobody asked for. N reads the open changes the caller is shown
+      5,000 a statement, the next below the last while one comes back full, and its list
+      and worklist hold at most 1,000 cards, with `truncated` on the list and `capped` on
+      the worklist past them. N-1 counts every open change of the namespace, whoever may
+      read it, files the ask N refuses, lists every card with the text of the change's last
+      ask and sends no `truncated`, which a client reads as false. N-1 also decides a
+      change none of whose asks is in the caller's read scope, since its read of the one
+      change a decision names is unscoped, and answers a decision on such a change with the
+      state its asks left; N does not. Both builds decide a change only for a caller served
+      every ask of it. So while both builds serve, N-1 can refuse a request that N files,
+      and N files past 200 open changes in a namespace whose readers are shown different
+      changes; N-1 then refuses every new request there until a person decides enough of
+      them, as it does after a rollback. An ask N-1 files that its asker no longer reads is
+      shown to no reader it hides from, on either build. Each build keeps its count of a
+      full queue in its own process, N by namespace and what the caller reads, N-1 by
+      namespace, so neither answers from the other's count. No stored row differs and no
+      step is needed. `tests/unit/test_change_requests.py` and
+      `tests/unit/test_change_request_labels.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

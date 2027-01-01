@@ -589,25 +589,60 @@ async def test_the_changes_a_caller_is_shown_below_newer_hidden_ones_are_all_rea
     assert (said.decided, said.state) == (True, "rejected")
 
 
-async def test_a_person_kept_to_a_user_is_judged_by_every_ask_of_the_change_they_decide(
+async def test_a_change_the_caller_is_not_shown_takes_no_place_in_a_read_of_the_open_ones(
     store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a person kept to their own user decides a change by its asks under their
-    user alone, or is shown the text of an ask under another: a restore keeps a memory's id
-    under another user's key, so its change can hold an ask under each. The list shows the
-    text asked under the caller's user, and a decision on a change one of whose asks
-    another user's asker filed from what the person does not read answers as for no
-    change, with no row written."""
+    """Fails when a change with an ask the caller is not served takes a place in a read of
+    the open changes: six of them, newer than the two it is shown, would fill two reads of
+    3, so the statements the list and the limit send, and what they cost, would turn on
+    changes neither answers anything of. The read judges the asks' labels in its
+    statement, so both send as many statements with those changes as without them."""
+    monkeypatch.setattr(change_store, "OPEN_READ_MAX", 3)
+    memory_id = await _pinned(store)
+    await _asks(table, store, memory_id, n=2, prefix="shown", at=1)
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    windows: list[int] = []
+    open_changes = change_store.open_changes
+
+    async def counted(*args: Any, **kwargs: Any) -> list[domain.Group]:
+        found = await open_changes(*args, **kwargs)
+        windows.append(len(found))
+        return found
+
+    monkeypatch.setattr(change_store, "open_changes", counted)
+
+    async def read() -> tuple[int, int, list[int]]:
+        windows.clear()
+        listed = await app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS))
+        return listed.total, await app._shown_total(ORG, NS), list(windows)
+
+    alone = await read()
+    await _asks(table, store, memory_id, n=6, prefix="hidden", at=10, labelled=True)
+    assert await read() == alone == (1, 2, [2, 2])
+
+
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "unlabelled"])
+async def test_a_person_kept_to_a_user_is_judged_by_every_ask_of_the_change_they_decide(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch, labelled: bool
+) -> None:
+    """Fails when a person kept to their own user is shown, counted or decides a change by
+    its asks under their user alone, or is shown the text of an ask under another: a
+    restore keeps a memory's id under another user's key, so its change can hold an ask
+    under each. A change one of whose asks another user's asker filed from what the person
+    does not read is neither listed nor counted, and a decision on it answers as for no
+    change, with no row written. One whose every ask they are served is listed with the
+    text asked under their user, counted by their asks alone, and decided."""
     memory_id = await _pinned(store, user_id="u1")
     version = _version(store)
     ask = {**_asked_by_an_older_build(memory_id, version), "label_recorded": 1}
+    other = {"input_namespaces": [READ_S], "label_set_id": ASKED_SET} if labelled else {}
     await table.insert(
         "loom.memory_change_requests",
         [
             {**ask, "user_id": "u1", "reason": "under u1"},
             {**ask, "requester": "r-copy", "user_id": "u2", "reason": "under u2",
-             "asked_at": datetime(2026, 12, 1, 9, 5), "input_namespaces": [READ_S],
-             "label_set_id": ASKED_SET},
+             "asked_at": datetime(2026, 12, 1, 9, 5), **other},
         ],
     )  # fmt: skip
     _accepting(monkeypatch)
@@ -616,17 +651,85 @@ async def test_a_person_kept_to_a_user_is_judged_by_every_ask_of_the_change_they
     read = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     monkeypatch.setattr(app, "request_scope", lambda: read)
     listed = await app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS))
-    (card,) = listed.cards
-    (shown,) = card.suggestions
-    assert (shown.value, shown.reason, shown.asked) == (REWRITTEN, "under u1", 1)
-    for decision in ("reject", "accept"):
-        said = await app.decide(_decision(memory_id, version, decision))
-        assert (said.decided, said.state) == (False, "")
+    assert await app._shown_total(ORG, NS) == listed.total == (0 if labelled else 1)
+    if labelled:
+        assert listed.cards == []
+        for decision in ("reject", "accept"):
+            said = await app.decide(_decision(memory_id, version, decision))
+            assert (said.decided, said.state) == (False, "")
+        assert (
+            await table.query_all("SELECT 1 FROM loom.memory_change_requests WHERE requester = ''")
+            == []
+        )
+    else:
+        (card,) = listed.cards
+        (shown,) = card.suggestions
+        assert (shown.value, shown.reason, shown.asked) == (REWRITTEN, "under u1", 1)
+        said = await app.decide(_decision(memory_id, version, "reject"))
+        assert (said.decided, said.state) == (True, "rejected")
     assert len(await _rows(table, "requester")) == 2
-    assert (
-        await table.query_all("SELECT 1 FROM loom.memory_change_requests WHERE requester = ''")
-        == []
-    )
+
+
+@pytest.mark.parametrize(
+    "state", ["", "accepted", "rejected"], ids=["open", "accepted", "rejected"]
+)
+async def test_a_change_asked_under_another_copy_alone_answers_as_one_nobody_asked_for(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Fails when what a caller kept to one user is told of a change turns on asks under
+    another copy of the memory, which its read scope does not keep: a decision on a change
+    asked only under another user's copy would answer `closed` or the state a decision
+    left, where one on a change nobody asked for answers `decided: false` with no state,
+    and a request for it would count that user's askers or answer that a person rejected
+    it. Both answer as for a change nobody asked for."""
+    memory_id = await _pinned(store, user_id="u1")
+    version = _version(store)
+    ask = {**_asked_by_an_older_build(memory_id, version), "label_recorded": 1,
+           "user_id": "u2", "asked_agent": "other-bot"}  # fmt: skip
+    decided = {"requester": "", "state": state, "decided_by": "human:p", "version": 2,
+               "decided_at": datetime(2026, 12, 1, 9, 30)}  # fmt: skip
+    await table.insert("loom.memory_change_requests", [ask, *([{**ask, **decided}] * bool(state))])
+    _accepting(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    memory_claims(monkeypatch)
+    read = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    monkeypatch.setattr(app, "request_scope", lambda: read)
+    asked = _decision(memory_id, version, "reject")
+    nobody = asked.model_copy(update={"fingerprint": domain.fingerprint("text", "Never asked.")})
+    answers = [await app.decide(d) for d in (asked, nobody)]
+    assert [(a.decided, a.state) for a in answers] == [(False, "")] * 2
+    _bot_reads(monkeypatch)
+    said = await _suggest(memory_id)
+    assert (said.recorded, said.rejected_on, said.asked, said.agents) == (True, None, 1, 1)
+
+
+async def test_a_decision_filed_under_the_callers_copy_is_told_with_no_ask_left(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller kept to one user is not told of a decision filed under its own
+    copy of the memory once no ask of the change is left, as after an erasure of the
+    asker's session: a request for the change a person rejected would be filed and never
+    listed, and a decision on it would answer as for no change. Both answer the
+    rejection."""
+    memory_id = await _pinned(store, user_id="u1")
+    version = _version(store)
+    decided_at = datetime(2026, 12, 1, 9, 30)
+    await table.insert(
+        "loom.memory_change_requests",
+        [{**_asked_by_an_older_build(memory_id, version), "requester": "", "user_id": "u1",
+          "state": "rejected", "decided_by": "human:p", "decided_at": decided_at,
+          "version": 2}],
+    )  # fmt: skip
+    _accepting(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    memory_claims(monkeypatch)
+    read = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    monkeypatch.setattr(app, "request_scope", lambda: read)
+    said = await app.decide(_decision(memory_id, version, "reject"))
+    assert (said.decided, said.state) == (False, "rejected")
+    _bot_reads(monkeypatch)
+    asked = await _suggest(memory_id)
+    assert (asked.recorded, asked.rejected_on) == (False, decided_at.date())
 
 
 @pytest.mark.parametrize(

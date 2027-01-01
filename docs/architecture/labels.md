@@ -4192,10 +4192,16 @@ when their label scope admits every ask's label as it admits a row of that label
 memory's namespace; any other reader is answered as for a change that nobody asked for.
 So is the limit on open changes a new ask meets: it counts those the caller is shown. The
 open changes are read 5,000 a statement, the last asked first, and while one comes back
-full the next reads those below its last, so a change the caller is shown is counted and
-listed whatever number of newer ones it is not; only what the read costs grows with them,
-and the answer leaves out its store figures. A decision judges every ask of the change
-it names, one under another copy of the memory than the caller's read scope keeps too. An
+full the next reads those below its last. The statement judges each ask's label by the
+condition every label-scoped read applies (`label_scope.namespaces_sql`), over the ask's
+label columns under the name a row of its label is stored under, so a change with an ask
+the caller is not served takes no place in it; each change it reads is judged again
+(`label_scope.admits`), and one the statement let in and the scope does not admit is left
+out. What each statement costs still grows with the changes it groups, those the caller
+is not shown among them, and the answer leaves out its store figures. The list, the limit
+and a decision judge every ask's label, one under another copy of the memory than the
+caller's read scope keeps too, and count, date and show a change by its asks in that
+scope, so a change asked only of another copy answers as one nobody asked for. An
 ask whose label the agent's own label scope does not admit, as after a grant removed since
 its run read, is refused 422 `label_too_wide` with cause `unheld`, `limit` 0 and no
 namespace: its own list would not show it. That check judges the ask's label as a write

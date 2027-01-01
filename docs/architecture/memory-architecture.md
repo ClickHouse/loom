@@ -4943,6 +4943,12 @@ person's own call, writes the memory from it.
   label scope admits every ask's label as it admits a row of that label in the memory's
   namespace (`change_requests._served`); a decision on any other answers as one on a
   change nobody asked for, and each decision notes the asks' labels on its audit rows. The
+  read of the open changes judges those labels in its statement too
+  (`store.change_requests._served_sql`, by `label_scope.namespaces_sql`), so a change the
+  reader is not served takes no place in it. A reader kept to one user or session is
+  shown, counted and told of a change by its asks there and every decision on it, the
+  labels of every ask judged, so a change asked only of another copy of the memory, as a
+  restore can keep a memory's id under another user, answers as one nobody asked for. The
   list, the worklist, a decision and a request read asks the caller may not be served, so
   their answers leave the store parts out of `Server-Timing`
   (`request_work.withhold_store_parts`). A label erasure judges an ask as such a row too
