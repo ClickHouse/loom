@@ -38366,20 +38366,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       chunks a live `high` memory still has** (no migration, no setting, no stored form,
       no wire field; `sensitivity_sweep.retire_under_high`). N's command and N's
       `sensitivity_sweep` pass list the live `high` heads that have a live embedding row
-      and, for each key whose head is still that row, retire its live embedding rows,
-      entity vectors and `memory.set` chunks, then write the fence a `high` write leaves.
-      The fence is written once: one that fails is reported and no later run writes it,
-      since the key is no longer listed. N's pass lists the keys only while the integrity
-      census's stored walk reads `high_with_embedding` above 0, from the row of
-      `loom.worker_status` that the census of either build writes. N-1's command and pass
-      retire nothing for a memory that is already `high`, so while both run such a key is
-      retired by a pass or a command of N. What N writes for it (a
-      `loom.memory_embeddings` tombstone that holds no text, the fence row, entity vector
-      tombstones and chunk tombstones) are the rows a `high` relabel of N-1 writes, and
-      both builds read them alike. N's pass reports four more counts in its outcome
+      and, for each key whose head is still that row, retire its live `memory.set` chunks,
+      entity vectors and embedding rows, in that order, then write the fence a `high`
+      write leaves. A fence that fails is recorded in `loom.memory_drops` as a write's is
+      (stage `sensitivity_sweep`, reason `fence_failed`), which `loom drops` and the
+      `loom.memory.drops` counter report, and is an error of the run; no later run writes
+      it, since the key is no longer listed, and the key's next `high` write leaves its
+      own. N's pass lists the keys only where the integrity census's stored walk gives a
+      reading of `high_with_embedding` above 0, from the row of `loom.worker_status` that
+      the census of either build writes. Only N's command and pass act on such a key, so
+      while both builds run it is retired by a pass or a command of N. What N writes for
+      it (a `loom.memory_embeddings` tombstone that holds no text, the fence row, entity
+      vector tombstones and chunk tombstones) are the rows a `high` relabel of N-1 writes,
+      and both builds read them alike. N's pass reports four more counts in its outcome
       (`under_high_retired`, `under_high_embeddings_tombstoned`, `under_high_left`,
-      `under_high_errors`), which the worker status serves as it serves any count of a
-      pass. A rollback needs no step.
+      `under_high_errors`) and two flags (`under_high_census`, whether the census gave a
+      reading, and `under_high_truncated`, whether the key cap or the time cap ended the
+      run before the list did), which the worker status serves as it serves any count or
+      flag of a pass. A rollback needs no step.
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` checks N's side; the
       mixed-version gate does not check this rule.
 

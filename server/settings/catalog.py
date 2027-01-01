@@ -6362,7 +6362,9 @@ class MemorySettings(BaseModel):
     # Daily sweep: re-label live rows written `sensitivity = ''` by a path that
     # skipped the detector, as a new version per row; `high` rows' embeddings
     # are tombstoned, never ALTER UPDATE. Covers the trailing window; the
-    # backlog is `loom sensitivity-sweep --apply`.
+    # backlog is `loom sensitivity-sweep --apply`. A pass also retires the
+    # embedding rows and chunks under live `high` rows, whatever the window;
+    # off turns that off too.
     sensitivity_sweep_enabled: bool = True
     # Seconds between sensitivity sweep passes.
     sensitivity_sweep_interval_seconds: int = 86400

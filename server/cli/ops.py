@@ -939,7 +939,7 @@ async def _sensitivity_sweep_run(ch: Any, args: argparse.Namespace) -> int:
             org=org,
             namespace=ns,
             page_size=int(settings.sensitivity_sweep_max_rows_per_pass),
-            keys=None,  # every key the invariant lists in the scope
+            max_keys=None,
             ch=ch,
         )
         counts = json.dumps(retired.as_dict(), sort_keys=True)

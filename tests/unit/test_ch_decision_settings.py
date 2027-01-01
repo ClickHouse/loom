@@ -4186,7 +4186,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         org="acme",
         namespace="team",
         page_size=10,
-        keys=None,
+        max_keys=None,
         ch=c,  # type: ignore[arg-type]
     ),
     "duplicate preview": _duplicate_preview,

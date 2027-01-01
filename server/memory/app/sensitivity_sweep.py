@@ -51,6 +51,7 @@ from server.core.errors import caller_text
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.app import intent_marks, webhooks
 from server.memory.app.high_fence import (
+    fence_committed,
     fence_high,
     fenced_once_committed,
     tombstone_chunks_of,
@@ -825,12 +826,13 @@ async def apply(candidates: list[SweepCandidate], *, ch: _CHClient | None = None
 
 async def _retire_under_high_head(key: IdentityKey, version: int, *, ch: _CHClient) -> int | None:
     """Retire what the key of a live `high` head at `version` still has: its live set
-    chunks, then its live embedding rows and entity vectors. The head is read again between
-    the two, strong (under Postgres the read is the authority's, so this holds while a
-    publish is pending): when it is no longer at `version` a later write owns the key's
-    vectors, none is retired and the answer is None. The embedding tombstones hold none of
-    the row's text and take a version drawn now, so a row written above the head's fence is
-    retired too. Returns the embedding rows retired."""
+    chunks, then its entity vectors, then its live embedding rows. The head is read again
+    after the chunks, strong (under Postgres the read is the authority's, so this holds
+    while a publish is pending): when it is no longer at `version` a later write owns the
+    key's vectors, none is retired and the answer is None. The embedding tombstones hold
+    none of the row's text and take a version drawn now, so a row written above the head's
+    fence is retired too, and the entity vectors are cut at that version's second, as
+    `retire_vectors_for_keys` cuts them. Returns the embedding rows retired."""
     import server.memory.store as memory_repo
 
     await tombstone_chunks_of([key], ch=ch)
@@ -838,9 +840,13 @@ async def _retire_under_high_head(key: IdentityKey, version: int, *, ch: _CHClie
     head = heads.get(key)
     if head is None or head.version != version:
         return None
-    return await memory_repo.retire_vectors_for_keys(
-        [(key, memory_repo.next_version())], ch=ch, bare=True
+    retire = memory_repo.next_version()
+    # The embedding tombstones take the key off the invariant's list, so they go last: a
+    # failure before them leaves the key listed, and the next run takes it again.
+    await memory_repo.tombstone_entity_vectors_for_keys(
+        [key], ts=naive_utc_now(), ch=ch, created_by={key: memory_repo.version_second(retire)}
     )
+    return await memory_repo.retire_vectors_for_keys([(key, retire)], ch=ch, bare=True)
 
 
 @dataclass
@@ -850,7 +856,13 @@ class HighRetireResult:
     retired: int = 0  # keys whose embedding rows and chunks were retired
     embeddings_tombstoned: int = 0
     left: int = 0  # keys whose head was no longer the live `high` row the list read
-    errors: list[str] = field(default_factory=list)  # one line per key that failed
+    # One line per key that failed or whose fence failed, and one for a page of keys that
+    # was not read.
+    errors: list[str] = field(default_factory=list)
+    # Whether `max_keys` or `seconds` ended the run before a page ended the list.
+    truncated: bool = False
+    # The failure of a page read, for a worker pass to note; not served.
+    read_failure: Exception | None = None
 
     def as_dict(self) -> dict[str, int]:
         return {
@@ -866,45 +878,67 @@ async def retire_under_high(
     org: str | None = None,
     namespace: str | None = None,
     page_size: int,
-    keys: int | None,
+    max_keys: int | None,
     seconds: float | None = None,
     takes: Callable[[str], bool] | None = None,
     ch: _CHClient | None = None,
 ) -> HighRetireResult:
     """Retire what a live `high` memory still has: for each key the sensitivity invariant
     lists in `org` and `namespace` (a live `high` head with a live embedding row), the
-    key's live embedding rows, entity vectors and set chunks, as a `high` relabel retires
+    key's live set chunks, entity vectors and embedding rows, as a `high` relabel retires
     them, then the fence a `high` write leaves. A write that stopped before its follow-ups
-    leaves such rows. The fence is written once, after the retire: a key whose fence fails
-    is reported in `errors`, and no later run writes it, since the key is no longer listed.
+    leaves such rows. The embedding rows go last of the retire: they take the key off the
+    list, so a key whose retire fails before them stays listed for the next run. A fence
+    that fails is recorded in the drop ledger as a write's is (`fence_failed` under
+    `sensitivity_sweep`, which `loom drops` and the `loom.memory.drops` counter report) and
+    in `errors`; no later run writes it, since the key is no longer listed, and the key's
+    next `high` write leaves its own.
 
     Reads pages of `page_size` keys in sort-key order, each after the last key of the one
     before, so a key that fails or is left is read once a run, until no key is left,
-    `keys` keys were tried (`None`: no cap) or `seconds` have passed (`None`: no time
-    cap). `takes` says which orgs' keys are retired (`None`: every org's); a key of another
-    org is passed over, and counts neither in the result nor toward `keys`.
+    `max_keys` keys were tried (`None`: no cap) or `seconds` have passed (`None`: no time
+    cap); `truncated` says that one of the two caps ended the run before a page ended the
+    list. `takes` says which orgs' keys are retired (`None`: every org's); a key of another
+    org is passed over, and counts neither in the result nor toward `max_keys`. A page
+    that cannot be read ends the run with the counts so far, one line in `errors` and the
+    failure in `read_failure`.
 
     A key is retired only while its head, read strong, is the live `high` row at the
-    version the list read: a head deleted, relabelled or written again since is left as
-    its writer left it. One key's failure is reported in `errors` and the next is tried."""
+    version the list read: for a head deleted, relabelled or written again since, the key
+    is counted as left and its vectors are not retired. One key's failure is reported in
+    `errors` and the next is tried."""
     ch = ch or _default_client()
     result = HighRetireResult()
     stop_at = None if seconds is None else monotonic() + seconds
 
-    def out_of_time() -> bool:
-        return stop_at is not None and monotonic() >= stop_at
+    def capped(tried: int) -> bool:
+        out_of_time = stop_at is not None and monotonic() >= stop_at
+        return out_of_time or (max_keys is not None and tried >= max_keys)
 
     after: dict[str, Any] = {}
     tried = 0
-    while not out_of_time():
-        rows = await _high_with_embedding_keys(org, namespace, after, page_size, ch=ch)
+    while True:
+        if capped(tried):
+            result.truncated = True
+            break
+        try:
+            rows = await _high_with_embedding_keys(org, namespace, after, page_size, ch=ch)
+        except Exception as e:  # noqa: BLE001 — the keys retired so far keep their counts
+            log.warning(
+                "sensitivity_sweep: the keys under live high rows were not read: %s",
+                error_summary(e),
+            )
+            result.errors.append(f"keys not read: {caller_text(e)}")
+            result.read_failure = e
+            return result
         for row in rows:
-            if out_of_time() or (keys is not None and tried >= keys):
+            if capped(tried):
+                result.truncated = True
                 return result
             if takes is None or takes(str(row["org"])):
                 tried += 1
                 await _retire_listed(row, result, ch=ch)
-        if len(rows) < page_size or (keys is not None and tried >= keys):
+        if len(rows) < page_size:
             break
         after = {col: rows[-1][col] for col in SORT_KEY}
     return result
@@ -949,7 +983,8 @@ async def _retire_listed(row: dict[str, Any], result: HighRetireResult, *, ch: _
         # its follow-ups did not: the tombstones above cover the models and scopes that
         # held a row, the fence the served model's whether or not one did. It runs last, as
         # on a ClickHouse relabel, so its re-check finds no live row to retire with text.
-        await fence_high([(key, head.version)], ch=ch)
+        if not await fence_committed([(key, head.version)], op="sensitivity_sweep", ch=ch):
+            result.errors.append(f"{key[1]}/{key[5]}: fence not written (fence_failed drop)")
     except Exception as e:  # noqa: BLE001 — one key's failure never stops the retire
         log.warning(
             "sensitivity_sweep: retiring what the high row %s/%s still has failed: %s",

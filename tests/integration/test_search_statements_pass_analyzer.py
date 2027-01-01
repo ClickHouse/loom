@@ -495,14 +495,17 @@ async def test_erasure_census_and_orphan_statements_pass_the_analyzer(ch_client)
 
 def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeypatch) -> None:
     """Every statement of the integrity census's walk (its state, next org, slice end,
-    slice, edges, keys passed) and the census levels, with the parameters the shared
-    probe client binds."""
+    slice, edges, keys passed), the read of its stored walk and the census levels, with
+    the parameters the shared probe client binds."""
     from server.observability import integrity_census, otel_probes
     from server.observability.otel_probe_client import database_parameters
     from server.observability.state_inputs import state_inputs
     from server.settings import settings
 
-    captured: list[tuple[str, dict[str, Any]]] = [(otel_probes._LEVELS_SQL, {})]
+    captured: list[tuple[str, dict[str, Any]]] = [
+        (otel_probes._LEVELS_SQL, {}),
+        (integrity_census.READING_SQL, {}),
+    ]
 
     class _Rows:
         def __init__(self, rows: list[Any]) -> None:
@@ -691,8 +694,8 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     await sw.high_with_embedding_count(org="o", namespace="n", ch=ch)  # type: ignore[arg-type]
     await sw.high_with_embedding_count(ch=ch)  # type: ignore[arg-type]
     # The invariant's keys: the stub returns none, so a later page's read is added by hand.
-    await sw.retire_under_high(org="o", namespace="n", page_size=10, keys=None, ch=ch)  # type: ignore[arg-type]
-    await sw.retire_under_high(page_size=10, keys=None, ch=ch)  # type: ignore[arg-type]
+    await sw.retire_under_high(org="o", namespace="n", page_size=10, max_keys=None, ch=ch)  # type: ignore[arg-type]
+    await sw.retire_under_high(page_size=10, max_keys=None, ch=ch)  # type: ignore[arg-type]
     later = sweep_sql.high_with_embedding_keys_sql(org="o", namespace="n", after=sweep_sql.SORT_KEY)
     after = {f"after_{col}": "x" for col in sweep_sql.SORT_KEY}
     ch.calls.append((later, {"lim": 10, "org": "o", "ns": "n"} | after))

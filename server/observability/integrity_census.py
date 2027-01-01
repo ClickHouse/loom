@@ -482,10 +482,43 @@ def readings(walk: Walk | None) -> dict[str, int]:
     return out
 
 
-async def stored_reading(name: str, *, ch: Any) -> int:
+# The newest row of WORKER and its age, both times on the server's clock.
+READING_SQL = f"""
+SELECT detail, dateDiff('second', pass_finished, now64(3)) AS age_s
+FROM loom.worker_status
+WHERE worker = '{WORKER}'
+  AND version = (SELECT max(version) FROM loom.worker_status WHERE worker = '{WORKER}')
+LIMIT 1
+"""
+
+
+def _stopped(age_s: float) -> bool:
+    """Whether a census whose newest row is `age_s` seconds old has stopped: the row is
+    older than three of the longest wait a running census takes between two rows. Inside a
+    walk it stores a row a step, `otel_invariants_step_s` apart or, when that is longer, a
+    metric export apart (`otel_metrics_export_interval_s`: the state probe that takes the
+    step refreshes at an export). The row that ends a walk is followed by the next walk's
+    first within `otel_invariants_probe_s` of the walk's start. Three waits leave room for
+    a slow step, a restart or a lease move, so a running census is not read as stopped."""
+    wait = max(
+        settings.otel_invariants_probe_s,
+        settings.otel_invariants_step_s,
+        settings.otel_metrics_export_interval_s,
+    )
+    return age_s > 3 * wait
+
+
+async def stored_reading(name: str, *, ch: Any) -> int | None:
     """The reading of the count `name` (`readings`) from the stored walk, through the
-    server's client, for a pass that acts only on a count above 0: 0 when the walk counted
-    none, and where no walk is stored (no census has run in this deployment)."""
-    row = await ch.query_one(STATE_SQL)
-    walk = _parse(str((row or {}).get("detail") or ""))
-    return readings(walk).get(name, 0)
+    server's client, for a pass that acts only on a count above 0: 0 when the census counted
+    none. None when there is no reading: no walk is stored (no census has run in this
+    deployment), the stored text is not a walk, the first walk has not ended and has
+    counted none, or the census has stopped (`_stopped`), whose last count says nothing of
+    the rows written since."""
+    row = await ch.query_one(READING_SQL)
+    if not row:
+        return None
+    walk = _parse(str(row.get("detail") or ""))
+    if walk is None or _stopped(float(row.get("age_s") or 0)):
+        return None
+    return readings(walk).get(name)

@@ -578,7 +578,8 @@ async def test_the_sweep_command_retires_a_live_embedding_row_under_a_live_high_
 ) -> None:
     """`loom sensitivity-sweep --apply` retires, for a live `high` memory, each live
     embedding row its key still has: the row is stored tombstoned without its text, and
-    the invariant reads 0 for the namespace."""
+    the invariant reads 0 for the namespace. No set chunk or entity vector of the key
+    stays live."""
     import argparse
 
     from server.cli.ops import _sensitivity_sweep_run
@@ -586,6 +587,7 @@ async def test_the_sweep_command_retires_a_live_embedding_row_under_a_live_high_
     from server.core.ch import get_client
     from server.core.hashing import sha256_value
     from server.memory.app.sensitivity_sweep import HIGH_WITH_EMBEDDING_SQL
+    from server.memory.domain.set_chunk_session import set_chunk_session_id
     from server.memory.store.rows import build_embedding_row
     from server.settings import settings
 
@@ -618,6 +620,16 @@ async def test_the_sweep_command_retires_a_live_embedding_row_under_a_live_high_
             ).result_rows[0][0]
         )
 
+    def _live_rows(table: str, key_column: str) -> int:
+        return int(
+            ch_client.query(
+                f"SELECT count() FROM loom.{table} FINAL WHERE org = {{o:String}} "
+                f"AND namespace = {{n:String}} AND {key_column} = {{k:String}} "
+                "AND tombstoned_at IS NULL",
+                parameters={"o": ORG, "n": NAMESPACE, "k": key},
+            ).result_rows[0][0]
+        )
+
     async def _settles(held: Callable[[], bool]) -> None:
         async def check() -> bool:
             return held()
@@ -626,7 +638,9 @@ async def test_the_sweep_command_retires_a_live_embedding_row_under_a_live_high_
 
     await _settles(lambda: _high_heads() == 1)
     assert _live_vectors(ch_client, key) == 0
-    # The row a write that stopped before its follow-ups leaves.
+    # The rows a write that stopped before its follow-ups leaves.
+    vector = [0.1, 0.2, 0.3] + [0.0] * (settings.embedding_dim - 3)
+    written_at = datetime.now(UTC).replace(tzinfo=None)
     excerpt = f"a leftover search document of {key}"
     leftover = build_embedding_row(
         **ident,
@@ -638,13 +652,45 @@ async def test_the_sweep_command_retires_a_live_embedding_row_under_a_live_high_
         content_sha256=sha256_value(excerpt),
         embedding_model="leftover-model",
         embedding_dim=settings.embedding_dim,
-        embedding=[0.1, 0.2, 0.3] + [0.0] * (settings.embedding_dim - 3),
+        embedding=vector,
     )
+    passage = f"a leftover passage of {key}"
+    chunk = {
+        "org": ORG,
+        "namespace": NAMESPACE,
+        "agent": "canary",
+        "user_id": "-",
+        "session_id": set_chunk_session_id(key),
+        "chunk_index": 0,
+        "content_sha256": sha256_value(passage),
+        "content": passage,
+        "parent_memory_key": key,
+        "embedding_model": "leftover-model",
+        "embedding_dim": settings.embedding_dim,
+        "embedding": vector,
+        "created_at": written_at,
+    }
+    entity = {
+        "org": ORG,
+        "namespace": NAMESPACE,
+        "agent": "canary",
+        "user_id": "-",
+        "entity_text": f"leftover {key}",
+        "entity_embedding": vector,
+        "embedding_model": "leftover-model",
+        "embedding_dim": settings.embedding_dim,
+        "memory_key": key,
+        "created_at": written_at,
+    }
     ch = get_client()
     await ch.connect()
     try:
         await ch.insert("loom.memory_embeddings", [leftover])
+        await ch.insert("loom.memory_chunks", [chunk])
+        await ch.insert("loom.entity_vectors", [entity])
         await _settles(lambda: _live_vectors(ch_client, key) == 1)
+        await _settles(lambda: _live_rows("memory_chunks", "parent_memory_key") == 1)
+        await _settles(lambda: _live_rows("entity_vectors", "memory_key") == 1)
         assert _under_high() == 1
         args = argparse.Namespace(
             org=ORG,
@@ -662,6 +708,8 @@ async def test_the_sweep_command_retires_a_live_embedding_row_under_a_live_high_
 
     await _settles(lambda: _live_vectors(ch_client, key) == 0)
     assert _under_high() == 0
+    await _settles(lambda: _live_rows("memory_chunks", "parent_memory_key") == 0)
+    await _settles(lambda: _live_rows("entity_vectors", "memory_key") == 0)
     stored = ch_client.query(
         "SELECT tombstoned_at IS NOT NULL, content_excerpt, embedding_dim, version "
         "FROM loom.memory_embeddings FINAL WHERE org = {o:String} AND namespace = {n:String} "

@@ -14,11 +14,12 @@ matches run ids and integer limits); the historical backlog is the operator's
 
 Once its cursor is stored, and while the integrity census reads `high_with_embedding`
 above 0, the pass also retires what a live `high` row still has
-(`sensitivity_sweep.retire_under_high`): the embedding rows, entity vectors and chunks of
+(`sensitivity_sweep.retire_under_high`): the chunks, entity vectors and embedding rows of
 up to `sensitivity_sweep_max_rows_per_pass` keys the sensitivity invariant lists for orgs
 that take work, in sort key order from the first, whatever the window. It keeps no cursor
 for them, so keys behind that many that fail or are left every pass wait for the
-operator's command, as every such key does where no census runs.
+operator's command, as every such key does where the census gives no reading: the pass
+then looks under no `high` row and its outcome says so (`under_high_census`).
 
 A row behind more than `sensitivity_sweep_pages_per_pass` x
 `sensitivity_sweep_max_rows_per_pass` selected-but-unlabelled keys of its own agent is not
@@ -99,12 +100,14 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
         log_pass_errors(log, "sensitivity_sweep", result.errors)
         # After the cursor, so a pass cut here still starts its next scan where this one
         # stopped.
-        retired = await _retire_under_high(limit, refused, ch=ch)
+        retired, census = await _retire_under_high(limit, refused, ch=ch)
         outcome = {
             "scanned": report.scanned,
             "truncated": report.truncated,
             **result.as_dict(),
             **{f"under_high_{name}": count for name, count in retired.as_dict().items()},
+            "under_high_census": census,
+            "under_high_truncated": retired.truncated,
         }
         rec.outcome = outcome
         if retired.retired or retired.left or retired.errors:
@@ -120,22 +123,35 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     return outcome
 
 
-async def _retire_under_high(limit: int, refused: list[str], *, ch: _CHClient) -> HighRetireResult:
+async def _retire_under_high(
+    limit: int, refused: list[str], *, ch: _CHClient
+) -> tuple[HighRetireResult, bool]:
     """Retire what live `high` rows still have (`sensitivity_sweep.retire_under_high`) for
     up to `limit` keys of the orgs that take work, while the integrity census reads
-    `high_with_embedding` above 0. The key list joins both tables whole, so the pass reads
-    it only for a count the census, which reads them in slices, already made. A read that
-    fails is noted on the pass and counted as one error: the relabels and the cursor are
-    in, and the pass keeps their counts."""
+    `high_with_embedding` above 0, and say whether the census gave a reading. The key list
+    joins both tables whole, so the pass reads it only for a count the census, which reads
+    them in slices, already made; with no reading it reads no key and logs that the
+    command is the repair. A read that fails, the census's or a page of keys, is noted on
+    the pass and counted as one error: the relabels and the cursor are in, and the pass
+    keeps their counts and those of the keys it retired."""
     from server.memory.app import sensitivity_sweep as sweep
     from server.observability import integrity_census
 
+    census = False
     try:
-        if not await integrity_census.stored_reading("high_with_embedding", ch=ch):
-            return sweep.HighRetireResult()
-        return await sweep.retire_under_high(
+        reading = await integrity_census.stored_reading("high_with_embedding", ch=ch)
+        census = reading is not None
+        if reading is None:
+            log.info(
+                "sensitivity_sweep: the integrity census gave no reading of "
+                "high_with_embedding, so no key under a live high row was read; "
+                "`loom sensitivity-sweep --apply` is the repair"
+            )
+        if not reading:
+            return sweep.HighRetireResult(), census
+        retired = await sweep.retire_under_high(
             page_size=limit,
-            keys=limit,
+            max_keys=limit,
             # not a setting: half of what the pass has left, so its outcome is recorded
             seconds=pass_context.time_left() / 2,
             takes=lambda org: org_registry.takes_work(org, refused),
@@ -147,7 +163,10 @@ async def _retire_under_high(limit: int, refused: list[str], *, ch: _CHClient) -
             error_summary(e),
         )
         pass_context.note_failure(e, "retire_under_high")
-        return sweep.HighRetireResult(errors=[f"keys not read: {caller_text(e)}"])
+        return sweep.HighRetireResult(errors=[f"keys not read: {caller_text(e)}"]), census
+    if retired.read_failure is not None:
+        pass_context.note_failure(retired.read_failure, "retire_under_high")
+    return retired, census
 
 
 def _resume_past_agent(report: SweepReport, result: ApplyResult) -> bool:

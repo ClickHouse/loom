@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
@@ -2005,18 +2006,22 @@ class _HighLeftovers:
 
     `listed` is what the invariant's statement reads (each key with the version of the head
     it read, one embedding row a key) and `heads` what the strong head read answers. A
-    retire of a key's vectors takes the key out of `listed`; one of a key in `failing`
-    raises, as does the fence of a key in `unfenced`. `events` keeps each write in order,
-    and `key_reads` the parameters of each page of keys. `census` is what the integrity
-    census's stored walk reads for `high_with_embedding` (None: no walk is stored), the
-    listed keys' rows unless a case sets it."""
+    retire of a key's embedding rows takes the key out of `listed`; one of a key in
+    `failing` raises, as do the entity vector tombstones of a key in `entity_failing` and
+    the fence of a key in `unfenced`, whose drop is kept in `drops`. `events` keeps each
+    write in order, `cutoffs` the cutoff of each entity vector tombstone, and `key_reads`
+    the parameters of each page of keys; the page numbered `unread_page`, from 1, cannot be
+    read. `on_chunks` is called once a key's chunks are tombstoned. `census` is what the
+    integrity census's stored walk reads for `high_with_embedding` (None: no walk is
+    stored), the listed keys' rows unless a case sets it, in a row `census_age` seconds
+    old."""
 
     def __init__(self, monkeypatch: Any, keys: list[Any], *, version: int = 7) -> None:
         from server.memory import store as memory_repo
         from server.memory.app import high_fence
         from server.observability import integrity_census
 
-        self._census_sql = integrity_census.STATE_SQL
+        self._census_sql = integrity_census.READING_SQL
         self.listed = dict.fromkeys(keys, version)
         self.heads = {
             k: memory_head(
@@ -2025,15 +2030,23 @@ class _HighLeftovers:
             for k in keys
         }
         self.failing: set[str] = set()
+        self.entity_failing: set[str] = set()
         self.unfenced: set[str] = set()
+        self.drops: list[tuple[str, ...]] = []
         self.events: list[tuple[Any, ...]] = []
+        self.cutoffs: list[dict[Any, Any]] = []
         self.key_reads: list[dict[str, Any]] = []
+        self.unread_page: int | None = None
+        self.on_chunks: Callable[[str], None] | None = None
         self.census: int | None = len(keys)
+        self.census_age = 0
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", self._read_heads)
+        monkeypatch.setattr(memory_repo, "tombstone_entity_vectors_for_keys", self._entities)
         monkeypatch.setattr(memory_repo, "retire_vectors_for_keys", self._retire)
         monkeypatch.setattr(memory_repo, "fence_vectors", self._fence)
         monkeypatch.setattr(memory_repo, "next_version", lambda: 99)
         monkeypatch.setattr(high_fence, "tombstone_set_chunks", self._chunks)
+        monkeypatch.setattr(high_fence, "record_drop", self._drop)
 
     def _in_scope(self, params: dict[str, Any]) -> list[Any]:
         return sorted(
@@ -2047,6 +2060,8 @@ class _HighLeftovers:
         if "INNER JOIN" not in sql or "LIMIT" not in sql:
             return []  # the fence's re-check of the key's live vectors
         self.key_reads.append(dict(params))
+        if len(self.key_reads) == self.unread_page:
+            raise RuntimeError("the statement timed out")
         after = tuple(params[f"after_{c}"] for c in SORT_KEY) if "after_org" in params else None
         keys = [k for k in self._in_scope(params) if after is None or k > after]
         return [
@@ -2059,7 +2074,7 @@ class _HighLeftovers:
             if self.census is None:
                 return None
             walk = {"started": 0, "last": {"high_with_embedding": self.census}}
-            return {"detail": json.dumps(walk)}
+            return {"detail": json.dumps(walk), "age_s": self.census_age}
         return {"n": len(self._in_scope(params or {}))}
 
     async def _read_heads(self, keys: Any, **kw: Any) -> dict[Any, MemoryRow]:
@@ -2068,6 +2083,16 @@ class _HighLeftovers:
 
     async def _chunks(self, **kw: Any) -> int:
         self.events.append(("chunks", kw["memory_key"]))
+        if self.on_chunks is not None:
+            self.on_chunks(kw["memory_key"])
+        return 0
+
+    async def _entities(self, keys: Any, *, ts: Any, ch: Any = None, created_by: Any = None) -> int:
+        for key in keys:
+            if key[5] in self.entity_failing:
+                raise RuntimeError("insert timed out")
+            self.events.append(("entities", key[5]))
+        self.cutoffs.append(dict(created_by))
         return 0
 
     async def _retire(self, items: Any, *, ch: Any = None, bare: bool = False) -> int:
@@ -2084,6 +2109,9 @@ class _HighLeftovers:
             raise RuntimeError("insert timed out")
         self.events.extend(("fence", key[5], version) for key, version in items)
         return len(items)
+
+    def _drop(self, org: str, namespace: str, stage: str, reason: str, *, item: str = "") -> None:
+        self.drops.append((org, namespace, stage, reason, item))
 
     def writes(self) -> list[tuple[Any, ...]]:
         """The vector writes in order, without the chunk tombstones."""
@@ -2109,8 +2137,9 @@ async def test_the_cli_sweep_apply_retires_what_live_high_rows_still_have(
     monkeypatch, capsys
 ) -> None:
     """With no row to label, `--apply` still retires, for each live `high` head that has a
-    live embedding row, the key's chunks, then its embedding rows at a version drawn now,
-    and writes the fence at the head's version; it returns 0 once the invariant reads 0."""
+    live embedding row, the key's chunks, then its entity vectors, then its embedding rows
+    at a version drawn now, and writes the fence at the head's version; it returns 0 once
+    the invariant reads 0."""
     from server.cli import ops as cli_ops
 
     state = _HighLeftovers(monkeypatch, [_key("o", "k1"), _key("o", "k2")])
@@ -2118,8 +2147,10 @@ async def test_the_cli_sweep_apply_retires_what_live_high_rows_still_have(
     assert await cli_ops._sensitivity_sweep_run(state, _sweep_args()) == 0
     assert state.events[0] == ("chunks", "k1")  # before the key's vectors
     assert state.writes() == [
+        ("entities", "k1"),
         ("retire", "k1", 99),
         ("fence", "k1", 7),
+        ("entities", "k2"),
         ("retire", "k2", 99),
         ("fence", "k2", 7),
     ]
@@ -2149,8 +2180,8 @@ async def test_a_dry_run_of_the_cli_sweep_retires_nothing(monkeypatch, capsys) -
 async def test_a_key_whose_head_is_no_longer_the_live_high_row_read_is_left(
     monkeypatch, capsys
 ) -> None:
-    """The invariant's read can be behind the heads: a key deleted, relabelled below `high`
-    or written again since is left as it is, and counted."""
+    """The invariant's read can be behind the heads: for a key deleted, relabelled below
+    `high` or written again since, no vector is retired and the key is counted as left."""
     from server.cli import ops as cli_ops
 
     keys = [_key("o", k) for k in ("deleted", "kept", "lowered", "rewritten")]
@@ -2162,12 +2193,8 @@ async def test_a_key_whose_head_is_no_longer_the_live_high_row_read_is_left(
     _nothing_to_label(monkeypatch)
     # The three keys left are still listed by this stand-in, so the invariant is not 0.
     assert await cli_ops._sensitivity_sweep_run(state, _sweep_args()) == 1
-    assert state.events == [
-        ("chunks", "kept"),
-        ("retire", "kept", 99),
-        ("fence", "kept", 7),
-        ("chunks", "kept"),  # the fence's own
-    ]
+    assert state.events[0] == ("chunks", "kept")
+    assert state.writes() == [("entities", "kept"), ("retire", "kept", 99), ("fence", "kept", 7)]
     assert '"left": 3, "retired": 1' in capsys.readouterr().out
 
 
@@ -2175,8 +2202,9 @@ async def test_a_key_whose_head_is_no_longer_the_live_high_row_read_is_left(
 async def test_one_keys_failure_is_reported_and_the_keys_after_it_are_retired(
     monkeypatch, capsys
 ) -> None:
-    """A key whose retire fails stays listed. The next page starts after the last key read,
-    so the run reads each key once, retires the others and returns 1."""
+    """A key whose retire fails keeps its live embedding rows, which go last, so it stays
+    listed for the next run. The next page starts after the last key read, so this run
+    reads each key once, retires the others and returns 1."""
     from server.cli import ops as cli_ops
     from server.settings import settings
 
@@ -2186,18 +2214,23 @@ async def test_one_keys_failure_is_reported_and_the_keys_after_it_are_retired(
     monkeypatch.setattr(settings, "sensitivity_sweep_max_rows_per_pass", 2)
     assert await cli_ops._sensitivity_sweep_run(state, _sweep_args()) == 1
     assert state.writes() == [
+        ("entities", "k1"),
+        ("entities", "k2"),
         ("retire", "k2", 99),
         ("fence", "k2", 7),
+        ("entities", "k3"),
         ("retire", "k3", 99),
         ("fence", "k3", 7),
     ]
+    assert sorted(state.listed) == [_key("o", "k1")]
     # two pages of two keys: the second starts after `k2`, past the key that failed
     assert [p["lim"] for p in state.key_reads] == [2, 2]
     assert "after_memory_key" not in state.key_reads[0]
     assert state.key_reads[1]["after_memory_key"] == "k2"
     captured = capsys.readouterr()
     assert "  error: n/k1: RuntimeError" in captured.err
-    assert "insert timed out" not in captured.err + captured.out  # the text stays in the log
+    # the error's text is printed nowhere: the output names its class, as the log does
+    assert "insert timed out" not in captured.err + captured.out
     assert '"errors": 1, "left": 0, "retired": 2' in captured.out
 
 
@@ -2208,7 +2241,8 @@ async def test_the_pass_retires_under_high_heads_for_orgs_that_take_work_once_it
     """The scheduled pass retires what live `high` rows still have after it stored its
     cursor, for up to `sensitivity_sweep_max_rows_per_pass` keys of the orgs that take work
     on this cell, reading past a key of an org that takes none; its counts are in the
-    outcome and the log."""
+    outcome and the log, and the outcome says that the census gave a reading and that the
+    cap ended the run before the list did."""
     from server.core import org_registry
     from server.memory.workers import sensitivity_sweep as w
     from server.settings import settings
@@ -2236,10 +2270,13 @@ async def test_the_pass_retires_under_high_heads_for_orgs_that_take_work_once_it
         out = await w.run_pass(ch=state)  # type: ignore[arg-type]
     assert state.events[0] == ("cursor", "[]")
     assert state.writes()[1:] == [
+        ("entities", "k1"),
         ("retire", "k1", 99),
         ("fence", "k1", 7),
+        ("entities", "k2"),
         ("retire", "k2", 99),
         ("fence", "k2", 7),
+        ("entities", "k3"),
         ("retire", "k3", 99),
         ("fence", "k3", 7),
     ]
@@ -2254,26 +2291,44 @@ async def test_the_pass_retires_under_high_heads_for_orgs_that_take_work_once_it
         "under_high_embeddings_tombstoned": 3,
         "under_high_left": 0,
         "under_high_errors": 0,
+        "under_high_census": True,
+        "under_high_truncated": True,
     }
+    assert out["under_high_census"] is True and out["under_high_truncated"] is True
     assert "3 live high rows' embedding rows and chunks retired" in caplog.text
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("census", [0, None])
-async def test_the_pass_reads_no_key_under_high_heads_while_the_census_counts_none(
-    monkeypatch, census
+@pytest.mark.parametrize(
+    ("census", "age", "reading"),
+    [(0, 0, True), (None, 0, False), (1, 10**9, False)],
+    ids=["counted none", "no walk stored", "census stopped"],
+)
+async def test_the_pass_reads_no_key_under_high_heads_without_a_count_from_the_census(
+    monkeypatch, caplog, census, age, reading
 ) -> None:
-    """The pass lists the keys only for a count the integrity census made: while its
-    stored walk reads 0 for `high_with_embedding`, or no walk is stored, the pass reads no
-    key and retires nothing."""
+    """The pass lists the keys only for a count the integrity census made. While its
+    stored walk reads 0 for `high_with_embedding` the pass reads no key and retires
+    nothing. With no reading (no walk is stored, or the census has stopped) it reads none
+    either, its outcome says so and its log names the command as the repair."""
     from server.memory.workers import sensitivity_sweep as w
 
     state = _HighLeftovers(monkeypatch, [_key("o", "k1")])
-    state.census = census
+    state.census, state.census_age = census, age
     _nothing_to_label(monkeypatch)
-    out = await w.run_pass(ch=state)  # type: ignore[arg-type]
+    with caplog.at_level("INFO"):
+        out = await w.run_pass(ch=state)  # type: ignore[arg-type]
     assert state.key_reads == [] and state.events == []
-    assert {v for k, v in out.items() if k.startswith("under_high_")} == {0}
+    assert {k: v for k, v in out.items() if k.startswith("under_high_")} == {
+        "under_high_retired": 0,
+        "under_high_embeddings_tombstoned": 0,
+        "under_high_left": 0,
+        "under_high_errors": 0,
+        "under_high_census": reading,
+        "under_high_truncated": False,
+    }
+    assert out["under_high_census"] is reading and out["under_high_truncated"] is False
+    assert ("`loom sensitivity-sweep --apply` is the repair" in caplog.text) is not reading
 
 
 @pytest.mark.asyncio
@@ -2307,6 +2362,8 @@ async def test_a_pass_whose_key_read_fails_keeps_the_counts_of_its_relabels(
         "under_high_embeddings_tombstoned": 0,
         "under_high_left": 0,
         "under_high_errors": 1,
+        "under_high_census": True,
+        "under_high_truncated": False,
     }
     assert noted == [("RuntimeError", "retire_under_high")]
     assert state.events == []
@@ -2314,8 +2371,98 @@ async def test_a_pass_whose_key_read_fails_keeps_the_counts_of_its_relabels(
 
 
 @pytest.mark.asyncio
+async def test_a_pass_whose_second_page_of_keys_is_not_read_keeps_the_counts_of_the_first(
+    monkeypatch, caplog
+) -> None:
+    """A page of keys that cannot be read ends the retire: the pass reports what it
+    retired from the pages before, counts one error and notes the failure."""
+    from server.core import org_registry
+    from server.memory.workers import sensitivity_sweep as w
+    from server.settings import settings
+    from server.workers import pass_context
+
+    # The first page of two holds a key the pass does not take, so a second is read.
+    keys = [_key("held", "k0"), *(_key("o", k) for k in ("k1", "k2"))]
+    state = _HighLeftovers(monkeypatch, keys)
+    state.unread_page = 2
+    _nothing_to_label(monkeypatch)
+    noted: list[tuple[str, str]] = []
+
+    async def _refused() -> list[str]:
+        return ["held"]
+
+    monkeypatch.setattr(org_registry, "work_refused", _refused)
+    monkeypatch.setattr(settings, "sensitivity_sweep_max_rows_per_pass", 2)
+    monkeypatch.setattr(
+        pass_context, "note_failure", lambda e, what="": noted.append((type(e).__name__, what))
+    )
+    out = await w.run_pass(ch=state)  # type: ignore[arg-type]
+    assert state.writes() == [("entities", "k1"), ("retire", "k1", 99), ("fence", "k1", 7)]
+    assert {k: v for k, v in out.items() if k.startswith("under_high_")} == {
+        "under_high_retired": 1,
+        "under_high_embeddings_tombstoned": 1,
+        "under_high_left": 0,
+        "under_high_errors": 1,
+        "under_high_census": True,
+        "under_high_truncated": False,
+    }
+    assert noted == [("RuntimeError", "retire_under_high")]
+    assert "1 error(s) this pass: keys not read: RuntimeError" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_cli_sweep_whose_second_page_of_keys_is_not_read_prints_the_first_and_fails(
+    monkeypatch, capsys
+) -> None:
+    """The command prints the counts of the pages it read, the page's error and the
+    invariant, and returns 1."""
+    from server.cli import ops as cli_ops
+    from server.settings import settings
+
+    state = _HighLeftovers(monkeypatch, [_key("o", k) for k in ("k1", "k2", "k3")])
+    state.unread_page = 2
+    _nothing_to_label(monkeypatch)
+    monkeypatch.setattr(settings, "sensitivity_sweep_max_rows_per_pass", 2)
+    assert await cli_ops._sensitivity_sweep_run(state, _sweep_args()) == 1
+    assert sorted(state.listed) == [_key("o", "k3")]
+    captured = capsys.readouterr()
+    assert (
+        'retired what live high rows still had: {"embeddings_tombstoned": 2, "errors": 1, '
+        '"left": 0, "retired": 2}'
+    ) in captured.out
+    assert "  error: keys not read: RuntimeError" in captured.err
+    assert "the statement timed out" not in captured.err + captured.out
+    assert "invariant: high rows with a live embedding row = 1" in captured.out
+
+
+@pytest.mark.asyncio
+async def test_a_pass_whose_census_read_fails_says_it_had_no_reading(monkeypatch) -> None:
+    """A census row that cannot be read is one error of the pass and a failure noted on
+    it, and the outcome says the census gave no reading."""
+    from server.memory.workers import sensitivity_sweep as w
+    from server.workers import pass_context
+
+    state = _HighLeftovers(monkeypatch, [_key("o", "k1")])
+    _nothing_to_label(monkeypatch)
+    noted: list[tuple[str, str]] = []
+
+    async def _unread(sql: str, params: dict[str, Any] | None = None) -> Any:
+        raise RuntimeError("the statement timed out")
+
+    monkeypatch.setattr(state, "query_one", _unread)
+    monkeypatch.setattr(
+        pass_context, "note_failure", lambda e, what="": noted.append((type(e).__name__, what))
+    )
+    out = await w.run_pass(ch=state)  # type: ignore[arg-type]
+    assert state.key_reads == [] and state.events == []
+    assert (out["under_high_errors"], out["under_high_census"]) == (1, False)
+    assert noted == [("RuntimeError", "retire_under_high")]
+
+
+@pytest.mark.asyncio
 async def test_the_retire_under_high_rows_stops_when_its_time_is_up(monkeypatch) -> None:
-    """Keys the time does not reach stay listed for the next run."""
+    """Keys the time does not reach stay listed for the next run, and the result says the
+    run ended before the list did."""
     clock = ManualClock()
     monkeypatch.setattr(sweep, "monotonic", clock.monotonic)
     state = _HighLeftovers(monkeypatch, [_key("o", k) for k in ("k1", "k2", "k3")])
@@ -2328,50 +2475,66 @@ async def test_the_retire_under_high_rows_stops_when_its_time_is_up(monkeypatch)
     from server.memory import store as memory_repo
 
     monkeypatch.setattr(memory_repo, "retire_vectors_for_keys", _slow_retire)
-    result = await sweep.retire_under_high(page_size=10, keys=None, seconds=15, ch=state)  # type: ignore[arg-type]
+    result = await sweep.retire_under_high(page_size=10, max_keys=None, seconds=15, ch=state)  # type: ignore[arg-type]
     assert result.as_dict() == {"retired": 2, "embeddings_tombstoned": 2, "left": 0, "errors": 0}
+    assert result.truncated
     assert sorted(state.listed) == [_key("o", "k3")]
 
 
 @pytest.mark.asyncio
 async def test_a_key_whose_head_moves_before_its_vectors_are_retired_is_left(monkeypatch) -> None:
-    """The head is read again once the key's chunks are tombstoned: a key written again by
-    then keeps its vectors, gets no fence and is counted as left."""
-    state = _HighLeftovers(monkeypatch, [_key("o", "moved")])
-    read_heads = state._read_heads
-    reads: list[Any] = []
+    """A key written again once its chunks are tombstoned keeps its vectors, gets no fence
+    and is counted as left."""
+    moved = _key("o", "moved")
+    state = _HighLeftovers(monkeypatch, [moved])
 
-    async def _moving(keys: Any, **kw: Any) -> dict[Any, MemoryRow]:
-        heads = await read_heads(keys, **kw)
-        reads.append(keys)
-        if len(reads) == 2:  # the read between the chunks and the vectors
-            return {k: h.model_copy(update={"version": 8}) for k, h in heads.items()}
-        return heads
+    def _written_again(_memory_key: str) -> None:
+        state.heads[moved] = state.heads[moved].model_copy(update={"version": 8})
 
-    from server.memory import store as memory_repo
-
-    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", _moving)
-    result = await sweep.retire_under_high(page_size=10, keys=None, ch=state)  # type: ignore[arg-type]
+    state.on_chunks = _written_again
+    result = await sweep.retire_under_high(page_size=10, max_keys=None, ch=state)  # type: ignore[arg-type]
     assert result.as_dict() == {"retired": 0, "embeddings_tombstoned": 0, "left": 1, "errors": 0}
-    assert state.events == [("chunks", "moved")] and len(reads) == 2
+    assert state.events[0] == ("chunks", "moved") and state.writes() == []
+    assert not result.truncated
 
 
 @pytest.mark.asyncio
-async def test_a_fence_that_fails_after_the_retire_is_reported_and_not_written_later(
-    monkeypatch,
-) -> None:
-    """The fence follows the retire and is written once: when it fails the key counts as
-    retired with one error, and a second run, which no longer lists the key, writes none."""
-    state = _HighLeftovers(monkeypatch, [_key("o", "k1")])
-    state.unfenced = {"k1"}
-    result = await sweep.retire_under_high(page_size=10, keys=None, ch=state)  # type: ignore[arg-type]
+async def test_a_keys_entity_vectors_are_tombstoned_before_its_embedding_rows(monkeypatch) -> None:
+    """The embedding rows go last of a key's retire, after its chunks and its entity
+    vectors, which are cut at the second of the version the embedding tombstones take. A
+    key whose entity vectors fail keeps its embedding rows live, so it stays listed, and
+    is reported as an error."""
+    from server.memory import store as memory_repo
+
+    state = _HighLeftovers(monkeypatch, [_key("o", "k1"), _key("o", "k2")])
+    state.entity_failing = {"k1"}
+    result = await sweep.retire_under_high(page_size=10, max_keys=None, ch=state)  # type: ignore[arg-type]
     assert result.as_dict() == {"retired": 1, "embeddings_tombstoned": 1, "left": 0, "errors": 1}
     assert result.errors == ["n/k1: RuntimeError"]
-    assert state.events == [("chunks", "k1"), ("retire", "k1", 99)]
+    assert state.events[:2] == [("chunks", "k1"), ("chunks", "k2")]
+    assert state.writes() == [("entities", "k2"), ("retire", "k2", 99), ("fence", "k2", 7)]
+    assert state.cutoffs == [{_key("o", "k2"): memory_repo.version_second(99)}]
+    assert sorted(state.listed) == [_key("o", "k1")]
+
+
+@pytest.mark.asyncio
+async def test_a_fence_that_fails_after_the_retire_is_a_recorded_drop_and_an_error_line(
+    monkeypatch,
+) -> None:
+    """The fence follows the retire: when it fails the key counts as retired, the drop
+    ledger gets the failure as it gets a write's, and the result one error line. A second
+    run, which no longer lists the key, writes no fence."""
+    state = _HighLeftovers(monkeypatch, [_key("o", "k1")])
+    state.unfenced = {"k1"}
+    result = await sweep.retire_under_high(page_size=10, max_keys=None, ch=state)  # type: ignore[arg-type]
+    assert result.as_dict() == {"retired": 1, "embeddings_tombstoned": 1, "left": 0, "errors": 1}
+    assert result.errors == ["n/k1: fence not written (fence_failed drop)"]
+    assert state.drops == [("o", "n", "sensitivity_sweep", "fence_failed", "a/-/k1")]
+    assert state.writes() == [("entities", "k1"), ("retire", "k1", 99)]
     state.unfenced = set()
-    again = await sweep.retire_under_high(page_size=10, keys=None, ch=state)  # type: ignore[arg-type]
+    again = await sweep.retire_under_high(page_size=10, max_keys=None, ch=state)  # type: ignore[arg-type]
     assert again.as_dict() == {"retired": 0, "embeddings_tombstoned": 0, "left": 0, "errors": 0}
-    assert len(state.events) == 2
+    assert len(state.writes()) == 2 and len(state.drops) == 1
 
 
 @pytest.mark.asyncio
@@ -2379,10 +2542,15 @@ async def test_a_high_relabel_and_the_retire_under_high_rows_write_the_same_reti
     monkeypatch,
 ) -> None:
     """Once a `high` label is in, a relabel writes for its key what the repair writes for
-    a listed one: the key's chunk tombstones, then its vectors' at a version drawn now."""
+    a listed one: the key's chunk tombstones, then its entity vectors', then its embedding
+    rows' at a version drawn now."""
     state = _HighLeftovers(monkeypatch, [_key("o", "listed")])
-    await sweep.retire_under_high(page_size=10, keys=None, ch=state)  # type: ignore[arg-type]
-    assert state.events[:2] == [("chunks", "listed"), ("retire", "listed", 99)]
+    await sweep.retire_under_high(page_size=10, max_keys=None, ch=state)  # type: ignore[arg-type]
+    assert state.events[:3] == [
+        ("chunks", "listed"),
+        ("entities", "listed"),
+        ("retire", "listed", 99),
+    ]
 
     state.events.clear()
     cand = _candidate("1", "o", "k", "high", "credential")
@@ -2390,7 +2558,7 @@ async def test_a_high_relabel_and_the_retire_under_high_rows_write_the_same_reti
     res = await sweep.apply([cand], ch=_CH())
     assert not res.errors and res.high == 1
     labelled = state.events.index(("relabel",))
-    assert state.events[labelled + 1 :] == [("chunks", "k"), ("retire", "k", 99)]
+    assert state.events[labelled + 1 :] == [("chunks", "k"), ("entities", "k"), ("retire", "k", 99)]
 
 
 def _vector(ident: tuple[str, ...], model: str, version: int, *, live: bool = True) -> str:
