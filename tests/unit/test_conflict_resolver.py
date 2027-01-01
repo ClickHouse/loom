@@ -1172,6 +1172,7 @@ async def test_a_peers_stamp_keeps_a_mark_still_owed(monkeypatch, mark: Any, sta
     monkeypatch.setattr(queue, "under_erasure", no_erasure)
     assert await queue.stamp_judged(_q(), keep_owed=True, ch=object()) == int(stamped)
     assert await queue.stamp_judged(_q(), ch=object()) == 1, "its own turn stamps it"
+    assert await queue.stamp_judged(_q(applies_when=["old cue"]), ch=object()) == 0
 
 
 @pytest.mark.parametrize(
@@ -6254,6 +6255,36 @@ async def test_a_pinned_row_or_peer_is_never_touched(row_env: NS) -> None:
     row_env.mem.pinned = True
     row_env.llm_calls, counts = 0, await _resolve()
     assert row_env.llm_calls == 0 and counts.skipped_pinned == 1
+
+
+async def test_recall_cues_changed_before_peer_selection(row_env: NS) -> None:
+    row_env.mem.version = 6
+    row_env.mem.applies_when = ["billing"]
+    counts = await _resolve()
+    assert counts.skipped_changed == 1 and not hasattr(row_env, "cluster_kw")
+    assert row_env.stamped == []
+
+
+async def test_recall_cues_changed_during_peer_selection(row_env: NS, monkeypatch) -> None:
+    async def cluster(*args, **kwargs):
+        row_env.heads["m1"] = _mem(version=row_env.mem.version, applies_when=["billing"])
+        return queue.Cluster([], frozenset())
+
+    monkeypatch.setattr(queue, "cluster_peers", cluster)
+    counts = await _resolve()
+    assert counts.skipped_changed == 1 and row_env.stamped == []
+
+
+def test_recall_cues_distinguish_stamps_and_retries() -> None:
+    from server.memory.workers import conflict_resolver as worker
+
+    queued = _q(applies_when=["billing"])
+    key = resolver._queue_key("o", _mem(applies_when=["billing"]))
+    rewritten = _q(version=6, applies_when=["inventory"])
+    assert queue._same_write(queued, key)
+    assert not queue._same_write(rewritten, key)
+    assert worker._attempt_key(queued) != worker._attempt_key(rewritten)
+    assert queue._same_write(_q(applies_when=[]), _q())
 
 
 async def test_a_row_changed_since_it_was_queued_or_judged_is_skipped(row_env: NS) -> None:

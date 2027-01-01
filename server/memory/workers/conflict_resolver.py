@@ -8,6 +8,7 @@ resolver). Leader-only, like every worker.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import time
@@ -21,6 +22,7 @@ from server.core import org_registry
 from server.core.ch import set_query_tag
 from server.core.ch_params import fitting
 from server.core.errors import LLMDisabledError, ProviderUnavailableError
+from server.core.hashing import sha256_text
 from server.core.leases import LeaseUnavailable
 from server.llm import customer
 from server.memory.app import conflict_resolver as resolver
@@ -51,7 +53,7 @@ class _State:
     unavailable: str | None = None
     # No key last pass: unlike an outage, its end is known without a call.
     no_key: bool = False
-    # Per (identity, content hash): attempts that left the row owed, and the peers judged.
+    # Attempts and peers judged per identity, answer hash and recall cues.
     attempts: dict[tuple[str, ...], tuple[int, frozenset[str]]] = field(default_factory=dict)
     # When passes run again after one stopped.
     paused_until: float = 0.0
@@ -294,7 +296,10 @@ def _after_row(
 
 
 def _attempt_key(r: Mapping[str, Any]) -> tuple[str, ...]:
-    return (*_identity(r), str(r.get("content_sha256") or ""))
+    key = (*_identity(r), str(r.get("content_sha256") or ""))
+    # Keep phrase text out of the worker's retry history.
+    cues = r.get("applies_when")
+    return (*key, sha256_text(json.dumps(cues))) if cues else key
 
 
 async def _out_of_attempts(r: Mapping[str, Any], judged: frozenset[str] = frozenset()) -> bool:
