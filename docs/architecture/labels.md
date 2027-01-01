@@ -1960,7 +1960,8 @@ removal entry, so it is no exception. The decision is made before any read, from
 state, and reads no copy; a request makes it once for each namespace it answers that holds
 such a source (`knowledge.source.list_org` once for each namespace on its page), and list
 and inspect make it once with their governance counts. The catalogue's card counts every
-copy, so its progress passes no admitted figure for such a source to such a caller. A
+copy, so it answers such a caller no `documents` for such a source, and its progress
+passes no admitted figure. A
 removal's counts go as [counts over every document](#counts-over-every-document) says, and
 a revocation purge's counts and holds only to a request with no principal whose read is not
 narrowed
@@ -7098,8 +7099,8 @@ caller counts every row. Where the caller's label scope cannot be read,
   a caller can probe that bound by varying `retention_days`. The bound stays as the limit
   on one request's work.
 - `knowledge.source.list` and `knowledge.source.inspect` answer such a caller, a
-  namespace admin included, none of the counts a source's governance or its turn maps
-  make over every document, decided once from its label scope before any is read
+  namespace admin included, none of the counts a source's governance or its turn maps make
+  over every document, decided once from its label scope before any is read
   (`served_counts.counts_whole`, the scope taken inside `request_work.uncollected()`), and
   `counts_withheld: true`: `retention_pending` and `retention_unknown_time` read 0,
   `excluded_items` and inspect's `time_precision_counts` `{}`, and each pending change's
@@ -7109,18 +7110,17 @@ caller counts every row. Where the caller's label scope cannot be read,
   `label_scope_unread`. Inspect's `retirements` (the retirement records' counts by
   mechanism and cause and the last listing decision) is null too, for every source whose
   copies live in the namespace whatever its kind, and a shared or namespace-assigned
-  source's `sync.removed` reads 0: a retirement counts every copy it retires, one a
-  lapsed removal entry hides included, and inspect decides for every such source when it
-  reads them (`sources._retirements_read`). The store check's `started_at`, `finished_at`
-  and `usable_until` are null and its `error` `''` too: a check asks the store about every
+  source's `sync.removed` reads 0: a retirement counts every copy it retires, one a lapsed
+  removal entry hides included, and inspect decides for every such source when it reads
+  them (`sources._retirements_read`). The store check's `started_at`, `finished_at` and
+  `usable_until` are null and its `error` `''` too: a check asks the store about every
   transcript, so how long it ran, and where it stopped, move with how many there are. The
   governance rows are read for every caller, so the statements are the same; the turn map
   count and the retirement records are not read for such a caller. The request holds its
   store figures back, since the rows' size moves with those counts and with the address
-  where a pass stopped. `rule_counts`
-  counts the rules, not documents, and is answered to every reader. The compliance
-  export copies `counts_withheld` with the listing's counts, so its zeros are not read as
-  counts.
+  where a pass stopped. `rule_counts` counts the rules, not documents, and is answered to
+  every reader. The compliance export copies `counts_withheld` with the listing's counts,
+  so its zeros are not read as counts.
 - A shared namespace source (`domain.served`) records what its turns count over every
   document it lists, a document under a removal entry included, and the mining worker
   keeps its counts over every copy of it. List and inspect answer such a caller none of
@@ -7138,14 +7138,22 @@ caller counts every row. Where the caller's label scope cannot be read,
   revocation and the times it was asked for and synced go to every reader of the
   namespace: they tell whether a turn failed, not what it counted. `knowledge.catalog`
   and `knowledge.source.list_org` read the label scope once for each namespace with such
-  a source and answer such a caller no progress or pass counts for it, and `list_org` no
-  `detail`, `failed_counts` or `lagging_container`. A retry by `knowledge.source.sync_now`
-  answers such a caller no `requeued`. An update answers its admin no channel's
-  `documents`, `oldest_seen` or `beyond_api_window`, no lap counts for a re-derivation it
-  cancels or resumes (with `counts_withheld`), and in a profile preview no backfill
-  `items`. Each request that withholds holds its store figures back. The catalogue
-  card's `documents` and its channel and team items' `documents` still count every copy
-  of a shared source: the catalogue reads the label scope only when `progress` is asked.
+  a source, the catalogue before it reads a card's counts, and answer such a caller no
+  progress or pass counts for it. The catalogue answers no card `documents` and no
+  channel or team item's `documents`, `oldest_at` or `newest_at`, which count every copy,
+  of such a source or of an assigned one whose copies live in the namespace, and marks
+  the card `counts_withheld`; `list_org` answers no `detail`, `failed_counts` or
+  `lagging_container`. A retry by `knowledge.source.sync_now` answers such a caller no
+  `requeued`. An update answers its admin no channel's `documents`, `oldest_seen` or
+  `beyond_api_window`, no lap counts for a re-derivation it cancels or resumes, and in a
+  profile preview no backfill `items`, each with `counts_withheld`. An update that sets a
+  page store source's unshare bound below the smallest it holds is refused
+  `cadence_unmeetable` with neither the page count nor the smallest bound, which count
+  every page it stores. Each request that withholds holds its store figures back.
+- Still open, for such a caller: whether that unshare bound is refused at all moves with
+  the pages the source stores, a hidden page included, so a caller can probe the smallest
+  bound by sending bounds one after another. The bound is what keeps an unshared page
+  from being served past it, and the refusal protects that promise, so it stays.
 - Every reader of the namespace lists a pending change: in list and inspect, in the
   `change_pending` refusal, in the `pending_change` of an answer that changed nothing,
   and in `rules[].pending_change`. So in an org that may hold a labelled row, or whose

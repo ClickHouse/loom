@@ -279,7 +279,6 @@ async def test_a_shared_source_s_listed_sync_block_does_not_tell_of_the_hidden_c
         _, retired = await _world(tmp_path, monkeypatch, SERVED, hidden=hidden)
         state = {"detail": json.dumps({"status": "ok", "removed": retired})}
         entry: Any = SimpleNamespace(sync=sources_app._sync(SERVED, state), counts_withheld=None)
-        uncounted = sources_app._uncounted([SERVED], False)
-        sources_app._withhold_unserved([SERVED], [entry], uncounted)
+        sources_app._withhold_unserved([SERVED], [entry], False)
         blocks.append((entry.sync.removed, entry.sync.status, entry.counts_withheld))
     assert blocks == [(0, "ok", True), (0, "ok", True)]

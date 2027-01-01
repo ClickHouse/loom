@@ -10321,6 +10321,7 @@ export interface CatalogCard {
   tags?: string[];
   date_kind?: string;
   documents?: number | null;
+  counts_withheld?: boolean;
   facet_prefixes?: string[];
   mode?: ModeView | null;
   quality_tier?: "indexed_mirrored" | "indexed_namespace" | "rolling" | "cached" | "live" | "fetch_only" | null;
@@ -15373,7 +15374,7 @@ export interface KnowledgeSourceSync {
   verified_at?: string;
   /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never, and where the last turn's… */
   copies_expired_at?: string;
-  /** When a sync pass that lists every document last completed its listing, ISO UTC; empty when none has, for a source assigned to a worker subject while such a… */
+  /** When a sync pass that lists every document last completed its listing, ISO UTC; empty when none has, and for a source assigned to a worker subject while such a… */
   last_full_at?: string;
   /** When the source's first complete listing ended, ISO UTC: set once and never changed; empty until then. */
   first_full_at?: string;
@@ -16335,7 +16336,7 @@ export interface KnowledgeSourceInspectOutput {
   rules?: RuleOut[] | null;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
-  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's sync turns, decision mining, retention, store… */
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's sync turns, decision mining, retirements… */
   counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it… */
   card?: SourceCardSummary | null;
@@ -16513,7 +16514,7 @@ export interface KnowledgeSourceEntry {
   rules?: RuleOut[] | null;
   /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be… */
   cascade?: CascadeCounts | null;
-  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's sync turns, decision mining, retention, store… */
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's sync turns, decision mining, retirements… */
   counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin the lint findings on its description; null when it could not be read. */
   card?: SourceCardSummary | null;
@@ -16690,7 +16691,7 @@ export interface OrgSourceRow {
   detail?: string;
   rate?: KnowledgeSourceRate | null;
   can_retry?: boolean;
-  /** The source's failed items by class, as knowledge.source.list shows them; null for a source a worker syncs, a mirrored source, and before a turn that read its… */
+  /** The source's failed items by class, as knowledge.source.list shows them; null for a source a worker syncs, a mirrored source, before a turn that read its waits… */
   failed_counts?: FailedCountsOut | null;
   /** The last turn's sync status, as knowledge.source.list shows it: ok, failed, rate_limited, upstream_disabled and the others; empty before any turn. */
   status?: string;

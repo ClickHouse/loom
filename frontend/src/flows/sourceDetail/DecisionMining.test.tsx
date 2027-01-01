@@ -172,6 +172,15 @@ describe("DecisionMining", () => {
     expect(screen.getByText("Spent today (UTC): $0")).toBeInTheDocument();
   });
 
+  // Fails when a source whose mining is off says its mining counts are hidden: an off
+  // switch mines nothing, so only its withheld spend is left out.
+  it("says nothing of withheld counts while mining is off, and leaves the spend out", () => {
+    shown(source({ mine_decisions: false, spent_today_usd: 0 }, { counts_withheld: true }));
+    expect(screen.queryByText(MINING_WITHHELD)).toBeNull();
+    expect(screen.getByText("Daily budget: $25 (deployment default)")).toBeInTheDocument();
+    expect(screen.queryByText(/^Spent today/)).toBeNull();
+  });
+
   it("says a budget of $0 pauses mining, in place of the budget and the spend", () => {
     shown(source({ daily_budget_usd: 0, daily_budget_default: false }));
     expect(screen.getByText("Paused: the daily budget is $0.")).toBeInTheDocument();

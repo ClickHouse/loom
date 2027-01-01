@@ -684,9 +684,15 @@ class CatalogCard(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # What a hit's date means: updated.
     date_kind: str = "updated"
-    # The source's copies the caller may read; null where none may be counted or they were
-    # not counted.
+    # The source's copies the caller may read; null where none may be counted, where they
+    # were not counted, and where they are withheld (`counts_withheld`).
     documents: int | None = None
+    # True where your labels may hide a document of the namespace, or could not be read,
+    # for a source with a shared connection or assigned to a worker subject with namespace
+    # access, whose copies are counted whole, a hidden one's included: `documents` and each
+    # item's `documents`, `oldest_at` and `newest_at` are null, and `progress` names no
+    # figure, as knowledge.source.list answers. Left out when false.
+    counts_withheld: bool = False
     # The tag prefixes the source's copies carry, the facets a search filters on, such as
     # created: and author:; [] for a worker source.
     facet_prefixes: list[str] = Field(default_factory=list)
@@ -762,6 +768,8 @@ class CatalogCard(BaseModel):
         out: dict[str, Any] = handler(self)
         if not self.continued:
             out.pop("continued", None)
+        if not self.counts_withheld:
+            out.pop("counts_withheld", None)
         return out
 
 

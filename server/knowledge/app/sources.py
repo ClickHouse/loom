@@ -1879,11 +1879,11 @@ def _assigned_sync(
 def _withhold_unserved(
     found: Sequence[KnowledgeSource],
     entries: Sequence[KnowledgeSourceEntry | KnowledgeSourceInspectOutput],
-    uncounted: Collection[str],
-) -> None:
-    """Withhold what the turns counted of each source of `found` that `uncounted` names
-    (`_uncounted`: one whose counts every reader may see, where the caller's label scope
-    may hide a document of the namespace or could not be read), and mark its entry
+    counted: bool,
+) -> frozenset[str]:
+    """Withhold what the turns counted of each source of `found` that `_uncounted` names
+    (one whose counts every reader may see, where the caller's label scope may hide a
+    document of the namespace or could not be read: `counted` False), mark its entry
     `counts_withheld`, which says that the block's zeros are no count and that its access
     counts, progress figures, mining counts and unread counts are withheld too. Of a
     source whose copies carry their uploads' labels, the turn counts, held puts,
@@ -1893,7 +1893,8 @@ def _withhold_unserved(
     recorded once, for every copy, so no count can be made again for the caller: it is
     shown none, as for a mirrored assignment. Runs before the fills a block takes after
     its turn's fields (revocation, held values, governance), which decide for
-    themselves."""
+    themselves. Answers those names, whose mining counts the later fills withhold too."""
+    uncounted = _uncounted(found, counted)
     for src, entry in zip(found, entries, strict=True):
         if src.name not in uncounted:
             continue
@@ -1902,6 +1903,7 @@ def _withhold_unserved(
         else:
             _withhold_shared_fields(entry.sync)
         entry.counts_withheld = True
+    return uncounted
 
 
 def _identities_shown(
@@ -2536,8 +2538,6 @@ async def handle_knowledge_source_list(
         any(domain.retention_governed(s) or copies_labelled(s) for s in found),
         op="knowledge.source.list",
     )
-    # The sources whose turn and mining counts the caller is not shown.
-    uncounted = _uncounted(found, counted)
     # Before the entries: a Slack source's notice names its retention and reaction.
     views, mining_raw = await _governed(
         input.org, input.namespace, found, states, counted=counted, op="knowledge.source.list"
@@ -2627,7 +2627,8 @@ async def handle_knowledge_source_list(
         )
     _fill_rates(found, entries, await _list_rates(input.org, rated, viewer), sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
-    _withhold_unserved(found, entries, uncounted)
+    # The sources whose turn and mining counts the caller is not shown.
+    uncounted = _withhold_unserved(found, entries, counted)
     await _fill_revocations(
         input.org,
         input.namespace,
@@ -3506,8 +3507,7 @@ async def handle_knowledge_source_inspect(
             "knowledge.source.inspect", src.org, src.namespace, [(src.name, output.access_rule)]
         )
         await _fill_inspected_sync(src, output, detail)
-        uncounted = _uncounted([src], counted)
-        _withhold_unserved([src], [output], uncounted)
+        uncounted = _withhold_unserved([src], [output], counted)
         await _fill_revocations(
             src.org,
             src.namespace,
@@ -4133,7 +4133,10 @@ async def _add_admitted(
     if notion_kind.UNSHARE_BOUND.key in options:
         # A new source stores and lists no page yet: its sync turns' floor alone.
         _require_unshare_held(
-            options[notion_kind.UNSHARE_BOUND.key], notion_kind.unshare_turn_floor_s(), 0
+            options[notion_kind.UNSHARE_BOUND.key],
+            notion_kind.unshare_turn_floor_s(),
+            0,
+            counted=True,
         )
     _require_access_options(kind, input.access, options)
     if LISTING_CADENCE.key in options:
@@ -5445,7 +5448,9 @@ async def _set_derivation(
 ) -> KnowledgeSourceUpdateOutput:
     """Cancel or resume the re-derivation of the source's stored items, a namespace
     admin's for every credential mode. The lap's counts take every copy, so they follow
-    the decision inspect's take (`source_passes.counts_decided`)."""
+    the decision inspect's take (`source_passes.counts_decided`), made only for a source
+    whose lap counts an answer carries (`domain.served`): an assigned source's answer
+    carries none, so its update reads no label scope and keeps its store figures."""
     # Imported here: the re-derivation imports the mirrors, which import this module.
     from server.knowledge.app import item_derive
 
@@ -5454,14 +5459,14 @@ async def _set_derivation(
         src.namespace,
         "a namespace administrator cancels or resumes a source's re-derivation",
     )
-    counted = await source_passes.counts_decided(
+    counted = not domain.served(src) or await source_passes.counts_decided(
         src.org, src.namespace, [src], op="knowledge.source.update"
     )
     derivation = await item_derive.set_derivation(src, action, counted=counted)
     return KnowledgeSourceUpdateOutput(
         name=src.name,
         derivation=derivation,
-        counts_withheld=domain.served(src) and not counted,
+        counts_withheld=not counted,
         **await card_update_registration(src),
     )
 
@@ -5492,7 +5497,9 @@ async def _set_profile(
             return await source_profile.preview(src, sent)
 
         preview = await records_receipts()(dry_run)(input)
-        return KnowledgeSourceUpdateOutput(name=src.name, preview=preview)
+        # A backfill count withheld from the caller reads 0, which the answer marks.
+        withheld = preview.backfill is not None and preview.backfill.items_withheld
+        return KnowledgeSourceUpdateOutput(name=src.name, preview=preview, counts_withheld=withheld)
     # Read before the apply: a registration that cannot be read fails with nothing stored.
     registration = await card_update_registration(src)
     answer = await source_profile.apply(src, sent)
@@ -5516,8 +5523,13 @@ async def _require_kind_options_settable(
     board rules while its installation does not read the owners' boards. The value goes
     first, as on an add; an option only a source of another access takes
     (`_require_access_options`), and an observed source's listing cadence it cannot list
-    its presenters at."""
+    its presenters at. The pages are counted over every copy, a hidden one's included, so
+    the count decision is made first (`source_passes.counts_decided`), and a refusal to a
+    caller it withholds counts from names neither the pages nor the smallest bound."""
     if src.kind == "notion" and notion_kind.UNSHARE_BOUND.key in sent:
+        counted = await source_passes.counts_decided(
+            src.org, src.namespace, [src], op="knowledge.source.update"
+        )
         pages = await store.count_items(src.org, *domain.home(src))
         last = notion_kind.UnsharePass.of((await sync_detail(src)).get(notion_kind.UNSHARE))
         rps = source_draw.default_rps(src, notion_client.DOCUMENTED)
@@ -5525,6 +5537,7 @@ async def _require_kind_options_settable(
             options[notion_kind.UNSHARE_BOUND.key],
             notion_kind.unshare_min_bound(pages, last.listed, rps),
             max(pages, last.listed),
+            counted=counted,
         )
     _require_access_options(src.kind, src.access, sent)
     if LISTING_CADENCE.key in sent:
@@ -5586,13 +5599,17 @@ async def _require_cadence_settable(src: KnowledgeSource, cadence_s: int) -> Non
     await observed_cadence.require_cadence(src, cadence_s)
 
 
-def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
+def _require_unshare_held(bound_s: int, smallest: int, listing: int, *, counted: bool) -> None:
     """Refuse a page store source's unshare bound below `smallest`, the smallest it holds
     (`kinds.notion.unshare_min_bound`), saying which binds: its sync turns, which an id
     pass due every half bound waits for, or its rate budget, a quarter of which two passes
-    a bound over `listing` page ids fit in."""
+    a bound over `listing` page ids fit in. Where the caller is not answered counts over
+    every document (`counted` False), the refusal names neither: both move with the pages
+    the source stores, a hidden one's included."""
     if bound_s >= smallest:
         return
+    if not counted:
+        raise ValidationError(_UNSHARE_UNCOUNTED, reason="cadence_unmeetable")
     binds = notion_kind.unshare_binds(smallest)
     if binds == "rate":
         why = (
@@ -5607,6 +5624,15 @@ def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
             "knowledge_source_sync_max_pass_seconds)"
         )
     raise source_draw.cadence_refusal(smallest, f"unshare_bound_s: {why}", binds=binds)
+
+
+# The refusal of an unshare bound to a caller not answered counts over every document: no
+# smallest bound or page count, which move with the pages a hidden copy adds.
+_UNSHARE_UNCOUNTED: Final = (
+    "unshare_bound_s: the source holds no bound this small for the pages it lists; your "
+    "labels may hide a document of this namespace, or could not be read, so the smallest "
+    "bound, which counts every page, is not shown; set a larger one"
+)
 
 
 def _require_unserved_update(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> None:

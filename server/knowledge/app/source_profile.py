@@ -1808,14 +1808,15 @@ async def _backfill(
     are each shown only to the readers its access list admits. The count takes every copy,
     a hidden one's included, so it reads 0 too to a caller whose label scope may hide a
     document of the namespace, as inspect's re-derivation counts do, decided before it is
-    read (`source_passes.counts_decided`)."""
+    read (`source_passes.counts_decided`), and is marked withheld
+    (`PreviewBackfill.withheld`), which the update answer says in `counts_withheld`."""
     classes = sorted(c for c, d in now.items() if was[c] != d)
     if not classes or not domain.served(src):
         return PreviewBackfill(classes=classes)
     if not await source_passes.counts_decided(
         src.org, src.namespace, [src], op="knowledge.source.update"
     ):
-        return PreviewBackfill(classes=classes)
+        return PreviewBackfill.withheld(classes)
     items = await item_derive_store.live_count(src.org, namespace, domain.copy_tag(src))
     return PreviewBackfill(items=items, classes=classes)
 

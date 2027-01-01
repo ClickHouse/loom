@@ -50,6 +50,7 @@ from server.core.errors import (
     BackendUnavailableError,
     ChecksRequiredError,
     OverloadedError,
+    PreconditionFailedError,
     ProviderUnavailableError,
     ValidationError,
 )
@@ -1761,6 +1762,39 @@ async def test_a_cancel_answers_the_lap_s_counts_only_to_an_admin_served_every_r
         if partial
         else [(False, "cancelled", 5, 9), (False, "cancelled", 5, 10)]
     )
+
+
+async def test_a_cancel_of_an_assigned_source_makes_no_count_decision(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update reaches the re-derivation of an assigned source, whose copies take a
+    profile at their next upload and run no lap: its cancel is refused, and an answer for
+    it would carry no lap counts. Fails when it makes the count decision first, which
+    loads the caller's label scope and holds back the request's store figures."""
+    from server.core import request_work
+    from server.knowledge.app import served_counts
+
+    decided: list[str] = []
+
+    async def read(src: KnowledgeSource) -> StoredProfile:
+        return world.profiles[src.source_id]
+
+    async def admitted(*_: Any) -> None:
+        return None
+
+    async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
+        decided.append(namespace)
+        return False
+
+    monkeypatch.setattr(source_profile, "read", read)
+    monkeypatch.setattr(source_ops, "require_source_admin", admitted)
+    monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
+    src = _src(credential_mode="worker", worker_subject="sa:worker")
+    world.source(src, PLAIN, 2)
+    work = request_work.RequestWork()
+    with request_work.bind(work), pytest.raises(PreconditionFailedError):
+        await source_ops._set_derivation(src, "cancel")
+    assert (decided, work.store_parts_withheld) == ([], False)
 
 
 async def test_a_cancel_or_resume_is_refused_while_the_kind_gate_cannot_be_read(

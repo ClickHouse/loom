@@ -13,6 +13,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     StringConstraints,
     field_validator,
@@ -451,20 +452,21 @@ _STORE_CHECK = (
 )
 _COUNTS_WITHHELD = (
     "True when your labels may hide a document of the namespace, or could not be read, so "
-    "the counts the source's sync turns, decision mining, retention, store check, exclusion "
-    "rules and turn maps make over every document are not answered; absent otherwise. "
+    "the counts the source's sync turns, decision mining, retirements, retention, store "
+    "check, exclusion rules and turn maps make over every document are not answered; "
+    "absent otherwise. Of any source whose copies live in the namespace, a worker's "
+    "registration included, inspect answers no retirements. "
     "retention_pending and retention_unknown_time read 0, excluded_items and an inspect's "
     "time_precision_counts {}, the store check's error '', and each pending change's "
     "documents and by_type, each rule's removed, excluded and unchecked, the store check's "
     "counts and times and sync.store_deleted_held are null. Of a source with a shared "
     "connection, the sync block keeps only its times, status, holds and health, progress "
     "has no figure, each last good pass counts 0, the extractors', re-derivation's, teams' "
-    "and channels' counts read 0, null or empty, inspect answers no retirements, and the "
-    "mining view answers 0 and false. Of a source assigned to a worker subject whose copies "
-    "live in the namespace, its sync block's turn counts and held files read 0 or empty, "
-    "its expiry and last full listing times empty, its access counts and unread counts are "
-    "left out, its progress names no figure, inspect answers no retirements, and the "
-    "mining view answers 0 and false."
+    "and channels' counts read 0, null or empty, and the mining view answers 0 and false. "
+    "Of a source assigned to a worker subject whose copies live in the namespace, its sync "
+    "block's turn counts and held files read 0 or empty, its expiry and last full listing "
+    "times empty, its access counts and unread counts are left out, its progress names no "
+    "figure, and the mining view answers 0 and false."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -806,6 +808,23 @@ class PreviewBackfill(BaseModel):
     # The profile classes whose rules the change alters, sorted: blocks, extractors,
     # facets, keys, links.
     classes: list[str] = Field(default_factory=list)
+    # Not answered: whether `items` was withheld from the caller (`withheld`), which the
+    # update answer says in `counts_withheld`.
+    _items_withheld: bool = PrivateAttr(default=False)
+
+    @classmethod
+    def withheld(cls, classes: list[str]) -> PreviewBackfill:
+        """The backfill of `classes` whose `items`, a count over every copy, a hidden one's
+        included, is withheld from a caller whose labels may hide a document of the
+        namespace (`source_profile._backfill`): 0, and marked."""
+        out = cls(classes=classes)
+        out._items_withheld = True
+        return out
+
+    @property
+    def items_withheld(self) -> bool:
+        """Whether `items` was withheld (`withheld`)."""
+        return self._items_withheld
 
 
 class ProfilePreview(BaseModel):
@@ -2107,10 +2126,11 @@ class KnowledgeSourceSync(BaseModel):
     last_full_at: str = Field(
         default="",
         description="When a sync pass that lists every document last completed its listing, "
-        "ISO UTC; empty when none has, for a source assigned to a worker subject while such a "
-        "listing has started and not completed or its copies were since retired for their "
-        "age, and where the last turn's counts are withheld (a mirrored assignment, and one "
-        "whose entry says counts_withheld).",
+        "ISO UTC; empty when none has, and for a source assigned to a worker subject while "
+        "such a listing has started and not completed, when its copies were since retired for "
+        "their age, and where its last turn's counts are withheld (a mirrored assignment, and "
+        "one whose entry says counts_withheld). A source with a shared connection answers it "
+        "whether or not its counts are withheld.",
     )
     first_full_at: str = Field(
         default="",
@@ -5208,7 +5228,10 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         "not be read, so a count over every document was not made: with `copies` `expiring`, "
         "whether the paused source holds a copy you can read, and any copy it holds is "
         "withheld and deleted at the two times; with `derivation` of a source with a shared "
-        "connection, the lap's counts and times, which read 0, empty and ''. False otherwise.",
+        "connection, the lap's counts and times, which read 0, empty and ''; with `channels` "
+        "of a chat source with a shared connection, each channel's documents, oldest message "
+        "and copies past the window, which read null, '' and 0; with `preview`, the "
+        "backfill's items, which read 0. False otherwise.",
     )
     # Slack only: each channel as now stored, as the caller may see it
     # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
@@ -5768,7 +5791,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     hold_counts_withheld: bool | None = None
     # The source's retirements and removals over the last 30 days, by mechanism and cause,
     # and its newest listing decision, for its namespace's admins; absent for other callers,
-    # and for a mirrored source.
+    # for a source whose copies live in a mirror, and, with `counts_withheld`, where your
+    # labels may hide a document of the namespace or could not be read, since they count
+    # every document the source's turns retired or listed.
     retirements: SourceRetirements | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.

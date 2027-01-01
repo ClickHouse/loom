@@ -2336,6 +2336,42 @@ def test_a_shared_source_s_card_progress_follows_the_caller_s_labels(
     assert work.store_parts_withheld == partial
 
 
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+def test_a_shared_source_s_card_counts_its_copies_only_where_every_row_is_served(
+    monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A shared source's count rows count every copy, a hidden one's included. Fails when
+    the catalogue answers a caller whose labels may hide a document of the namespace a
+    count or date that tells the world with a hidden copy in channel a from the one
+    without it, on the card or on a channel, does not mark the card withheld, or keeps the
+    request's store figures; or does not answer them to one served every row. The
+    mirrored source beside it is counted by its own access either way."""
+    _install(monkeypatch, partial=partial)
+    answers = []
+    for hidden in (False, True):
+        # The hidden copy: one more in channel a, older than the channel's others.
+        stats = [*_stats(), *([_count(SHARED, NS, "channel:a", 1, days=30)] if hidden else [])]
+        _World({NS: [SHARED, PRIVATE]}, stats, admitted=frozenset({M_LIST})).install(monkeypatch)
+        work = request_work.RequestWork()
+
+        async def ask(work: request_work.RequestWork = work) -> KnowledgeCatalogOutput:
+            with request_work.bind(work):
+                return await catalog.handle_catalog(KnowledgeCatalogInput(org=ORG, namespace=NS))
+
+        out = asyncio.run(ask())
+        chat, private = _card(out, "chat"), _card(out, "private")
+        items = sorted((i.key, i.documents, i.oldest_at, i.newest_at) for i in chat.items)
+        answers.append((chat.documents, items, chat.counts_withheld, private.documents))
+        assert work.store_parts_withheld == partial
+    if partial:
+        assert answers[0] == answers[1]
+        assert answers[0][:3] == (None, [(k, None, None, None) for k, *_ in answers[0][1]], True)
+    else:
+        assert answers[0][0] == 12 and answers[1][0] == 13
+        assert not answers[0][2] and not answers[1][2]
+    assert [a[3] for a in answers] == [4, 4]
+
+
 @pytest.mark.parametrize(
     ("sources", "asked"),
     [([PRIVATE], []), ([SHARED, PRIVATE], [NS])],

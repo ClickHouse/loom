@@ -122,6 +122,7 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import CatalogPosition, Entry, PageTooSmall
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.coverage_state import source_state
+from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.source_worker_schedule import parsed_time
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
@@ -783,17 +784,26 @@ def _counted(n: int, word: str) -> str:
 class _Seen:
     """What one card's reader may see of its source's rows; `admin`: whether the reader
     administers the namespace, which shows why a capability word is unproven; `sets_modes`:
-    whether it may set a data set's mode, a verified admin grant on the namespace."""
+    whether it may set a data set's mode, a verified admin grant on the namespace;
+    `counts_withheld`: whether the copies of a source whose counts every reader may see,
+    which its rows count whole, a hidden one's included, are withheld from the reader
+    (`source_passes.counts_decided`), given by every constructor."""
 
     stats: _Stats | None
     admitted: frozenset[AccessSet]
     viewer: Viewer
     admin: bool
     sets_modes: bool = False
+    counts_withheld: bool = field(kw_only=True)
 
     def count(self, row: ShownStat, mirrored: bool) -> bool:
         """Whether the reader may see a count row (`may_count`)."""
         return may_count(row, mirrored=mirrored, admitted=self.admitted)
+
+    def counted(self) -> bool:
+        """Whether the reader is shown the source's copies as its rows counted them: they
+        were counted under their items, and are not withheld from it."""
+        return self.stats is not None and self.stats.counted and not self.counts_withheld
 
 
 @dataclass(frozen=True, slots=True)
@@ -830,7 +840,7 @@ def _items(
     unless the request names that source alone (`_Want.one_source`)."""
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
-    counted = stats is not None and stats.counted
+    counted = seen.counted()
     by_item: dict[str, list[ShownStat]] = {}
     for r in visible:
         by_item.setdefault(r["item_key"], []).append(r)
@@ -886,7 +896,7 @@ def _card(
     stats, viewer = seen.stats, seen.viewer
     read = contract_choice.UNREAD if stored is None else stored
     clocks = _judged_clocks(src, stats, now, read.deletion_lag_action)
-    counted = stats is not None and stats.counted
+    counted = seen.counted()
     visible = [r for r in stats.counts if seen.count(r, mirrored)] if counted and stats else []
     rows = _items(src, summary, seen, visible, clocks, want=want, now=now)
     state = source_state(
@@ -907,6 +917,7 @@ def _card(
         description=summary.description,
         tags=list(summary.tags),
         documents=sum(int(r["documents"]) for r in visible) if counted else None,
+        counts_withheld=seen.counts_withheld,
         facet_prefixes=_facet_prefixes(src),
         items=sorted(rows.items, key=_item_order),
         pending_notice=sorted(rows.pending, key=_pending_order),
@@ -1017,6 +1028,11 @@ async def _namespace_cards(
     if not srcs:
         return out
     shared = [s for s in srcs if s.access == NAMESPACE_ACCESS]
+    # One decision for every count over every document of the namespace, each card's and
+    # item's copies and the listing progress, made before any is read: it loads the
+    # caller's label scope only for a namespace with a source whose counts every reader may
+    # see (`source_passes.counts_decided`).
+    counted = await source_passes.counts_decided(org, namespace, srcs, op=OP)
 
     async def admin() -> bool:  # the grants `_viewer` read
         return viewer.admin
@@ -1062,6 +1078,7 @@ async def _namespace_cards(
             item_viewer,
             viewer.admin,
             sets_modes=viewer.namespace_admin,
+            counts_withheld=counts_shown(src) and not counted,
         )
         built = _card(
             src,
@@ -1087,7 +1104,7 @@ async def _namespace_cards(
             held,
             op=OP,
             sync_block_shown=(),  # a card carries no last good pass
-            counted=await source_passes.counts_decided(org, namespace, srcs, op=OP),
+            counted=counted,
             admitted={card.name: card.documents for card in out.cards},
         )
         for card in out.cards:

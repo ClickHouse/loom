@@ -85,9 +85,9 @@ export interface KnowledgeSourceSync {
    *  counts are withheld (a mirrored assignment, and `syncCountsWithheld`). */
   copies_expired_at?: string;
   /** When a sync pass that lists every document last completed its listing; "" when none
-   *  has, for an assigned source while one has started and not completed, and where its
-   *  turn counts are withheld. Absent from an older server, which answers it for an
-   *  assigned source alone. */
+   *  has, and for an assigned source while one has started and not completed and where its
+   *  turn counts are withheld; a shared source answers it either way. Absent from an older
+   *  server, which answers it for an assigned source alone. */
   last_full_at?: string;
   /** When the source's first complete listing ended, set once; "" until then, and absent
    *  from an older server. */
@@ -1746,8 +1746,9 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  older server. */
   time_precision_counts?: Record<string, number>;
   /** How its documents were retired and removed over the days it names, answered to an
-   *  admin of the namespace (never for a mirrored source); absent for
-   *  anyone else and from an older server. */
+   *  admin of the namespace (never for a source whose copies live in a mirror); absent for
+   *  anyone else, from an older server, and with `counts_withheld`, as they count every
+   *  document the source's turns retired or listed. */
   retirements?: SourceRetirements | null;
   /** Its `reads_as` mapping: each bot identity label with the principals (`user:<email>`,
    *  `group:<name>`) a bot declaring it reads the copies as. Answered to the namespace's

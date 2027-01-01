@@ -268,6 +268,14 @@ async def update_view(
     return seen.view(src, channels)
 
 
+def walk_withheld(view: ItemsView) -> bool:
+    """Whether `view` leaves out what the source's walks and the catalogue counted of its
+    channels (`Seen.turns_shown`): a shared source's, to a caller whose labels may hide a
+    document of the namespace. An update answer that carries the channels says so in
+    `counts_withheld`, so their nulls, '' and zeros are not read as counts."""
+    return not view.walked
+
+
 def item_channels(items: Iterable[Mapping[str, Any]]) -> list[KnowledgeSourceChannel]:
     """The channel items of `items` as channels a view judges, by id: an answer that names
     a channel item with no entry of its own (one a card update leaves, one an update

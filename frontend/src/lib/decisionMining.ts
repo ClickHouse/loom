@@ -78,9 +78,9 @@ export const ROLLING_MINING_QUESTION = "Turn on decision mining?";
 export const MINING_DISCOVERING =
   "Starting: finding the source's documents. Mining starts once all are found, newest first.";
 export const MINING_PAUSED = "Paused: the daily budget is $0.";
-/** Said in place of how far the documents are, the day's spend and the queue of a source
- *  whose counts the server withheld (`counts_withheld`): the view's counts, spend and
- *  backfill then read 0 and false, which are no count. */
+/** Said, while mining is on, in place of how far the documents are, the day's spend and
+ *  the queue of a source whose counts the server withheld (`counts_withheld`): the view's
+ *  counts, spend and backfill then read 0 and false, which are no count. */
 export const MINING_WITHHELD =
   "Mining counts and today's spend are not shown: your labels may hide documents of this namespace.";
 const DEFAULT = " (deployment default)";
@@ -107,8 +107,8 @@ export function miningProgress(
   view: Pick<MiningView, "mine_decisions" | "discovering" | "pending">,
   withheld = false,
 ): string {
-  if (withheld) return MINING_WITHHELD;
   if (view.mine_decisions !== true) return "";
+  if (withheld) return MINING_WITHHELD;
   if (view.discovering === true) return MINING_DISCOVERING;
   const pending = whole(view.pending);
   return pending

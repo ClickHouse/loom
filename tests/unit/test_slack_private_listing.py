@@ -51,6 +51,7 @@ from tests.unit.test_slack_private_options import (
     _waiting,
 )
 from tests.unit.test_slack_private_options import private as private
+from tests.unit.test_source_counts_served import _install
 
 MEMBER = to_json(AccessList(emails=("member@example.com",)))
 OTHER = to_json(AccessList(emails=("other@example.com",)))
@@ -343,6 +344,32 @@ def test_an_update_that_leaves_the_channels_answers_them_as_list_shows_an_admin(
     seen["lists"] = (MEMBER,)
     [item] = asyncio.run(app.handle_knowledge_source_update(rated)).items
     assert (item["id"], bool(item["read_from"])) == (SECRET, True)
+
+
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+def test_an_update_and_a_confirmation_mark_the_channel_counts_they_withhold(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A namespace-read source's channel counts take every copy, a hidden one's included,
+    so an update answers an admin whose labels may hide a document of the namespace none
+    of them. Fails when the answer of a window change or of a confirmation, the two that
+    carry the channels, does not say so (`counts_withheld`), so a client reads its nulls
+    as counts, or marks an answer to an admin served every row."""
+    _install(monkeypatch, partial=partial)
+    follow = {"type": "follow", "include": ["secret-*"], "exclude": []}
+    _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}, follow])
+    _waiting(world, _stored(world), CONFIRMED)
+    confirmed = asyncio.run(
+        app.handle_knowledge_source_update(
+            _update(confirm_channels=[CONFIRMED], members_notified=True)
+        )
+    )
+    window = asyncio.run(
+        app.handle_knowledge_source_update(_update(backfill_days=60, members_notified=True))
+    )
+    for out in (confirmed, window):
+        secret = next(c for c in out.channels if c.id == SECRET)
+        assert (out.counts_withheld, secret.documents) == ((True, None) if partial else (False, 4))
 
 
 @pytest.mark.parametrize("options", [MEMBERS, NAMESPACE], ids=["members", "namespace"])

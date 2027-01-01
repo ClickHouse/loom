@@ -635,9 +635,9 @@ def mining_lines(view: Any, *, withheld: bool = False) -> list[str]:
     documents are, how many of its channels wait for the notice that names mining, what it
     mines, its budget and its quiet period. Where the answer withheld the source's counts
     (`counts_withheld`), the view's counts, spend and backfill read 0 and false, which are
-    no count: one line says so in place of how far its documents are, the day's spend and
-    the queue. Nothing for an answer without the view: a caller not shown the source's
-    sync block, or an older server."""
+    no count: the day's spend and the queue are left out, and while mining is on one line
+    says so in place of how far its documents are. Nothing for an answer without the view:
+    a caller not shown the source's sync block, or an older server."""
     if not isinstance(view, dict):
         return []
     if not_mined := view.get("not_mined"):
@@ -648,7 +648,7 @@ def mining_lines(view: Any, *, withheld: bool = False) -> list[str]:
     origin = _one_line(str(view.get("origin") or "document"))
     lines = [f"{head} {reason.format(origin=origin)}" if reason else head]
     pending = _whole(view.get("pending"))
-    if withheld:
+    if on and withheld:
         lines.append(MINING_WITHHELD)
     elif on and view.get("discovering") is True:
         lines.append(MINING_DISCOVERING)

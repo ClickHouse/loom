@@ -93,7 +93,9 @@ class OrgSourceRow(BaseModel):
     last_synced_at: datetime | None = None
     # The age its copies may reach before it reads as behind; null with none.
     lag_bound_s: int | None = None
-    # The last turn's error, as the namespace's readers are shown it; empty for none.
+    # The last turn's error, as the namespace's readers are shown it; empty for none, and
+    # for a source with a shared connection where your labels may hide a document of the
+    # namespace or could not be read, as knowledge.source.list withholds it there.
     detail: str = ""
     # Its upstream budget, for an admin of the namespace; null for anyone else, when the
     # budget store did not answer, and for a connected source, whose budget is its owner's
@@ -104,8 +106,9 @@ class OrgSourceRow(BaseModel):
     failed_counts: FailedCountsOut | None = Field(
         default=None,
         description="The source's failed items by class, as knowledge.source.list shows "
-        "them; null for a source a worker syncs, a mirrored source, and before a turn "
-        "that read its waits.",
+        "them; null for a source a worker syncs, a mirrored source, before a turn that read "
+        "its waits, and for a source with a shared connection where your labels may hide a "
+        "document of the namespace or could not be read.",
     )
     status: str = Field(
         "",
@@ -156,8 +159,9 @@ class OrgSourceRow(BaseModel):
         max_length=CONTAINER_NAME_MAX,
         description="The channel, project, repository or board past the row's bound longest, as "
         "knowledge.source.list's `sync.lagging_container` names it, a Linear project by its "
-        "id; empty when none is, and for a source whose containers the namespace's readers "
-        "are not shown.",
+        "id; empty when none is, for a source whose containers the namespace's readers are "
+        "not shown, and for a source with a shared connection where your labels may hide a "
+        "document of the namespace or could not be read.",
     )
 
 

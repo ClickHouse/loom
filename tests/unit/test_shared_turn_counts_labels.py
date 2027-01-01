@@ -36,6 +36,7 @@ from typing import Any
 import pytest
 
 from server.core import instances, label_scope, request_work
+from server.core.errors import LoomServerError
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_source_health import OrgSourceRow
 from server.knowledge.api.models_sources import (
@@ -46,6 +47,9 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSync,
     KnowledgeSourceSyncNowInput,
+    KnowledgeSourceUpdateInput,
+    PreviewBackfill,
+    ProfilePreview,
 )
 from server.knowledge.app import (
     decision_mining,
@@ -631,8 +635,93 @@ def test_a_profile_preview_counts_a_shared_source_s_backfill_only_where_every_ro
                 for _ in (1, 2)
             ]
 
-    answers = [(b.items, b.classes) for b in asyncio.run(previews())]
-    assert answers == ([(0, ["links"])] * 2 if partial else [(2, ["links"]), (3, ["links"])])
+    answers = [(b.items, b.classes, b.items_withheld) for b in asyncio.run(previews())]
+    assert answers == (
+        [(0, ["links"], True)] * 2 if partial else [(2, ["links"], False), (3, ["links"], False)]
+    )
+    assert work.store_parts_withheld == partial
+
+
+@pytest.mark.parametrize("withheld", [True, False], ids=["withheld", "counted"])
+def test_a_profile_preview_s_answer_marks_a_withheld_backfill_count(
+    monkeypatch: pytest.MonkeyPatch, withheld: bool
+) -> None:
+    """Fails when an update's profile preview whose backfill count was withheld does not
+    say so (`counts_withheld`), so a client reads its 0 as a count, or one whose backfill
+    was counted says so."""
+    shared = KnowledgeSource(ORG, NS, NAME, "gdrive", "id-d")
+    backfill = (
+        PreviewBackfill.withheld(["links"])
+        if withheld
+        else PreviewBackfill(items=3, classes=["links"])
+    )
+
+    async def preview(src: KnowledgeSource, sent: Any) -> ProfilePreview:
+        return ProfilePreview(sampled=0, backfill=backfill)
+
+    async def no_hidden_fields(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(source_profile, "preview", preview)
+    monkeypatch.setattr(app.field_masking, "refuse_hidden", no_hidden_fields)
+    sent = profiles.SourceProfile()
+    body = KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name=NAME, dry_run=True)
+    out = asyncio.run(app._set_profile(shared, body, sent))
+    assert out.preview is not None and out.preview.backfill is not None
+    assert (out.counts_withheld, out.preview.backfill.items) == (
+        (True, 0) if withheld else (False, 3)
+    )
+
+
+# A page store source with a declared rate, whose smallest unshare bound its rate budget
+# sets for the pages it stores: 100,000 of them hold no bound below 5,340 s.
+WIKI = KnowledgeSource(
+    ORG, NS, "wiki", "notion", "id-n", rate_budget={"declared_rps": 3.0, "burst": 1}
+)
+
+
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+def test_an_unshare_bound_refusal_names_the_pages_only_to_a_caller_served_every_row(
+    monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """An update's unshare bound below the smallest the source holds is refused, and that
+    smallest bound counts every page the source stores, a hidden one's included. Fails
+    when the refusal to a caller whose labels may hide a document of the namespace tells
+    the world with a hidden page from the one without it, by the page count or the
+    smallest bound in its text or detail, or the request keeps its store figures; or the
+    refusal to a caller served every row does not name them."""
+    _install(monkeypatch, partial=partial)
+    pages = iter((100_000, 100_001))  # the world without the hidden page, then with it
+
+    async def count_items(org: str, namespace: str, *_: Any) -> int:
+        return next(pages)
+
+    async def sync_detail(src: KnowledgeSource) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(app.store, "count_items", count_items)
+    monkeypatch.setattr(app, "sync_detail", sync_detail)
+    work = request_work.RequestWork()
+    sent = {"unshare_bound_s": 4800}
+
+    async def refusals() -> list[dict[str, Any]]:
+        out = []
+        with request_work.bind(work):
+            for _ in (1, 2):
+                with pytest.raises(LoomServerError) as e:
+                    await app._require_kind_options_settable(WIKI, sent, sent)
+                out.append(e.value.to_detail())
+        return out
+
+    first, second = asyncio.run(refusals())
+    assert (first["reason"], second["reason"]) == ("cadence_unmeetable",) * 2
+    if partial:
+        assert first == second
+        assert "smallest_s" not in first and "binds" not in first
+        assert not any(c.isdigit() for c in first["message"])
+    else:
+        assert "100,000 pages" in first["message"] and "100,001 pages" in second["message"]
+        assert first["binds"] == "rate" and first["smallest_s"] >= 5_340
     assert work.store_parts_withheld == partial
 
 
