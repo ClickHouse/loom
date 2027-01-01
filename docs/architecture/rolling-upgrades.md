@@ -37531,6 +37531,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_inspect_moved_address.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1407. **The lists that keep deleted documents leave out a moved document's tombstone
+      while the moved row waits on its publication** (no migration, no setting, no wire
+      field; no stored row changes shape; `documents._moved_in`). Under the Postgres
+      authority, in an org that may hold labelled rows, N's `knowledge.list` with
+      `include_superseded` (by time, by folder and stale) and with `deleted_only`, and a
+      legal hold's page of documents and its counts per source, read the derived shadow's
+      owed heads once a request, as private work, and leave out the tombstone a labelled
+      write left under the namespace where the committed heads leave the address empty
+      for the caller. N-1 lists and counts that tombstone as a deleted document until the
+      moved row reaches ClickHouse, so while both builds serve, a caller who does not read
+      the moved row's set can be listed it on N-1 and not on N. While Postgres does not
+      answer, N answers such a list and a hold's page 503, and leaves a hold's counts per
+      source out (`degraded` names `hold_counts_unread`), where N-1 answers them from
+      ClickHouse. Where no
+      moved row waits on its publication and Postgres answers, both builds answer the
+      same. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_list_moved_unpublished.py` and
+      `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -13135,7 +13135,10 @@ included, whose privacy record is filed under the shadow's name. An address is l
 once, by its newest deleted document, and not at all while a live document stands there,
 labelled or not, or when the newest deleted document there is one whose
 [label](../architecture/labels.md#reading-labelled-rows) leaves the caller out: such an
-address lists as one that holds nothing. Another person's own kept version of a shared
+address lists as one that holds nothing. So does the address of a document a labelled
+write moved out of the caller's reach while, under the Postgres memory authority, the
+moved copy waits on its publication to ClickHouse; while Postgres does not answer, the
+list answers 503 in an org that may hold labelled rows. Another person's own kept version of a shared
 document, live or deleted, counts only for that person, so the shared document's deletion
 is listed to every other reader. `deleted_only` combines with no filter, order or
 delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). A page

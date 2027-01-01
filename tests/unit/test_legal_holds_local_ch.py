@@ -2341,6 +2341,49 @@ def test_a_moved_documents_tombstone_is_listed_and_counted_only_for_a_reader_of_
     assert asyncio.run(_heads_served(ch, _OTHER_SET)) == before
 
 
+def test_a_moved_documents_tombstone_stays_out_while_the_moved_row_waits_on_its_publication(
+    ch: clickhouse_local.KeptCH, labelled: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the row a labelled write moved into the derived shadow
+    can wait on its publication to ClickHouse after the tombstone it left under the
+    namespace landed there. Fails when a hold's page of documents or its held documents
+    per source, read for an admin who does not read set 9, list or count that tombstone
+    by ClickHouse's rows alone, which hold no shadow row at the address yet: the hold
+    answers as once the moved row lands. An admin who reads set 9 is served the tombstone
+    while the row waits, as ClickHouse holds it."""
+    from datetime import datetime
+
+    asyncio.run(ch.execute(_SHARED))
+    before = asyncio.run(_heads_served(ch, _OTHER_SET))
+    tombstone, moved = _MOVED.rsplit("),", 1)
+    assert SHADOW in moved
+    asyncio.run(ch.execute(f"{tombstone})"))
+    owed = {
+        "version": 2,
+        "superseded_at": None,
+        "label_set_id": 9,
+        "reach_removed": [],
+        "input_namespaces": [],
+    }
+    left = {**owed, "superseded_at": datetime(2026, 12, 2, 10), "label_set_id": 0}
+
+    async def heads_owed_in(
+        org: str, namespace: str, *, limit: int, after: str = ""
+    ) -> list[tuple[str, int, bool]]:
+        return [("docs://moved", 2, False)] if namespace == SHADOW and not after else []
+
+    async def newest_rows(
+        org: str, namespace: str, uris: list[str], *_: Any, **__: Any
+    ) -> dict[str, dict[str, Any]]:
+        row = left if namespace == "team" else owed
+        return {u: {**row, "source_uri": u} for u in uris if u == "docs://moved"}
+
+    monkeypatch.setattr(documents, "heads_owed_in", heads_owed_in)
+    monkeypatch.setattr(documents, "_newest_rows", newest_rows)
+    assert asyncio.run(_heads_served(ch, _OTHER_SET)) == before
+    assert "docs://moved" in asyncio.run(_heads_served(ch, _MOVED_SET))["page"]
+
+
 def test_an_org_that_holds_no_labelled_row_sends_the_statement_judged_by_removals_alone(
     ch: clickhouse_local.KeptCH,
 ) -> None:

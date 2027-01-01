@@ -5855,19 +5855,27 @@ writes' judgement finds the address empty: `documents.moved_away`, which reads t
 committed heads beside ClickHouse's rows, run over the addresses whose head under the
 derived shadow is owed to ClickHouse (`documents._moved_unpublished`, reading every page
 of `documents.heads_owed_in`, or for the report of one document the head at its address,
-`documents.heads_owed_at`). The addresses found are bound in as many parameters as they
-take (`ch_params.one_of_unfolded`), so a backlog of the shadow's publication stays within
-what one form field carries. That read runs once a request, as private work, since which
-addresses it judges follows the shadow's heads whatever label they carry. When the
-authority does not answer it, or another read of the request found it not answering first
+`documents.heads_owed_at`). The lists that keep deleted documents (`knowledge.list` with
+`include_superseded`, by time and by folder, and with `deleted_only`) and a legal hold's
+page of documents and its counts per source leave such a tombstone out the same way, in
+the statement that reads the page (`documents._moved_in`, over every owed head of each
+target's shadow), so it takes no place on a page, moves no cursor and counts under no
+folder prefix, as once the moved row lands. Each target's addresses found are bound in
+lists of their own, in as many parameters as they take (`ch_params.one_of_unfolded`), so
+a backlog of the shadow's publication stays within what one form field carries. That
+read runs once a request, as private work, since which addresses it judges follows the
+shadow's heads whatever label they carry. When the authority does not answer it, or
+another read of the request found it not answering first
 (`documents.authority_unanswered`, which `knowledge.inspect` calls when its read of the
 namespace's commits fails), every read of the request that takes the term fails with an
-error of that class, without asking the authority again, and `knowledge.inspect` names
-each such section in `skipped`. While the tombstone's own commit waits on its
-publication, the reads count the document the move replaced as live, as after any delete
-not yet published, and `skipped` counts that commit. A reader of the set counts the
-tombstone as deleted while the moved row waits, with nothing in `skipped`, which counts
-the commits of the namespace and none of its derived shadow's.
+error of that class, without asking the authority again: `knowledge.inspect` names each
+such section in `skipped`, a list or a hold's page of documents answers 503, and a hold's
+counts per source are left out and noted in `degraded` (`hold_counts_unread`). While the
+tombstone's own commit waits on its publication, the reads count the document the move
+replaced as live, as after any delete not yet published, and `skipped` counts that
+commit. A reader of the set counts and lists the tombstone as deleted while the moved row
+waits, with nothing in `skipped`, which counts the commits of the namespace and none of
+its derived shadow's.
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled

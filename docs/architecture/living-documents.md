@@ -1510,7 +1510,11 @@ trend reads `loom.document_mark_events`. No statement reads document text.
 **The list.** `list_living.select` decides a stale or `mine` list's selection before
 its rows are read. With `stale` in the `ingested` or `recent` order, the ordinary list
 statement keeps its order and cursor and gains one term: the documents with an open mark
-(`document_marks.open_documents_term`, a semi-join on the open table under `FINAL`). The
+(`document_marks.open_documents_term`, a semi-join on the open table under `FINAL`). With
+`include_superseded` that statement lists a deleted row only where its address is judged
+by it across the target and its derived shadow, a moved document's tombstone whose moved
+row waits on its publication to ClickHouse judged by the committed heads too
+([labels](labels.md#reading-a-shadow)). The
 `stale_since` order reads the open table first (`document_marks.stale_page`): one row per
 document, grouped under `FINAL`, its oldest alarm (or opening), whether every open mark
 sorts last, and a keyset of `(sorts_last, since, namespace, source_uri)` in `HAVING`. The

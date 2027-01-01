@@ -3902,6 +3902,19 @@ target's derived shadow for a labelled document), serves it at the version Click
 listed, live; a document rewritten or deleted in Postgres since leaves the listing,
 counted in `skipped` (`listed.heads: …`).
 
+The lists that keep deleted documents (`knowledge.list` with `include_superseded`, by
+time and by folder, and with `deleted_only`) and a legal hold's page of documents and its
+counts per source read ClickHouse too. In an org that may hold labelled rows they read
+the derived shadow's owed heads once a request, as private work (`documents._moved_in`,
+[labels](labels.md#reading-a-shadow)), and leave out a moved document's tombstone whose
+moved row waits on its publication where the caller reads the address as empty, so the
+page, its cursor and its counts are those the caller gets once the row lands. While
+Postgres does not answer, found by them or by an earlier read of the call
+(`documents.authority_unanswered`), such a list and a hold's page answer 503
+(`POSTGRES_UNAVAILABLE`, or `OVERLOADED` for a busy pool) rather than answering from
+ClickHouse, and a hold's counts per source are left out and noted in `degraded`
+(`hold_counts_unread`); a list of live documents alone reads no owed head.
+
 The removal of an assigned source and its sync turn ask which of the source's copies
 have a newest commit that still waits on its publication (`pg_documents.owed_heads`,
 `owed_heads_at`; [removing an assigned source](document-sources.md#removing-an-assigned-source)).
