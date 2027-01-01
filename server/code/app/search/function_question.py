@@ -251,7 +251,7 @@ _REQUEST = re.compile(
     r"\b(?:how|what|which|where|who|why|when(?=\s+(?:do|does|will|would|are|is)\b))\b"
     r"|(?:^|,\s*)(?:is|are|does|do|can|will|would)\b"
     r"|^(?:(?:please|also|then)\s+)*(?:find|locate|list|show|name|identify|give|"
-    r"cite|include|provide|return|write|add|point|link|trace|direct|check|open|read|see|"
+    r"cite|include|provide|write|add|point|link|trace|direct|check|open|read|see|"
     r"walk|summarize|explain|describe)\b",
     re.I,
 )
@@ -286,6 +286,14 @@ _RUNTIME_CONDITION = re.compile(
 )
 _EVIDENCE = re.compile(
     r"\b(?:links?|citations?|cite|call sites?|references?|lines?|locations?|sources?)\b", re.I
+)
+_EXTRA_REQUEST = re.compile(
+    r"^(?:(?:please|also|then) +)*(?:(?:I|we) (?:need|want|would like)|return) +"
+    r"(?:(?:the|a|an|its|their|both|all|exact|full|relevant|corresponding|"
+    r"source|relative|absolute) +){0,5}"
+    r"(?:files?|paths?|callers?|call sites?|tests?|references?|locations?|definitions?|"
+    r"declarations?|line numbers?|citations?|links?|signatures?|modules?|(?:file|path)names?)\b",
+    re.I,
 )
 
 
@@ -406,10 +414,13 @@ def asks_for_behavior_source(query: str) -> bool:
     prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
     behavior = False
     expanded = False
+    extra = False
     # Setup can come before or after the request. Keep imperative and
     # abbreviated requests like "Point me to the tests." and "Tests please."
     for part in re.split(r"(?<=[.?!;])\s+|\n+", prose):
         ask = _REQUEST.search(part)
+        if not ask and _EXTRA_REQUEST.search(part):
+            extra = True
         if not ask and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
             continue
         prefix = part[: ask.start()] if ask else ""
@@ -433,7 +444,7 @@ def asks_for_behavior_source(query: str) -> bool:
             )
     # Only expand new cases when the caller hasn't also asked for evidence.
     # A link can otherwise be an input, such as a symbolic link in a directory.
-    return behavior and not (expanded and _EVIDENCE.search(prose))
+    return behavior and not (expanded and (extra or _EVIDENCE.search(prose)))
 
 
 def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:
