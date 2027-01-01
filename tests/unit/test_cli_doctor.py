@@ -1623,24 +1623,29 @@ def test_a_probe_statement_quoted_in_the_doctors_line_shows_no_password(
     assert "sha256_password BY '…'" in detail and "Aa1-" not in detail
 
 
-def slow_doctor_close(
-    monkeypatch: pytest.MonkeyPatch, seconds: float, *, interrupted: bool = False
-) -> list[str]:
-    """The doctor's client as a stand-in whose connect does nothing and whose close
-    (`doctor.disconnect`) takes `seconds`; when `interrupted`, the close first cancels its
-    task, as Ctrl-C cancels `asyncio.run`'s. The list answered gets 'closed' when the close
-    ends, or 'cut' when it is cancelled."""
+def stub_doctor_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The doctor's client as a stand-in whose connect does nothing. A test patches
+    `doctor.disconnect` itself."""
     from server.cli import doctor
     from server.core import ch as ch_module
-
-    closes: list[str] = []
 
     async def connect(*_a: Any, **_k: Any) -> None:
         return None
 
+    monkeypatch.setattr(doctor, "connect_declared", connect)
+    monkeypatch.setattr(ch_module, "get_client", lambda: object())
+
+
+def slow_doctor_close(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[str]:
+    """The stand-in client of `stub_doctor_client`, whose close (`doctor.disconnect`) takes
+    `seconds`. The list answered gets 'closed' when the close ends, or 'cut' when it is
+    cancelled."""
+    from server.cli import doctor
+
+    stub_doctor_client(monkeypatch)
+    closes: list[str] = []
+
     async def disconnect(_client: Any) -> None:
-        if interrupted and (task := asyncio.current_task()):
-            task.cancel()
         try:
             await asyncio.sleep(seconds)
         except asyncio.CancelledError:
@@ -1648,9 +1653,7 @@ def slow_doctor_close(
             raise
         closes.append("closed")
 
-    monkeypatch.setattr(doctor, "connect_declared", connect)
     monkeypatch.setattr(doctor, "disconnect", disconnect)
-    monkeypatch.setattr(ch_module, "get_client", lambda: object())
     return closes
 
 
@@ -1769,13 +1772,27 @@ def test_a_cancel_during_the_close_after_a_read_past_its_bound_goes_through(
     read's TimeoutError, which reads as a line not checked and lets the doctor go on."""
     from server.cli import doctor
 
-    closes = slow_doctor_close(monkeypatch, 1.0, interrupted=True)
+    stub_doctor_client(monkeypatch)
     instant_pg_session(monkeypatch)
+    closes: list[str] = []
 
     async def never(_conn: Any) -> int:
         await asyncio.Event().wait()
         raise AssertionError("the event is never set")
 
+    async def disconnect(_client: Any) -> None:
+        # Ctrl-C as the close starts: it cancels `asyncio.run`'s task.
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        try:
+            await asyncio.sleep(1.0)
+        except asyncio.CancelledError:
+            closes.append("cut")
+            raise
+        closes.append("closed")
+
+    monkeypatch.setattr(doctor, "disconnect", disconnect)
     with pytest.raises(asyncio.CancelledError):
         doctor._doctor_pg_read(never, statement_s=0.25)
     assert closes == ["cut"]
@@ -1790,7 +1807,7 @@ def test_a_close_that_fails_after_a_failed_read_keeps_the_reads_error(
     from server.core import pg
     from server.insights.app import sql_surface_pg
 
-    slow_doctor_close(monkeypatch, 0.0)
+    stub_doctor_client(monkeypatch)
 
     async def refused(_client: Any) -> list[tuple[str, str, str]]:
         raise OSError("the surface refused")
