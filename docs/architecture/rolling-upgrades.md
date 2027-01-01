@@ -36900,7 +36900,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_change_request_labels.py` and `tests/unit/test_doctor_rollback.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1387. **A file read takes the code links of the derived shadows its caller reads** (no
+1388. **A file read takes the code links of the derived shadows its caller reads** (no
       migration, no setting, no stored form, no wire field;
       `code_plane_reads.lesson_names`). N reads a file's links (`for_file._linked`)
       under the namespaces it reads and each derived shadow of them where the caller
