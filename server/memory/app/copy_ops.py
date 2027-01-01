@@ -422,7 +422,6 @@ async def copy_one(
     everyone = bounded is None
     label_bound.keep_label(src, bounded, label)
     if bounded is not None and label_bound.waits(bounded, replaces):
-        label_bound.defer(bounded)
         return Proposed(Outcome("noop", "deferred", ""))
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
     keys = [(src.org, n, "-", "-", "-", src.memory_key) for n in (store, other_name)]

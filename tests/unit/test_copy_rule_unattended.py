@@ -1007,8 +1007,9 @@ async def test_a_failed_write_is_counted_only_to_a_reader_of_the_source(
     memories: the run record counts only `b`, which every reader of the source reads and
     whose copy every reader of the destination reads, and the account that asked, which
     does not read the source, is answered `failed` 0 by the run, by the rule list and by
-    its audit row's projection, as is a viewer of the destination. Fails when a caller
-    outside the source is told of a failed write, or the record counts `c`."""
+    its audit row's projection, as is a viewer of the destination. The audit row carries
+    the label of `c`'s copy, which the write computed. Fails when a caller outside the
+    source is told of a failed write, or the record counts `c`."""
 
     async def copy_one(row: Any, **named: Any) -> copy_ops.Proposed:
         # As `copy_ops.copy_one` keeps the label it computed: `c`'s copy keeps its removal.
@@ -1024,10 +1025,17 @@ async def test_a_failed_write_is_counted_only_to_a_reader_of_the_source(
     assert (out.source_counts, out.applied, out.failed) == ("withheld", 1, 0)
     assert [r.memory_key for r in out.rows] == ["a"] and mid("b") not in out.model_dump_json()
     assert world.runs[-1]["failed"] == 1
-    # The stored audit row counts both failures and carries no label of `c`; a caller
-    # that does not read the source is not told of them.
+    # The stored audit row counts both failures and carries the label the write computed
+    # for `c`'s copy in the destination, not `c`'s own; a caller that does not read the
+    # source is not told of them.
     subject = kept_subject(out)
-    assert (subject["failed"], audit_label.FIELD in subject) == (2, False)
+    copy_of_c = {
+        "namespace": TEAM,
+        "label_set_id": 0,
+        "input_namespaces": [],
+        "reach_removed": list(REMOVED["reach_removed"]),
+    }
+    assert (subject["failed"], subject[audit_label.FIELD]) == (2, [copy_of_c])
     assert "failed" not in scoped_run_subject(subject)
     for auth, failed in ((SCHEDULER, 0), (VIEWER, 0), (READER, 1)):
         assert (await last_run(world, monkeypatch, auth)).failed == failed, auth.subject

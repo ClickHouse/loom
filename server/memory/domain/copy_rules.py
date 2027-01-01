@@ -36,11 +36,12 @@ MAX_RULES = 100
 # not a setting: a rule that selects more is narrowed by its owner
 MAX_CANDIDATES = 1000
 # Undecided proposals one rule holds in its destination under one label, at most: those
-# every reader of the destination reads, and those of each other label apart
-# (`LabelBound`). A run writes up to the room the first leave and defers the rest, so a
-# run stays inside its latency budget, and a reviewer faces at most this many of the
-# rule's proposals for each label they read: one who reads every label faces this many
-# times one more than the labels the rule's copies carry.
+# every reader of the destination reads, and those of each other label apart, beside
+# those that replace a proposal every reader reads (`LabelBound`). A run writes up to the
+# room the first leave and defers the rest, so a run stays inside its latency budget, and
+# a reviewer faces at most this many of the rule's proposals for each label they read:
+# one who reads every label faces this many times one more than the labels the rule's
+# copies carry.
 # not a setting: the owner narrows a rule that proposes more than its reviewers decide
 MAX_PENDING = 25
 # Copies whose source stopped matching that one answer lists; all of them are counted.
@@ -429,20 +430,26 @@ class LabelBound:
     source's name and label columns (`source_key`), so the run knows the label of a later
     candidate's copy before it writes (`copy_of`): one whose label holds its bound waits
     with no write, and a failed write is known to be of a copy some reader does not read.
-    `defer` keeps each label a match waited for, whose entry the run's audit row carries
-    (`entries`)."""
+    The run's audit row carries every such label (`entries`). A write computes a copy's
+    label before it first judges that label's bound, so whatever the bound decides, the
+    row carries the label, and only a reader of the label, who can count its proposals, is
+    served the row."""
 
-    def __init__(self, held: Mapping[LabelKey, int], shared: Iterable[str] = ()) -> None:
+    def __init__(self, held: Mapping[LabelKey, int], shared: Iterable[str]) -> None:
         self._held = Counter(held)
         self._shared = frozenset(shared)
         self._copies: dict[SourceKey, tuple[LabelKey | None, LabelSet]] = {}
-        self._deferred: dict[LabelKey, None] = {}
+        # Every label kept but the one every reader reads, in the order first kept, still
+        # listed where a later write of the same source key kept another in its place.
+        self._computed: dict[LabelKey, None] = {}
 
     def keep_label(self, source: Any, key: LabelKey | None, label: LabelSet) -> None:
         """Keep `label`, the label a write computed for the copy of the source memory
         `source`, and `key`, the label's bound, None for a copy every reader of the
         destination reads."""
         self._copies[source_key(source)] = (key, label)
+        if key is not None:
+            self._computed[key] = None
 
     def copy_of(self, source: Any) -> tuple[LabelKey | None, LabelSet] | None:
         """The bound and the label a write of this run computed for the copy of a source
@@ -463,16 +470,13 @@ class LabelBound:
         a proposal as replaced turns on no label's bound."""
         return self._held[key] >= MAX_PENDING and not self.replaces_shared(replaces)
 
-    def defer(self, key: LabelKey) -> None:
-        """Keep the label `key`, whose bound a match waited for."""
-        self._deferred[key] = None
-
     def took(self, key: LabelKey) -> None:
         """Count a proposal written under the label `key`."""
         self._held[key] += 1
 
     def entries(self) -> list[dict[str, Any]]:
-        """The label entry of each label a match waited for (`defer`)."""
+        """The label entry of each label a write of the run computed for a copy some reader
+        of the destination does not read (`keep_label`), once each."""
         return [
             {
                 "namespace": name,
@@ -480,5 +484,5 @@ class LabelBound:
                 "input_namespaces": list(entries),
                 "reach_removed": list(removed),
             }
-            for name, label_set_id, entries, removed in self._deferred
+            for name, label_set_id, entries, removed in self._computed
         ]

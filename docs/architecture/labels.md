@@ -8743,9 +8743,11 @@ tombstoned one included.
     write that replaces or supersedes a proposal every reader reads waits for no label's
     bound and takes no place handed on, so no count of the run record turns on a label's
     bound. What the match's write would have done can: a write refused after its label
-    had room hands its place to a later match, and the run's audit row carries the label
-    only when its bound deferred the match, so whether the row is served to a viewer
-    outside that label turns on it too. Under the
+    had room hands its place to a later match. The run's audit row carries every label a
+    write of the run computed for a copy, and a write computes its copy's label before it
+    judges that label's bound, so the row carries the label whether its bound deferred
+    the match or not: only a reader of the label, who can count its proposals, is served
+    the row. Under the
     ClickHouse authority a run on another replica within its watermark poll of a new label
     set (`acl_watermark_poll_seconds`) may not read the proposal just written under that
     set, and writes the source's proposal again over it, one more version and audit row.

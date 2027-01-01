@@ -618,7 +618,7 @@ async def test_a_copy_rule_proposal_over_its_hidden_copy_counts_as_one_over_none
                 selects=lambda _src: True,
                 scope=WHOLE_NAMESPACE,
                 source_label=label_scope.LabelScope(targets=("A",)),
-                label_bound=LabelBound({}),
+                label_bound=LabelBound({}, ()),
                 replaces="",
                 actor="human:alice",
                 audit_actor="alice",

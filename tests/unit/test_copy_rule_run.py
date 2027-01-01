@@ -689,7 +689,7 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         "selects": lambda src: "runbook" in src.tags,
         "scope": WHOLE_NAMESPACE,
         "source_label": LabelScope(targets=(SOURCE,)),
-        "label_bound": LabelBound({}),
+        "label_bound": LabelBound({}, ()),
         "actor": "human:alice",
         "audit_actor": "sa:scheduler",
         "trigger": "request",

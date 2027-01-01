@@ -800,9 +800,10 @@ async def evaluated(
             if not hidden:
                 read.append(decider)
     field = audit_label.FIELD
-    # A match deferred because its label held its bound is counted by the proposals of
-    # that label: the audit row carries the label, as it does a copy that decided one.
-    full = bound.entries()
+    # Every label a write computed for a copy some reader of the destination does not
+    # read, whether its bound deferred a match or not: the audit row carries each, so
+    # which readers it is served to turns on no label's bound.
+    computed = bound.entries()
     served = _answer(stored, judged, shown, dry_run=dry_run, pending=judged.pending)
     shared = frozenset(
         m.outcome.target_memory_id for m in made if m.outcome.status == "applied" and m.everyone
@@ -821,8 +822,8 @@ async def evaluated(
         whole=_answer(stored, judged, outcomes, dry_run=dry_run, pending=judged.shared),
         served=served,
         told=served.model_copy(update={"pending": judged.shared}),
-        labels=audit_label.subject_field(*counted, *full, *judged.stopped_labels)[field],
-        told_labels=audit_label.subject_field(*read, *full, *judged.stopped_labels)[field],
+        labels=audit_label.subject_field(*counted, *computed, *judged.stopped_labels)[field],
+        told_labels=audit_label.subject_field(*read, *computed, *judged.stopped_labels)[field],
         applied_shared=len(shared),
         replaced=sum(
             1
@@ -864,12 +865,15 @@ class Evaluated(NamedTuple):
 
     `labels` and `told_labels` hold the label entry of each labelled copy whose state
     `whole` and `told` count, a copy that decided an outcome other than a collision or a
-    stopped copy, and of each label whose bound deferred a match, which the audit row
-    carries (`_labelled_subject`). So no copy the caller does not read withholds the row
-    from the caller's own `audit.list`, but a label whose bound deferred a match, which
-    the caller may not read, does. It carries no candidate's label: its counts over the
-    source are answered only to a reader of the source who holds every removal entry of it
-    (`copy_rule_audit.counted_sources`).
+    stopped copy, and of each label a write of the run computed for a copy some reader of
+    the destination does not read (`LabelBound.entries`), which the audit row carries
+    (`_labelled_subject`). A write computes a copy's label before it judges that label's
+    bound, so the row carries the label whether the bound deferred a match or not, and
+    which readers it is served to turns on no label's bound. So no copy the caller does
+    not read withholds the row from the caller's own `audit.list`, but a label a write
+    computed, which the caller may not read, does. It carries no candidate's label: its
+    counts over the source are answered only to a reader of the source who holds every
+    removal entry of it (`copy_rule_audit.counted_sources`).
     `shared_copies` holds the copy ids of the proposals written that every reader of the
     destination reads, which a requester who does not read the source is named
     (`_withheld`); `applied_shared` counts them, which the run record keeps, and
@@ -1224,11 +1228,12 @@ async def _proposals(
     (`copy_ops.waits_for_label`). The copies of the plain rows carry one label, so a rule
     whose plain rows' label is full makes one write attempt a run, not one a row. A row
     whose label has room can still hand its place on when its write is refused, so a later
-    row's outcome, and the labels the run's audit row carries, can turn on a label's bound;
-    the record's counts do not. Whether a proposal every reader of the destination reads is
-    written turns on no label's bound: either each plain row's copy is such a proposal, or
-    none is. Nor does whether a write replaces one: it waits for no label's bound
-    (`LabelBound.waits`), and no handed place goes to it."""
+    row's outcome can turn on a label's bound; the record's counts do not, and the audit
+    row carries that label either way (`LabelBound.entries`), so only a reader of it, who
+    can count its proposals, is served the row. Whether a proposal every reader of the
+    destination reads is written turns on no label's bound: either each plain row's copy
+    is such a proposal, or none is. Nor does whether a write replaces one: it waits for no
+    label's bound (`LabelBound.waits`), and no handed place goes to it."""
     bound: LabelBound = write["label_bound"]
     out = list(made)
     free = handed = 0
@@ -1244,9 +1249,7 @@ async def _proposals(
                 continue
             free -= 1
             outcome = outcome._replace(status="would_apply", reason="")
-        full = waits_for_label(row, bound, outcome.target_memory_id)
-        if full is not None:
-            bound.defer(full)
+        if waits_for_label(row, bound, outcome.target_memory_id) is not None:
             out[i] = Proposed(Outcome("noop", "deferred", ""))
             continue
         out[i] = await _propose(row, outcome, **write)
@@ -1426,15 +1429,15 @@ def _labelled_subject(
     subject: dict[str, Any], stored: Mapping[str, Any], labels: Sequence[Mapping[str, Any]]
 ) -> dict[str, Any]:
     """`subject`, the audit subject of a call of the rule `stored`, carrying `labels`, the
-    label entries of the labelled copies whose state it counts and of the labels whose
-    bound deferred a match (`Evaluated.labels`, `Evaluated.told_labels`), beside those the
-    request noted of the rows the subject names (`audit_label.noted_labels`): the row
+    label entries of the labelled copies whose state it counts and of the labels the run's
+    writes computed for a copy (`Evaluated.labels`, `Evaluated.told_labels`), beside those
+    the request noted of the rows the subject names (`audit_label.noted_labels`): the row
     counts what each such copy or label decided, so it is served only to a reader whose
     label scope admits every one (`audit_label.served`), as any audit row of a labelled
     row is. A call with a caller counts no copy the caller does not read, so no such copy
-    withholds its row from the caller; the entry of a label whose bound deferred a match
-    is carried whether or not the caller reads it, so it withholds the row from a caller
-    who does not. With no such entry the subject is as given, and the row takes the
+    withholds its row from the caller; the entry of a label a write computed is carried
+    whether or not the caller reads it, so it withholds the row from a caller who does
+    not. With no such entry the subject is as given, and the row takes the
     labels the request noted (`audit_label.stored_subject`)."""
     org, namespace = str(stored["org"]), str(stored["namespace"])
     return audit_label.with_labels(org, namespace, subject, labels)
