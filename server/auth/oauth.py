@@ -2200,10 +2200,11 @@ async def admit_password_session(identity: Identity, *, address: str) -> None:
     unread limit admits nothing.
 
     Counted once the provisioning read answered, so a read that fails spends nothing. The
-    sign-in's own check of the policy comes later and reads the same `authz.remembered`
-    key, so no statement is added. A person the policy refuses is counted too: a good
-    password releases its sign-in attempt (`login.throttled`), so this count is what bounds
-    the audit row and the device denial of their refusal."""
+    sign-in's own check of the policy comes later and reads the same `authz.remembered` key,
+    so while the memo keeps it (`LOOM_GRANT_CACHE_TTL_SECONDS`) no statement is added and
+    that check cannot fail after the count. A person the policy refuses is counted too: a
+    good password releases its sign-in attempt (`login.throttled`), so this count is what
+    bounds the audit row and the device denial of their refusal."""
     from server.auth.login import SignInUnavailable
 
     subject, org, _namespaces, _roles = identity
