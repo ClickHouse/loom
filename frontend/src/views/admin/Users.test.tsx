@@ -213,7 +213,7 @@ describe("Users gate", () => {
     });
   });
 
-  // Only a platform admin opens another org, so this token's org and the page's disagree.
+  // A token of another org administers that org alone, whatever page it is on.
   it("reads nothing for an org admin token of another org, and names the org it administers", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"], org_reach: true },
