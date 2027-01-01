@@ -17,7 +17,12 @@ vi.mock("../api", async (importOriginal) => {
     joinNamespace: (...args: unknown[]) => joinNamespace(...args),
   };
 });
-vi.mock("../lib/sharedReads", () => ({ sharedMine: () => Promise.resolve([]), invalidateShared: () => {} }));
+vi.mock("../lib/sharedReads", () => ({
+  currentMine: () => true,
+  sharedMine: () => Promise.resolve([]),
+  invalidateShared: () => {},
+  forgetShared: () => {},
+}));
 
 async function requestWriter() {
   render(<Browse />);
@@ -49,7 +54,9 @@ describe("Browse: the waiting list", () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme" } });
     await requestWriter();
     await waitFor(() =>
-      expect(localStorage.getItem("loom_pending_v2_acme/alice")).toBe(JSON.stringify(["shared::writer"])),
+      expect(JSON.parse(localStorage.getItem("loom_pending_v2_acme/alice") || "null")).toEqual([
+        expect.stringMatching(/^shared::writer::request::.+/),
+      ]),
     );
   });
 
@@ -60,13 +67,19 @@ describe("Browse: the waiting list", () => {
     fireEvent.change(screen.getByLabelText("Search namespaces"), { target: { value: "secret-ops" } });
     fireEvent.click(await screen.findByRole("button", { name: "Request access" }));
     await waitFor(() =>
-      expect(localStorage.getItem("loom_pending_v2_acme/alice")).toBe(JSON.stringify(["secret-ops::viewer"])),
+      expect(JSON.parse(localStorage.getItem("loom_pending_v2_acme/alice") || "null")).toEqual([
+        expect.stringMatching(/^secret-ops::viewer::request::.+/),
+      ]),
     );
   });
 
   it("keys the list on the org alone when whoami has no subject", async () => {
     useStore.setState({ whoami: { authenticated: true, org: "acme" } });
     await requestWriter();
-    await waitFor(() => expect(localStorage.getItem("loom_pending_v2_acme/")).toBe(JSON.stringify(["shared::writer"])));
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem("loom_pending_v2_acme/") || "null")).toEqual([
+        expect.stringMatching(/^shared::writer::request::.+/),
+      ]),
+    );
   });
 });

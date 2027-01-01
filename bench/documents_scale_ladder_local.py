@@ -242,6 +242,7 @@ class LocalStack:
             "LOOM_KNOWLEDGE_CONTENT_RECOUNT_PASS_SECONDS": str(MAX_PASS_S),
             "LOOM_KNOWLEDGE_CONTENT_TERM_STATS_PASS_SECONDS": str(MAX_PASS_S),
             "LOOM_CONTENT_MASKING_PASS_SECONDS": str(MAX_PASS_S),
+            "LOOM_CONTENT_RETIRED_PURGE_PASS_SECONDS": str(MAX_PASS_S),
             **{f"LOOM_{flag.upper()}": "false" for flag in OFF_WORKERS},
         }
         if self.authority == "postgres":

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import fail_closed
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import ReaderIdentity
 from server.core import request_work
@@ -452,9 +453,10 @@ async def test_the_evidence_state_adds_no_statement(owned, monkeypatch):
 @pytest.fixture
 def administered(owned, monkeypatch):
     """`owned`'s world as an administrator of the collection who owns no source reads
-    it: `grant` is the grant check on the source's namespace, and `register` replaces
-    the registered source and the rows the plan reads of it. A crawl source's operator
-    check refuses, so the administrator is shown none of its details."""
+    it: `grant` is the grant check on the source's namespace, which inspect reads first
+    and once, and `register` replaces the registered source and the rows the plan reads
+    of it. A crawl source's operator check refuses, so the administrator is shown none of
+    its details."""
     owned.caller.return_value = ("acme", "admin")
     owned.grant = AsyncMock(return_value=True)
     # The handler acts for the principal the plan was prepared for.
@@ -463,7 +465,8 @@ def administered(owned, monkeypatch):
     # The card read, the rate read and the unread record ask the admin grant, and the
     # retirements read asks it or, for a mirrored source, the platform admin role, tested
     # in test_catalog_admin.py, test_source_rate_views.py and test_knowledge_sources.py:
-    # none here, so `grant` counts the owner and listing state checks alone.
+    # none here, so `grant` counts the inspect's own admin read, whose verdict the owner
+    # and listing state checks reuse.
     monkeypatch.setattr(
         app.catalog_admin, "cards_of", AsyncMock(return_value=app.catalog_admin.Cards())
     )
@@ -549,7 +552,7 @@ async def test_a_reader_gets_neither_the_owner_nor_the_state(administered, mode)
     seen = await inspect()
     # The plan served the source all the while: an administrator would have read `fresh`.
     administered.listings.assert_awaited_once()
-    administered.grant.assert_awaited_once_with("acme", "team", Role.ADMIN, hides_answer=False)
+    administered.grant.assert_awaited_once_with("acme", "team", Role.ADMIN)
     assert seen.owner_subject == "" and seen.permission_evidence == ""
 
 
@@ -559,29 +562,32 @@ async def test_a_collection_wide_source_has_no_state(administered):
     seen = await inspect()
     assert seen.access_rule.reader_policy == "collection_wide"
     assert seen.permission_evidence == "" and seen.owner_subject == ""
-    administered.grant.assert_not_awaited()
+    # Only the inspect's own admin read, which it asks whatever the source holds.
+    administered.grant.assert_awaited_once_with("acme", "team", Role.ADMIN)
 
 
 @pytest.mark.parametrize("mode", ["connected", "shared", "crawl"])
 async def test_sign_in_off_serves_neither(administered, mode, monkeypatch):
-    # With sign-in off the grant check passes every caller, so it is never asked.
+    # With sign-in off the listing state's check passes every caller, so it serves none;
+    # the grant is asked once, by the inspect's own admin read.
     monkeypatch.setattr(source_access.settings, "auth_required", False)
     if mode != "connected":
         administered.register(credential_mode=mode, **_UNOWNED)
     seen = await inspect()
     assert seen.owner_subject == "" and seen.permission_evidence == ""
-    administered.grant.assert_not_awaited()
+    administered.grant.assert_awaited_once_with("acme", "team", Role.ADMIN)
 
 
 @pytest.mark.parametrize("mode", ["connected", "shared", "crawl"])
 async def test_a_call_that_carries_no_principal_serves_neither(administered, mode, monkeypatch):
-    # The grant check passes a call with no principal, so it is never asked.
+    # The listing state's check passes a call with no principal, so it serves none; the
+    # grant is asked once, by the inspect's own admin read.
     monkeypatch.setattr(app, "current_auth", lambda: None)
     if mode != "connected":
         administered.register(credential_mode=mode, **_UNOWNED)
     seen = await inspect()
     assert seen.owner_subject == "" and seen.permission_evidence == ""
-    administered.grant.assert_not_awaited()
+    administered.grant.assert_awaited_once_with("acme", "team", Role.ADMIN)
 
 
 async def test_serving_the_owner_to_an_administrator_marks_the_request(administered):
@@ -601,7 +607,8 @@ async def test_no_mark_serves_neither(administered, mode):
     finally:
         request_work._current.reset(bag)
     assert seen.owner_subject == "" and seen.permission_evidence == ""
-    administered.grant.assert_not_awaited()
+    # Only the inspect's own admin read: a request that cannot be marked serves neither.
+    administered.grant.assert_awaited_once_with("acme", "team", Role.ADMIN)
 
 
 @pytest.mark.parametrize("mode", ["connected", "shared", "crawl"])
@@ -613,3 +620,5 @@ async def test_an_unverifiable_grant_shows_neither(administered, mode):
     administered.grant.assert_awaited_once()
     assert seen.name == "notes" and seen.access_rule.reader_policy == "source_permission_checked"
     assert seen.owner_subject == "" and seen.permission_evidence == ""
+    # The answer shows less than the caller may be shown: the server's failure.
+    assert fail_closed.answered_unverified()

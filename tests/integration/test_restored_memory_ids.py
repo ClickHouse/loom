@@ -197,7 +197,7 @@ async def test_the_extractor_tags_only_the_decision_its_document_named(
     assert row.version == before[first].version < before[second].version
     assert SOURCE_CHANGED_TAG not in row.tags
     with pipeline_actor(cli_actor("decisions")):
-        assert await extract._set_tags(row, [*row.tags, SOURCE_CHANGED_TAG]) == ""
+        assert await extract._set_tags(row, [*row.tags, SOURCE_CHANGED_TAG], label=None) == ""
     after = await memory_rows_by_identity_keys([first, second], sequential=True)
     assert after[second] == before[second]
     assert SOURCE_CHANGED_TAG in after[first].tags

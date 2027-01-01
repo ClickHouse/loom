@@ -13,12 +13,13 @@ import {
   wieldedRoles,
 } from "./role";
 import {
-  administersAccess,
   canSeeReads,
   canUpdateNamespace,
   claimGap,
   hasWriterClaim,
   holdsAdminGrant,
+  holdsOrgAdmin,
+  orgWideAdmin,
   restrictedMisses,
 } from "./namespaceUpdate";
 import { publicGrantAllowed } from "./publicGrantGate";
@@ -41,8 +42,8 @@ const platform: WhoAmI = { ...viewerJwt, roles: ["PLATFORM_ADMIN"] };
 const heldOnly: WhoAmI = { ...viewerJwt, roles: ["WRITER", "PLATFORM_ADMIN"], wielded_roles: ["WRITER"] };
 const authOff: WhoAmI = { authenticated: false };
 // The two admin claims the server admits past what the token names (whoami's `reads_org`):
-// an org admin's own reach, and a flat `*` claim.
-const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"], reads_org: true };
+// an org admin's own reach (whoami's `org_reach`), and a flat `*` claim.
+const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"], reads_org: true, org_reach: true };
 const starAdmin: WhoAmI = { ...adminJwt, namespaces: ["*"], reads_org: true };
 
 const row = (namespace: string, role: MyNamespaceEntry["role"], status?: "active" | "pending"): MyNamespaceEntry => ({
@@ -114,24 +115,30 @@ describe("hasPlatformAdminClaim (/v1/admin/workers.status, /v1/admin/settings.*,
 });
 
 describe("publicGrantAllowed (a grant to public: an admin of the target who is also an org admin)", () => {
-  const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"] };
-  // The server's rule is the org-wide view (`authz.org_reach`), which no token of `*`,
-  // scoped token, delegated token or platform admin's claim holds.
+  const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"], org_reach: true };
+  // The server's rule is the org-wide view (`authz.org_reach`), which whoami answers as
+  // `org_reach`: no token of `*`, scoped or delegated token, third-party client's session or
+  // platform admin's claim holds it.
+  const noReach = { ...orgAdmin, org_reach: false };
   it.each([
     ["a platform admin, admin on the target", platform, true, false],
     ["a platform admin, not admin on the target", platform, false, false],
     ["an org admin, admin on the target", orgAdmin, true, true],
     ["an org admin, not admin on the target", orgAdmin, false, false],
-    ["an org admin of org *, admin on the target", { ...orgAdmin, org: "*" }, true, false],
-    ["a delegated org admin, admin on the target", { ...orgAdmin, delegated: true }, true, false],
-    ["a scoped org admin, admin on the target", { ...orgAdmin, ns_roles: { "team-a": "admin" } }, true, false],
+    // The org-wide view is of the token's own org: an org admin who opened another org
+    // holds none there.
+    ["an org admin of another org, admin on the target", { ...orgAdmin, org: "ops" }, true, false],
+    ["an org admin of org *, admin on the target", { ...noReach, org: "*" }, true, false],
+    ["a delegated org admin, admin on the target", { ...noReach, delegated: true }, true, false],
+    ["a scoped org admin, admin on the target", { ...noReach, ns_roles: { "team-a": "admin" } }, true, false],
+    ["an org admin's third-party session, admin on the target", noReach, true, false],
     ["an admin on the target with no org admin claim", adminJwt, true, false],
     ["a viewer", viewerJwt, false, false],
     ["a platform admin the token does not wield", heldOnly, true, false],
     ["the single user of a server with auth off", authOff, true, true],
     ["an unknown whoami", null, true, false],
   ] as const)("%s", (_case, whoami, adminOnTarget, allowed) => {
-    expect(publicGrantAllowed(whoami, adminOnTarget)).toBe(allowed);
+    expect(publicGrantAllowed(whoami, "dev", adminOnTarget)).toBe(allowed);
   });
 });
 
@@ -548,20 +555,40 @@ describe("holdsAdminGrant on a repository (its Access tab)", () => {
   });
 });
 
-describe("administersAccess (the grant ops the gate admits an org admin's own token to)", () => {
-  it("is an org admin's own token of the org that holds org_admin itself", () => {
-    expect(administersAccess(orgAdmin, "dev")).toBe(true);
-    expect(administersAccess(orgAdmin, "acme")).toBe(false);
+describe("holdsOrgAdmin (an org admin's own token: the grant ops, the org admins, the owner address)", () => {
+  it("is an org admin's own token of the org, as whoami's org_reach answers it", () => {
+    expect(holdsOrgAdmin(orgAdmin, "dev")).toBe(true);
+    expect(holdsOrgAdmin(orgAdmin, "acme")).toBe(false);
     // `authz.org_reach`: a platform admin's claim is no org_admin.
-    expect(administersAccess(platform, "dev")).toBe(false);
-    expect(administersAccess({ ...platform, roles: ["PLATFORM_ADMIN", "ORG_ADMIN"], reads_org: true }, "dev")).toBe(
-      true,
-    );
-    // No reach of its own: a token whoami says reads no further than its claim and grants.
-    expect(administersAccess({ ...orgAdmin, reads_org: false }, "dev")).toBe(false);
-    expect(administersAccess(adminJwt, "dev")).toBe(false);
-    expect(administersAccess(authOff, "dev")).toBe(false);
-    expect(administersAccess(null, "dev")).toBe(false);
+    expect(holdsOrgAdmin(platform, "dev")).toBe(false);
+    expect(holdsOrgAdmin({ ...orgAdmin, roles: ["PLATFORM_ADMIN", "ORG_ADMIN"] }, "dev")).toBe(true);
+    // An org admin's `*` claim in a third-party client's session reads the org (`reads_org`)
+    // but holds no org admin's own reach.
+    expect(holdsOrgAdmin({ ...orgAdmin, namespaces: ["*"], org_reach: false }, "dev")).toBe(false);
+    expect(holdsOrgAdmin(adminJwt, "dev")).toBe(false);
+    expect(holdsOrgAdmin(authOff, "dev")).toBe(false);
+    expect(holdsOrgAdmin(null, "dev")).toBe(false);
+  });
+});
+
+describe("orgWideAdmin (the org-wide view of an org, with sign-in on or off)", () => {
+  // Fails when a token the server refuses the org-wide view to is offered it:
+  // `authz.org_reach` asks an org admin's own reach over the org (whoami's `org_reach`),
+  // which no platform admin, third-party client's session or token of another org holds.
+  // Sign-in off checks no caller.
+  it.each([
+    ["an org admin's own token", orgAdmin, "dev", true],
+    ["a platform admin", platform, "dev", false],
+    ["an org admin's third-party session", { ...orgAdmin, org_reach: false }, "dev", false],
+    ["an org admin of another org", orgAdmin, "acme", false],
+    ["a namespace admin", adminJwt, "dev", false],
+    ["sign-in off", authOff, "dev", true],
+  ])("answers as the server admits %s", (_, whoami: WhoAmI, org, shown) => {
+    expect(orgWideAdmin(whoami, org)).toBe(shown);
+  });
+
+  it("answers no before whoami is read", () => {
+    expect(orgWideAdmin(null, "dev")).toBe(false);
   });
 });
 

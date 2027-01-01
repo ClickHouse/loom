@@ -15,6 +15,7 @@ and the first other shown memory that shares a long word with it as the one it c
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -26,6 +27,7 @@ import pytest
 
 from server.core.principals import actor_for
 from server.memory.domain import fact_scope
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, unique_org
 
@@ -282,7 +284,11 @@ async def test_session_erasure_removes_its_events_only(client, me, mint_test_tok
     )
     assert erased.status_code == 200, erased.text[:400]
     assert erased.json()["status"] == "completed", erased.json()
-    assert erased.json()["residue_count"] == 0, erased.json()
+    # A session erasure's receipt holds no count for any reader; its ledger row holds a
+    # census that found nothing.
+    erasure_counts.withheld(erased.json())
+    erasure_id = erased.json()["erasure_id"]
+    assert await asyncio.to_thread(erasure_counts.nothing_left, None, erasure_id)
     left = await _listed(client, me, events=1)
     assert [e["session_id"] for e in left["events"]] == [kept_sid]
     assert (left["corrections"], left["turns"]) == (1, 2)

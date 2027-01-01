@@ -8,11 +8,12 @@ import { Alert } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { commaEntries, fmtInt } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
+import { orgWideAdmin } from "../../lib/namespaceUpdate";
 import { useStore } from "../../lib/state";
 import { DryRunConfirm, RefusalLine } from "./DryRunConfirm";
 import type { FieldControlProps } from "./FieldControl";
 import { type Preview, rereadFailedLine, saveFields, type SettingValues } from "./fields";
-import { orgAdminFieldsShown, type SettingsSubject } from "./tabs";
+import type { SettingsSubject } from "./tabs";
 
 const DEFAULTS: LabelSettings = {
   default_label: [],
@@ -104,7 +105,11 @@ type Step = { values: SettingValues; preview: Preview };
  */
 export function LabelSettingsPanel({ field, subject, info, admin, disabled, reread, hold }: FieldControlProps) {
   const id = useId();
-  const orgAdmin = orgAdminFieldsShown(useStore((s) => s.whoami));
+  // The server takes the default label and the bots only from the org-wide view of
+  // the subject's org (`label_settings._require_org_admin`). The tabs render only for
+  // the subject's admins, so on a collection this is a collection admin who is also an
+  // org admin.
+  const orgAdmin = useStore((s) => orgWideAdmin(s.whoami, subject.org));
   const stored = info.label_settings ?? DEFAULTS;
   const unreadable = (info.degraded ?? []).some((note) => note.startsWith(LABELS_UNREAD));
   const locked = disabled || !admin || unreadable;

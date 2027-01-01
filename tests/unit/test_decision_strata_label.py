@@ -48,6 +48,7 @@ from server.knowledge.store import documents
 from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
 from server.memory.app.decision_sample import Review
+from server.memory.domain.decision_scope import decision_key, item_key
 from server.memory.domain.review_state import ReviewOutcome, ReviewRecord
 from server.memory.store.decision_reviews import RecordsRead
 
@@ -1718,7 +1719,7 @@ async def test_a_sampled_decisions_review_reads_from_its_standing_records(
             frozenset(),
         )
 
-    monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(decision_sample, "own_heads_by_ids", heads_by_ids)
     monkeypatch.setattr(decision_sample.decision_reviews, "records_of", records_of)
     refs = [(stored[m], m) for m in ids]
     out = await decision_sample.reviews(ORG, refs)
@@ -1769,6 +1770,41 @@ async def test_a_review_the_mirror_stores_is_read_only_once_the_callers_read_adm
     assert (await _call(CY, "claim", item_kind="precision")).none_left, "its review stands"
     assert ([at_mirror], True) in world.reviews_read
 
+    del world.reviews[at_mirror]
+    assert _states(await _call(ANA, "claim", item_kind="precision")) == {"p1": "claimed"}
+    world.reviews[at_mirror] = "wrong"
+    assert _states(await _call(ANA, "list", item_kind="precision")) == {"p1": "reviewed"}
+
+
+# A key a narrowing leaves a decision of the namespace's own items at in the mirror: under
+# a list origin's digest; the namespace key, as an earlier build's move kept it; or the
+# namespace key with a scope's or a list origin's digest and an older build's digest after
+# it, where that build copies a part.
+_MIRROR_KEYS = {
+    "under a list origin": item_key("P", "Q?", "drive/a"),
+    "a plain key": decision_key("P", "Q?"),
+    "after a scope's key": f"{decision_key('P', 'Q?')}~s0123abcd~{'e' * 16}",
+    "after an item's key": f"{item_key('P', 'Q?', 'drive/a')}~{'e' * 16}",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_MIRROR_KEYS))
+async def test_a_namespace_items_decision_the_mirror_stores_is_reviewed_there(
+    world: World, shape: str
+) -> None:
+    """A narrowing moves or copies a decision into the mirror with its review records, its
+    edges naming the namespace's own documents, so its precision item is one of the
+    namespace's (`per_item` 0), listed while the list of the item it governs from admits
+    the caller (`admitted`), whatever its key. Fails when its review is read in the
+    namespace alone, so a held item never reads reviewed and a claim takes one a review
+    stands on, the key shapes no per-item read derives among them; or when the mirror is
+    read outside private work."""
+    copied = {**_item_row("p1", kind="precision"), "memory_key": _MIRROR_KEYS[shape]}
+    world.add(copied)
+    at_mirror = ("policies-mirror", copied["memory_id"])
+    world.reviews[at_mirror] = "correct"
+    assert (await _call(CY, "claim", item_kind="precision")).none_left, "its review stands"
+    assert ([at_mirror], True) in world.reviews_read
     del world.reviews[at_mirror]
     assert _states(await _call(ANA, "claim", item_kind="precision")) == {"p1": "claimed"}
     world.reviews[at_mirror] = "wrong"

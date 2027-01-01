@@ -37,6 +37,7 @@ import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import {
   canPlace,
   causeWords,
+  COUNTS_WITHHELD,
   conflictsLine,
   holdLink,
   letGoSentence,
@@ -50,7 +51,7 @@ import {
 } from "../../lib/legalHolds";
 import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
 import { oneOf } from "../../lib/oneOf";
-import { hasOrgAdminClaim } from "../../lib/role";
+import { orgWideAdmin } from "../../lib/namespaceUpdate";
 import { useIdentity, useStore } from "../../lib/state";
 import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
@@ -112,7 +113,7 @@ export function LegalHolds() {
   if (hold && holdNamespace) return <HoldPanel holdId={hold} namespace={holdNamespace} all={all} />;
   // The erasures are the org's; the holds are the namespace's, or every namespace's for an
   // org admin who asked for all.
-  const wide = tab === "erasures" || (all && hasOrgAdminClaim(whoami));
+  const wide = tab === "erasures" || (all && orgWideAdmin(whoami, identity.org));
   return (
     <PageContainer>
       <PageHeader
@@ -158,7 +159,8 @@ function HoldList({ all }: { all: boolean }) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const navigate = useStore((s) => s.navigate);
-  const orgAdmin = hasOrgAdminClaim(whoami);
+  // Every namespace's holds take the org-wide view (`legal_holds._org_wide_scope`).
+  const orgAdmin = orgWideAdmin(whoami, identity.org);
   const wide = all && orgAdmin;
   const [released, setReleased] = useState(false);
   const [page, setPage] = useState<LegalHoldList | null>(null);
@@ -295,7 +297,13 @@ function HoldList({ all }: { all: boolean }) {
                 },
                 ...(wide ? [{ label: placeOf(h.namespace) }] : []),
                 { label: <span title={h.reason}>{h.reason}</span> },
-                { label: `Covers ${plural(h.documents, "document")}` },
+                {
+                  label: h.counts_withheld ? (
+                    <span title={COUNTS_WITHHELD}>Counts withheld</span>
+                  ) : (
+                    `Covers ${plural(h.documents ?? 0, "document")}`
+                  ),
+                },
                 {
                   label: h.placed_at ? (
                     <span>
@@ -438,7 +446,7 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
             · Released by {person(hold.released_by)} <ListTime time={hold.released_at} />
           </span>
         )}
-        <span>· Covers {plural(hold.documents, "document")}</span>
+        <span>· {hold.counts_withheld ? COUNTS_WITHHELD : `Covers ${plural(hold.documents ?? 0, "document")}`}</span>
       </div>
       {active && conflictsLine(hold) && (
         <div className="mb-3">
@@ -469,8 +477,12 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
             )}
             {t.source_state === "retired" && <Badge text="Retired" state="neutral" size="sm" />}
             <span className="text-xs text-text-muted">
-              {plural(covered.get(`${t.kind}:${t.value}`) ?? 0, "document")}
-              {mirrored.has(`${t.kind}:${t.value}`) && ` · ${MIRROR_KEPT}`}
+              {[
+                hold.counts_withheld ? "" : plural(covered.get(`${t.kind}:${t.value}`) ?? 0, "document"),
+                mirrored.has(`${t.kind}:${t.value}`) ? MIRROR_KEPT : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
             {active && hold.targets.length > 1 && (
               <Button

@@ -5,7 +5,6 @@ that waits on a stalled settle, a client close or the heartbeat's thread."""
 from __future__ import annotations
 
 import asyncio
-import subprocess
 import sys
 import textwrap
 import time
@@ -17,6 +16,7 @@ import pytest
 from server import boot
 from server.core import rmt_carry
 from server.insights.app import provider_barrier as barrier
+from tests._inner_run import run_inner
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -102,11 +102,12 @@ async def test_a_stalled_instance_stop_write_still_leaves_time_for_the_cleanup(
 
 
 _EXIT = """
-import asyncio, sys, time
+import asyncio, os, sys, threading, traceback
 from unittest.mock import AsyncMock
 from server.insights.app import provider_barrier as barrier
 from server.core import pg_profile, retirement
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock, idle_time
 from uuid import UUID
 
 class _AuthorityCH:
@@ -116,12 +117,15 @@ class _AuthorityCH:
         self.reads += 1
         return {"authority": "clickhouse", "deployment_id": str(UUID(int=1)), "epoch": 1}
 
+stuck, release = threading.Event(), threading.Event()
+
 class _Hangs:
     calls = 0
     def query(self, *a, **k):
         self.calls += 1
         if self.calls > 1:
-            time.sleep(10)  # a beat stuck on a ClickHouse that stopped answering
+            stuck.set()
+            release.wait()  # a beat stuck on a ClickHouse that stopped answering
         return type("R", (), {"result_rows": [(0,)]})()
     def insert(self, *a, **k): pass
     def close(self): pass
@@ -130,7 +134,19 @@ barrier.HEARTBEAT_S = 0.05
 beat = barrier._Heartbeat(lambda: _Hangs())
 barrier._HEARTBEAT = beat
 beat.start()
-time.sleep(0.3)  # the second beat is now stuck
+stuck.wait()  # the second beat is stuck from here
+join = threading.Thread.join
+
+def no_join_on_the_beat(thread, timeout=None):
+    if thread is beat.thread:
+        # A join on the stuck beat can outlast the shutdown: the child ends here, as a failure.
+        print("the thread of the stuck beat is joined:", file=sys.stderr)
+        traceback.print_stack()
+        sys.stderr.flush()
+        os._exit(3)
+    return join(thread, timeout)
+
+threading.Thread.join = no_join_on_the_beat
 barrier.drain_task_sets = AsyncMock(return_value=True)
 barrier._server_side_settled = AsyncMock(return_value=True)
 barrier.record_retirement = AsyncMock()
@@ -141,24 +157,36 @@ gate.install("server")
 gate.enrolled = True
 gate.stopped()
 ch = _AuthorityCH()
-# The parent measures from here to the process's exit, imports left out
-# (CLOCK_MONOTONIC is one clock for every process on the host).
-print("retiring", time.monotonic(), flush=True)
-assert not asyncio.run(barrier.retire_process(ch, end=time.monotonic() + 1))
-assert ch.reads == 1 and gate.pg_sealed
-barrier.record_retirement.assert_not_awaited()
+clock = ManualClock(t=1000.0)
+
+async def retire():
+    # The loop waits on the manual clock: a wait under the deadline would move it.
+    with idle_time(asyncio.get_running_loop(), clock):
+        return await barrier.retire_process(ch, end=clock() + 1)
+
+try:
+    assert not asyncio.run(retire())
+    assert clock() == 1000.0, clock()
+    assert ch.reads == 1 and gate.pg_sealed
+    barrier.record_retirement.assert_not_awaited()
+    # The interpreter's exit waits for every thread that is no daemon: for none here,
+    # with the beat's thread alive.
+    waited_for = [
+        t.name for t in threading.enumerate()
+        if not t.daemon and t is not threading.main_thread()
+    ]
+    assert beat.running and not waited_for, (beat.running, waited_for)
+except BaseException:
+    release.set()  # the beat ends: the failure is the child's output, not its bound
+    raise
 """
 
 
 def test_the_process_exits_without_waiting_on_a_stuck_heartbeat() -> None:
-    done = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(_EXIT)],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    """In a child process, whose own exit is part of the claim. `retire_process` answers
+    with the second beat stuck, and without a wait: the clock its loop runs on does not
+    move, and nothing joins the beat's thread, up to the child's exit. No thread is left
+    that the interpreter's exit waits for, and the child ends with the beat stuck, inside
+    the bound of `run_inner`."""
+    done = run_inner([sys.executable, "-c", textwrap.dedent(_EXIT)], cwd=ROOT)
     assert done.returncode == 0, done.stderr[-2000:]
-    (line,) = [ln for ln in done.stdout.splitlines() if ln.startswith("retiring ")]
-    retiring = float(line.split()[1])
-    assert time.monotonic() - retiring < 5, "exit waited on the heartbeat thread"

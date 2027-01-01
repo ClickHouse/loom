@@ -382,3 +382,31 @@ def test_snippet_budget_serves_a_constraint_whole_or_leaves_room_for_other_hits(
     assert tight[0].text == "" and tight[1].text == plain.text
     ample = cut_to_fit(items, ["", ""], char_budget=1000, query="retry_delay")
     assert ample[0].text == constraint.text.rstrip()
+
+
+def test_overflow_pointers_keep_the_original_items_and_charge_escaped_text() -> None:
+    first = EvidenceItem("memory:n/top", "a" * 150)
+    tail = EvidenceItem("memory:n/next", "Read <this>.\n" + "b" * 300, conflict=True)
+    items = [first, tail]
+    full = pack_evidence(items, char_budget=1000)
+    assert pack_evidence(items, char_budget=1000, overflow_pointers=True) == full
+    assert pack_evidence(items, char_budget=300).kept == [first]
+    packed = pack_evidence(items, char_budget=300, overflow_pointers=True)
+    assert packed.kept[1] is tail
+    assert packed.truncated and packed.source_count == 2
+    assert "memory:n/next conflict=true" in packed.rendered
+    assert "Read <this>." in packed.rendered and "bbbb" not in packed.rendered
+    assert len(packed.rendered.splitlines()) == 2
+    assert pack_evidence(items, char_budget=len(packed.rendered), overflow_pointers=True).kept == [
+        first
+    ]
+
+
+def test_overflow_uses_one_sentence_and_preserves_the_existing_read_call() -> None:
+    item = EvidenceItem("memory:ns/room", "Check gain! " + "x" * 300, rest_call="memory.get")
+    packed = pack_evidence([item], char_budget=100, overflow_pointers=True)
+    assert (
+        packed.rendered
+        == "- [memory:ns/room] Check gain! [cut here: memory.get reads the whole record]"
+    )
+    assert packed.kept == [item]

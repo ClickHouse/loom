@@ -277,6 +277,67 @@ async def test_a_deep_answer_served_after_an_excerpt_call_keeps_its_own_verdict(
     assert (out.deep_first, out.depth, out.premise_verdict) == ("deep_failed", "raw", verdict)
 
 
+# ---- the count mark is that of the answer served -----------------------------------
+
+_COUNT = "How many friends did I meet at the beach?"
+_FRIENDS = ("Samantha", "Ben", "Carla")
+_RECOUNTED = "3 friends [m1] (recounted from the listed items)"
+
+
+def _listing(items: int, answer: str) -> str:
+    """A count reply: `items` friends that qualify, then the number the model states."""
+    lines = [f"- {name} — qualifies" for name in _FRIENDS[:items]]
+    return "\n".join(["ITEMS:", *lines, f"ANSWER: {answer}"])
+
+
+@pytest.mark.parametrize(
+    ("excerpt", "deep", "served"),
+    [
+        pytest.param(
+            _listing(3, "2 friends [m1]"),
+            _listing(2, "2 friends"),
+            (_RECOUNTED, "excerpt", True),
+            id="the-kept-first-answer-was-recounted",
+        ),
+        pytest.param(
+            _listing(2, "2 friends [m1]"),
+            _listing(3, "2 friends"),
+            ("2 friends [m1]", "excerpt", False),
+            id="a-dropped-deep-answer-was-recounted",
+        ),
+        pytest.param(
+            _listing(3, "2 friends [m1]"),
+            _listing(3, "3 friends [m1]"),
+            ("3 friends [m1]", "raw", False),
+            id="deep-replaces-a-recounted-first",
+        ),
+    ],
+)
+async def test_the_count_mark_is_that_of_the_answer_kept(
+    env, excerpt: str, deep: str, served: tuple[str, str, bool]
+) -> None:
+    """`count_recomputed` is the mark of the call that wrote the answer served. Fails
+    when it is the mark of the last call of the ask, is kept from an earlier call, or is
+    set where any call of the ask was recounted."""
+    env.llm = _TwoAnswers(excerpt, deep)
+    out = await _ask(query=_COUNT, depth="raw", deep_first=False)
+    assert len(env.llm.synth_calls()) == 2
+    assert (out.answer.splitlines()[0], out.depth, out.count_recomputed) == served
+
+
+@pytest.mark.parametrize("recounted", [True, False])
+async def test_a_deep_answer_served_after_an_excerpt_call_keeps_its_own_count_mark(
+    env, recounted: bool
+) -> None:
+    # Neither answer cites a memory, so the excerpt call runs and the deep answer stays.
+    miscounted, counted = _listing(3, "2 friends"), _listing(2, "2 friends")
+    excerpt, deep = (counted, miscounted) if recounted else (miscounted, counted)
+    env.llm = _TwoAnswers(excerpt, deep)
+    out = await _ask(query=_COUNT, depth="raw", deep_first=True)
+    assert len(env.llm.synth_calls()) == 2
+    assert (out.deep_first, out.depth, out.count_recomputed) == ("deep_failed", "raw", recounted)
+
+
 # ---- what a later call reads beside the memories --------------------------------------
 
 _RUN_NOTES = "Goal: find the date of the beach trip"

@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
-from server.core import ch_params, org_registry
+from server.auth import namespace_labels
+from server.core import ch_params, label_scope, org_registry
 from server.core.error_summary import error_summary
 from server.core.errors import LLMDisabledError
 from server.core.pg import STORE_NOT_NOW
@@ -376,24 +377,29 @@ async def _distill_session(
     # Before a replay: while the private notes cannot be read it raises, and a pass that
     # raises after one is paid for again and stores again each fact the model words anew.
     context = await _load_session_context(session, ch=get_client_for_context())
-    # One replay a person: its turns are theirs, and a fact that puts a note of theirs
-    # together again is dropped. A session that names no id can hold several people's.
+    # No token is bound: every write of the distillation, its facts, events, hint and
+    # procedure, and its read of the earlier procedures it retires, is judged as no
+    # principal (`namespace_labels.unattended_loader`), whoever's session it is, beside
+    # only the rows every reader of the namespace reads.
     written = 0
-    for person in dict.fromkeys(people):
-        own = [o for o, whose in zip(readable, people, strict=True) if whose == person]
-        msgs = replay_messages(own, agent=str(session.get("agent") or ""))
-        with pipeline_actor("", session_owner=f"{HUMAN_PREFIX}{person}" if person else ""):
-            written += await _extract_replay(session, msgs, observation_date)
-    # The transition events and the two session notes, from the same observations,
-    # before they are marked DONE. Fail-open: the facts are already written, and a
-    # failed note is a count, not a lost pass. A note none keeps from its model is such
-    # a failure (`_distill_extras` records the LLMDisabledError).
-    # A call the switch holds (`customer.HOLDS`: switched off since the session was
-    # picked, or a copy too old to read) propagates instead: the sources stay
-    # un-DONE and the whole session is distilled again once the org is back on.
-    # Its events and hints are keyed by the session, so the rerun replaces them; its
-    # facts are extracted again, and only one worded as before is dropped by its hash.
-    extras = await _distill_extras(session, readable, context=context)
+    with label_scope.judged_as(namespace_labels.unattended_loader()):
+        # One replay a person: its turns are theirs, and a fact that puts a note of theirs
+        # together again is dropped. A session that names no id can hold several people's.
+        for person in dict.fromkeys(people):
+            own = [o for o, whose in zip(readable, people, strict=True) if whose == person]
+            msgs = replay_messages(own, agent=str(session.get("agent") or ""))
+            with pipeline_actor("", session_owner=f"{HUMAN_PREFIX}{person}" if person else ""):
+                written += await _extract_replay(session, msgs, observation_date)
+        # The transition events and the two session notes, from the same observations,
+        # before they are marked DONE. Fail-open: the facts are already written, and a
+        # failed note is a count, not a lost pass. A note none keeps from its model is
+        # such a failure (`_distill_extras` records the LLMDisabledError).
+        # A call the switch holds (`customer.HOLDS`: switched off since the session was
+        # picked, or a copy too old to read) propagates instead: the sources stay
+        # un-DONE and the whole session is distilled again once the org is back on.
+        # Its events and hints are keyed by the session, so the rerun replaces them; its
+        # facts are extracted again, and only one worded as before is dropped by its hash.
+        extras = await _distill_extras(session, readable, context=context)
 
     # Mark sources DONE from the head as it is now: a key deleted or rewritten during the
     # replay is skipped. The stamp is drawn first so a later write wins.

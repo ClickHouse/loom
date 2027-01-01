@@ -20,6 +20,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
+from server.core.numbers import WireFloat
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import Note
 from server.memory.api.models_common import (
@@ -102,7 +103,7 @@ class _BulkSetEntry(LabelFields):
     memory_key: str
     memory_type: MemoryType = "semantic"
     value: dict[str, Any] | list[Any] | str | int | float | bool
-    confidence: float = 1.0
+    confidence: WireFloat = 1.0
     # Provenance tag of the entry, as memory.set's, with the same prefixes refused.
     source_trace: str = ""
     # `external` / `imported` only — a downgrade the caller may declare; the
@@ -693,6 +694,11 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # of the row the entry stores (`set_chunks.planned`, `SetChunks.stored`), for an entry
     # written alone or of a call that asks for long values' chunks (`handle_memory_bulk_set`).
     _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
+    # Not on the wire: the `(label_set_id, reach_removed)` of the row an entry written alone
+    # stored, by which a failed evidence link's repair tells whether a later version of
+    # the row still stands for it (`projection_failures._retry_apart_links`); None when no
+    # row was stored or the entry was not written alone.
+    _stored_label: tuple[int, tuple[str, ...]] | None = PrivateAttr(default=None)
     # Not on the wire: with `write_refused`, why in one word (`labels.refusal_word`), which
     # the refusal of a write not yet published names.
     _refusal_word: str = PrivateAttr(default="")

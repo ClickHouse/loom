@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import supplemental
 from server.memory.app.search.vector_legs import _search_query_for
@@ -28,6 +29,7 @@ def _ctx(**input_kw: Any) -> SimpleNamespace:
     return SimpleNamespace(
         input=MemorySearchInput(org="o", namespace="ns", agent="a", query="main q", **input_kw),
         embedder=_Embedder(),
+        reads=Reads.of("o", ("ns",)),
         actual_work={"embedding_calls": 0, "vector_queries": 0},
         namespaces=["ns"],
         effective_entity_filter=[],

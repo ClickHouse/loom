@@ -4207,6 +4207,12 @@ def test_activity_sections_are_required_and_history_is_independent(
     assert bundle.rows("review_tasks") == 0
 
 
+def test_activity_exports_only_tasks_without_item_or_reader_restrictions() -> None:
+    from server.cli import instance_activity as activity
+
+    assert "AND item_set_id = 0 AND empty(kept_person) AND empty(readers)" in activity._TODOS
+
+
 def test_saved_activity_requires_a_mapped_user() -> None:
     from server.cli import instance_activity as activity
 
@@ -4337,6 +4343,65 @@ def test_a_history_bundle_requires_the_revisions_and_names_their_count(tmp_path:
                 next(rows)
 
 
+@pytest.mark.parametrize("with_history", [True, False])
+async def test_the_plan_names_the_count_the_export_wrote_for_its_revision_lists(
+    with_history: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the export counts a memory's earlier revisions under another name than
+    the plan reads, or counts another number than the `revisions` lists it wrote hold: a
+    dry run would name a count the bundle does not carry. Without history the export
+    writes no list and no count, and no plan line names one."""
+    from server.cli import instance_export as exp
+    from server.cli.instance_import import plan_lines
+    from server.core import pg
+
+    # Each namespace's heads with the earlier revisions of each; a shadow's row has none.
+    earlier = {
+        "n": {"twice": 2, "once": 1, "never": 0},
+        "n~derived": {"labelled": 0},
+        "m": {"one": 1},
+        "m~derived": {},
+    }
+
+    async def memory_heads(
+        ch: Any, org: str, ns: str, *, history: bool
+    ) -> AsyncIterator[dict[str, Any]]:
+        assert history == (with_history and ns in ("n", "m"))  # no history of a shadow
+        for key, n in earlier[ns].items():
+            head = {**_head(ns, key), "label_set_id": 7 if ns.endswith("~derived") else 0}
+            yield {**head, "revised": int(n > 0)} if history else head
+
+    async def revisions(ch: Any, org: str, ns: str, head: dict[str, Any]) -> list[dict[str, Any]]:
+        n = earlier[ns][head["memory_key"]]
+        return [{"memory_id": head["memory_id"], "value": f'"{i}"'} for i in range(n)]
+
+    class Source:
+        async def query_all(self, sql: str, **kwargs: Any) -> Any:
+            return [{"label_set_id": 7}]  # the label set of the shadow's row carries no items
+
+    monkeypatch.setattr(exp, "memory_heads", memory_heads)
+    monkeypatch.setattr(exp, "_revisions", revisions)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    w = BundleWriter(tmp_path / "b", with_memory_history=with_history)
+    counts: dict[str, Any] = {}
+    await exp._memories(w, Source(), {"acme": ["n", "m"]}, counts)
+    _finish(w, {"source": AT_THIS_VERSION, "counts": counts})
+    bundle = Bundle.open(w.out)
+    lists = {"n": 0, "m": 0}  # the entries of the lists the bundle holds, by namespace
+    for record in bundle.records("memories"):
+        lists[record["namespace"]] += len(record.get("revisions", ()))
+    counted = bundle.manifest["counts"]["acme"]
+    assert {ns: c["memories"] for ns, c in counted.items()} == {"n": 4, "m": 1}
+    lines = plan_lines(bundle, _plan([]), {"acme": EMPTY})
+    if with_history:
+        assert {ns: c.get("revisions") for ns, c in counted.items()} == lists == {"n": 3, "m": 1}
+        assert lines[0].startswith("This bundle carries 4 earlier memory revision(s). ")
+    else:
+        assert lists == {"n": 0, "m": 0}
+        assert not any("revisions" in c for c in counted.values())
+        assert not any("revision(s)" in line for line in lines)
+
+
 def test_revisions_share_a_key_and_creation_instant_and_keep_version_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4402,7 +4467,7 @@ async def test_revision_export_stops_at_a_hidden_version(
             return [head, {**head, "version": 3}, bad, {**head, "version": 1}]
 
     async def guard(*args: Any) -> past_time.HistoryGuard:
-        key = ("a", "-", "-", "key")
+        key = ("n", ("a", "-", "-", "key"))
         return past_time.HistoryGuard(
             "key",
             frozenset({key}) if reason == "erased" else frozenset(),

@@ -39,8 +39,9 @@ PYTHONPATH=$PWD .venv/bin/python -c 'import json; from bench.sdk_issue_resolutio
 Mask treatment, cost and timing from the graders. Shuffle the answers. Have a
 separate operator map the blind IDs back to attempts after grading. Each line
 of `cards.jsonl` records the adjudicated result for one attempt. Score omissions
-as false. Count unsupported definite claims separately. Include unsuccessful
-attempts. The operator attests to blinding. The reader cannot verify the process.
+as false. Count unsupported definite claims separately. Supply a scorecard
+for every A, D, E and F attempt, including unsuccessful attempts. The operator
+attests to blinding. The reader cannot verify the process.
 
 ```json
 {
@@ -78,7 +79,10 @@ for small samples or tuning on the test repositories.
   must fall at least 10% against A and E, with upper bounds below zero. The
   upper bounds on change in p95 across all attempts and time per solve must
   be at most 5% and 0% respectively. Time per solve includes failed attempts.
-- **Answers** require a gain of at least three percentage points in blinded
+- **Individual answers** must retain every correct claim and every solved task
+  for the same task and repetition against A, D and E. An increase in the
+  number of unsupported claims on any pair also fails this check.
+- **Average answers** require a gain of at least three percentage points in blinded
   claim accuracy with a positive lower bound, a nonpositive upper bound on
   the change in unsupported claims per attempt and a solve-rate lower bound
   above minus one percentage point against A and E. A higher repair rate has
@@ -94,6 +98,27 @@ claims. Too few repositories or an undefined statistic in more than 1% of
 draws leaves that estimate inconclusive. The output retains the paired reports
 and reasons. A true `criteria_met` applies only to the measured outcomes.
 Repeat on a second client and model family before generalizing.
+
+## Check which answer lost a claim
+
+After the treatment and receipt checks pass, `paired_quality` reports each
+comparison with F. Check `missing_scorecards` for attempt IDs and `losses`
+for pairs that lost a solve or a required claim, or added unsupported claims.
+Either list prevents `criteria_met` from passing. The estimates and their
+intervals remain separate. A positive `better_answers` describes the average
+and can coincide with a loss on an individual task.
+
+Each loss names the control and candidate attempts. `lost_claims` uses
+one-based positions in the task's frozen rubric. For the rubric above, if
+F gains the caller but loses the owner, the claim count stays the same and
+`lost_claims` is `[1]`. `extra_unsupported` counts the increase on this pair.
+Equal counts can hide a change in which unsupported statement appeared.
+When a scorecard is missing, the receipts still establish a lost solve.
+In that case the report omits both claim fields.
+
+This check identifies losses in the observed attempts. Random variation
+between repeated answers can cause a loss. Inspect the paired answers before
+attributing the difference to a retrieval change.
 
 ## Candidate search evidence
 
