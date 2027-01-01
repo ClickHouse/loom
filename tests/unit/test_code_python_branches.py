@@ -337,6 +337,51 @@ async def test_a_helper_can_consume_a_key_before_a_direct_dispatch(index: int) -
     assert await place_related(state, rows, _OPTION, []) is rows
 
 
+@pytest.mark.parametrize("k", [4, 5])
+@pytest.mark.parametrize("nested", [True, False])
+async def test_a_nested_value_test_cannot_displace_the_reachable_return(
+    k: int, nested: bool
+) -> None:
+    rows, state = _rows(_OPTION)
+    rows[k - 1] = _unit("_raw", "def _raw(parts): return parts\n", 48)
+    if nested:
+        rows[2].body = rows[2].body.replace(
+            "return _format", 'if value == "binary":\n                return _format'
+        )
+        rows[2].end_line += 1
+    else:
+        rows[2].body = rows[2].body.replace("return _raw(parts)", "return _raw(parts).decode()")
+    if k == 4:
+        rows[4], rows[-1] = rows[-1], rows[4]
+    for i, row in enumerate(rows):
+        row.score = 1 / (i + 1)
+        row.vector_rank = i + 1
+    order = await _order_window(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        state,
+        rows,
+        query=_OPTION,
+        top_k=k,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    assert "_raw" in [u.unit_id for u in order[:k]]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("item,match", [("'text'", False), ("{'a', 'b'}", True)])
+async def test_a_literal_value_can_resolve_a_type_guard(item: str, match: bool) -> None:
+    rows, state = _rows(_OPTION)
+    rows[2].body = rows[2].body.replace('"format":', '"format" and isinstance(value, set):')
+    await place_related(state, rows, _OPTION.replace("'text'", item), [])
+    assert bool(state.body_group) == match
+
+
 async def test_an_explicit_name_keeps_its_slot_before_the_helper() -> None:
     rows, st = _rows(_ERROR)
     query = "I also use side0. " + _ERROR

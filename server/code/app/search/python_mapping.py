@@ -12,7 +12,7 @@ from server.code.app.search.python_bindings import binding_counts
 _Resolve = Callable[[str], tuple[bool, ast.FunctionDef | None]]
 
 
-def _input(fn: ast.FunctionDef, query: str) -> tuple[str, str] | None:
+def _input(fn: ast.FunctionDef, query: str) -> tuple[str, str, ast.expr] | None:
     calls = re.findall(rf"\b{re.escape(fn.name)}\s*(\([^()]*\))", query)
     if len(calls) != 1 or len(calls[0]) > MAX_BODY_CHARS:
         return None
@@ -36,8 +36,8 @@ def _input(fn: ast.FunctionDef, query: str) -> tuple[str, str] | None:
     # Nested literals and **kwargs cannot establish the outer key.
     if param != "self" and binding_counts(ast.walk(fn))[param] == 1:
         match value:
-            case ast.Dict(keys=[ast.Constant(value=str(key))]):
-                return param, key
+            case ast.Dict(keys=[ast.Constant(value=str(key))], values=[item]):
+                return param, key, item
     return None
 
 
@@ -173,10 +173,10 @@ def _comparisons(
     mapping: str,
     key: str,
     resolve: _Resolve,
-) -> set[tuple[str, ast.If]]:
+) -> set[tuple[str, str, ast.If]]:
     # Restrict loop keys to the loop body. A lookup can instead bind the
     # key through a helper returning mapping[key].
-    keys: set[tuple[str, ast.If]] = set()
+    keys: set[tuple[str, str, ast.If]] = set()
     counts = binding_counts(ast.walk(dispatch))
     conflicting = {
         target.id
@@ -188,18 +188,23 @@ def _comparisons(
         if isinstance(target, ast.Name)
     }
     tests = [s for s in ast.walk(dispatch) if isinstance(s, ast.If)]
+    assigned = {
+        s.value: s.targets[0].id
+        for s in ast.walk(dispatch)
+        if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name)
+    }
     stores = [
         s for s in ast.walk(dispatch) if isinstance(s, ast.Name) and not isinstance(s.ctx, ast.Load)
     ]
     for node in ast.walk(dispatch):
         match node:
             case ast.For(
-                target=ast.Tuple(elts=[ast.Name(id=k), ast.Name()]),
+                target=ast.Tuple(elts=[ast.Name(id=k), ast.Name(id=v)]),
                 iter=ast.Call(
                     func=ast.Attribute(value=ast.Name(id=m), attr="items"), args=[], keywords=[]
                 ),
             ) if m == mapping and counts[k] == 1:
-                keys.update((k, stmt) for stmt in node.body if isinstance(stmt, ast.If))
+                keys.update((k, v, stmt) for stmt in node.body if isinstance(stmt, ast.If))
             case ast.Call(
                 func=ast.Name(id=name), args=[ast.Name(id=m), ast.Name(id=k)], keywords=[]
             ) if (
@@ -211,7 +216,7 @@ def _comparisons(
                 and _lookup(fn)
             ):
                 keys.update(
-                    (k, stmt)
+                    (k, assigned.get(node, ""), stmt)
                     for stmt in tests
                     if stmt.lineno > node.lineno
                     and not any(
@@ -226,6 +231,34 @@ def _comparisons(
     return keys
 
 
+def _matches(test: ast.expr, subject: str, value: str, key: str, item: ast.expr) -> bool:
+    # Only a literal can resolve a value-type guard without executing code.
+    if isinstance(test, ast.BoolOp):
+        match test:
+            case ast.BoolOp(
+                op=ast.And(),
+                values=[
+                    condition,
+                    ast.Call(
+                        func=ast.Name(id="isinstance"),
+                        args=[ast.Name(id=var), ast.Name(id=typ)],
+                        keywords=[],
+                    ),
+                ],
+            ) if (
+                var == value and isinstance(item, ast.Set) and typ in {"set", "Set", "AbstractSet"}
+            ):
+                test = condition
+            case _:
+                return False
+    match test:
+        case ast.Compare(
+            left=ast.Name(id=name), ops=[ast.Eq()], comparators=[ast.Constant(value=literal)]
+        ):
+            return name == subject and literal == key
+    return False
+
+
 def mapping_helpers(
     fn: ast.FunctionDef,
     query: str,
@@ -234,23 +267,24 @@ def mapping_helpers(
     resolve: _Resolve,
 ) -> set[str]:
     arg = _input(fn, query)
-    if not arg or not (mapping := _argument(fn, call, dispatch, *arg, resolve)):
+    if not arg or not (mapping := _argument(fn, call, dispatch, arg[0], arg[1], resolve)):
         return set()
     keys = _comparisons(dispatch, mapping, arg[1], resolve)
     names: set[str] = set()
-    for key, node in keys:
-        match node:
-            case ast.If(
-                test=ast.Compare(
-                    left=ast.Name(id=name), ops=[ast.Eq()], comparators=[ast.Constant(value=value)]
-                )
-            ) if value == arg[1] and name == key:
-                names.update(
-                    n.func.id
-                    for stmt in node.body
-                    for n in ast.walk(stmt)
-                    if isinstance(n, ast.Call)
-                    and isinstance(n.func, ast.Name)
-                    and n.func.id.startswith("_")
-                )
+    for key, value, node in keys:
+        if not _matches(node.test, key, value, arg[1], arg[2]):
+            continue
+        # A nested branch can rule out the call for the given value.
+        first = node.body[0]
+        if not isinstance(first, (ast.Expr, ast.Return)) or not isinstance(first.value, ast.Call):
+            continue
+        for child in ast.walk(first):
+            if isinstance(child, (ast.IfExp, ast.BoolOp, ast.comprehension)):
+                return set()
+            if (
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Name)
+                and child.func.id.startswith("_")
+            ):
+                names.add(child.func.id)
     return names

@@ -93,14 +93,17 @@ def _literal_branch(
         return ()
     # Another branch may remain reachable after a transformation or a
     # default. Never trade its first-page evidence for the proposed branch.
-    if last >= _FIRST_PAGE:
-        visible = {unnumbered(u.symbol) for u in ranked[:_FIRST_PAGE] if u.path == caller.path}
+    if last > 0:
+        visible = {
+            unnumbered(u.symbol) for u in ranked[: min(last, _FIRST_PAGE)] if u.path == caller.path
+        }
         if any(
-            isinstance(stmt, ast.Return)
-            and isinstance(stmt.value, ast.Call)
-            and isinstance(stmt.value.func, ast.Name)
-            and f"{module}::{stmt.value.func.id}" in visible
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and f"{module}::{node.func.id}" in visible
             for stmt in ast.walk(dispatch)
+            if isinstance(stmt, ast.Return)
+            for node in ast.walk(stmt)
         ):
             return ()
     return start, middle, last
