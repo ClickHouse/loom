@@ -5,7 +5,7 @@ A Harbor job names this agent by import path and leaves `name` unset (Harbor res
 known `name` such as `claude-code` before it reads `import_path`):
 
     {"import_path": "examples.software_factory.harbor.plugin_agent:FactoryClaudeCode",
-     "kwargs": {"version": "2.1.326", ...}}
+     "kwargs": {"version": <agent.json's version>, ...}}
 
 Every attempt of a study runs this one agent with one set of options. What differs
 between arms is the task: its image, its network policy and its `[environment.env]`.

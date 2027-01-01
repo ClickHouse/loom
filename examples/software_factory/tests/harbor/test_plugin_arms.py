@@ -97,6 +97,10 @@ class FrozenSolver(TestCase):
         agent = study.solver_agent(plan, disable_prompt_caching=False, workspace_ids=())
         self.assertEqual(agent["import_path"], FACTORY_AGENT)
         self.assertNotIn("name", agent)
+        # The path Harbor imports names this class, so moving it fails here, not in a trial.
+        self.assertEqual(
+            FACTORY_AGENT, f"{FactoryClaudeCode.__module__}:{FactoryClaudeCode.__qualname__}"
+        )
 
 
 class PluginImages(TestCase):

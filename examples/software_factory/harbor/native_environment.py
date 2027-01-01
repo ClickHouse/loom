@@ -82,7 +82,7 @@ def loom_env(protocol: dict, slot: dict) -> dict[str, str]:
         "LOOM_API_KEY": "${" + token_variable(slot["order"]) + "}",
         "LOOM_ORG": binding["org"],
     }
-    if binding.get("memory_namespace") is not None:
+    if binding["memory_namespace"] is not None:
         env["LOOM_NAMESPACE"] = binding["memory_namespace"]
     return env
 

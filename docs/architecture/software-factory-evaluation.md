@@ -80,7 +80,7 @@ checkout image, resources and hidden grading contract:
 Loom arms load Loom's Claude Code plugin, which brings its MCP server, hooks and
 skills. Every arm runs one solver, the factory's subclass of Harbor's Claude Code
 agent: it adds the attempt's task env to its own and, when that env holds the plugin's
-settings, loads the plugin with `--plugin-dir` and passes them with `--settings`.
+`--settings` text, loads the plugin with `--plugin-dir` and passes it with `--settings`.
 Harbor starts the task's container with that env but scrubs secret values from a
 trial's files by the agent's and the verifiers' env, not the task's, so the merge is
 what keeps the attempt's token out of them. The baseline's task holds no settings, so
@@ -90,14 +90,15 @@ both would rewrite the owner of `/opt` and `/workspace`.
 
 The plugin finds its code scope from the checkout's `origin` remote, and setup checks,
 with a separate credential of the same grants, that it finds the attempt's. A memory
-arm's settings name its memory namespace. Every Loom arm's settings turn session
-memory off: no later session reads an attempt's namespace, so what the plugin would
-learn from the session changes no result, and the server bills that extraction under
-no attempt's token. The [corrections study](#corrections-study) measures session
-memory. A code-only arm runs the plugin's code plane, which lists the code tools alone
-and captures nothing; it has no historical memory namespace or memory write
-permission. The model decides whether to call any advertised tool. No result-count or
-response budget override is supplied by the evaluation.
+arm's env names its memory namespace (`LOOM_NAMESPACE`). Every Loom arm's env turns
+session memory off (`LOOM_SESSION_MEMORY=off`): no later session reads an attempt's
+namespace, so what the plugin would learn from the session changes no result, and the
+server bills that extraction under no attempt's token. The
+[corrections study](#corrections-study) measures session memory. A code-only arm runs
+the plugin's code plane, which lists the code tools alone and captures nothing; it has
+no historical memory namespace or memory write permission. The model decides whether to
+call any advertised tool. No result-count or response budget override is supplied by the
+evaluation.
 
 Every attempt has separate credentials. Each memory attempt starts with its own
 writable history, preventing earlier attempts from supplying solutions to later

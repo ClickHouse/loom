@@ -154,7 +154,7 @@ def qualify(client, url, token, binding, *, remote, mode):
             ),
             "code_routes_named": sorted(name for name in required if name in instructions),
             "code_scope": {
-                key: binding.get(key) for key in ("org", "code_namespace", "memory_namespace")
+                key: binding[key] for key in ("org", "code_namespace", "memory_namespace")
             },
             "tool_names": sorted(names),
             "upfront_tool_names": sorted(name for name, eager in loading.items() if eager),
