@@ -458,8 +458,9 @@ _COUNTS_WITHHELD = (
     "excluded and unchecked, the store check's counts and times and "
     "sync.store_deleted_held are null. Of a source assigned to a worker subject whose copies "
     "live in the namespace, it is true on the same terms: its sync block's turn counts and "
-    "held files read 0 or empty, its access counts and unread counts are left out and its "
-    "progress names no figure. Absent otherwise."
+    "held files read 0 or empty, its expiry and last full listing times empty, its access "
+    "counts and unread counts are left out and its progress names no figure. Absent "
+    "otherwise."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -2045,8 +2046,9 @@ class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did. Of a source assigned to a worker subject whose copies live
     in the namespace, a caller whose labels may hide a document of the namespace, or could
-    not be read, is shown none of the last turn's counts and no held file, as for a source
-    whose copies are in a mirror."""
+    not be read, is shown none of the last turn's counts, no held file and neither when its
+    copies were last retired for their age nor when its last full listing completed, as for
+    a source whose copies are in a mirror."""
 
     # When `knowledge.source.sync_now` or an update asked for a sync pass that has not
     # finished yet, ISO UTC; '' = none waiting. The request worker starts the sync pass of
@@ -2086,13 +2088,17 @@ class KnowledgeSourceSync(BaseModel):
     copies_expired_at: str = Field(
         default="",
         description="When the source's copies were last retired because its connection had "
-        "not been verified within the bound, ISO UTC; empty when never.",
+        "not been verified within the bound, ISO UTC; empty when never, and where the last "
+        "turn's counts are withheld (a mirrored assignment, and one whose entry says "
+        "counts_withheld), since the retirement runs only where the source holds a copy.",
     )
     last_full_at: str = Field(
         default="",
         description="When a sync pass that lists every document last completed its listing, "
-        "ISO UTC; empty when none has, and for a source assigned to a worker subject while "
-        "such a listing has started and not completed.",
+        "ISO UTC; empty when none has, for a source assigned to a worker subject while such a "
+        "listing has started and not completed or its copies were since retired for their "
+        "age, and where the last turn's counts are withheld (a mirrored assignment, and one "
+        "whose entry says counts_withheld).",
     )
     first_full_at: str = Field(
         default="",
@@ -3861,8 +3867,8 @@ class KnowledgeSourceCopyCounts(BaseModel):
 
     expired_sources_week: int = Field(
         default=0,
-        description="Assigned sources whose copies were retired for their age "
-        "(`sync.copies_expired_at`) within the last seven days.",
+        description="Assigned sources whose copies were retired for their age within the "
+        "last seven days, counted over those whose `sync.copies_expired_at` you are shown.",
     )
     silent_sources: int = Field(
         default=0, description="Assigned sources for which `sync.silent` holds."

@@ -81,11 +81,13 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: when its worker subject last read it without an error. */
   verified_at?: string;
   /** Only on an assigned source: when its copies were last removed because its connection
-   *  had not been verified within the deployment's bound; "" = never. */
+   *  had not been verified within the deployment's bound; "" = never, and where its turn
+   *  counts are withheld (a mirrored assignment, and `syncCountsWithheld`). */
   copies_expired_at?: string;
   /** When a sync pass that lists every document last completed its listing; "" when none
-   *  has, and for an assigned source while one has started and not completed. Absent
-   *  from an older server, which answers it for an assigned source alone. */
+   *  has, for an assigned source while one has started and not completed, and where its
+   *  turn counts are withheld. Absent from an older server, which answers it for an
+   *  assigned source alone. */
   last_full_at?: string;
   /** When the source's first complete listing ended, set once; "" until then, and absent
    *  from an older server. */
@@ -1958,6 +1960,7 @@ export const NO_SOURCE_SWITCHES: SourceSwitches = {
 };
 
 export interface CopyCounts {
+  /** Of the sources whose `copies_expired_at` the list shows. */
   expired_sources_week: number;
   silent_sources: number;
   /** Absent from an older server. */

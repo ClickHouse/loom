@@ -144,8 +144,8 @@ class OrgSourceRow(BaseModel):
     last_full_at: str = Field(
         default="",
         description="When a listing of every document last completed, ISO UTC, as "
-        "knowledge.source.list's `sync.last_full_at` shows it; empty when none has, and for a "
-        "source whose `sync` the caller is not shown there.",
+        "knowledge.source.list's `sync.last_full_at` shows it; empty when none has, for a "
+        "source whose `sync` the caller is not shown there, and where that list withholds it.",
     )
     progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
     last_good_pass: list[KnowledgeSourcePass] = Field(

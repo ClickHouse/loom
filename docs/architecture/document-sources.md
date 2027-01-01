@@ -1529,8 +1529,9 @@ holds no private detail: its `kind`, `credential_mode`, `access`, `items`,
 `worker_subject`, `reader`, `max_documents`, `managed_by` (the subject that assigned it)
 and its `sync`. A copy carries its upload's label, so a reader whose labels may hide a
 document of the namespace, or could not be read, is shown none of the turn's counts, held
-puts or `profile_changed` in `sync`, as for a mirrored assignment, and its entry says
-`counts_withheld` ([labels](labels.md#reading-labelled-rows)). `add`, `update`,
+puts, `profile_changed`, `copies_expired_at` or `last_full_at` in `sync`, as for a mirrored
+assignment, and its entry says `counts_withheld`
+([labels](labels.md#reading-labelled-rows)). `add`, `update`,
 `check`, `rotate`, the push ops and the sealed registration's ops refuse it as they
 refuse any worker source. An assignment names no owner, so no owner's deletion can have
 removed it: no restore check counts it, and a restore leaves it as the backup held it.
@@ -2740,7 +2741,10 @@ reads carries them. A namespace's readers get their own namespace's numbers from
 `knowledge.source.list`: `copy_counts.silent_sources` (the assigned sources whose
 `sync.silent` is true) and `copy_counts.expired_sources_week` (those whose
 `sync.copies_expired_at` is within the last seven days), counted over the sources the
-list shows, beside `copy_counts.withheld_sources`.
+list shows, beside `copy_counts.withheld_sources`. The pass writes `copies_expired_at` and
+clears `last_full_at` only where the source holds a copy, so both go only where the list
+shows the source's turn counts: never for a mirrored assignment, and for a namespace
+assignment only to a caller whose labels hide no document of the namespace.
 
 ### What differs from a source read through the operator's worker
 

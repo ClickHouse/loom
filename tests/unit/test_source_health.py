@@ -1207,9 +1207,21 @@ async def test_an_assigned_source_s_listings_follow_the_caller_s_labels(
 ) -> None:
     """Fails when a caller whose labels may hide a document of the namespace is answered,
     of a source assigned with namespace access, whose copies carry their uploads' labels,
-    its listing figures, its rate or its last good pass's counts, which count every copy,
-    as knowledge.source.list withholds them; or a caller they hide none of is not."""
-    world.sources = [_source("a", "assigned", credential_mode="worker", worker_subject="sa:bot")]
+    its listing figures, its rate, its last good pass's counts, which count every copy, or
+    when its last full listing completed, which the age pass clears only where the source
+    holds a copy, as knowledge.source.list withholds them; or a caller they hide none of is
+    not. A mirrored assignment's last full listing goes to no caller."""
+    world.sources = [
+        _source("a", "assigned", credential_mode="worker", worker_subject="sa:bot"),
+        _source(
+            "a",
+            "mirrored",
+            credential_mode="worker",
+            worker_subject="sa:bot",
+            access=MIRRORED_ACCESS,
+        ),
+    ]
+    world.states[("a", "mirrored")] = _completed(_state("ok", NOW - timedelta(minutes=10)))
     recent = NOW - timedelta(minutes=10)
     world.states[("a", "assigned")] = _with(_completed(_state("ok", recent)), **_listing(40, 120))
     world.good = [_good_row("a/assigned", "a")]
@@ -1220,12 +1232,21 @@ async def test_an_assigned_source_s_listings_follow_the_caller_s_labels(
         return LabelScope(targets=targets, unheld=unheld)
 
     monkeypatch.setattr(label_scope, "_loader", load)
-    [row] = (await _list()).sources
+    rows = {r.name: r for r in (await _list()).sources}
+    row = rows["assigned"]
     assert row.progress is not None
     [good] = row.last_good_pass
     progress = (row.progress.scope, row.progress.documents_done, row.progress.rate_per_hour)
     assert (progress, good.written) == (
         (("admitted", None, None), 0) if hidden else (("all", 40, 12), 4)
+    )
+    assert (row.first_full_at, row.last_full_at) == (
+        FIRST.isoformat(),
+        "" if hidden else LAST.isoformat(),
+    )
+    assert (rows["mirrored"].first_full_at, rows["mirrored"].last_full_at) == (
+        FIRST.isoformat(),
+        "",
     )
 
 

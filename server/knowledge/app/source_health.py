@@ -289,11 +289,14 @@ async def _listed(org: str, kept: list[_Kept]) -> list[OrgSourceRow]:
         # The full-listing times only where knowledge.source.list shows the caller the sync block.
         times = k.sync if k.src.source_id in synced else {}
         listings = covered[k.src.source_id]
+        # And the last one's only where it shows an assigned source's turn counts: the age
+        # pass clears it only where the source holds a copy (`sources._TURN_COUNTS`).
+        withheld = domain.is_assigned(k.src) and not listings.counts_shown
         out.append(
             k.row.model_copy(
                 update={
                     "first_full_at": times.get(domain.FIRST_FULL_KEY, ""),
-                    "last_full_at": times.get("last_full_at", ""),
+                    "last_full_at": "" if withheld else times.get("last_full_at", ""),
                     "progress": listings.progress,
                     "last_good_pass": listings.last_good_pass,
                 }
