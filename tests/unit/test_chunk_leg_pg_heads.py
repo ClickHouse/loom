@@ -822,10 +822,12 @@ def _setup(stored: dict[tuple[str, int], str] | None = None) -> list[str]:
         _chunk_insert(session, index, parent, cos, "u", namespace=_SHADOW, label_set=label_set)
         for session, index, parent, cos, label_set in _SHADOW_CHUNKS
     )
+    # The digest of `s5`, stored under the agent and the user of that session's chunks.
     out.append(
-        "INSERT INTO loom.session_summaries (org, namespace, session_id, summary_text, "
-        "summary_embedding, embedding_model, embedding_dim, valid_at) VALUES "
-        f"('{_ORG}', '{_NS}', 's5', 'd', {_vector(0.1)}, '{_MODEL}', 3072, '2024-06-01 00:00:00')"
+        "INSERT INTO loom.session_summaries (org, namespace, agent, user_id, session_id, "
+        "summary_text, summary_embedding, embedding_model, embedding_dim, valid_at) VALUES "
+        f"('{_ORG}', '{_NS}', 'bot', 'u', 's5', 'd', {_vector(0.1)}, '{_MODEL}', 3072, "
+        "'2024-06-01 00:00:00')"
     )
     return out
 
@@ -1460,7 +1462,8 @@ def test_the_postgres_neighbour_statement_joins_its_anchors_digests_alone(
     postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under Postgres the heads date the neighbour rows and name their classes, so the
-    statement joins no parent side, and its digest side reads the anchors' sessions alone."""
+    statement joins no parent side, and its digest side reads the anchors' sessions alone,
+    among the digests of the read's agent."""
     from server.memory.app.retrieval.chunks import _chunk_neighbor_sql
 
     monkeypatch.setattr(
@@ -1471,8 +1474,11 @@ def test_the_postgres_neighbour_statement_joins_its_anchors_digests_alone(
     sql, params = _chunk_neighbor_sql([("s1", 3), ("s0", 0), ("s1", 9)], q=q, base_params=base)
 
     assert "loom.memory_embeddings" not in sql and "pd_memory_key" not in sql
-    assert "AND session_id IN {all_sess:Array(String)}\n            GROUP BY session_id" in sql
-    assert params["all_sess"] == ["s0", "s1"]
+    assert (
+        "AND session_id IN {all_sess:Array(String)}\n              AND agent = {agent:String}\n"
+        "            GROUP BY session_id"
+    ) in sql
+    assert params["all_sess"] == ["s0", "s1"] and params["agent"] == q.agent
 
 
 # ---------------------------------------------------------------- include_usage
@@ -1544,7 +1550,7 @@ async def test_postgres_usage_rows_come_from_the_heads(
     ch = _UsageCH([])
     served = await _usage(monkeypatch, ch)
 
-    scope = {"user_id": "u1", "session_id": "s1", "session_ids": []}
+    scope = {"agent": None, "user_id": "u1", "session_id": "s1", "session_ids": [], "run_id": None}
     assert asked == [("o", ["n"], ["k1"], scope)]
     assert not any("loom.memory FINAL" in sql for sql in ch.calls)
     assert any("memory_usage_events" in sql for sql in ch.calls)  # the ledger stays
