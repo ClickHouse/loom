@@ -21,11 +21,11 @@ the newest version under its name is that name's stored head: on ClickHouse the 
 head is taken from its history instead (`store.bounds_and_heads`), the version it would
 hold had the kept version never been written; under the Postgres authority the
 authority's head is the kept version, which the request may not read, so that name
-contributes nothing. `read_scope` answers one page of a
-namespace's keys the same way: one statement names the page's keys in key order, and
-the keys are then read as `read_keys` reads them, under the caller-shaped row limit, so
-a scope too large to read is refused before it is read. A key those checks drop takes
-no place on a page: the page is the one a scope that never held the key answers with.
+contributes nothing. `read_scope` answers one page of a namespace's keys the same way:
+one statement names the page's keys in key order, and the keys are then read as
+`read_keys` reads them, under the caller-shaped row limit, so a scope too large to read
+is refused before it is read. A key those checks drop takes no place on a page: the page
+is the one a scope that never held the key answers with.
 
 With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,
