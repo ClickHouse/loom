@@ -1303,9 +1303,6 @@ async def _rows_for(
         ch.query_all(_namespace_sql(names, _naming_file(keys)), params), linked
     )
     links_of = read or {}
-    if include_source_links:
-        # A restored copy can retain an ID without owning the original link.
-        links_of = {at: links for at, links in links_of.items() if at[0] == namespace}
     shown = _shown_at(links_of)
     # a hot file's links are bound a slice at a time; the best of the files match and
     # of each slice's own top `lim` are the namespace's
@@ -1339,7 +1336,7 @@ async def _rows_for(
                 and link["session_id"] == r["source_session_id"]
             ]
             if links:
-                source_links = _links_for_served_row(input.org, namespace, r, links)
+                source_links = _links_for_served_row(input.org, r, links)
             if not (source_links or r["matched_files"]):
                 continue
         out.append(
@@ -1357,16 +1354,15 @@ async def _rows_for(
     return out
 
 
-def _links_for_served_row(
-    org: str, namespace: str, row: dict[str, Any], links: list[LinkRow]
-) -> list[LinkRow]:
-    """Recheck the owned links against the memory snapshot selected by the listing."""
+def _links_for_served_row(org: str, row: dict[str, Any], links: list[LinkRow]) -> list[LinkRow]:
+    """Recheck the owned links against the memory snapshot selected by the listing, made
+    from the row under the name it is stored under, as the linking pass makes them."""
     from server.memory.app.code_link_reads import inputs_now
 
     stamp = inputs_now(
         org,
         {
-            "namespace": namespace,
+            "namespace": str(row["namespace"]),
             "tags": row["tags"],
             "sha": row["source_sha"],
             "files": row["source_files"],
@@ -1428,29 +1424,35 @@ async def _documents(input: MemoryForFileInput, path: str) -> covering.HookDocum
 async def _linked(
     input: MemoryForFileInput, path: str, nss: list[str]
 ) -> dict[StoredAt, list[LinkRow]] | None:
-    """(namespace, memory id) (`code_links.stored_at`) -> the links of the `nss` memories
-    stored there to code in `path`, read from the trunk links of the repository the call is
-    about (`_request_trunks`). None named: no links. None when the read failed. The link
-    table carries no label column and sorts by code path, then by symbol, before memory
-    namespace, so `code_links.for_paths` reads the links of every memory namespace linked to
-    the file, a shadow's and those of namespaces the caller cannot read among them: `nss`
-    prunes nothing inside the path's granules. So the read counts in none of the request's
-    figures (`ch.uncounted_in_request`), in any org. The heads of the links found
-    (`current_links`) are read under the scope of `nss`, and whether that read runs follows
-    the links too, so the request holds its store figures back by that scope and the org
-    before the links are read (`request_work.withhold_store_parts_under`), as the reads of
-    their rows beside this one do (`_held_terms`)."""
+    """(namespace, memory id) (`code_links.stored_at`) -> the links to code in `path` of
+    the memories stored under the names a read of `nss` reads rows of, read from the trunk
+    links of the repository the call is about (`_request_trunks`). None named: no links.
+    None when the read failed, the request's scope unloaded among the causes, before any
+    link is read. The names are those a symbol's lessons read links under
+    (`code_plane_reads.lesson_names`): `nss` and each derived shadow of them the request
+    reads a row of on loom.memory, with no version an open publication request lets in. A
+    shadow row's links carry the shadow's name, and a caller who reads no set of a shadow
+    reads none of its links. The heads of the links found (`current_links`) are read under
+    the same scope, which drops a version the caller is not served. The link table carries
+    no label column and sorts by code path, then by symbol, before memory namespace, so
+    `code_links.for_paths` reads the links of every memory namespace linked to the file,
+    those of the namespaces and sets the caller cannot read among them: the names prune
+    nothing inside the path's granules. So the read counts in none of the request's
+    figures (`ch.uncounted_in_request`), in any org. Whether the heads read runs follows
+    the links too, so `lesson_names` holds the request's store figures back by the scope
+    and the org before the links are read (`request_work.withhold_store_parts_under`), as
+    the reads of their rows beside this one do (`_held_terms`)."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
+    from server.memory.app.code_plane_reads import lesson_names
 
     try:
         trunks = _request_trunks(input)
         if not trunks:
             return {}
-        label = label_scope.without_requested(await label_scope.scope(input.org, nss))
-        await request_work.withhold_store_parts_under(input.org, label)
+        names = await lesson_names(input.org, nss)
         with uncounted_in_request():
             links = await code_links.for_paths(
-                input.org, trunks, [path], namespaces=nss, states=list(code_change.STATE_RANK)
+                input.org, trunks, [path], namespaces=names, states=list(code_change.STATE_RANK)
             )
         links = await current_links(input.org, links)
         seen = await readable_namespaces(input.org, {a["code_namespace"] for a in links})

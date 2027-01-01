@@ -2064,7 +2064,16 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
     `memory.import` writes outside facts: every entry checked, oldest first (the later of
     two statements of one attribute in a call retires the earlier), no update detection
     on facts the source already distilled, and no reinforcement, which each rerun would
-    add again."""
+    add again. The import runs in no request, in the transfer worker or the CLI: each
+    call is judged in the label scope of no principal (`namespace_labels.unattended_loader`),
+    beside only the rows every reader of the target reads, so no row whose removal lapsed
+    folds an entry in or declines it as a close pinned peer. A pinned row that holds an
+    entry's key under another agent, user or session declines another text, and one that
+    carries a lapsed entry declines its own text too, as it declines any writer who cannot
+    read it. A key a row of the entry's identity holds is still the target's
+    (`_held_keys`): its memory is left out and counted `memories_the_target_holds`."""
+    from server.auth import namespace_labels
+    from server.core import label_scope
     from server.core.pg_lease import PublicationPending
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.app.bulk_set import handle_memory_bulk_set
@@ -2097,13 +2106,14 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
         entries.sort(key=lambda e: to_naive_utc(e["valid_at"]) or run.now)  # stable
         landed = "memories"
         try:
-            out = await handle_memory_bulk_set(
-                MemoryBulkSetInput.model_validate(
-                    {**scope, "detect_updates": False, "entries": entries}
-                ),
-                conflict_check_cap=len(entries),
-                reinforce=False,
-            )
+            with label_scope.judged_as(namespace_labels.unattended_loader()):
+                out = await handle_memory_bulk_set(
+                    MemoryBulkSetInput.model_validate(
+                        {**scope, "detect_updates": False, "entries": entries}
+                    ),
+                    conflict_check_cap=len(entries),
+                    reinforce=False,
+                )
         except PublicationPending as e:  # committed; the worker publishes it
             landed = "memories_publication_pending"
             if e.answer is None:  # what it stored is not known

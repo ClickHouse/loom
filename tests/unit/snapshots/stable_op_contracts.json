@@ -7391,6 +7391,12 @@
       "string"
      ]
     },
+    "outcomes[].note": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "outcomes[].outcome": {
      "enum": [
       "published",

@@ -133,7 +133,11 @@ def key_for(
     then found only until the next shipment ends: one computed before a shipment, or
     while it was half applied, is not replayed for the index after it, whose head may
     be the same commit."""
+    from server.code.app.search_fanout import FANOUT_MEMBER
+
     parts: dict[str, Any] = {f: getattr(inp, f, None) for f in _SHAPING_FIELDS}
+    if FANOUT_MEMBER.get():
+        parts["fanout_member"] = True
     # Source selection checks the raw length and rejects multiline reports.
     if getattr(inp, "allow_source_pick", False):
         parts["allow_source_pick"] = True

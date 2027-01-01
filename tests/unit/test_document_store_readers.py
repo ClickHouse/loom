@@ -112,6 +112,7 @@ READS: dict[str, frozenset[str]] = {
             "live_versions_on_replicas",
             "mark_label_heads",
             "mining_heads",
+            "moved_away",
             "ordinary_live_source_uris",
             "own_document_counts",
             "owner_rows_at",
@@ -244,6 +245,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "judged_scope",  # a target's label scope and the store-figure hold, no document
             "judges_deleted_heads",  # the names and the org's label gate, no document
             "list_filters_sql",
+            "moved_and",  # a judged-rows term and the store-figure hold, no document
             "new_source",
             "not_replaced_sql",
             "path_after_sql",
@@ -589,6 +591,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a sync's catch-up reads the heads it claimed: a copy left out would read as deleted
     # and lose every link, explicit ones too
     "knowledge.app.item_links_write.catch_up_wave": "writer",
+    # which addresses a hold check reads as holding nothing: a hold covers a withheld copy
+    # as any other
+    "knowledge.app.legal_holds._stored_heads": "hold",
     # a source's re-derivation reads its own stored copies to write each one again over
     # the version it read: a withheld copy is derived as the sync derives it
     "knowledge.app.item_derive._Page._keyed": "retirement and sync",
@@ -756,6 +761,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
     "knowledge.app.writes._bulk_delete_served": "writer",
+    "knowledge.app.writes._bulk_heads_before_claims": "writer",
     "knowledge.app.writes._bulk_priors": "writer",
     "knowledge.app.writes._bulk_write": "writer",
     "knowledge.app.writes._claim_rows": "writer",
@@ -767,6 +773,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._heads_above": "writer",
     "knowledge.app.writes._heads_left_out": "writer",
     "knowledge.app.writes._live_versions": "writer",
+    "knowledge.app.writes._moved_away": "writer",
+    "knowledge.app.writes._moved_under_claim": "writer",
     "knowledge.app.writes._over_unserved": "writer",
     "knowledge.app.writes._prior_counts": "writer",
     "knowledge.app.writes._publish_under_claim": "writer",

@@ -800,6 +800,12 @@ def _range(
     return {**source.params(), **keys, "org_id": org_id, "ns_id": ns_id, "lo": lo, "hi": hi}
 
 
+# A range's copy inserts every source row: by default a replacing table's insert keeps one
+# row a key, so each copy of the range adds one more of a key's rows, and a range holding
+# more than `content_move_check_attempts` + 1 rows of one key never passes its check.
+_EVERY_ROW: Final = {"optimize_on_insert": 0}
+
+
 async def copy(
     c: ch.ContentShardClient,
     table: Table,
@@ -813,7 +819,8 @@ async def copy(
     """Copy the namespace's rows of `table` inserted from `lo` and before `hi`, of `buckets`
     alone when given, that the target behind `c` lacks (`copy_sql`). The rows written."""
     params = _range(source, org_id, ns_id, lo, hi, buckets)
-    return await c.execute(copy_sql(table, source, buckets=buckets), params, dedup=False)
+    sql = copy_sql(table, source, buckets=buckets)
+    return await c.execute(sql, params, dedup=False, settings=_EVERY_ROW)
 
 
 def postings_sql(

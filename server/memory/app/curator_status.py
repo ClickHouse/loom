@@ -34,17 +34,19 @@ reminder posted there. The `drafts` section counts the drafted answers that wait
 review and lists those whose cited document the request's label condition keeps, each
 with the question it answers and the passage it quotes (`curator_draft_status`). Under
 the Postgres memory authority the reads start once ClickHouse holds every revision the
-namespace committed (`pg_validation.published_reads`); past that wait, or with Postgres
-down, the call answers that 503. No model is called and nothing is written. A process
-computes `CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the
-calls together hold a part of its ClickHouse pool and a call past them waits its turn.
-Before its first read a call decides its store figures by its label scope of the
-namespace and the org (`request_work.scope_and_withhold`), whichever sections it asks
-for, and by the same label state whether it serves the figures of the newest pass and
-request: the worker reads every row of the namespace, so a caller whose scope may hide a
-row or leave out a set of the shadow (`codes.pass_figures_served`), and for a request's
-figures one in an org that may hold a labelled row, reads the ids, times, status, mode
-and state of the two rows and `counts_withheld`, and none of their counts.
+namespace committed that the caller's label scope admits
+(`pg_validation.published_reads`); past that wait, or with Postgres down, the call
+answers that 503. No model is called and nothing is written. A process computes
+`CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the calls
+together hold a part of its ClickHouse pool and a call past them waits its turn. Before
+its first read a call decides its store figures by its label scope of the namespace and
+the org (`request_work.scope_and_withhold`), whichever sections it asks for, and by the
+same label state whether it serves the figures of the newest pass and request: the worker
+reads every row of the namespace, so a caller whose scope may hide a row or leave out a
+set of the shadow (`codes.pass_figures_served`), and for a request's figures one in an
+org that may hold a labelled row, reads the ids, times, status, mode and state of the two
+rows and `counts_withheld`, and none of their counts. Its wait for publication follows
+that scope.
 The transport admits a namespace admin with a whole-namespace read scope before any read
 here (docs/architecture/curator.md)."""
 
@@ -209,7 +211,7 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
     served = await _figures_served(input.org, input.namespace, scope)
     # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
     # no part of the pool.
-    async with pg_validation.published_reads(input.org, [input.namespace]), _turn():
+    async with pg_validation.published_reads(input.org, [input.namespace], scope=scope), _turn():
         return await _status(input, served=served)
 
 

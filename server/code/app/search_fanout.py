@@ -51,6 +51,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
+from contextvars import ContextVar
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -86,6 +87,8 @@ SingleSearch = Callable[["CodeSearchInput"], Awaitable["CodeSearchOutput"]]
 # The wire model's own cap on `namespaces`; the setting may only lower it.
 MAX_NAMESPACES = 8
 INTERLEAVE = "rank"
+# A later result in a member may fall outside the joined page.
+FANOUT_MEMBER = ContextVar("code_search_fanout_member", default=False)
 _RISK_ORDER: dict[str, int] = {"low": 0, "medium": 1, "high": 2, "abstain": 3}
 
 # (output, wall ms) per namespace that answered inside the deadline
@@ -477,7 +480,11 @@ def validate(inp: CodeSearchInput, namespaces: list[str], *, cap: int | None = N
 
 async def _timed(ns: str, call: Awaitable[CodeSearchOutput]) -> tuple[str, CodeSearchOutput, int]:
     t0 = time.monotonic()
-    out = await call
+    token = FANOUT_MEMBER.set(True)
+    try:
+        out = await call
+    finally:
+        FANOUT_MEMBER.reset(token)
     return ns, out, int((time.monotonic() - t0) * 1000)
 
 

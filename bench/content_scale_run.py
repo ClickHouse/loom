@@ -50,6 +50,13 @@ keeps the rows it finished.
 After the cells, the one-namespace class's readers of f = 1 and f = 0.01 each get up to
 1,000 documents they read by address (`shard_reads.get`), warm: every get once untimed, then
 each one timed. The get section holds each reader's p50, p99 and count.
+
+Once the writer has stopped, this process counts three more sections, in this order: each
+op's most statements a call (`statement_counts`), the masking pass's deletes
+(`erasure_section`) and each search's keyed reads and rounds (`keyed_section`). A resumed
+run keeps the statements section of the run it resumes, when its file holds one. Right after
+the load, vector_layout holds the most parts a `vector_codes` partition of the run's
+namespaces holds, which the vector-growth gate records.
 """
 
 from __future__ import annotations
@@ -57,6 +64,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import functools
 import itertools
 import json
 import multiprocessing
@@ -64,7 +72,7 @@ import queue
 import secrets
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from multiprocessing.process import BaseProcess
@@ -80,9 +88,12 @@ from bench import content_scale_corpus as corpus
 from bench import content_scale_gates as gates
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
+from bench import content_scale_slices as slices
 from server.core import ch, content_directory, pg
+from server.erasure.app import content_masking
 from server.knowledge.app import content_search, shard_reads
 from server.knowledge.app import content_writer as cw
+from server.knowledge.domain.content_seal import doc_address
 from server.settings import settings
 
 SCOPES = {
@@ -116,6 +127,25 @@ STEP_CALLS = {
     "lease re-check": "_recheck",
 }
 GETS = 1000  # documents each reader of the get gate gets at most
+# The keyed reads' refill and worst cases each search the first `KEYED_SEARCHES` queries in
+# `KEYED_NAMESPACE`, read whole, once a first search's page had its documents' versions
+# ended; the erasure section ends versions there too. No get reads that namespace, and every
+# cell that reads it and the statements section run before. A resumed run has the masking
+# pass take the ended versions' code rows, postings and chunk terms before it writes their
+# documents again, so the keyed searches it counts again read each of their chunks once from
+# the namespace's lists (`mask_ended`).
+KEYED_NAMESPACE = SCOPES["five"][1]
+KEYED_SEARCHES = 20
+# The rescoring margin of a worst-case search, in deviations: no stopping rule holds under
+# it, so the search rescores up to `content_rescore_limit`.
+WORST_MARGIN = 1e9
+# The keyed rounds whose statements the keyed_reads section times.
+KEYED_ROUNDS = ("vectors", "heads", "completion", "segments")
+# The ops the statements section counts, each called `STATEMENT_CALLS` times.
+STATEMENT_OPS = ("content.search", "content.get", "content.write")
+STATEMENT_CALLS = 20
+# The documents of `KEYED_NAMESPACE` whose versions the run ends before its masking pass.
+MASKED_DOCUMENTS = 100
 
 Results = dict[str, Any]
 
@@ -197,7 +227,8 @@ def _last_ms(shape: str, stage: content_search.Stage) -> float:
 
 
 def _q(values: Sequence[float], q: float) -> float:
-    return float(np.quantile(values, q)) if values else 0.0
+    found = load.quantile(values, q)
+    return 0.0 if found is None else found
 
 
 async def search_cell(
@@ -641,13 +672,14 @@ async def rung_l(
     spec: corpus.Spec,
     generator: Results,
     save: Callable[[Results], None],
-    kept: Sequence[Results] = (),
+    earlier: Results,
 ) -> Results:
     """Rung L on the ClickHouse and Postgres this process's settings name, both the ladder's
     own and migrated: content shards live under the Postgres authority. Its corpus is drawn
     from the generator at `spec`, whose section (`rig_generator`) the results hold. `save`
-    takes the results after each row; `kept` are the rows of the run this one resumes, whose
-    cells are not searched again."""
+    takes the results after each row; `earlier` holds the results of the run this one
+    resumes, empty for a fresh run: its rows' cells are not searched again, and its
+    statements section is kept."""
     if not pg.enabled():
         raise SystemExit("rung L needs the Postgres authority: set LOOM_PG_DSN")
     await pg.open_pool()
@@ -657,7 +689,7 @@ async def rung_l(
         writer = args.writer or f"{settings.ch_host}:{settings.ch_port}"
         stack = load.Stack(writer, args.search or writer, args.database, args.target_bytes)
         [shard] = await load.register(stack, resume=args.resume)
-        return await _on_stack(args, spec, generator, shard, cell, save, kept)
+        return await _on_stack(args, spec, generator, shard, cell, save, earlier)
     finally:
         await ch.disconnect_content_shard_clients()
         await cell.disconnect()
@@ -674,8 +706,11 @@ async def _loaded(
     """The corpus loaded by this process as the readable namespaces' writer, their term
     statistics refreshed and their slices trained; the path a search takes in each. The
     writer leases are given up once the training caught up, so nothing writes here while the
-    searches run."""
+    searches run. A resumed load starts once the masking pass took the code rows, postings
+    and chunk terms of the versions an earlier run ended (`mask_ended`)."""
     async with load.writing():
+        if args.resume:
+            await mask_ended(shard, readable.values())
         loaded = await load.load(
             readable,
             spec,
@@ -695,6 +730,28 @@ async def _loaded(
         return loaded, await load.trained(shard, readable)
 
 
+async def mask_ended(shard: int, entries: Iterable[content_directory.Entry]) -> None:
+    """When a deletion ended a version in one of `entries`' namespaces, as an earlier run's
+    last sections do, the masking pass run on `shard` once that version is past the
+    recount's settle time, up to which the pass stages heads: it takes the version's code
+    rows, postings and chunk terms, and of a pass that run cut short, what that pass left.
+    The pass leaves a deleted version's org list rows (`census.CONTENT_MASKS`). A run that
+    ended nothing runs no pass, as a fresh run runs none before its last sections."""
+    if not await load.any_ended(shard, entries):
+        return
+    # A second past the settle time, so the servers' clock puts the heads before the cutoff.
+    await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
+    await masking_pass(shard)
+
+
+async def masking_pass(shard: int) -> None:
+    """The masking pass run on `shard`; SystemExit when it failed there."""
+    # A task of its own: the pass sets its query tag on the context it runs in.
+    done = await asyncio.create_task(content_masking.run([shard]))
+    if done.shards != 1:
+        raise SystemExit("the masking pass failed on the shard: its warning says why")
+
+
 async def _on_stack(
     args: argparse.Namespace,
     spec: corpus.Spec,
@@ -702,9 +759,10 @@ async def _on_stack(
     shard: int,
     cell: Any,
     save: Callable[[Results], None],
-    kept: Sequence[Results],
+    earlier: Results,
 ) -> Results:
-    storage = await load.shard_storage(await content_directory.search_client(shard), args.database)
+    search_client = await content_directory.search_client(shard)
+    storage = await load.shard_storage(search_client, args.database)
     if storage.refusal is not None:
         raise SystemExit(
             f"refused: {storage.refusal}; build the stack as docs/benchmarks/running.md says"
@@ -714,8 +772,13 @@ async def _on_stack(
         "load_generator": dict(generator),
         "drawn": drawn(args),
         "object_stores": list(storage.stores),
-        "searches": list(kept),
+        "searches": list(earlier.get("searches") or []),
     }
+    # Saved with the first save, so a later resume keeps them too. The run that counted them
+    # had ended no version yet, and a masking pass since left the ended versions' org list
+    # rows, which this run's whole-org searches would read.
+    if earlier.get("statements"):
+        results["statements"] = earlier["statements"]
     save(results)  # before the load, so a resumed run can check it loads the same corpus
     total = results["drawn"]["documents"]
     entries = await load.place(shard, (*load.NAMESPACES, INGEST))
@@ -725,6 +788,8 @@ async def _on_stack(
         raise SystemExit(f"the rig's generator is {spec.dims} wide, the namespaces' model {width}")
     layout = corpus.Layout(total)
     loaded, paths = await _loaded(args, spec, shard, readable, layout)
+    parts = [await slices.parts(search_client, e.ns_id) for e in readable.values()]
+    results["vector_layout"] = {"parts_per_partition": max(parts)}
     grants = draw_grants(layout, loaded.counts, args.seed)
     queries = corpus.queries(spec, args.queries)
     terms = [t for q in queries for t in rig.query_terms(q.text)]
@@ -739,7 +804,7 @@ async def _on_stack(
     )
     servers = await reached(shard, cell)
     results["loaded"] = {k: v for k, v in asdict(loaded).items() if k != "counts"}
-    searched = {(r["class"], r["share"], r["cache"]) for r in kept}
+    searched = {(r["class"], r["share"], r["cache"]) for r in results["searches"]}
     writer = None
     if args.ingest_rate > 0:
         # Past the corpus at a base drawn afresh each run: a resumed run's writer must not
@@ -780,6 +845,26 @@ async def _on_stack(
     finally:
         if writer is not None:
             writer.close()
+    # The last sections write through this process, once the writer let the INGEST namespace
+    # go. The statements come first: the other two end versions in `KEYED_NAMESPACE`, whose
+    # refused heads make a search send more. The masking pass runs before the keyed
+    # searches end theirs, so it stages its own documents' versions alone.
+    async with load.writing():
+        with load.generator_embeds(queries):
+            if "statements" not in results:
+                written = total + secrets.randbelow(1 << 40)
+                results["statements"] = await statement_counts(
+                    entries[INGEST], spec, layout, written, queries, servers, args.seed
+                )
+                save(results)
+            results["erasure_lookup"] = await erasure_section(
+                shard, readable[KEYED_NAMESPACE], layout, servers, args.seed
+            )
+            save(results)
+            results["keyed_reads"] = await keyed_section(
+                readable[KEYED_NAMESPACE], range(layout.groups), queries, servers
+            )
+    save(results)
     return results
 
 
@@ -787,6 +872,163 @@ def _writers(results: Results, writer: Writer | None) -> None:
     """The writer's sections as of its last poll; without a writer, none."""
     results["ingest"] = None if writer is None else writer.summary()
     results["write_chain"] = None if writer is None else writer.write_chain()
+
+
+def _keyed_row(case: str, found: load.Keyed) -> Results:
+    return {
+        "case": case,
+        "reads": found.reads,
+        "refill_rounds": found.refill_rounds,
+        "extra_rounds": found.extra_rounds,
+    }
+
+
+async def keyed_section(
+    entry: content_directory.Entry,
+    groups: Sequence[int],
+    queries: Sequence[corpus.Query],
+    servers: Sequence[Any],
+) -> Results:
+    """The keyed_reads section of a reader granted `groups`: each search's keyed reads and
+    rounds (`load.Keyed`) in the normal, refill and worst cases, and each keyed round's GETs
+    and p50 and p99 fully cold and warm (`load.summary`) from the normal searches, a round
+    left out unless its statements ran both cold and warm. The refill and worst cases end
+    versions in `KEYED_NAMESPACE` (`entry`) first, so the head check refuses them."""
+    rows: list[Results] = []
+    taken: dict[load.Cache, list[load.Statement]] = {load.Cache.COLD: [], load.Cache.WARM: []}
+
+    def normal(text: str) -> load.Search:
+        return load.search_of(SCOPES["one"], text, groups, whole_org=False, early=False)
+
+    for cache, statements in taken.items():
+        if cache is load.Cache.WARM:
+            # An untimed pass first, as a warm cell runs one (`search_cell`).
+            for q in queries:
+                await normal(q.text)()
+        for q in queries:
+            found, sent = await load.keyed(normal(q.text), servers, cache)
+            rows.append(_keyed_row("normal", found))
+            statements.extend(sent)
+    # Refill: a first page and its margin ended, so the margin runs out. Worst: a first page
+    # deeper by as many heads as the refill rounds check, and a rescoring no margin stops.
+    past = rig.TOP + settings.content_page_margin
+    worst = past + settings.content_refill_rounds * settings.content_refill_heads
+    cases = (("refill", past, settings.content_rescore_margin), ("worst", worst, WORST_MARGIN))
+
+    def keyed_search(text: str, limit: int) -> load.Search:
+        return load.search_of(
+            [KEYED_NAMESPACE], text, groups, whole_org=False, early=False, limit=limit
+        )
+
+    for case, first, margin in cases:
+        for q in queries[:KEYED_SEARCHES]:
+            shown = await keyed_search(q.text, first)()
+            await load.end_versions(entry, {h.source_uri for h in shown.hits})
+            with mock.patch.object(settings, "content_rescore_margin", margin):
+                search = keyed_search(q.text, rig.TOP)
+                found, _ = await load.keyed(search, servers, load.Cache.WARM)
+            rows.append(_keyed_row(case, found))
+    cold, warm = taken[load.Cache.COLD], taken[load.Cache.WARM]
+    rounds = [
+        load.summary(name, load.of_round(cold, name), load.of_round(warm, name))
+        for name in KEYED_ROUNDS
+        if load.of_round(cold, name) and load.of_round(warm, name)
+    ]
+    return {"searches": rows, "rounds": rounds}
+
+
+def bucket_firsts(entry: content_directory.Entry, start: int) -> list[int]:
+    """The first document from `start` on of each of `entry`'s writer buckets."""
+    first: dict[int, int] = {}
+    d = start
+    while len(first) < entry.writer_buckets:
+        bucket = content_directory.doc_bucket(doc_address(corpus.uri_of(d)), entry.writer_buckets)
+        first.setdefault(bucket, d)
+        d += 1
+    return sorted(first.values())
+
+
+async def statement_counts(
+    ingest: content_directory.Entry,
+    spec: corpus.Spec,
+    layout: corpus.Layout,
+    start: int,
+    queries: Sequence[corpus.Query],
+    servers: Sequence[Any],
+    seed: int,
+) -> dict[str, int]:
+    """The statements section: the most initial statements a call of each op of
+    `STATEMENT_OPS` sent over every server it reached, each call under a tag that names the
+    op first, as a request's `log_comment` does (`bench/ch_cost_by_op.py`). content.search:
+    `STATEMENT_CALLS` complete searches of each class; content.get: `STATEMENT_CALLS` gets
+    by address in the one-namespace class; content.write: `STATEMENT_CALLS` new documents
+    from `start` on, with their vectors' batch, in the INGEST namespace in a group no
+    reader is granted."""
+    most = dict.fromkeys(STATEMENT_OPS, 0)
+
+    async def call(op: str, run: Callable[[], Awaitable[Any]]) -> None:
+        tag = f"{op} content-ladder:{secrets.token_hex(8)}"
+        with ch.query_tag(tag):
+            await run()
+        most[op] = max(most[op], (await load.reads(servers, tag)).statements)
+
+    everyone = range(layout.groups)
+    for cls, namespaces in SCOPES.items():
+        for q in queries[:STATEMENT_CALLS]:
+            search = load.search_of(
+                namespaces, q.text, everyone, whole_org=cls == "org", early=False
+            )
+            await call("content.search", search)
+    caller = load.reader(everyone)
+    for d in get_documents(layout, everyone, STATEMENT_CALLS, seed):
+        await call("content.get", functools.partial(_get, SCOPES["one"][0], d, caller))
+    # A write to each bucket first, untagged: the first one starts the bucket's writer (its
+    # lease, placement and batch-log replay), which a write to a running writer does not.
+    warm = bucket_firsts(ingest, start)
+    docs = [corpus.document(spec, d) for d in warm]
+    await load.write_batch(ingest, docs, layout, group_index=layout.groups)
+    for doc in corpus.documents(spec, warm[-1] + 1, STATEMENT_CALLS):
+        written = functools.partial(
+            load.write_batch, ingest, [doc], layout, group_index=layout.groups
+        )
+        await call("content.write", written)
+    return most
+
+
+async def erasure_section(
+    shard: int,
+    entry: content_directory.Entry,
+    layout: corpus.Layout,
+    servers: Sequence[Any],
+    seed: int,
+) -> Results:
+    """The erasure_lookup section: `MASKED_DOCUMENTS` random documents of `KEYED_NAMESPACE`
+    (`entry`) have their versions ended, and once they are past the recount's settle time,
+    up to which the pass stages heads, the masking pass runs on the shard. A row for each
+    delete the servers logged under the pass's tag: its plan (`load.planning`) and the rows
+    it and its mutation read (`load.masking_deletes`)."""
+    docs = [d for d in range(layout.documents) if load.namespace_of(d) == KEYED_NAMESPACE]
+    picked = np.random.default_rng(seed).choice(len(docs), min(MASKED_DOCUMENTS, len(docs)), False)
+    await load.end_versions(entry, {corpus.uri_of(docs[int(i)]) for i in picked})
+    # A second past the settle time, so the servers' clock puts the heads before the cutoff.
+    await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
+    since = [await load.server_now_us(s) for s in servers]
+    plans: dict[str, load.Planned] = {}
+    with load.planning(plans):
+        await masking_pass(shard)
+    rows = []
+    for server, at in zip(servers, since, strict=True):
+        for d in await load.masking_deletes(server, at):
+            plan = plans[d.table]
+            rows.append(
+                {
+                    "table": d.table,
+                    "by_primary_key": plan.by_primary_key,
+                    "rows_read": d.rows_read,
+                    "rows_priced": plan.rows_priced,
+                }
+            )
+    return {"deletes": rows}
 
 
 def get_documents(
