@@ -12,9 +12,8 @@ from unittest import TestCase, mock
 from harbor.agents.installed.claude_code import ClaudeCode
 
 from examples.software_factory.harbor import study
-from examples.software_factory.harbor.native_environment import PLUGIN_SETTINGS
+from examples.software_factory.harbor.native_environment import FACTORY_AGENT, PLUGIN_SETTINGS
 from examples.software_factory.harbor.plugin_agent import (
-    FACTORY_AGENT,
     PLUGIN_DIR,
     FactoryClaudeCode,
     plugin_flags,

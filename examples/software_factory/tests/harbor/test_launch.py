@@ -16,6 +16,7 @@ from examples.software_factory.harbor import launch
 from examples.software_factory.harbor.arms import PRIMARY
 from examples.software_factory.harbor.build_recipe import COMPILER_INSTALL
 from examples.software_factory.harbor.catalog import load_evaluation
+from examples.software_factory.harbor.native_environment import FACTORY_AGENT
 
 
 class FakeDocker:
@@ -183,7 +184,7 @@ class PublicLauncher(unittest.TestCase):
         self.assertEqual(plan["native_model"], "claude-sonnet-5-5")
         native = plan["native_solver"]
         agent = launch.read(launch.ROOT / launch.HERE / "agent.json")
-        self.assertEqual(native["name"], agent["name"])
+        self.assertEqual(native["import_path"], FACTORY_AGENT)
         self.assertEqual(native["options"]["version"], agent["version"])
         self.assertEqual(native["options"]["append_system_prompt"], agent["append_system_prompt"])
         self.assertEqual(plan["arms"], list(PRIMARY))

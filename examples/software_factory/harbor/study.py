@@ -43,6 +43,7 @@ from .launch import native_model
 from .mcp_qualification import STARTUP_COUNTS, verify_catalog
 from .metrics import known_total, paid_token_totals
 from .native_environment import (
+    FACTORY_AGENT,
     PROXY_ENV,
     agent_settings,
     claude_code_options,
@@ -50,7 +51,7 @@ from .native_environment import (
     load_credentials,
 )
 from .native_metrics import measurements
-from .plugin_agent import FACTORY_AGENT, PLUGIN_DIR
+from .plugin_agent import PLUGIN_DIR
 from .profiles import load_profile
 from .project_guidance import SUBMISSION_NOTE, agent_image, guidance, task_instruction
 from .project_guidance import stage as stage_guidance

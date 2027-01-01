@@ -48,8 +48,9 @@ tests and linked history. Claude chooses its tools. The baseline uses the
 common image and local tools. The protocol freezes the instruction text and
 hash. Published runs retain the guidance from their serving revision.
 
-Every arm runs one solver: Harbor's Claude Code agent, which loads the plugin
-with `--plugin-dir` when the attempt's task env holds its settings. A Loom
+Every arm runs one solver: the factory's subclass of Harbor's Claude Code agent,
+which loads the plugin with `--plugin-dir` when the attempt's task env holds its
+settings. A Loom
 attempt's settings name the server, the attempt's token, its org and, for a memory
 arm, its memory namespace; the baseline's task holds none. The plugin's hooks add
 Loom context when the session starts and with the prompt, and its session-end hook
@@ -63,7 +64,10 @@ frozen index. The fairness audit checks the scheduled configuration, the plugin'
 settings and tree, and the native startup receipt.
 Harbor scores every completed attempt, including sessions that receive no Loom
 source. The comparison reports source delivery and selected tool calls alongside
-the outcome. Local search remains available to every arm.
+the outcome; source delivery counts Loom tool results, not source the plugin's hooks
+add. Local search remains available to every arm, except that in the Loom arms the
+plugin's code hook answers a whole-file read of a large indexed file, or a one-file
+symbol search, from the index.
 
 Three public issues, five arms and three repeats produce 45 coding sessions.
 Six base/reference controls qualify the grader without model calls. Nine blind

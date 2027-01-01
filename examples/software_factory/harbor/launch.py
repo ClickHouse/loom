@@ -25,7 +25,7 @@ from .catalog import load_evaluation
 from .conventions import ConventionsMissing, conventions_path
 from .corrections_report import Refused, earlier_launch, summary_lines
 from .host_tunnel import HostTunnel
-from .native_environment import claude_code_options
+from .native_environment import FACTORY_AGENT, claude_code_options
 from .pricing import PER_ATTEMPT_HIGH_USD
 from .project_guidance import guidance
 from .workspace import BINDINGS_ENV, MANIFEST_ENV
@@ -186,7 +186,7 @@ def plan(
         "native_provider": "anthropic",
         "native_model": native_model(root),
         "native_solver": {
-            "name": solver["name"],
+            "import_path": FACTORY_AGENT,
             "options": claude_code_options(solver, attempt_budget_usd),
         },
         "arms": list(ARMS),
@@ -211,7 +211,7 @@ def plan(
             "memory_namespaces": memory_attempts,
             "seeded_memory_attempts": seeded_attempts,
             "memory_disabled_primary_attempts": cases * repeats * len(PRIMARY) - memory_attempts,
-            "delivery": "The Loom plugin: optional tools, and hooks that add recalled records",
+            "delivery": "The Loom plugin as a user runs it: optional tools and its hooks",
         },
         "paid_requests": False,
     }

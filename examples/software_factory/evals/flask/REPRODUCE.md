@@ -133,9 +133,10 @@ judgments.
 The pinned egress proxy can reuse an upstream HTTP connection after the server has
 closed it, causing the next tool request to reset before reaching Loom. The
 plugin's requests cannot ask to close each connection, so the owned server keeps
-an idle connection open for an hour (`LOOM_KEEP_ALIVE_S`). Only a gap of over an
-hour between two Loom calls of one attempt still resets the second. This needs no
-retries or execution deadlines and does not change the tools available to Claude.
+an idle connection open for an hour (uvicorn's `--timeout-keep-alive`). Only a gap
+of over an hour between two Loom calls of one attempt still resets the second.
+This needs no retries or execution deadlines and does not change the tools
+available to Claude.
 
 Harbor trajectories supply tool calls and native reported cost, with a marked
 estimate when reported cost is unavailable. Token totals come from the result event

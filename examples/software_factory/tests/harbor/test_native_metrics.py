@@ -199,6 +199,7 @@ class NativeMeasurements(TestCase):
             row = initialization(root)
             self.assertEqual(row["loom_connection_at_start"], "pending")
             self.assertEqual(row["loom_tools_advertised"], 1)
+            self.assertEqual(row["loom_tool_names"], ["loom_code_search"])
             self.assertTrue(row["loom_plugin_loaded"])
             self.assertTrue(row["loom_code_skill_loaded"])
             self.assertTrue(row["loom_memory_skill_loaded"])

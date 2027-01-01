@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from examples.software_factory.harbor.build_recipe import PYTHON_IMAGE
-from examples.software_factory.harbor.provision import Provisioner, owned_server_env
+from examples.software_factory.harbor.provision import Provisioner
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -345,18 +345,14 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(list((self.provision.output / "private").iterdir()), [])
 
     def test_owned_server_keeps_idle_connections_for_the_plugin_behind_the_proxy(self):
-        env = owned_server_env(
-            ch_secret="c",
-            jwt="j",
-            sealing="s",
-            gateway={"token": "t", "url": "u"},
-            commit="abc",
-            label="prefix",
-        )
-        # The docs promise an hour; serve.sh's own default closes an idle one after 5 s.
-        self.assertGreaterEqual(int(env["LOOM_KEEP_ALIVE_S"]), 3600)
-        serve = (ROOT / "scripts/serve.sh").read_text()
-        self.assertRegex(serve, r"--timeout-keep-alive \"\$\{LOOM_KEEP_ALIVE_S\b")
+        # The factory runtime starts uvicorn itself; its default closes an idle one after 5 s.
+        recipe = (
+            ROOT / "examples/software_factory/harbor/runtime-stage.dockerfile.inc"
+        ).read_text()
+        command = json.loads(recipe.split("\nCMD ", 1)[1].splitlines()[0])
+        self.assertEqual(command[:2], ["/opt/venv/bin/uvicorn", "server.main:app"])
+        keep_alive = command[command.index("--timeout-keep-alive") + 1]
+        self.assertGreaterEqual(int(keep_alive), 3600)
 
     def test_cleanup_never_removes_a_resource_with_another_owner(self):
         self.provision._record("created", kind="container", name="exact-owned-name", id="c" * 64)

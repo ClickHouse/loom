@@ -24,7 +24,6 @@ from harbor.utils.env import resolve_env_vars
 
 from .native_environment import PLUGIN_SETTINGS
 
-FACTORY_AGENT = "examples.software_factory.harbor.plugin_agent:FactoryClaudeCode"
 # The plugin checkout copied into the image. Harbor points CLAUDE_CONFIG_DIR at a
 # fresh folder per run, so a plugin installed into a home directory is never loaded.
 PLUGIN_DIR = "/opt/loom-src/integrations/claude-code-plugin"

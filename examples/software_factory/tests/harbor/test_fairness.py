@@ -15,6 +15,7 @@ from examples.software_factory.harbor import study
 from examples.software_factory.harbor.fairness import (
     audit_fairness,
     native_mcp_available,
+    plugin_plane,
     plugin_treatment,
 )
 from examples.software_factory.harbor.index import TABLES
@@ -24,12 +25,12 @@ from examples.software_factory.harbor.mcp_qualification import (
     qualify,
 )
 from examples.software_factory.harbor.native_environment import (
+    FACTORY_AGENT,
     PLUGIN_SETTINGS,
     agent_settings,
     attempt_env,
     env_settings,
 )
-from examples.software_factory.harbor.plugin_agent import FACTORY_AGENT
 from examples.software_factory.harbor.project_guidance import guidance, stage, task_instruction
 from examples.software_factory.harbor.runtime import read, tree_sha256, write
 
@@ -246,6 +247,19 @@ class NativeTreatment(TestCase):
             settings = tomllib.loads(agent_settings(protocol, slot))["agent"]
             self.assertEqual(settings["user"], "agent")
             self.assertEqual(set(settings) - {"network_mode", "allowed_hosts"}, {"user"})
+
+    def test_a_session_lists_only_its_planes_loom_tools(self):
+        code = {"tool_names": ["loom_code_grep", "loom_code_search"]}
+        for names, expected in (
+            (["loom_code_grep"], True),
+            # A session that lists its deferred tools later lists none at start.
+            ([], True),
+            (["loom_code_grep", "loom_memory_set"], False),
+            (None, False),
+        ):
+            with self.subTest(names=names):
+                self.assertIs(plugin_plane({"loom_tool_names": names}, code), expected)
+        self.assertIs(plugin_plane({"loom_tool_names": ["loom_code_grep"]}, {}), False)
 
     def test_plugin_treatment_needs_every_flag_and_the_frozen_tree(self):
         with tempfile.TemporaryDirectory() as directory:

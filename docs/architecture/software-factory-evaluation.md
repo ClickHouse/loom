@@ -1,12 +1,14 @@
 # Software factory evaluation
 
 The evaluator asks a coding agent to fix a public issue in its ordinary checkout.
-Harbor runs its built-in Claude Code agent, collects its native trajectory and
-passes the resulting implementation to a separate hidden verifier. The evaluator
-provides no custom coding loop, source tools, forced retrieval or completion review;
-the Loom arms run Loom's Claude Code plugin, whose hooks add Loom context as they do
-for a user. Claude chooses its reads, edits, commands, retrieval and stopping point,
-unless a per-attempt budget cap ends the session first.
+Harbor runs Claude Code through the factory's solver, collects its native trajectory
+and passes the resulting implementation to a separate hidden verifier. The evaluator
+provides no custom coding loop, source tools or completion review. The Loom arms run
+Loom's Claude Code plugin as a user does: its hooks add Loom context, and its code
+hook answers a whole-file read of a large indexed file, or a one-file symbol search,
+from the index instead of running it. Otherwise Claude chooses its reads, edits,
+commands, retrieval and stopping point, unless a per-attempt budget cap ends the
+session first.
 
 ## Shared execution and project profiles
 
@@ -79,9 +81,9 @@ Loom arms load Loom's Claude Code plugin, which brings its MCP server, hooks and
 skills. Every arm runs one solver, Harbor's Claude Code agent with one change: it
 adds the attempt's task env to its own and, when that env holds the plugin's
 settings, loads the plugin with `--plugin-dir`. Harbor starts the task's container
-with that env but scrubs secret values from a trial's files only by the agent's env,
-so the merge is what keeps the attempt's token out of them. The baseline's task holds
-no settings, so it runs Harbor's own command.
+with that env but scrubs secret values from a trial's files by the agent's and the
+verifiers' env, not the task's, so the merge is what keeps the attempt's token out of
+them. The baseline's task holds no settings, so it runs Harbor's own command.
 Every image carries Node for the hooks; the Loom image adds two layers, the plugin
 checkout and the project instructions, because one copy of both would rewrite the
 owner of `/opt` and `/workspace`.

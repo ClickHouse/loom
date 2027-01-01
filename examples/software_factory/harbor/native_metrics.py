@@ -34,6 +34,11 @@ def is_loom_tool(name: str) -> bool:
     return name.startswith(LOOM_TOOL_PREFIXES)
 
 
+def loom_tool_name(name: str) -> str:
+    """A Loom tool's name on the server, without the client's MCP prefix."""
+    return next(name[len(prefix) :] for prefix in LOOM_TOOL_PREFIXES if name.startswith(prefix))
+
+
 def hook_context(row: dict) -> str:
     """The context a `hook_response` row's hook added to the session, else ''. Claude
     Code takes `additionalContext` from a hook's JSON output and adds plain output as
@@ -57,6 +62,7 @@ def initialization(trial: Path) -> dict:
         (
             "loom_connection_at_start",
             "loom_tools_advertised",
+            "loom_tool_names",
             "loom_plugin_loaded",
             "loom_code_skill_loaded",
             "loom_memory_skill_loaded",
@@ -106,6 +112,9 @@ def initialization(trial: Path) -> dict:
             if status in {"connected", "pending", "failed", "disabled", "needs-auth"}
             else None,
             loom_tools_advertised=sum(is_loom_tool(name) for name in tools)
+            if tools is not None
+            else None,
+            loom_tool_names=sorted(loom_tool_name(name) for name in tools if is_loom_tool(name))
             if tools is not None
             else None,
             loom_plugin_loaded=any(p.get("name") in LOOM_PLUGIN_NAMES for p in plugins)

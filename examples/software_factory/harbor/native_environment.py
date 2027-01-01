@@ -13,6 +13,8 @@ PROXY_ENV = dict.fromkeys(
     ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"), ""
 )
 PLUGIN_NAME = "clickhouse-loom"
+# The solver every study job names by import path (plugin_agent.FactoryClaudeCode).
+FACTORY_AGENT = "examples.software_factory.harbor.plugin_agent:FactoryClaudeCode"
 # The task env variable that carries a Loom attempt's `--settings` text for the plugin.
 # plugin_agent.FactoryClaudeCode takes it out of the agent's env and passes it as
 # `--settings`; the container's env, which Harbor starts from the task env, still holds it.

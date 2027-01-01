@@ -9,9 +9,9 @@ from pathlib import Path
 from examples.software_factory.factory.model import digest
 
 from .index import select_snapshot
+from .mcp_qualification import verify_catalog
 from .memory import validate_history_certificate
-from .native_environment import attempt_env, claude_code_options
-from .plugin_agent import FACTORY_AGENT
+from .native_environment import FACTORY_AGENT, attempt_env, claude_code_options
 from .project_guidance import agent_image, task_instruction
 from .runtime import read, tree_sha256, verify, write
 from .scopes import selected_scopes
@@ -40,6 +40,14 @@ def plugin_treatment(result, tree, frozen, *, loaded, memory):
         all(result.get(flag) is loaded for flag in flags)
         and tree_sha256(tree) == frozen["tree_sha256"]
     )
+
+
+def plugin_plane(result, qualified):
+    """The Loom tools the session listed at start are all in the catalog setup qualified
+    for the attempt's plane: a code-only session that listed a memory tool ran the
+    plugin on the wrong plane. A session that lists its deferred tools later lists none."""
+    names = result.get("loom_tool_names")
+    return names is not None and set(names) <= set(qualified.get("tool_names") or ())
 
 
 def fairness_status(protocol):
@@ -90,6 +98,7 @@ def audit_fairness(protocol, entries, *, billing=None):
     root = Path(protocol["output_root"])
     checks, seen = [], set()
     certificate = index_certificate_matches(protocol)
+    qualified = verify_catalog(protocol)
     for entry in entries:
         order, result = entry["order"], entry["result"]
         slot = protocol["schedule"][order]
@@ -138,6 +147,7 @@ def audit_fairness(protocol, entries, *, billing=None):
                 loaded=loom,
                 memory=slot["memory_enabled"],
             ),
+            "plugin_plane": not loom or plugin_plane(result, qualified.get(str(order), {})),
             "source_certificate": certificate,
             "index_immutable": all(
                 read(root / f"live-index-{when}-{order:02d}.json") == expected
