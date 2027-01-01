@@ -168,6 +168,12 @@ def _verified_repo(
         (_MARKER, True),
         (_METHOD, True),
         (_ASSIGNMENT, True),
+        ("What happens if I write size: record.NO_VALUE = record.field() inside a class?", True),
+        ("What happens if I use size: record.NO_VALUE = record.field() in my class?", True),
+        ("With `size: record.NO_VALUE = record.field()` on the class, what happens?", True),
+        ("I write size: record.NO_VALUE = record.field(). What happens to the constructor?", True),
+        ("What happens if I use size: record.NO_VALUE = record.field() in values?", False),
+        ("What happens if I use size: record.NO_VALUE = record.field() is None?", False),
         ("If I use size: record.NO_VALUE = record.field(), what happens to the constructor?", True),
         ("With size: record.NO_VALUE = record.field() what happens?", True),
         ("Given `size: record.NO_VALUE=record.field()`, how does the constructor behave?", True),
@@ -177,6 +183,9 @@ def _verified_repo(
             True,
         ),
         (_ASSIGNMENT + " What does record.field() return?", False),
+        ("I use record.field(). What does it return? " + _ASSIGNMENT, False),
+        ("What is the return type of the factory? " + _ASSIGNMENT, False),
+        ("What does it do? " + _ASSIGNMENT, False),
         (
             "What happens if I write size: record.NO_VALUE = record.field()? What does that call return?",
             False,
@@ -259,6 +268,15 @@ async def test_a_tight_budget_keeps_the_source_of_the_decision_together(
         assert state.result.units == chosen
         assert state.result.tokens_returned <= budget
         assert state.result.pool == pool
+
+
+async def test_a_spaced_selector_is_not_trailing_prose() -> None:
+    st = _state()
+    await _window(
+        st, _pool(), "What happens if I use size: record.NO_VALUE = record.field(). clone()?"
+    )
+    assert st.body_group == ("resolve",)
+    assert st.marker_question == ""
 
 
 async def test_a_sentinel_check_can_take_an_unnamed_place_in_its_own_file(

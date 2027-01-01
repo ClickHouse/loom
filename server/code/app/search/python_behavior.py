@@ -32,6 +32,11 @@ _LOOKUP = re.compile(
 _OPTION = re.compile(r"[(,]\s*([a-z]\w*)\s*=(?!=)")
 _CALL = re.compile(r"(?<![\w.:>])([a-z]\w*)\s*\(")
 _QUALIFIED = re.compile(r"(?<![\w.:>])([a-z]\w*)\.([a-z]\w*)\s*(\([^()]*\))")
+_ARGUMENT = re.compile(
+    r"\b(how (?:can|must|should|does|will|would)) a caller "
+    r"((?:pass|supply|specify|provide|set|give) \w+(?: to (?:the )?(?:generated )?constructor)?\?)",
+    re.I,
+)
 
 
 def _visible(unit: CodeUnit) -> CodeUnit:
@@ -212,14 +217,17 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
     assignment = re.search(
         rf"(?<!\S)(?P<tick>`?)[^\W\d]\w* *: *{package}\.{re.escape(marker)}"
         rf"(?P<default> *= *{package}\.{re.escape(public)} *\( *\))(?P=tick)"
-        r"(?= *\?|,? (?i:what|how|why|when|does|can|will|would)\b)",
+        r"(?= *\?|,? (?i:what|how|why|when|does|can|will|would|inside|within|on|for|"
+        r"in (?:a|an|the|my|our|your|class) [a-z]+)\b)",
         query,
     )
     if not assignment:
         return ""
-    # A later question or an indirect reference can make the call itself
-    # the subject. Do not guess which noun a pronoun refers to.
-    before = re.split(r"(?<=[.?!]) ", query[: assignment.start()])[-1]
+    # Other questions can refer to the factory indirectly. Only a request
+    # about passing a constructor argument can precede the example.
+    *earlier, before = re.split(r"(?<=[.?!]) ", query[: assignment.start()])
+    if any("?" in s and not _ARGUMENT.fullmatch(s) for s in earlier):
+        return ""
     after = query[assignment.end() :]
     if "?" in after.rstrip("?") or re.search(
         r"\b(?:it|its|this|that|calls?|factory|function|initializer|method|returns?)\b",
@@ -236,13 +244,7 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
         "class",
         query,
     )
-    return re.sub(
-        r"\b(how (?:can|must|should|does|will|would)) a caller"
-        r"(?= (?:pass|supply|specify|provide|set|give)\b)",
-        r"\1",
-        query,
-        flags=re.I,
-    )
+    return _ARGUMENT.sub(r"\1 \2", query)
 
 
 async def place_python_behavior(
