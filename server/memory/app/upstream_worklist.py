@@ -64,6 +64,7 @@ from server.core.ch import (
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
 from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendTimeoutError
+from server.core.repo_base import _CHClient
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.app import upstream
@@ -401,11 +402,29 @@ async def count_upstream_flagged(org: str, namespace: str, *, scope: ReadFilters
     return UpstreamCount(len(found.flagged), found.capped, True)
 
 
-async def dependents_total(org: str, namespace: str, key: str, *, scope: ReadFilters) -> int:
+async def dependents_total(
+    org: str, namespace: str, key: str, *, scope: ReadFilters, ch: _CHClient | None = None
+) -> int:
     """The counted edges into `key` whose `from_key` holds a live row inside `scope`: the
-    edges into the key, then the versions at their source keys, with no kind state, which
-    whether a row is live does not read."""
-    edges = [e for e in await operator_edges.edges_into(org, namespace, [key]) if counted(e)]
+    edges into the key, read through `ch` (`counted_edges_into`), then the versions at
+    their source keys (`held_dependents`)."""
+    edges = await counted_edges_into(org, namespace, key, ch=ch)
+    return await held_dependents(org, namespace, edges, scope=scope)
+
+
+async def counted_edges_into(
+    org: str, namespace: str, key: str, *, ch: _CHClient | None = None
+) -> list[Edge]:
+    """The counted edges into `key`, read through `ch`, whatever holds their source keys."""
+    return [e for e in await operator_edges.edges_into(org, namespace, [key], ch=ch) if counted(e)]
+
+
+async def held_dependents(
+    org: str, namespace: str, edges: Sequence[Edge], *, scope: ReadFilters
+) -> int:
+    """How many of `edges` come out of a key that holds a live row inside `scope`: the
+    versions at their source keys, with no kind state, which whether a row is live does
+    not read. No edges, no read."""
     if not edges:
         return 0
     versions, _ = await upstream_reads.ladder_versions(

@@ -141,6 +141,36 @@ describe("Library download", () => {
     await waitFor(() => expect(screen.queryByText("Handbook")).toBeNull());
     expect(screen.getByLabelText("Search documents")).toHaveFocus();
   });
+
+  // The search takes the focus in the commit that takes the row out, before the row list
+  // looks for a row to hand it to: a screen reader does not start on the next row's name.
+  it("moves the focus of a deleted row to the search, never by way of the next row", async () => {
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    api.deleteKnowledge.mockImplementation(async () => {
+      await answered;
+      const rest = ROWS.filter((r) => r.source_uri !== "docs/handbook.pdf");
+      api.listKnowledge.mockResolvedValue({ rows: rest, total: rest.length, next_cursor: null });
+      return {};
+    });
+    render(<Documents />);
+    await settle();
+    await pick("Handbook", "Delete");
+    // The delete is out, and the focus is back on the menu's button, in the row.
+    const menu = screen.getByRole("button", { name: "Actions for Handbook" });
+    await waitFor(() => expect(menu).toHaveFocus());
+    const took: Array<string | null> = [];
+    const list = menu.closest(".library-documents");
+    list?.addEventListener("focusin", (e) => took.push((e.target as Element).getAttribute("aria-label")));
+    answer();
+    await waitFor(() => expect(screen.queryByText("Handbook")).toBeNull());
+    expect(screen.getByLabelText("Search documents")).toHaveFocus();
+    expect(list).toContainElement(screen.getByRole("button", { name: "Preview Text only" }));
+    // Fails with "Preview Text only" when the row list hands the focus on first.
+    expect(took).toEqual([]);
+  });
 });
 
 describe("Library preview", () => {

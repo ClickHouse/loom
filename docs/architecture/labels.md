@@ -1947,8 +1947,11 @@ These decide by the scope the caller judges by (`request_work.withhold_store_par
   `memory.outline` and `memory.backlinks`), whose number of pages, and which sources it
   reads, follow the digests it leaves out.
 - The stewardship items a list derives (`stewardship.attention`, for `stewardship.list`,
-  `curator.status`, `namespace.worklist` and a `mine` list of `knowledge.list`), read by
-  their targets' scope before the items are.
+  `curator.status`, `namespace.worklist` and a `mine` list of `knowledge.list`), by the
+  request's scope of the namespace before the items are read, whose condition reads a label
+  column wherever a memory's or a document's head read does: only a listed item's head is
+  read, and that read holds the figures back for a hidden one, so a namespace with no item
+  would otherwise keep them.
 - The one target `stewardship.get`, `stewardship.assign` and `stewardship.review` address
   (`stewardship._target_events`), by the request's scope of the namespace before its rows
   are read, whose condition reads a label column wherever a memory's or a document's head
@@ -2284,13 +2287,25 @@ row holds is also left out unless the session's latest digest is proved from row
 caller reads, since the link names the session and its place in the chain of digests
 (`link_ends.unserved_ends`). The `high` guard judges a chunk by every row it is linked to
 before those links are dropped, and the audit row of a chunk it would have held back names
-only the keys it serves. `memory.backlinks` checks the asked key before any other read,
-and when the caller is not served it, answers as for a key nothing names: `found` false,
-and nothing listed or counted. Asked for `dependents_only`, the count the dashboard
-prints before a change, it reads the key check and `dependents_total` side by side and
-nothing else, and answers 0 for a key the caller is not served. The count's reads (the
-edges into the key, then the versions at their source keys) run either way, so a key
-that only rows the caller cannot read hold sends the statements of a key no row holds.
+only the keys it serves. `memory.backlinks` checks the asked key before any other read of
+the whole answer, and when the caller is not served it, answers as for a key nothing
+names: `found` false, and nothing listed or counted. It still sends every read of the
+answer for that key, each through a client that finds no row (`curation._FindsNothing`),
+so no read goes on from what it found there: the other ends of its links, a digest's
+sources, the sharing memories' classes, a dependent's versions and a resting document's
+heads are never read. Asked for `dependents_only`, the count the dashboard prints before a
+change, it reads the key check and the edges into the key side by side, then, for a key the
+caller is served, the versions at their source keys, and nothing else
+(`curation._dependents_alone`); for a key the caller is not served it counts 0 and drops
+the edges it found, so the versions at their source keys are never read. Besides the key
+check, the statements it sends, with their parameters, are those of a key nothing names.
+The key check reads the key's rows whatever it finds; for a session digest key
+(`summary:<session>`) it also reads the session's latest digest and, when it finds one,
+that digest's source heads (`link_ends.withheld_digests`), so such a key whose digest the
+caller is not served sends one read more than one whose session has no digest. The key
+check holds the store figures back in an org that may hold a labelled row. The request's
+time and the compute of the reads besides it still grow a little with the rows they read
+at the key and drop.
 `memory.backlinks`' `evidence_count` reads a key's memories as the evidence support count
 of `memory.search` reads a hit's (`evidence_support.key_support_count`): of each identity
 of the key, under the namespace and each shadow set the caller reads, the memory of its
@@ -5598,37 +5613,104 @@ include those of hidden hits. The page is ordered and cut before any hit is judg
 columns other than the keys, their scores, their rows and their count, then by a hash of the
 keys, scores and rows, which orders only rows equal in every other column.
 
-`run.get` judges the run's trace hits and the recalled keys its row stores, which name no
-row, in one read, and leaves the keys not served out of `recalled_keys`, its `recalled`
-count and the row's metadata; a row whose stored keys are all hidden answers with no
-`recalled_keys` in its metadata, as one that stored none does. `run.list` leaves
-`recalled_keys` out of each row's metadata and judges none: a `memory_key IN` list cannot
-use `loom.memory`'s primary key, so judging a page's stored keys would read up to every row
-the namespace holds, on each page. `run.complete` leaves them out of its `recalled` count,
-which it counts under a narrowed request too, as it names no key. A client's close counts
-before it writes anything, so a count that fails writes nothing and its retry starts clean;
-a close the server makes (an idle run's sweep, a session's end) counts none. A client's
-close whose wait for Postgres fails is not refused, since a session's end sends it once: it
-is stored as with the trace log off, its `recalled` -1, and nothing it writes follows the
-count. The wait comes before any trace page is read, so that answer follows the lag alone,
-never the keys. The per-item decision check these reads add for a decision's key
-(`keys_held`, the rule's `live_only`) runs in the same private work and behind the same
-wait for Postgres.
+`run.get` judges the run's trace hits, the recalled keys its row stores and the keys of the
+report it stores (`memories_used`, `misled`, `likely_used`), which name no row, in one read,
+and leaves the keys not served out of `recalled_keys`, its `recalled` count, the row's
+metadata and those lists, with the version beside each `memories_used` key left out; a row
+whose stored recalled keys are all hidden answers with no `recalled_keys` in its metadata,
+as one that stored none does. `run.reliance` judges the keys of the run's stored report by
+the same rule, in one read whenever it finds the row, and leaves a key not served, with its
+version, out of the report it answers, so a receipt of that key lists it as served
+unreported; the items its receipts name are listed without this rule. `run.list` leaves
+`recalled_keys` out of each row's metadata: nothing reads them from `run.list`, and up to
+500 keys a run would add up to 100,000 keys to the page's read. It judges the report lists
+and the `memories_written` its rows store by the same rule, those the request's `fields`
+serve (`memories_used` for `used_versions`, every list when it names no field), in one read
+a page, made whenever the fields serve one, so neither its statements nor its answer while
+ClickHouse lags tells a page of hidden keys from one of none. A projection without them
+reads nothing. For a scope that may hide a row the read is handed no key, judges none and
+serves none; only the request's wait for Postgres runs. For any other it judges the page's
+distinct keys in one statement, sent in a table of the request's body (`reads.hidden_keys`,
+as every caller of it sends them), then reads the shadow's live label sets and its rows of
+other sets, as for any hit judged by its name. Since a `memory_key IN` list narrows
+`loom.memory`'s primary key past `(org, namespace)` only where agent, user and session
+repeat across granules, the first takes up to every row the namespace and its shadow hold,
+as private work. The work on the event loop between its awaits grows with the keys (their
+encoding, the rows they answer, each row's label test), and no deadline cuts it: on a loaded
+machine its longest stall of the loop was about 45 ms at 5,000 keys and 100 ms at 10,000. So
+a page of more than 5,000 distinct keys (`STORED_KEYS_JUDGED_MAX`) judges none and reads
+nothing: every list the fields serve answers empty and `degraded` names
+`stored_keys_unread`, and a smaller `limit` keeps a page under the bound. A request whose
+filter, order or fields read the lists waits for Postgres once, as private work, within what
+is left of `run.list`'s judged latency budget (`budgets.judged_budget_ms`, the budget with
+the gates' waits it does not price added back), at least 100 ms. The wait for ClickHouse
+stops 25 ms short of that (`_STORED_KEYS_WAIT_RESERVE_S`): room for the barrier's read
+before it and the two backlog reads after its last pause, which ends at its cap
+(`wait_searchable`), so a wait past it ends on its own and `loom.pg.search_wait_ms` records
+it. The deadline stays the backstop, chiefly for the barrier's read. The reserve's cost is
+lag the deadline alone would have waited out, which answers unread: at the default 200 ms
+budget the wait gets about 165 ms where the deadline allowed about 190. Its fold's
+check and its page's judgment both read after that one wait, and the judgment runs within
+what is left of the budget once the page is read, at least 100 ms too. When the wait fails
+or runs past its time, the judgment runs past its own, or the key read answers more rows
+than its keys' ceiling, every list the fields serve answers empty and `degraded` names
+`stored_keys_unread`: no key is served unjudged, and the page still answers. Postgres down
+or this process's pool busy at the wait fails it as ClickHouse's lag does, and so answers
+200 with the lists unread. A failure of any other read fails the op, a Postgres pool's or
+connection's failure of the live-set read included, which answers 503: the same failure
+answers unread at the wait and fails the op a few milliseconds later. Whether a page's lists
+answer unread follows the wait, the count of keys its rows store, the rows stored at them
+and the namespace's rows, never which of them are hidden. The bound counts the distinct keys
+of every list the fields serve, those the judgment leaves out for a caller served stored
+keys among them: a key whose rows are no longer stored, and a per-item decision's key whose
+live row is in the mirror. The relied-on orders already read the count of a run's
+`memories_used` keys, but not of the other lists, so by varying `limit` and `fields` near
+5,000 keys such a caller can roughly count a page's keys of those two kinds. A caller whose
+labels may hide a row is handed no key, and the bound gives it no such signal. Its
+memory-activity fold (`memory_activity`), its `total` and its relied-on orders read the
+lists in the statement that pages the runs. Before it, the part of the rule that holds for
+every key of the namespace alike is taken (`key_holders.names_served`): the scope hides no
+row of the namespace and its shadow, reads each of the shadow's live label sets, read again
+past its cached copy, and the shadow holds no `loom.memory` row of a set no longer stored.
+The two reads run as private work, after the request's wait, only for a request whose filter
+or order reads the lists and a scope that hides no row. Where a check fails, or the wait
+does, they read every run's lists as empty, as its rows answer them, so none of them follows
+the keys hidden from the caller; a failed wait is noted as `stored_keys_unread`. Otherwise
+they read the lists as stored. Whether the reads run follows the request and the scope; what
+they answer is the same for every run of the namespace and reads no stored key. The fold,
+not the lists, shows that answer: a page whose stored keys are all hidden answers its lists
+empty while the check passes too. For a caller served stored keys, the fold, `total` and the
+relied-on orders still count two kinds of key the lists leave out: a key whose rows are no
+longer stored, and a per-item decision's key whose live row a narrowing moved out of the
+namespace into the mirror, which the lists leave out by `live_only`.
+`run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
+under a narrowed request too, as it names no key. A client's close counts before it writes
+anything, so a count that fails writes nothing and its retry starts clean; a close the
+server makes (an idle run's sweep, a session's end) counts none. A client's close whose wait
+for Postgres fails is not refused, since a session's end sends it once: it is stored as with
+the trace log off, its `recalled` -1, and nothing it writes follows the count. The wait
+comes before any trace page is read, so that answer follows the lag alone, never the keys.
+The per-item decision check these reads add for a decision's key (`keys_held`, the rule's
+`live_only`) runs in the same private work and behind the same wait for Postgres, and only
+for a hit the scope may serve: a scope that may hide a row runs none for a key that names no
+row.
 `run.get`, `run.complete` and `memory.outcome_run` read a run's distinct trace hits, each a
-key with the row the trace names for it, in key order, 10,000 a page
+key with the row the trace names for it, in key order, 5,000 a page
 (`key_holders.run_keys_served`), judge each page and read the next until the hits run out
 or the keys of the served hits fill the cut and the page ends past the last of them, so a
 key left out takes no place in the cut, and the last key's hits from other rows on the next
-page are judged too. The label scope is read first, on the request, then the wait for
-Postgres, once for the run before its first page, which each page's judgment finds taken:
-it runs for every run, and its refusal does not tell a run of one page from one whose hits
-left out took more. Each page and its judgment are private work: a page past the first is
-read only because hits left out made the cut short or the last key's hits ran past the
-page, and the first reads the bytes of hidden hits. The log is sorted by namespace and
-time, with no index on the run: `run.get` and `run.complete` read it from a minute before
-the run's start, which skips the rows logged earlier, so a search labelled with the run's
-id more than a minute before its `run.begin` is not counted; `memory.outcome_run` holds no
-run row, so each page it reads scans every row the namespace's log keeps.
+page are judged too. A page's judgment is one stretch of the event loop's work, which grows
+with its hits as `run.list`'s does with its keys; the page's size sets how many pages a run
+takes, never which keys are served. The label scope is read first, on the request, then the
+wait for Postgres, once for the run before its first page, which each page's judgment finds
+taken: it runs for every run, and its refusal does not tell a run of one page from one whose
+hits left out took more. Each page and its judgment are private work: a page past the first
+is read only because hits left out made the cut short or the last key's hits ran past the
+page, and the first reads the bytes of hidden hits. The log is sorted by namespace and time,
+with no index on the run: `run.get` and `run.complete` read it from a minute before the
+run's start, which skips the rows logged earlier, so a search labelled with the run's id
+more than a minute before its `run.begin` is not counted; `memory.outcome_run` holds no run
+row, so each page it reads scans every row the namespace's log keeps.
 `memory.outcome_run` judges only the hits that can take credit: a hit whose trace names
 its row, a row of the namespace itself, at a key that can name a memory row
 (`ops._creditable_hits`). A key none of whose such hits is served is neither credited nor
