@@ -1156,11 +1156,11 @@ says; then:
    them ([labels](../architecture/labels.md#every-rewrite-carries-them)). The dry run
    says when it would.
    After a Postgres restore, `--apply` also stores in the label removal summary each
-   removal entry a ClickHouse row carries, since ClickHouse keeps the rows published after
-   the point and a row whose entry the restored summary lacks would be read by every
-   reader its removal leaves out
-   ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That read scans
-   every table whose rows carry removals, so an applied reconcile of either store runs
+   removal entry a ClickHouse row carries, or a decision purge recorded of a purged
+   decision's label, since ClickHouse keeps the rows published after the point and a row
+   whose entry the restored summary lacks would be read by every reader its removal leaves
+   out ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That read
+   scans every table whose rows carry removals, so an applied reconcile of either store runs
    under the deadline of the republish's bulk statements, not the read timeout.
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
@@ -1619,7 +1619,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   after the point; a redacted
   version that is the copy's live head again (the write that replaced it was lost) is
   scrubbed in place, and so is the plan item of the correction that published it, which
-  the copy may still hold. A user erasure's replay ends with the Postgres side of the
+  the copy may still hold. A version an `anonymize` expiry wrote is one of those
+  redactions only where a redaction scrubbed it ([scrubbing
+  history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)),
+  and that redaction runs again with no reason and no actor, while each row the expiry
+  stamped keeps its reason. A user erasure's replay ends with the Postgres side of the
   rewrite of the user's name on other writers' documents (`document_people.scrub`),
   whatever the restored ledger row records: `<erased>` stands in for a name set up to
   the second the erasure completed in, in the restored heads and owed rows but those of a

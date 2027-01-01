@@ -10,6 +10,7 @@ they call, and a provider round trip has no place in a statement corpus.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import functools
 import importlib
@@ -25,6 +26,7 @@ from typing import Any
 
 from server.auth.context import OrgScopeFilter
 from server.core import label_scope
+from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
 from server.core.naming import not_reserved_sql, shadow_of
 from server.core.tag_sql import TagFilter
@@ -3907,13 +3909,24 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.set_edge_state([edge], state="deleted", cause="retention", ch=ch)
     await store.set_edge_state([edge], state="deleted", cause="erasure", ch=ch)
+    # A purge records each head's label on its key's edges, which its deleted edge keeps.
+    # Every read back answers the seeded edge with no label, so the record writes each of
+    # its rounds and then stops the purge.
+    with contextlib.suppress(PreconditionFailedError):
+        label = (NS, ("r#0:default_label",))
+        await store.record_purged_labels(
+            ORG, {key: (_UUID, label)}, uncertain=lambda _: None, ch=ch
+        )
+    await store.set_edge_state(
+        [edge], state="deleted", cause="retention", recorded_label=True, ch=ch
+    )
     await store.rewrite_edges([(edge, 5)], form=c["rewrite"], ch=ch)
     await store.fold_edges(ORG, [edge], ch=ch)
     await store.pin_edges(ORG, [edge], _UUID, ch=ch)
     await store.stamp_versions(ORG, key, [_UUID], active_id=None, cause="redact", ch=ch)
     await store.drop_edges(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
-    await store.kept_edges(ORG, NS, 20, ch=ch)
+    await store.kept_edges(ORG, NS, 20, scope=LabelScope(targets=(NS,)), ch=ch)
     # A decision filter's check of the keys found: by one origin, and by `recorded` (any).
     await store.keys_of_origin(ORG, NS, ["k1"], "chat", ch=ch)
     await store.keys_of_origin(ORG, NS, ["k1"], "recorded", ch=ch)
@@ -3970,6 +3983,10 @@ _DECISION_EDGE_ROWS = rows_by_substring(
                 "speaker": "Ana",
                 "speaker_keys": [],
                 "record_ids": [_UUID],
+                "memory_id": _UUID,
+                "version": 5,
+                "label_namespace": "",
+                "label_removed": [],
             }
         ]
     }
@@ -4297,9 +4314,9 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a page of deleted documents (`knowledge.list deleted_only`): the
-    page, with and without a cursor and prefixes, then the removal events of its
-    addresses and the retirement rows of its sources; and the move row `knowledge.restore`
-    reads for one deleted address."""
+    page, with and without a cursor and prefixes, then the removal events of its rows
+    under the namespace and its derived shadow and the retirement rows of its sources; and
+    the move row `knowledge.restore` reads for one deleted address."""
     from server.knowledge.store import deletions, documents
 
     since = _dt.datetime(2026, 1, 1)
@@ -4313,7 +4330,9 @@ async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=51,
         ch=ch,
     )
-    await deletions.removal_events(ORG, NS, {"a.md": since, "b.md": since}, ch=ch)
+    await deletions.removal_events(
+        ORG, NS, {(NS, "a.md"): since, (shadow_of(NS), "b.md"): since}, ch=ch
+    )
     await deletions.retirements(
         ORG, NS, ["drive"], since=since, until=_dt.datetime(2026, 2, 1), ch=ch
     )

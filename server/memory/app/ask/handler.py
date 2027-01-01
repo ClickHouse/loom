@@ -419,7 +419,7 @@ async def _handle_prepared_ask(
         _record_contradiction(input, res)
         _schedule_deferred_consistency(input, res)
 
-    _grounding = _grounding_for(res, retrieval_query, input)
+    _grounding = _grounding_for(res.memory_keys, res.results, retrieval_query, input)
     out = MemoryAskOutput(
         answer=res.answer,
         source_class=_served_class(res),
@@ -498,15 +498,17 @@ def _upstream_changed_keys(res: MemoryAskResult) -> list[str]:
     return [k for k in res.memory_keys if k in flagged]
 
 
-def _grounding_for(res: MemoryAskResult, retrieval_query: str, input: MemoryAskInput) -> Any:
-    """Score the citations (sessions, window consistency)."""
+def _grounding_for(
+    keys: list[str], hits: list[Any], retrieval_query: str, input: MemoryAskInput
+) -> Any:
+    """Score the citations `keys` over `hits` (sessions, window consistency)."""
     from server.memory.domain.answer_grounding import Grounding, grounding_of
     from server.memory.domain.question_window import resolve_time_window
 
     try:
         return grounding_of(
-            list(res.memory_keys or []),
-            list(res.results or []),
+            list(keys),
+            list(hits),
             window=resolve_time_window(retrieval_query, input.observation_date),
         )
     except Exception as e:  # noqa: BLE001 - telemetry, never blocks the answer

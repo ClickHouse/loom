@@ -6,6 +6,9 @@
   in `degraded`, over HTTP and MCP; it is deleted and erased as any other.
 - `namespace.restore` refuses a snapshot that holds a deeper value, naming the memory,
   and writes nothing.
+
+`memory.set`'s refusal of a `confidence` that is no finite Float32 value is here too: it
+stores nothing, and a finite confidence is stored and read back.
 """
 
 from __future__ import annotations
@@ -67,6 +70,14 @@ class _Caller:
 
     async def post(self, op: str, body: dict[str, Any]) -> httpx.Response:
         return await past_rate_limit(lambda: self._client.post(f"/v1/{op}", json=body))
+
+    async def sent(self, op: str, body: bytes) -> httpx.Response:
+        """`POST /v1/{op}` with `body` as the bytes given: JSON text a client library
+        does not write, such as a bare `NaN`."""
+        headers = {"Content-Type": "application/json"}
+        return await past_rate_limit(
+            lambda: self._client.post(f"/v1/{op}", content=body, headers=headers)
+        )
 
     async def ok(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         r = await self.post(op, body)
@@ -180,6 +191,48 @@ async def test_a_write_refuses_a_value_nested_past_the_bound_and_stores_one_at_i
     await caller.ok("memory.set", {**caller.ident, "memory_key": "at", "value": _arrays(100)})
     read = await caller.ok("memory.get", {**caller.ident, "memory_key": "at"})
     assert read["value"] == _arrays(100) and "degraded" not in read
+
+
+async def test_a_write_refuses_a_confidence_that_is_no_finite_float32_and_stores_one_that_is(
+    caller: _Caller,
+) -> None:
+    """Fails when `memory.set` stores a confidence sent as a literal past a float's
+    range, a bare `Infinity`, a bare `NaN` or a finite number past a Float32's range, or
+    answers one with anything but the validation refusal that names the field; or when a
+    finite confidence is not stored and read back."""
+    key = {**caller.ident, "memory_key": "unsure"}
+    rest = json.dumps({**key, "value": "v"})
+    for confidence in ("1e999", "Infinity", "NaN"):
+        body = f'{rest[:-1]}, "confidence": {confidence}}}'.encode()
+        refused = await caller.sent("memory.set", body)
+        assert refused.status_code == 422, (confidence, refused.status_code, refused.text[:300])
+        detail = refused.json()["detail"]
+        assert detail["code"] == "VALIDATION_FAILED", (confidence, detail)
+        assert detail["errors"] == [
+            {
+                "type": "finite_number",
+                "loc": ["confidence"],
+                "msg": "Input should be a finite number",
+            }
+        ], (confidence, detail)
+    for confidence in ("1e39", "-3.5e38"):
+        body = f'{rest[:-1]}, "confidence": {confidence}}}'.encode()
+        refused = await caller.sent("memory.set", body)
+        assert refused.status_code == 422, (confidence, refused.status_code, refused.text[:300])
+        detail = refused.json()["detail"]
+        assert detail["code"] == "VALIDATION_FAILED", (confidence, detail)
+        assert detail["errors"] == [
+            {
+                "type": "float32_number",
+                "loc": ["confidence"],
+                "msg": "Input should be a number a Float32 holds",
+            }
+        ], (confidence, detail)
+    assert (await caller.ok("memory.get", key))["found"] is False
+
+    await caller.ok("memory.set", {**key, "value": "v", "confidence": 0.5})
+    read = await caller.ok("memory.get", key)
+    assert read["found"] is True and read["confidence"] == 0.5
 
 
 @pytest.mark.parametrize("depth", [300, 5_000])

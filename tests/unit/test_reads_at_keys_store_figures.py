@@ -11,13 +11,16 @@ rule's ladder and change reads (`upstream_reads._ladder`, `pg_head_versions`,
 (`working_memory._block_rows`, `_render_rows`, `_pg_write`), a knowledge write's pair
 (`source_claims.document_pair`), and the curator's reads of memory (`curator.rows_by_key`,
 `rows_by_identity`, `unpinned_ids`, `shown_chars`, `cited_evidence`, the capped
-`failed_keys`, `served_days` and `receipt_reads.broad_readers`, and the scans
-`rows_tagged`, `pinned_rows` and `citing_rows`) and of the served-read log and the usage
-labels by id (`curator.served_days_of`, `used_since`), each before an empty list too. The
-rows and bytes such a read takes grow with a row under the names it reads (at its keys, for
-a keyed read) that its caller is not served, so a request whose label scope reads a label
-column holds its store figures back (`request_work.withhold_store_parts_under`). Under the
-plain filter the request holds them back in an org that may hold a labelled row
+`failed_keys`, `served_days` and `receipt_reads.broad_readers`, the scans `rows_tagged`,
+`pinned_rows` and `citing_rows`, the proposal counts `proposal_queue` and
+`proposals_filed`, the opinions' `chosen_rows`, `opinion_rows` and `opinion_texts`, and
+the pass's `publication_keys`) and of the served-read log and the usage labels by id
+(`curator.served_days_of`, `used_since`), each before an empty list too, and the
+stewardship derivation (`stewardship.attention`). The rows and bytes such a read takes
+grow with a row under the names it reads (at its keys, for a keyed read) that its caller
+is not served, so a request whose label scope reads a label column holds its store
+figures back (`request_work.withhold_store_parts_under`). Under the plain filter the
+request holds them back in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`): a table sorts by namespace name, so once the parts
 merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow sorted
 beside it, which a read at any key there reads too. A read or a write that takes the rows
@@ -30,9 +33,12 @@ reads, in an org that may hold a labelled row; one that holds them back under th
 filter in an org that holds none; a `working_memory.get` whose `Server-Timing` tells a
 hidden block from no block; a `memory.history` whose `Server-Timing` tells a key whose
 every version is hidden from a key never written; a `decision.pr_block` whose
-`Server-Timing` tells runs whose every decision is hidden from runs that recorded none; and
-a `curator.status` `pin` section whose `Server-Timing` tells a hidden row at what it reads
-from none.
+`Server-Timing` tells runs whose every decision is hidden from runs that recorded none; a
+`curator.status` `pin` section whose `Server-Timing` tells a hidden row at what it reads
+from none; a `proposals` section whose `Server-Timing` tells a hidden proposal from none;
+a `stewardship` section whose `Server-Timing` tells an item whose target is hidden from no
+item, or a hidden row at a served item's key from none; and a `curator.opinions_request`
+plan whose `Server-Timing` tells an id of a hidden proposal from an id of none.
 """
 
 from __future__ import annotations
@@ -51,21 +57,29 @@ import pytest
 from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
+from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import decision_mark_reads, source_claims
 from server.memory import store as memory_repo
-from server.memory.api.models_curator import CuratorStatusInput
+from server.memory.api.models_curator import (
+    CuratorOpinions,
+    CuratorOpinionsRequestInput,
+    CuratorStatusInput,
+)
 from server.memory.api.models_working_memory import WorkingMemoryGetInput
 from server.memory.app import (
     copy_rules,
+    curator_requests,
     curator_status,
     decision,
     move,
     pr_block,
     receipt_reads,
+    stewardship,
     working_memory,
 )
 from server.memory.app.search import evidence_support
+from server.memory.domain import curator as codes
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_identity import KEY_HEX
@@ -83,6 +97,7 @@ from server.memory.store import (
     upstream_reads,
 )
 from server.memory.store import receipt_reads as receipt_store
+from server.memory.store import stewardship as stewardship_store
 from server.memory.store.reads import WriterKey
 from server.settings import settings
 from server.transport.http import server_timing_header
@@ -258,6 +273,19 @@ SERVED: dict[str, Read] = {
     ),
     "curator citing_rows": lambda ch: curator_store.citing_rows(
         ORG, NS, statuses=["active"], limit=5, ch=ch
+    ),
+    "curator proposal_queue": lambda ch: curator_store.proposal_queue(ORG, NS, ch=ch),
+    "curator proposals_filed": lambda ch: curator_store.proposals_filed(ORG, NS, ch=ch),
+    "curator chosen_rows": lambda ch: curator_store.chosen_rows(ORG, NS, [MID], ch=ch),
+    "curator opinion_rows": lambda ch: curator_store.opinion_rows(ORG, NS, limit=5, ch=ch),
+    "curator opinion_rows by id": lambda ch: curator_store.opinion_rows(
+        ORG, NS, limit=1, ids=[MID], ch=ch
+    ),
+    "curator opinion_texts": lambda ch: curator_store.opinion_texts(
+        ORG, NS, [{"id": MID, "version": 1}], chars=10, ch=ch
+    ),
+    "curator publication_keys": lambda ch: curator_store.publication_keys(
+        ORG, NS, prefix="", tags=[], limit=5, offset=0, ch=ch
     ),
 }
 
@@ -511,6 +539,8 @@ ASKED_FOR_NONE: dict[str, Read] = {
     "cited_evidence": lambda ch: curator_store.cited_evidence(ORG, NS, [], ch=ch),
     "served_days_of": lambda ch: curator_store.served_days_of(ORG, [], window_days=7, ch=ch),
     "used_since": lambda ch: curator_store.used_since(ORG, [], days=30, ch=ch),
+    "chosen_rows": lambda ch: curator_store.chosen_rows(ORG, NS, [], ch=ch),
+    "opinion_texts": lambda ch: curator_store.opinion_texts(ORG, NS, [], chars=10, ch=ch),
 }
 
 
@@ -898,6 +928,271 @@ async def test_a_pin_section_beside_a_hidden_row_tells_none(
     alone, beside = answers
     assert alone == beside
     assert alone is not None and not alone.items and not alone.unavailable
+    assert timing == ["app;dur=1", "app;dur=1"]
+
+
+class _QueueCH:
+    """A ClickHouse client over a namespace with no proposal the request is served. A read
+    of the memory or its history takes `hidden` rows its condition drops, and every read
+    answers no row. A statement reads 4 kB a row it reads, folded into the request as the
+    client folds a statement's summary."""
+
+    def __init__(self, hidden: int) -> None:
+        self.hidden = hidden
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        read = 1 + (self.hidden if "FROM loom.memory" in sql else 0)
+        request_work.note_ch_summary(
+            {"read_rows": read, "read_bytes": 4096 * read, "elapsed_ns": 1_000_000}
+        )
+        return []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        await self.query_all(sql, params)
+        return None
+
+
+@pytest.mark.parametrize(
+    "scope", [READS_A_SET, LEAVES_REMOVED_OUT], ids=["reads a set", "leaves removed rows out"]
+)
+async def test_a_proposals_section_beside_a_hidden_proposal_tells_none(
+    scope: LabelScope,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `curator.status` call that asks for `proposals` counts the pending proposals and
+    those filed in the last 7 days over the namespace's rows and their history, a hidden
+    proposal's rows too: the answer and `Server-Timing` are the same with and without
+    it."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    scope_of(scope)
+
+    async def running(org: str, ns: str) -> Any:
+        return curator_status._Running("off", "off", None, None, [], False)
+
+    async def judged(org: str, ns: str, *, overridden: bool, pass_figures: bool) -> Any:
+        return CuratorOpinions(), None
+
+    monkeypatch.setattr(curator_status, "_running", running)
+    monkeypatch.setattr(curator_status, "_judged", judged)
+    asked = CuratorStatusInput(org=ORG, namespace=NS, sections=["proposals"])
+    answers, timing = [], []
+    for hidden in (0, 1):
+        ch = _QueueCH(hidden)
+        monkeypatch.setattr(curator_store, "_default_client", lambda ch=ch: ch)
+        with _request():
+            served = await curator_status._figures_served(ORG, NS, scope)
+            answers.append((await curator_status._status(asked, served=served)).proposals)
+            timing.append(server_timing_header(1, narrowed=False))
+    alone, beside = answers
+    assert alone == beside
+    assert alone is not None and alone.pending == 0 and alone.filed_7d == 0
+    assert timing == ["app;dur=1", "app;dur=1"]
+
+
+@pytest.mark.parametrize(
+    "scope", [READS_A_SET, LEAVES_REMOVED_OUT], ids=["reads a set", "leaves removed rows out"]
+)
+async def test_a_request_for_opinions_naming_a_hidden_proposal_tells_none(
+    scope: LabelScope,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `curator.opinions_request` plan whose ids name only a proposal hidden from the
+    request reads the rows at those ids, the hidden one too, and passes the id over as
+    not pending: the answer and `Server-Timing` are the same as where the ids name no
+    proposal."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    scope_of(scope)
+
+    async def met(org: str, ns: str) -> None:
+        return None
+
+    async def filed_s(org: str, ns: str) -> int:
+        return 0
+
+    async def guide(org: str, ns: str) -> NamespaceGuideGetOutput:
+        return NamespaceGuideGetOutput(found=True, revision=1, content="Keep facts short.")
+
+    monkeypatch.setattr(curator_requests.gates, "first_unmet", met)
+    monkeypatch.setattr(curator_requests, "_newest_filed_s", filed_s)
+    monkeypatch.setattr(curator_requests.gates, "guide", guide)
+    asked = CuratorOpinionsRequestInput(org=ORG, namespace=NS, memory_ids=[HIDDEN_ID])
+    answers, timing = [], []
+    for hidden in (0, 1):
+        ch = _QueueCH(hidden)
+        monkeypatch.setattr(curator_store, "_default_client", lambda ch=ch: ch)
+        with _request():
+            answers.append(await curator_requests._request(asked))
+            timing.append(server_timing_header(1, narrowed=False))
+    alone, beside = answers
+    assert alone == beside
+    assert not alone.asked
+    assert [p.code for p in alone.passed_over] == [codes.PASSED_NOT_PENDING]
+    assert timing == ["app;dur=1", "app;dur=1"]
+
+
+@dataclasses.dataclass(frozen=True)
+class _StewardWorld:
+    """What a `stewardship` section reads in one namespace: the keys of agent a's
+    memories under stewardship, of which `k` is a served fact and `HIDDEN_KEY` a key only
+    a row hidden from the request holds, and the rows hidden from the request at the keys
+    the head read asks for."""
+
+    items: tuple[str, ...] = ()
+    hidden: int = 0
+
+
+class _StewardCH:
+    """A ClickHouse client over a `_StewardWorld`. The stewardship rows name every item,
+    one whose target is hidden too; the head read takes the hidden rows at its keys and
+    its condition drops them, so it serves `k` alone; the label heads of `HIDDEN_KEY` are
+    a row of the shadow under a set no scope here reads. A statement reads 4 kB a row it
+    reads, folded into the request as the client folds a statement's summary."""
+
+    def __init__(self, world: _StewardWorld) -> None:
+        self.world = world
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        params = params or {}
+        if "loom.stewardship_events" in sql:
+            rows = [_assigned(key) for key in self.world.items]
+            read = len(rows) + 1
+        elif "PREWHERE" in sql:
+            keys = [k for k in params["keys"] if k[-1] == HIDDEN_KEY]
+            rows = [_hidden_head(k) for k in keys]
+            read = len(params["keys"])
+        elif "AS value" in sql:
+            rows = [{**_HEAD, "value": "text"}]
+            read = 1
+        else:
+            rows = [_HEAD] if "k" in self.world.items else []
+            read = 1 + self.world.hidden
+        request_work.note_ch_summary(
+            {"read_rows": read, "read_bytes": 4096 * read, "elapsed_ns": 1_000_000}
+        )
+        return [dict(r) for r in rows]
+
+
+# The served fact `k` as the head read returns it.
+_HEAD: dict[str, Any] = {
+    "namespace": NS,
+    "agent": "a",
+    "user_id": "-",
+    "session_id": "-",
+    "memory_key": "k",
+    "id": MID,
+    "version": 1,
+    "sensitivity": "normal",
+    "value_len": 4,
+    "redacted": False,
+    "memory_type": "fact",
+    "source_class": "observed",
+    "updated_at": datetime(2026, 1, 1),
+    "status": "active",
+}
+
+
+def _assigned(key: str) -> dict[str, Any]:
+    """A stewardship row of agent a's `key`, assigned and never reviewed."""
+    return {
+        "target_kind": "memory",
+        "target_key": key,
+        "agent": "a",
+        "steward": "human:ana",
+        "review_every_days": 90,
+        "assigned_by": "human:ana",
+        "assigned_at": datetime(2026, 1, 1),
+        "result": "",
+        "sha256": "",
+        "target_version": 0,
+        "reviewed_by": "",
+        "reviewed_at": datetime(2026, 1, 1),
+        "target_revision": -1,
+    }
+
+
+def _hidden_head(key: tuple[str, ...]) -> dict[str, Any]:
+    """The label head at `key` of a row of the shadow under a set no scope here reads."""
+    org, _, agent, user_id, session_id, memory_key = key
+    return {
+        "org": org,
+        "namespace": SHADOW,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "memory_key": memory_key,
+        "version": 1,
+        "input_namespaces": [f"{NS}#0"],
+        "label_set_id": 2,
+        "reach_removed": [],
+        "actor": "agent:a",
+        "tombstoned_at": None,
+        "source_trace": "",
+    }
+
+
+# Each pair of namespaces a `stewardship` section reads: alone, and beside rows hidden
+# from the request.
+STEWARD_WORLDS: dict[str, tuple[_StewardWorld, _StewardWorld]] = {
+    "an item whose target is hidden": (_StewardWorld(), _StewardWorld(items=(HIDDEN_KEY,))),
+    "an item whose target is hidden, beside a served one": (
+        _StewardWorld(items=("k",)),
+        _StewardWorld(items=("k", HIDDEN_KEY)),
+    ),
+    "a hidden row at a served item's key": (
+        _StewardWorld(items=("k",)),
+        _StewardWorld(items=("k",), hidden=1),
+    ),
+}
+
+
+@pytest.mark.parametrize("world", sorted(STEWARD_WORLDS))
+@pytest.mark.parametrize(
+    "scope", [READS_A_SET, LEAVES_REMOVED_OUT], ids=["reads a set", "leaves removed rows out"]
+)
+async def test_a_stewardship_section_beside_a_hidden_row_tells_none(
+    world: str,
+    scope: LabelScope,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `curator.status` call that asks for `stewardship` reads the row of every item
+    under stewardship, one whose target is hidden from the request too, and then the head
+    of each memory target, which takes the rows at its key the request is not served:
+    the answer and `Server-Timing` are the same with and without the hidden rows, whether
+    they are an item's whole target or a row at a served item's key."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    scope_of(scope)
+    org_labels(True)
+
+    async def running(org: str, ns: str) -> Any:
+        return curator_status._Running("off", "off", None, None, [], False)
+
+    async def no_inbox(org: str, ns: str) -> str:
+        return ""
+
+    async def standing(org: str, ns: str, stewards: Any) -> Any:
+        return SimpleNamespace(problem=lambda steward: None)
+
+    monkeypatch.setattr(curator_status, "_running", running)
+    monkeypatch.setattr(curator_status.reminder_store, "reminder_inbox", no_inbox)
+    monkeypatch.setattr(stewardship, "_standing", standing)
+    asked = CuratorStatusInput(org=ORG, namespace=NS, sections=[codes.STEWARDSHIP])
+    answers, timing = [], []
+    for each in STEWARD_WORLDS[world]:
+        ch = _StewardCH(each)
+        monkeypatch.setattr(stewardship_store, "_default_client", lambda ch=ch: ch)
+        monkeypatch.setattr(reads, "_default_client", lambda ch=ch: ch)
+        with _request():
+            served = await curator_status._figures_served(ORG, NS, scope)
+            answers.append((await curator_status._status(asked, served=served)).stewardship)
+            timing.append(server_timing_header(1, narrowed=False))
+    alone, beside = answers
+    assert alone == beside
+    assert alone is not None and not alone.unavailable
+    assert sum(alone.by_state.values()) == len(STEWARD_WORLDS[world][0].items)
     assert timing == ["app;dur=1", "app;dur=1"]
 
 

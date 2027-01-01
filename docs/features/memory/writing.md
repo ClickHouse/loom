@@ -2070,7 +2070,10 @@ A verdict is served only for the text the proposal holds now, under the guide's 
 revision. An opinion on a proposal edited since, or given under an earlier revision of
 the guide, is withheld: `curator.status` lists the proposal under `opinions.withheld`
 with the reason, `proposal_changed` or `evidence_changed`, and no verdict, and counts
-it in `proposals.opinion_withheld`. The next pass asks about it again.
+it in `proposals.opinion_withheld`. The next pass asks about it again. A caller whose
+labels may hide a row of the namespace or of its shadow is listed no `proposal_changed`
+entry and counts none: the other text can be a copy of the proposal that caller cannot
+read.
 
 A namespace admin asks for opinions on chosen proposals without waiting for the next
 pass, at most 20 a request. `loom curator opinions` names the proposals by key, and in

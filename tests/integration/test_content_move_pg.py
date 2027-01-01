@@ -14,9 +14,10 @@ erasure before the flip aborts the move and drops what the target holds, wheneve
 the namespace's row, and one after the flip drops both copies; a held erasure and the hold's
 release after the flip end versions on both copies, the hold's kept key on both, and one in
 a split's window reads each document's missing kept keys on its bucket's shard; an org
-deletion's key step aborts an unflipped move, and its shard step waits for the target copy's
-drop; a move does not start under an erasure's key step; a restore of the target before the
-drop sets the namespace back on its source copy with what it took since, whether or not the
+deletion's key step aborts an unflipped move, its shard step waits for the target copy's
+drop, and the abort of the namespace that leads a pass is cut at the pass's time left; a
+move does not start under an erasure's key step; a restore of the target before the drop
+sets the namespace back on its source copy with what it took since, whether or not the
 flip's `draining` row landed there, and a restore of the org that held only that namespace
 there restores no backup; a move's drop and a set-back never both take the source copy,
 whichever comes first; the drop waits while a restore of the target runs, and a restore
@@ -1097,7 +1098,7 @@ async def test_an_org_deletion_aborts_an_unflipped_move_and_waits_for_its_target
     await org_deletions.save(record)
     # Less time for the abort than its lease takes may run leaves the move to a later pass,
     # however long the org's share, where another namespace leads the pass's key step.
-    wait_s = cw.operation_take_bound_s()
+    wait_s = cw.operation_wait_bound_s()
     assert not await org_delete_content.key_step(
         record, lambda: 600.0, abort_left_s=lambda: wait_s - 1, leads=lambda: False
     )
@@ -1121,6 +1122,52 @@ async def test_an_org_deletion_aborts_an_unflipped_move_and_waits_for_its_target
     assert all(rows == [] for rows in (await _rows(target, entry)).values())
     assert await org_delete_content.shard_step(record, lambda: 600.0) is True
     assert await content_directory.org_places(org) == (None, {})
+
+
+async def test_an_org_deletions_leading_abort_cut_at_the_pass_counts_and_keeps_the_move(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace that leads the pass's key step has its move aborted whatever the wait,
+    but only within the pass's time left: a take's wait longer than that is cut, which fails
+    the step (PassTooShort) with the move still open, no lease held and each bucket's row
+    released again, as a failed take leaves it. The next pass with the time aborts it."""
+    org = unique_org("cm-org-cut")
+    source, target = shards.pooled
+    entry = await directory_cases.place(org, "docs", source)
+    assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
+    with pytest.MonkeyPatch.context() as mp:
+        await _copied(org, entry, target, mp)
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+    # The writer lets its buckets go, and with no synchronous durability a take of a
+    # released row waits the TTL and the send bound, as one of a stopped run's rows does.
+    await cw.shut_down()
+    monkeypatch.setattr(settings, "pg_durability", "local")
+    moving = await _now(org, "docs")
+    names = [cw.lease_name(moving.org_id, moving.ns_id, b) for b in range(moving.writer_buckets)]
+
+    async with asyncio.timeout(30):
+        with pytest.raises(org_delete_content.PassTooShort, match="'docs' did not end"):
+            await org_delete_content.key_step(
+                record, lambda: 600.0, abort_left_s=lambda: 1.0, leads=lambda: True
+            )
+
+    assert await _move_row(org) == {"step": "copied", "target": target, "ended": False}
+    assert (await _now(org, "docs")).state == "moving"
+    assert not any(cw.operation_holds(org, "docs", b) for b in range(moving.writer_buckets))
+    for name in names:
+        found = await leases.writer_row(name)
+        assert found is not None and found.released, name
+    monkeypatch.setattr(settings, "pg_durability", "synchronous")
+    assert await org_delete_content.key_step(
+        record, lambda: 600.0, abort_left_s=lambda: 600.0, leads=lambda: True
+    )
+    assert await _move_row(org) == {"step": "aborted", "target": target, "ended": True}
 
 
 async def test_a_move_started_after_the_erasures_read_refuses_its_key_step_and_vice_versa(
