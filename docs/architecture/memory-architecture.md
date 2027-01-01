@@ -4946,9 +4946,14 @@ person's own call, writes the memory from it.
   read of the open changes judges those labels in its statement too
   (`store.change_requests._served_sql`, by `label_scope.namespaces_sql`), so a change the
   reader is not served takes no place in it. A reader kept to one user or session is
-  shown, counted and told of a change by its asks there and every decision on it, the
-  labels of every ask judged, so a change asked only of another copy of the memory, as a
-  restore can keep a memory's id under another user, answers as one nobody asked for. The
+  shown and counted a change by its asks there and every decision on it, the labels of
+  every ask judged, so a change asked only of another copy of the memory, as a restore
+  can keep a memory's id under another user, answers as one nobody asked for. It is told
+  a decision only of those asks (`store.change_requests.for_change`): one filed under its
+  memories' identity, which a decision carries from the last ask it decided, or dated at
+  or after its first ask there. A decision apart from them is not told and still decides
+  whether the change waits, so a change rejected under another copy alone waits for
+  nobody. The
   list, the worklist, a decision and a request read asks the caller may not be served, so
   their answers leave the store parts out of `Server-Timing`
   (`request_work.withhold_store_parts`). A label erasure judges an ask as such a row too

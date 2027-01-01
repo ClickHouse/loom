@@ -12,9 +12,10 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.core import label_scope, naming
+from server.core.ch import statement_ceilings
 from server.core.ch_writes import committed_insert_settings
 from server.core.hashing import canonical_json, hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -35,6 +36,9 @@ from server.memory.store.rows import KeyInNamespace, next_version
 # not a setting: the open changes one statement returns, the last asked first. A caller that
 # needs more reads the next ones below the last it was given (`open_changes`'s `below`).
 OPEN_READ_MAX: Final = 5_000
+# not a setting: the memory an open read may hold, past which it is refused, not served.
+# It holds the changes it answers, at most `OPEN_READ_MAX` (`_open_sql`), well under this.
+OPEN_READ_MEMORY: Final = 256 << 20
 # not a setting: the rows one change's read answers
 _CHANGE_ROWS: Final = 1_000
 
@@ -63,35 +67,51 @@ _LABEL: Final = ", ".join(_LABEL_FIELDS)
 # An ask whose label names a namespace, a removal or an item, which a reader of the memory
 # may not be served; every reader of it is served any other.
 LABELLED_ASK: Final = f"{_ASKED} AND (label_set_id != 0 OR notEmpty(reach_removed))"
-# The columns of the last ask a change shows, beside the hash of its text.
-_SHOWN: Final = (
-    "memory_key", "action", "base_version", "base_sha256", "agent", "user_id", "session_id",
-    "asked_by", "asked_agent", "version",
-)  # fmt: skip
-_VALUE_SHA256: Final = "if(action = 'text', lower(hex(SHA256(suggested_value))), '')"
+# What a change shows of its last ask, by name: the hash of its text, whose text stays in
+# the store (a memory's own hash is compared with it), and its own columns.
+_SHOWN: Final = {
+    "value_sha256": "if(action = 'text', lower(hex(SHA256(suggested_value))), '')",
+    **{c: c for c in ("memory_key", "action", "base_version", "base_sha256", "agent",
+                      "user_id", "session_id", "asked_by", "asked_agent", "version")},
+}  # fmt: skip
+_ORDER: Final = "last_asked DESC, memory_id DESC, fingerprint DESC"
 
 
-def _newest(column: str, name: str = "", asked: str = _ASKED) -> str:
-    """`column` of the group's last ask of those `asked` keeps."""
-    return f"argMaxIf({column}, (asked_at, version), {asked}) AS {name or 'last_' + column}"
+def _newest(column: str) -> str:
+    """`column` of the group's last ask."""
+    return f"argMaxIf({column}, (asked_at, version), {_ASKED}) AS last_{column}"
 
 
-def _open_sql(where: str, having: str = "", asked: str = _ASKED) -> str:
-    """The changes that wait, of the rows `where` keeps and the groups `having` keeps, each
-    counted, dated, shown and judged open by the asks `asked` keeps and every decision on
-    it, with the label of every ask of it. The text itself stays in the store: its hash is
-    what a memory's own is compared with."""
-    shown = ", ".join(
-        [_newest(_VALUE_SHA256, "value_sha256", asked), *(_newest(c, "", asked) for c in _SHOWN)]
-    )
+def _open_sql(where: str, asked: str, *, served: str = "", below: str = "") -> str:
+    """Up to `{limit}` changes that wait, the last asked first, of the rows `where` keeps,
+    each counted, dated, shown and judged open by the asks `asked` keeps and every decision
+    on it, with the label of every ask of it, of the groups `served` and, past a change
+    read before, `below` keep. The inner read groups every change of those rows by the
+    narrow columns that say whether it waits, and only the changes it answers are read
+    whole and judged again. One FINAL stream in the table's key order lets each read group
+    a change as its rows pass (`optimize_aggregation_in_order`), so the statement holds
+    the changes it answers and not every change of the namespace: on several streams
+    ClickHouse merges their groups whole."""
+    shown = ", ".join(f"last.{i} AS last_{name}" for i, name in enumerate(_SHOWN, start=1))
     return f"""
+    WITH argMaxIf(({", ".join(_SHOWN.values())}), (asked_at, version), {asked}) AS last
     SELECT toString(memory_id) AS mid, fingerprint AS fp, {shown},
       uniqExactIf(asked_agent, {asked}) AS agents, {_open_columns(asked)},
       arrayDistinct(groupArrayIf(({_LABEL}), {LABELLED_ASK})) AS labels
     FROM loom.memory_change_requests FINAL
-    WHERE {_NS}{where}
+    WHERE {_NS} AND (memory_id, fingerprint) IN (
+      SELECT memory_id, fingerprint FROM (
+        SELECT memory_id, fingerprint, {_open_columns(asked)}
+        FROM loom.memory_change_requests FINAL
+        WHERE {_NS}{where}
+        GROUP BY memory_id, fingerprint
+        HAVING {OPEN}{served}{below}
+        ORDER BY {_ORDER}
+        LIMIT {{limit:UInt32}}))
     GROUP BY memory_id, fingerprint
-    HAVING {OPEN}{having}"""
+    HAVING {OPEN}{served}
+    ORDER BY {_ORDER}
+    SETTINGS optimize_aggregation_in_order = 1, max_final_threads = 1"""
 
 
 def _scoped(read: ReadFilters, params: dict[str, Any]) -> str:
@@ -233,6 +253,18 @@ def _policy_rows(row: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         yield refusals.content_policy_row({**row, "session_id": session_id}, values)
 
 
+class ChangeRows(NamedTuple):
+    """What a reader is told of one change (`for_change`)."""
+
+    # The decision, first, and the newest requests, without their texts.
+    rows: list[dict[str, Any]]
+    # The label of every ask of the change, once each, whatever copy of the memory it names.
+    labels: list[AskLabel]
+    # The decision on the change when the reader is not told of it, which still decides
+    # whether the change waits, as the open read judges it.
+    apart: dict[str, Any] | None
+
+
 async def for_change(
     org: str,
     namespace: str,
@@ -241,30 +273,35 @@ async def for_change(
     *,
     read: ReadFilters = WHOLE_NAMESPACE,
     ch: _CHClient | None = None,
-) -> tuple[list[dict[str, Any]], list[AskLabel]]:
-    """The decision on one change of one memory, first, and its newest requests, without
-    their texts; and the label of every ask of it, once each. Under a read scope bound to
-    a user or a session, the requests asked of its memories (`read_scope.scope_where`), as
-    `open_changes` groups them, and the decision only beside one of them or filed under
-    the scope's identity: a change none of whose rows the scope keeps, as one asked and
-    decided only of another copy of the memory, reads as one nobody asked for."""
+) -> ChangeRows:
+    """What a reader is told of one change of one memory. Under a read scope bound to a
+    user or a session, the requests asked of its memories (`read_scope.scope_where`), as
+    `open_changes` groups them, and the decision only where it is of the reader's asks:
+    filed under the scope's identity, which is that of an ask it decided, or dated at or
+    after the reader's first ask. So a change asked only of another copy of the memory
+    reads as one nobody asked for, and the decision on it stays untold once the reader
+    asks too (`apart`)."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "mid": memory_id, "fp": fingerprint}
-    scope = " AND ".join(scope_where(read, params))
-    asked = f"{_ASKED} AND {scope}" if scope else _ASKED
-    kept = f"({scope}) OR ({_DECIDED} AND countIf({asked}) OVER () > 0)" if scope else "1"
+    asked, told = _scoped(read, params), "1"
+    if read.narrowed:
+        own = " AND ".join(scope_where(read, params))
+        first = f"countIf({asked}) OVER () > 0 AND minIf(asked_at, {asked}) OVER () <= decided_at"
+        told = f"if({_DECIDED}, ({own}) OR ({first}), {asked})"
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT requester, asked_agent, asked_at, state, decided_at, {kept} AS kept,
+        SELECT requester, asked_agent, asked_at, state, decided_at, {told} AS told,
           arrayDistinct(groupArrayIf(({_LABEL}), {LABELLED_ASK}) OVER ()) AS labels
         FROM loom.memory_change_requests FINAL
         WHERE {_NS} AND memory_id = {{mid:UUID}} AND fingerprint = {{fp:FixedString(64)}}
-        ORDER BY kept DESC, {_ASKED}, version DESC
+        ORDER BY {_ASKED}, told DESC, version DESC
         LIMIT {_CHANGE_ROWS}
         """,
         params=params,
     )
-    labels = rows[0]["labels"] if rows else []
-    return [r for r in rows if r["kept"]], [_ask_label(x) for x in labels]
+    labels = [_ask_label(x) for x in rows[0]["labels"]] if rows else []
+    decision = rows[0] if rows and rows[0]["requester"] == DECISION else None
+    apart = decision if decision is not None and not decision["told"] else None
+    return ChangeRows([r for r in rows if r["told"]], labels, apart)
 
 
 async def labelled_asks(
@@ -286,23 +323,24 @@ async def labelled_asks(
 
 
 def _group(r: Mapping[str, Any]) -> Group:
+    last = {name: r[f"last_{name}"] for name in _SHOWN}
     return Group(
         memory_id=str(r["mid"]),
-        memory_key=str(r["last_memory_key"]),
+        memory_key=str(last["memory_key"]),
         fingerprint=hash_text(r["fp"]),
-        action=str(r["last_action"]),
-        value_sha256=str(r["value_sha256"]),
-        base_version=int(r["last_base_version"]),
-        base_sha256=str(r["last_base_sha256"]),
-        agent=str(r["last_agent"]),
-        user_id=str(r["last_user_id"]),
-        session_id=str(r["last_session_id"]),
-        asked_by=str(r["last_asked_by"]),
-        asked_agent=str(r["last_asked_agent"]),
+        action=str(last["action"]),
+        value_sha256=str(last["value_sha256"]),
+        base_version=int(last["base_version"]),
+        base_sha256=str(last["base_sha256"]),
+        agent=str(last["agent"]),
+        user_id=str(last["user_id"]),
+        session_id=str(last["session_id"]),
+        asked_by=str(last["asked_by"]),
+        asked_agent=str(last["asked_agent"]),
         asked=int(r["asked"]),
         agents=int(r["agents"]),
         last_asked=r["last_asked"],
-        last_version=int(r["last_version"]),
+        last_version=int(last["version"]),
         labels=tuple(sorted({_ask_label(x) for x in r["labels"]})),
     )
 
@@ -316,9 +354,9 @@ async def open_changes(
     org: str,
     namespace: str,
     *,
+    label: label_scope.LabelScope,
     memory_ids: Collection[str] = (),
     read: ReadFilters = WHOLE_NAMESPACE,
-    label: label_scope.LabelScope | None = None,
     below: Group | None = None,
     ch: _CHClient | None = None,
 ) -> list[Group]:
@@ -329,23 +367,22 @@ async def open_changes(
     (`read_scope.scope_where`), each counted, shown and judged open by its asks there and
     every decision on it: an ask carries the identity of the memory it was asked of, and a
     decision is read whichever copy of the memory its identity names, so a change decided
-    is decided for each copy. Under `label`, only the changes with no ask whose label it
-    leaves out (`_served_sql`), whatever copy each ask names, so a change its caller is not
-    shown takes no place in a read."""
+    is decided for each copy. Only the changes with no ask whose label `label` leaves out
+    (`_served_sql`), whatever copy each ask names, so a change its caller is not shown
+    takes no place in a read."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": OPEN_READ_MAX}
-    memory = ""
+    memory, below_sql = "", ""
     if memory_ids:
         memory = " AND memory_id IN {mids:Array(UUID)}"
         params["mids"] = sorted(memory_ids)
     where, asked = memory, _scoped(read, params)
-    if asked != _ASKED:
+    if read.narrowed:
         where += (
             f" AND (memory_id, fingerprint) IN (SELECT memory_id, fingerprint"
             f" FROM loom.memory_change_requests WHERE {_NS}{memory} AND {asked})"
         )
-    having = _served_sql(namespace, label, params) if label is not None else ""
     if below is not None:
-        having += (
+        below_sql = (
             " AND (last_asked, memory_id, fingerprint)"
             " < ({below_at:DateTime64(3)}, {below_mid:UUID}, {below_fp:FixedString(64)})"
         )
@@ -354,14 +391,8 @@ async def open_changes(
             "below_mid": below.memory_id,
             "below_fp": below.fingerprint,
         }
-    rows = await (ch or _default_client()).query_all(
-        f"""{_open_sql(where, having, asked)}
-        ORDER BY last_asked DESC, memory_id DESC, fingerprint DESC
-        LIMIT {{limit:UInt32}}
-        """,
-        params=params,
-    )
-    return [_group(r) for r in rows]
+    served = _served_sql(namespace, label, params)
+    return await _open_read(_open_sql(where, asked, served=served, below=below_sql), params, ch)
 
 
 async def open_change(
@@ -378,15 +409,19 @@ async def open_change(
     open by its asks of a memory of the scope (`read_scope.scope_where`), so one with none
     there is not read; and with the label of every ask of it, whichever copy of the memory
     each names, since a decision decides it for every asker."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "mid": memory_id, "fp": fingerprint}
-    rows = await (ch or _default_client()).query_all(
-        _open_sql(
-            " AND memory_id = {mid:UUID} AND fingerprint = {fp:FixedString(64)}",
-            asked=_scoped(read, params),
-        ),
-        params=params,
-    )
-    return _group(rows[0]) if rows else None
+    params: dict[str, Any] = {
+        "org": org, "ns": namespace, "mid": memory_id, "fp": fingerprint, "limit": 1
+    }  # fmt: skip
+    where = " AND memory_id = {mid:UUID} AND fingerprint = {fp:FixedString(64)}"
+    groups = await _open_read(_open_sql(where, _scoped(read, params)), params, ch)
+    return groups[0] if groups else None
+
+
+async def _open_read(sql: str, params: dict[str, Any], ch: _CHClient | None) -> list[Group]:
+    """The changes an open read `sql` answers, read at or under `OPEN_READ_MEMORY`."""
+    with statement_ceilings(max_memory_usage=OPEN_READ_MEMORY):
+        rows = await (ch or _default_client()).query_all(sql, params=params)
+    return [_group(r) for r in rows]
 
 
 async def texts(

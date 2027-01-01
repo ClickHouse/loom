@@ -540,15 +540,20 @@ async def _cards(org: str, namespace: str) -> tuple[list[Card], bool]:
 
 async def _history(org: str, namespace: str, memory_id: str, fingerprint: str) -> History:
     """What was asked and decided of one change, as the caller may know it: its asks in the
-    caller's read scope and the decision beside them (`store.for_change`), and none of it
-    when the caller is not served every ask of the change, one under another copy of the
-    memory included (`_served`). So a change asked by a reader of what the caller may not
-    read, or only of a copy of the memory its read scope does not keep, answers as one
-    nobody asked for."""
-    rows, labels = await store.for_change(
-        org, namespace, memory_id, fingerprint, read=request_scope()
-    )
-    return History.of(rows if await _served(org, namespace, labels) else [])
+    caller's read scope and a decision of them (`store.for_change`), and none of it when
+    the caller is not served every ask of the change, one under another copy of the memory
+    included (`_served`). So a change asked by a reader of what the caller may not read,
+    or only of a copy of the memory its read scope does not keep, answers as one nobody
+    asked for. A decision apart from the caller's asks (`apart`) is not told, and still
+    decides whether the change waits, as the list judges it: a rejected change stays
+    rejected for every copy."""
+    change = await store.for_change(org, namespace, memory_id, fingerprint, read=request_scope())
+    if not await _served(org, namespace, change.labels):
+        return History.of([])
+    past = History.of(change.rows)
+    if change.apart is None:
+        return past
+    return replace(past, open=History.of([*change.rows, change.apart]).open)
 
 
 # ---------------------------------------------------------------- memory.suggest_change
@@ -654,8 +659,10 @@ async def _refuse_unserved(org: str, namespace: str, label: LabelSet) -> None:
     write judges a row it cites (`namespace_labels.citing`), by a scope built apart from
     the request's, which was built before `_asker_label` stored the label's set: a set this
     process's copy of the shadow's sets lacks, one another replica stored since the copy
-    was loaded, is read by its id. 503 `label_state_unavailable` where that scope could not
-    read the label state, or left the set out past a bound, which says nothing of a grant."""
+    was loaded, is read by its id. 503 `label_state_unavailable`, which says nothing of a
+    grant, where that scope could not read the label state, a read again may clear, or left
+    the set out past a bound, which refuses the same ask again and carries no retry hint
+    (as `namespace_labels.judged_at`)."""
     entry = _ask_entry(namespace, AskLabel.of(store.label_columns(label)))
     if entry is None:
         return
@@ -663,9 +670,9 @@ async def _refuse_unserved(org: str, namespace: str, label: LabelSet) -> None:
         async with namespace_labels.citing(org, target_of(namespace), [entry]) as scope:
             served = label_scope.admits(entry, scope)
     except namespace_labels.LabelSetsPastBound as e:
-        raise namespace_labels.LabelSetsPastBound(_LABEL_PAST_BOUND) from e
+        raise namespace_labels.LabelSetsPastBound(_LABEL_PAST_BOUND, retryable=False) from e
     except namespace_labels.LabelStateUnavailable as e:
-        raise namespace_labels.LabelStateUnavailable(_LABEL_STATE_UNREAD) from e
+        raise namespace_labels.LabelStateUnavailable(_LABEL_STATE_UNREAD, retryable=True) from e
     if not served:
         raise LabelTooWideError(_UNHELD, namespaces=[], limit=0, cause="unheld")
 

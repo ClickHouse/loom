@@ -102,6 +102,8 @@ HELD = "Deploys freeze on Friday."
 # The label columns of a request, as loom.memory stores them, and the mark of a build
 # that recorded them.
 LABEL_COLUMNS = ("input_namespaces", "label_set_id", "reach_removed", "label_recorded")
+# The label scope of a reader of the whole namespace, with nothing left out.
+_EVERY_LABEL = label_scope.LabelScope((NS,), org=ORG)
 
 
 class CountedCH(KeptCH):
@@ -505,7 +507,10 @@ async def test_an_ask_whose_label_state_the_check_could_not_judge_is_refused_as_
     `unheld`, which tells its asker that its labels lost what its run read: the read of the
     set by its id failed (`unread`), or the set was left out past a bound on its items
     (`past_bound`). Both answer 503 `label_state_unavailable` with nothing stored; once the
-    set is read, the same ask is filed."""
+    set is read, the same ask is filed. Fails too when the answer's retry hint is not the
+    label check's (`namespace_labels.judged_at`): a read again may clear an unread set, so
+    it asks for a resend after 5 s, and past the bound the same ask is refused again, so it
+    carries no wait and is classed `configuration`, which no SDK resends."""
     sets = _shadow(
         monkeypatch, stored={*SETS, ASKED_SET}, copy=set(SETS), reads={*SETS, ASKED_SET}, memo=True
     )
@@ -522,6 +527,8 @@ async def test_an_ask_whose_label_state_the_check_could_not_judge_is_refused_as_
     detail = refused.value.to_detail()
     assert (refused.value.status_code, detail["reason"]) == (503, "label_state_unavailable")
     assert "nothing was filed" in detail["message"]
+    hint = (detail.get("retry_after_s"), detail.get("retryable"), detail.get("category"))
+    assert hint == ((None, False, "configuration") if left_out == "past_bound" else (5, True, None))
     assert await _rows(table, "requester") == []
     sets.down = sets.past_bound = False
     assert (await _asked_alone(memory_id)).recorded
@@ -681,7 +688,12 @@ async def test_a_change_asked_under_another_copy_alone_answers_as_one_nobody_ask
     asked only under another user's copy would answer `closed` or the state a decision
     left, where one on a change nobody asked for answers `decided: false` with no state,
     and a request for it would count that user's askers or answer that a person rejected
-    it. Both answer as for a change nobody asked for."""
+    it. Both answer as for a change nobody asked for. Fails too when the decision under
+    that copy is told once the caller has asked too, which the caller's asks do not date
+    before: a second request, the offer of a later refused write or a decision would say
+    that a person rejected it (`rejected_on`, `rejected`) or closed it. A change rejected
+    there stays rejected, so the caller's request is filed and nothing waits; one opened
+    again by the caller's ask waits, and the caller's decision decides it."""
     memory_id = await _pinned(store, user_id="u1")
     version = _version(store)
     ask = {**_asked_by_an_older_build(memory_id, version), "label_recorded": 1,
@@ -701,6 +713,23 @@ async def test_a_change_asked_under_another_copy_alone_answers_as_one_nobody_ask
     _bot_reads(monkeypatch)
     said = await _suggest(memory_id)
     assert (said.recorded, said.rejected_on, said.asked, said.agents) == (True, None, 1, 1)
+    again = await _suggest(memory_id)
+    assert (again.recorded, again.rejected_on, again.asked) == (True, None, 1)
+
+    async def unblocked(**_: Any) -> None:
+        return None
+
+    async def at_build(_migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(app.blacklist_guard, "find_match", unblocked)
+    monkeypatch.setattr(app, "fleet_at_cached", at_build)
+    _, offered = await app.offer(RefusedChange(ORG, NS, memory_id, OLD, version, "text", REWRITTEN))
+    assert list(offered) == ["next"]
+    _accepting(monkeypatch)
+    decided = await app.decide(asked)
+    waits = state != "rejected"
+    assert (decided.decided, decided.state) == (waits, "rejected" if waits else "")
 
 
 async def test_a_decision_filed_under_the_callers_copy_is_told_with_no_ask_left(
@@ -766,7 +795,7 @@ async def test_the_open_read_holds_the_changes_of_the_callers_read_scope(
                          "session_id": session, "decided_at": datetime(2026, 12, 2, 9, 0),
                          "decided_by": "human:p"})  # fmt: skip
     await table.insert("loom.memory_change_requests", rows)
-    found = await change_store.open_changes(ORG, NS, read=read)
+    found = await change_store.open_changes(ORG, NS, label=_EVERY_LABEL, read=read)
     names = {mid: name for name, mid in ids.items()}
     assert sorted(names[g.memory_id] for g in found) == shown
 

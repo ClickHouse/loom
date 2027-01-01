@@ -1923,9 +1923,9 @@ _CHANGE_ROWS = rows_by_substring(
             {
                 "mid": _REF_MID,
                 "fp": "a" * 64,
+                "last_value_sha256": "b" * 64,
                 "last_memory_key": "k",
                 "last_action": "text",
-                "value_sha256": "b" * 64,
                 "last_base_version": 1,
                 "last_base_sha256": "",
                 "last_agent": AGENT,

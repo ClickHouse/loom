@@ -18,6 +18,7 @@ import pytest
 
 from server.auth import reach
 from server.auth.context import set_current_auth
+from server.core import ch as core_ch
 from server.core import label_scope, leases, request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
@@ -125,8 +126,9 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     async def ready(_migration: int) -> bool:
         return True
 
-    async def for_change(*_: Any, **__: Any) -> tuple[list[dict[str, Any]], list[Any]]:
-        return rows, [domain.AskLabel.of(r) for r in rows if r["requester"]]
+    async def for_change(*_: Any, **__: Any) -> store.ChangeRows:
+        labels = [domain.AskLabel.of(r) for r in rows if r["requester"]]
+        return store.ChangeRows(rows, labels, apart=None)
 
     async def none_deleted(*_: Any, **__: Any) -> bool:
         return False
@@ -675,7 +677,8 @@ async def _judged() -> tuple[list[domain.Group], dict[str, list[MemoryRow]]]:
     """The open changes of the namespace their memories have not settled, as a read of
     the queue judges them (`_unsettled`), and the heads that read took."""
     heads: dict[str, list[MemoryRow]] = {}
-    waiting = await app._unsettled("o", "n", await store.open_changes("o", "n"), heads)
+    found = await store.open_changes("o", "n", label=LabelScope(("n",)))
+    waiting = await app._unsettled("o", "n", found, heads)
     return waiting, heads
 
 
@@ -1613,3 +1616,19 @@ async def test_a_rejected_change_names_a_memory_carrying_a_removal_only_to_its_r
             transport = _stored("memory.change_request_decide", {"memory_id": _MID})
         assert emitted[-1].get("row_labels") == labels, emitted[-1]
         assert transport.get("row_labels") == labels, transport
+
+
+async def test_a_read_of_open_changes_runs_under_a_memory_ceiling() -> None:
+    """Fails when a read of the open changes, the queue's or the one a decision names, runs
+    with no memory ceiling: a read that holds more than the changes it answers would take
+    the replica's memory instead of failing one request."""
+    ceilings: list[Any] = []
+
+    class Recording:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            ceilings.append(core_ch._ceilings_var.get())
+            return []
+
+    await store.open_changes("o", "n", label=LabelScope(("n",)), ch=Recording())
+    await store.open_change("o", "n", _MID, "f" * 64, ch=Recording())
+    assert ceilings == [{"max_memory_usage": store.OPEN_READ_MEMORY}] * 2

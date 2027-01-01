@@ -640,8 +640,9 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   memories have a card, then read the older changes of the memories they hold. A caller
   shown fewer than 200 changes reads its whole slice on each request. Each statement reads
   the namespace's change rows whoever calls, so the changes the caller is not shown add to
-  what each statement costs and to nothing a read answers, and the answer leaves out its
-  store figures. A change of a memory the caller may not read is left out once its head is
+  what each statement reads and to nothing a read answers, and the answer leaves out its
+  store figures. It holds a change at a time of those rows and the changes it answers, so
+  its memory does not grow with the namespace. A change of a memory the caller may not read is left out once its head is
   read, so one whose memory was labelled after its asks were filed still takes a place in
   a statement.
 - **What the agent read.** A request records the
@@ -718,9 +719,12 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
   ask of the change, one under another copy of the memory included, as a restore can keep
   a memory's id under another user. A change it is not served, or one asked only of
   another copy, answers `decided: false` with no `state`, and nothing is written; a
-  request for one asked only of another copy counts none of that copy's askers. A
-  rejected change stays rejected for every copy: a request for a change rejected under
-  another copy alone is recorded and never listed.
+  request for one asked only of another copy counts none of that copy's askers. It is
+  told a decision filed under its memories' identity, or dated at or after its first ask
+  of the change, and no other. A rejected change stays rejected for every copy: a request
+  for a change rejected under another copy alone is recorded and never listed, the next
+  refusal of it carries `next` and no `rejected_on`, and a decision on it answers
+  `decided: false` with no `state`.
 - A change that does not wait answers `decided: false` with its `state`, whichever version
   the call names, and nothing is written. The op keeps no stored answer, so a decision
   sent again with its `Idempotency-Key` is decided again and answers the state the first
