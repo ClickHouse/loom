@@ -709,7 +709,7 @@ async def test_under_postgres_a_memory_is_linkable_while_the_authority_serves_it
     _checked_once(authority)
 
 
-async def test_under_postgres_a_linkable_read_whose_memories_all_left_counts_none_of_them(
+async def test_under_postgres_a_linkable_read_whose_memories_all_left_reports_no_count_of_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ClickHouse answers two memories a link pass may link, and the authority serves
