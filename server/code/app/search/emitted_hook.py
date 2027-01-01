@@ -16,6 +16,20 @@ from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.units import CodeUnit
 
 
+def _without_arguments(text: str) -> str:
+    """Keep a passive verb next to its subject even when a call has nested arguments."""
+    prose = []
+    depth = 0
+    for char in text:
+        if char == "(":
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+        elif not depth:
+            prose.append(char)
+    return "".join(prose)
+
+
 def _hook(query: str, leader: CodeUnit) -> tuple[str, str] | None:
     hooks = {m[0] for m in re.finditer(r"\b__\w+__\b", query)}
     if len(hooks) != 1 or "?" not in query or "~~~" in query or "```" in query:
@@ -41,7 +55,11 @@ def _hook(query: str, leader: CodeUnit) -> tuple[str, str] | None:
         or question._LOCATION.search(prose)
         or question._OTHER_SUBJECT.search(prose)
         or question._asks_for_its_callers(query)
-        or any(asks_for_named_callers(part, api) for part in requests)
+        or any(
+            asks_for_named_callers(part, api)
+            or asks_for_named_callers(_without_arguments(part), api)
+            for part in requests
+        )
         or asks_for_named_callers(query, name)
         or asks_for_named_callers(query, "hook")
         or re.search(r"\bexamples?\b", query, re.I)
@@ -81,6 +99,18 @@ def _returns_method(fn: ast.FunctionDef, parts: str) -> bool:
     return False
 
 
+def _starts_list(step: ast.stmt, parts: str) -> bool:
+    match step:
+        case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(target=ast.Name(id=name)):
+            if name != parts:
+                return False
+            value = step.value
+            if isinstance(value, ast.IfExp):
+                return isinstance(value.body, ast.List) and isinstance(value.orelse, ast.List)
+            return isinstance(value, ast.List)
+    return False
+
+
 def _keeps_call(fn: ast.FunctionDef, stmt: ast.Expr, parts: str) -> bool:
     counts = binding_counts(ast.walk(fn))
     if counts[parts] != 1:
@@ -112,14 +142,16 @@ def _keeps_call(fn: ast.FunctionDef, stmt: ast.Expr, parts: str) -> bool:
                 continue
         path.append(step)
 
-    # A single binding still permits clearing the list or handing it to another writer.
-    nodes = _binding_nodes(ast.Module(body=path, type_ignores=[]))
+    if not any(_starts_list(step, parts) for step in path[: path.index(stmt)]):
+        return False
+    # A nested helper can capture and clear the list, but its return does not exit the builder.
+    tree = ast.Module(body=path, type_ignores=[])
     uses: set[ast.expr] = {
         n
-        for n in nodes
+        for n in ast.walk(tree)
         if isinstance(n, ast.Name) and n.id == parts and isinstance(n.ctx, ast.Load)
     }
-    for node in nodes:
+    for node in _binding_nodes(tree):
         if isinstance(node, (ast.Return, ast.Raise, ast.Yield, ast.YieldFrom)):
             return False
         if (

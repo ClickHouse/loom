@@ -71,6 +71,8 @@ def test_the_selected_chunk_contains_the_literal_call() -> None:
         _QUERY + " Which files define it?",
         _QUERY + " Who calls __orbit_after_load__?",
         _QUERY + " When is orbit.record() called?",
+        _QUERY + " When is orbit.record(name=other()) called?",
+        _QUERY + " How is `orbit.record(name=other(read()))` used?",
         _QUERY + " When is it called?",
         _QUERY + " When is the hook invoked?",
         _QUERY + " Show me an example.",
@@ -100,6 +102,17 @@ def test_only_a_behavior_question_about_one_named_hook_can_select(query: str) ->
         _HEAD + _CALL + "        parts.pop()\n" + _RETURN,
         _HEAD + _CALL + "        parts[0] = 'pass'\n" + _RETURN,
         _HEAD + _CALL + "    alias = parts\n    alias.clear()\n" + _RETURN,
+        _SOURCE.replace("parts = []", "scratch = parts = []").replace(
+            "    sep =", "    scratch.clear()\n    sep ="
+        ),
+        _SOURCE.replace("parts = []", "scratch = []\n    parts = scratch").replace(
+            "    sep =", "    scratch.clear()\n    sep ="
+        ),
+        _SOURCE.replace(
+            "parts = []", "scratch = []\n    parts = scratch if enabled else []"
+        ).replace("    sep =", "    scratch.clear()\n    sep ="),
+        _HEAD + _CALL + "    def reset():\n        parts.clear()\n    reset()\n" + _RETURN,
+        _HEAD + _CALL + "    reset = lambda: parts.clear()\n    reset()\n" + _RETURN,
         _SOURCE.replace("if parts else", "if False else"),
         _SOURCE.replace("else 'pass'}", "else 'pass'!r}"),
         _SOURCE.replace("else 'pass'}", "else 'pass':.0}"),
