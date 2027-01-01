@@ -4334,19 +4334,22 @@ async def text_left(
 
 
 async def tagged_left(org: str, namespace: str, keys: Sequence[str], tags: Sequence[str]) -> int:
-    """The live heads of `keys` in `namespace`, any writer's, whose tags still hold one of
-    `tags`: what a tag clear left on the authority."""
+    """The live heads of `keys` under either name of `namespace` (`naming.key_names`: a
+    labelled write stores a head in the derived shadow), any writer's, whose tags still
+    hold one of `tags`: what a tag clear left on the authority."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     tags = sorted({t for t in tags if not pg.unstorable(t)})
-    if not wanted or not tags or pg.unstorable((org, namespace)):
+    names = [n for n in key_names(namespace) if not pg.unstorable((org, n))]
+    if not wanted or not tags or not names:
         return 0  # Postgres holds no such head
     return int(
         await pg.fetchval(
-            "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "SELECT count(*) FROM loom.memory_current WHERE org = $1 "
+            "AND namespace = ANY($2::text[]) "
             "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL "
             "AND row->'tags' ?| $4::text[]",
             org,
-            namespace,
+            names,
             wanted,
             tags,
         )
@@ -7322,23 +7325,28 @@ def _pairs_where(alias: str) -> str:
 
 async def identities_at_keys(
     org: str, namespace: str, keys: Sequence[str]
-) -> list[tuple[str, str, str, str, datetime | None, str]]:
-    """(agent, user_id, session_id, memory_key, written_at, memory_id) of every head at
-    `keys` in `namespace`, a deleted one too; one statement on `memory_current_by_key`.
-    `written_at` is the head's write time, None for another hand's delete: the decision
-    cascade's own privacy tombstone counts (`delete_marks.CASCADE_PRIVACY_TRACE`)."""
+) -> list[tuple[str, str, str, str, datetime | None, str, bool]]:
+    """(agent, user_id, session_id, memory_key, written_at, memory_id, moved) of every
+    head at `keys` in `namespace`, a deleted one too; one statement on
+    `memory_current_by_key`. `written_at` is the head's write time, None for another
+    hand's delete: the decision cascade's own privacy tombstone counts
+    (`delete_marks.CASCADE_PRIVACY_TRACE`). `moved`: the head is the tombstone a move left
+    (`labels.SUPERSEDED_TRACE`), the memory living on under the key's other name."""
     named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})
     if not named:
         return []
     rows = await pg.fetch(
         "SELECT agent, user_id, session_id, memory_key, memory_id::text AS memory_id, "
         "CASE WHEN row->>'tombstoned_at' IS NULL OR starts_with(row->>'source_trace', $4) "
-        "THEN (row->>'updated_at')::timestamp END AS written_at FROM loom.memory_current "
+        "THEN (row->>'updated_at')::timestamp END AS written_at, "
+        "(row->>'tombstoned_at' IS NOT NULL AND row->>'source_trace' IS NOT DISTINCT FROM $5)"
+        " AS moved FROM loom.memory_current "
         "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[])",
         org,
         namespace,
         named,
         CASCADE_PRIVACY_TRACE,
+        SUPERSEDED_TRACE,
     )
     return [
         (
@@ -7348,6 +7356,7 @@ async def identities_at_keys(
             r["memory_key"],
             r["written_at"],
             r["memory_id"],
+            bool(r["moved"]),
         )
         for r in rows
     ]

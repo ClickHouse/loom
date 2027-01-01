@@ -17,16 +17,16 @@ PB = 150_675_000_000_000  # `content_source_pb_bytes`' default: a PB of source
 NOW = datetime(2026, 6, 1, tzinfo=UTC)
 
 
-def test_the_content_bound_setting_takes_1_to_720_hours_and_leaves_the_cells_alone() -> None:
+def test_the_content_bound_setting_takes_1_to_336_hours_and_leaves_the_cells_alone() -> None:
     content = KnowledgeSettings()
     assert content.content_compaction_interval_hours == 24
     assert content.content_compaction_pb_a_day == 12
     assert content.content_source_pb_bytes == PB
     assert ErasureSettings().erasure_compaction_interval_hours == 24
-    for hours in (1, 720):
+    for hours in (1, 336):
         taken = KnowledgeSettings.model_validate({"content_compaction_interval_hours": hours})
         assert taken.content_compaction_interval_hours == hours
-    for hours in (0, 721):
+    for hours in (0, 337):
         with pytest.raises(ValidationError):
             KnowledgeSettings.model_validate({"content_compaction_interval_hours": hours})
 

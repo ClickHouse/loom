@@ -80755,19 +80755,19 @@ pub struct ConsolidateRetiring {
     pub namespace: String,
     pub name: String,
     #[serde(default = "default_consolidate_retiring_items")]
-    pub items: Integer,
+    pub items: Option<Integer>,
     #[serde(default = "default_consolidate_retiring_shared")]
-    pub shared: Integer,
+    pub shared: Option<Integer>,
     #[serde(default = "default_consolidate_retiring_only_here")]
-    pub only_here: Integer,
+    pub only_here: Option<Integer>,
     #[serde(default = "default_consolidate_retiring_only_here_named")]
     pub only_here_named: Vec<String>,
     #[serde(default = "default_consolidate_retiring_only_here_named_truncated")]
-    pub only_here_named_truncated: bool,
+    pub only_here_named_truncated: Option<bool>,
     #[serde(default = "default_consolidate_retiring_labelled_rows")]
-    pub labelled_rows: Integer,
+    pub labelled_rows: Option<Integer>,
     #[serde(default = "default_consolidate_retiring_labelled_rows_truncated")]
-    pub labelled_rows_truncated: bool,
+    pub labelled_rows_truncated: Option<bool>,
     #[serde(default = "default_consolidate_retiring_decisions")]
     pub decisions: Integer,
     #[serde(default = "default_consolidate_retiring_decisions_kept")]
@@ -80775,7 +80775,7 @@ pub struct ConsolidateRetiring {
     #[serde(default = "default_consolidate_retiring_extendable")]
     pub extendable: bool,
     #[serde(default = "default_consolidate_retiring_outcome")]
-    pub outcome: ConsolidateRetiringOutcome,
+    pub outcome: Option<ConsolidateRetiringOutcome>,
     #[serde(default = "default_consolidate_retiring_done")]
     pub done: bool,
 }
@@ -80793,7 +80793,7 @@ pub struct ConsolidateOpened {
     pub namespace: String,
     pub name: String,
     #[serde(default = "default_consolidate_opened_items")]
-    pub items: Integer,
+    pub items: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80831,6 +80831,8 @@ pub struct KnowledgeSourceConsolidateOutput {
     pub offers: Vec<ConsolidateGrantOffer>,
     #[serde(default = "default_knowledge_source_consolidate_output_preview_sha256")]
     pub preview_sha256: String,
+    #[serde(default = "default_knowledge_source_consolidate_output_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

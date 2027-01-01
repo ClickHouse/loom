@@ -2465,11 +2465,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   showed had their versions ended; the worst case does the same after a deeper first page,
   with a rescoring that never stops early.
 - A resumed run whose namespaces hold a version these sections ended waits past the
-  recount's settle time and runs the masking pass on the shard before it checks its load.
-  The pass deletes those versions' code rows, postings and chunk terms, and the load then
-  writes their documents again, so the keyed searches read one copy of each chunk. The pass
-  keeps a deleted version's org list rows, which whole-org searches read, so the resumed run
-  keeps the `statements` section the earlier run counted before any pass.
+  recount's settle time and runs the masking pass and its daily step on the shard before it
+  checks its load. They delete those versions' code rows, chunk terms, postings and pairs,
+  and the load then writes their documents again, so the keyed searches read one copy of
+  each chunk. The pass keeps a deleted version's org list rows, which whole-org searches
+  read, so the resumed run keeps the `statements` section the earlier run counted before any
+  pass.
 - Right after the load, `vector_layout` holds the most parts a `vector_codes` partition of
   the run's namespaces holds, which the `vector_growth` gate records at rung `L`: the
   rig's recall and rows scanned do not depend on how the stack's merges split a partition.
