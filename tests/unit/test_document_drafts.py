@@ -777,9 +777,9 @@ def _install_entry_unheld(unheld: bool = True) -> None:
 @pytest.mark.document_drafts
 async def test_a_drafts_hold_is_judged_on_every_head_and_a_reader_skips_hidden_addresses() -> None:
     """Every count judges a draft's hold against every head; a reader's count also leaves
-    out the addresses the label condition hides, and the count a write charges its limits
-    with reads no label column. A reader the condition leaves nothing out of sends no
-    label term."""
+    out the addresses the label condition hides and the drafts whose recorded label it
+    hides, and the count a write charges its limits with reads no label column. A reader
+    the condition leaves nothing out of sends no label term."""
     from server.knowledge.store import document_drafts as store
     from tests.unit.ch_fake import RecordingCH
 
@@ -790,8 +790,12 @@ async def test_a_drafts_hold_is_judged_on_every_head_and_a_reader_skips_hidden_a
     _install_entry_unheld(unheld=False)
     await store.open_counts("o", ["ns"], ch=ch)
     read, charged, plain = (call.sql for call in ch.calls)
-    heads, hidden = read.split(") AS h ON")
+    before, hidden = read.split(") AS h ON")
+    drafts_read, heads = before.split(") AS o\n")
     assert "reach_removed" not in heads and "NOT IN" in hidden
+    assert (
+        "(label_recorded != 'computed' OR" in drafts_read and "hasAny(reach_removed" in drafts_read
+    )
     assert "NOT hasAny(reach_removed" in hidden
     assert "reach_removed" not in charged and "reach_removed" not in plain
     assert plain == charged

@@ -782,7 +782,10 @@ recorded, was deleted or is out of reach.
 ## Lineage
 
 - `memory.consolidate` and period digests write one `derived_from` link per source into
-  `loom.memory_belief_sources`; `memory.evidence` returns them as `derived` items.
+  `loom.memory_belief_sources`; `memory.evidence` returns them as `derived` items. An item
+  carries its source memory's text while that memory is live, readable to the caller and
+  not `high`, read under the Postgres authority from the authority's heads; any other
+  source leaves the item's text empty, as for a source that no longer exists.
 - A session digest lists the keys it compressed, a current-state observation the key of the
   memory row it repeats and a derived aggregate the keys of the memories whose derived
   facts it lists or reads a sum's unit from (`derived_from` on a `summary`, an

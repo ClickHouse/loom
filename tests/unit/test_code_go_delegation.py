@@ -178,6 +178,39 @@ async def test_the_helper_uses_a_second_slot_from_its_own_file(
         assert not rebuilt.units[0].body
 
 
+@pytest.mark.parametrize("duplicate", ["Writer", "lookup", "Reset"])
+async def test_a_retry_that_refills_a_duplicate_keeps_the_go_page_order(
+    monkeypatch: pytest.MonkeyPatch, duplicate: str
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    queue = _Queue()
+    source = next(row["content"] for row in queue.chunks if row["chunk_id"] == duplicate)
+    extra = {**_row(duplicate, source, 7), "chunk_id": "extra"}
+    monkeypatch.setattr(queue, "chunks", (*queue.chunks, extra))
+
+    async def find(depth: int, offset: int) -> CodeSearchResult:
+        return await search(
+            cast(Any, queue),
+            "acme",
+            "code-q",
+            query=_QUERY,
+            top_k=depth,
+            page_offset=offset,
+            embedding_model="q",
+            embedder=Embedder(),
+            rerank_endpoint="none",
+        )
+
+    first = await find(5, 0)
+    retry = await find(7, 5)
+    pair = ["lookup", "Reset"] if duplicate == "Reset" else ["Reset", "lookup"]
+    expected = ["Writer", "Open", "Stop", "Close", *pair, "extra"]
+    assert [u.unit_id for u in first.units + retry.units] == expected
+    assert [u.unit_id for u in first.pool] == expected[:-1]
+    assert [u.unit_id for u in retry.pool] == expected
+    assert ("forwarded" in first.score_explanation) == (duplicate == "Reset")
+
+
 def _units() -> list[CodeUnit]:
     return [
         CodeUnit(
