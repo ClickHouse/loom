@@ -169,6 +169,7 @@ async def _rank_units(
         str(row.get("chunk_id") or ""): [str(s) for s in (row.get("symbol_ids") or [])]
         for row in (*(row for row, _ in fused), *st.definition_rows)
     }
+    st.ranked_symbols = symbol_ids_of
 
     kind_table = _kind_prior_table(kind_prior)
     stems = {}

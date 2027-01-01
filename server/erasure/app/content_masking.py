@@ -23,13 +23,22 @@ Each run of a shard, on its writer service:
    while their vectors can still be read (`org_lists.subtract`);
 4. sends one lightweight delete per table (`census.CONTENT_MASKS`, and every table for a
    dropped namespace), each reading the run's keys by kind, but a deleted version a
-   restore made live again or can still make live (`content_passes._RESTORED`);
+   restore made live again or can still make live (`content_passes._restored`);
 5. once every delete has returned, deletes each dropped namespace's restore markers, batch
    logs, org lists' records and lease rows and turns its `placement` row `dropped`; takes
    a namespace's members out of the sums of a model it no longer serves
    (`org_lists.retire`) and adds re-listed members to them (`org_lists.sum_relisted`), as
-   a run with nothing to stage does too; drops the run's partition, and only then advances
-   the watermarks.
+   a run with nothing to stage does too; hands the run's keys over to the daily step when
+   it staged an ended version (`content_passes.hand_over`), whose postings and pairs no
+   delete of the run names, or else drops the run's partition, and only then advances the
+   watermarks.
+
+The daily step (`mask_postings`) deletes the postings and pairs of the handed runs' ended
+versions (`census.CONTENT_DAILY_MASKS`), then drops their partitions. The compaction pass
+runs it first on each shard, so its rewrite takes what it deleted; with
+`erasure_reclaim_enabled` off, when no compaction pass runs, this pass runs it on a shard
+after the shard's run once a `content_compaction_interval_hours` passed since its last. A
+step that fails leaves its runs to the next one, and the shard's run is not failed for it.
 
 A run cut short advances nothing: the next one stages the same versions again, and the
 abandoned run's rows leave with the table's 30-day TTL. While a slice's training mark is
@@ -59,6 +68,7 @@ from server.erasure.store.content_passes import (
     DROPPING,
     EVIDENCE,
     MASKING,
+    POSTINGS,
     RETIRED_DELETED,
     RETIRED_SUPERSEDED,
     TRAINING,
@@ -95,6 +105,8 @@ class Result:
     subtracted: int = 0
     retired: int = 0
     summed: int = 0
+    # Handed runs whose postings and pairs the daily step deleted.
+    daily_runs: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return asdict(self)
@@ -162,7 +174,10 @@ async def run(shards: Sequence[int] | None = None) -> Result:
         except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
             log.warning("content masking: shard %d left for the next pass: %s", shard_id, e)
             pass_context.note_failure(e, f"content shard {shard_id}")
-    if not result.staged and not result.dropped:
+        # With reclaim on, the compaction pass runs the daily step before its rewrite.
+        if not settings.erasure_reclaim_enabled:
+            await _daily_step(shard_id, result)
+    if not result.staged and not result.dropped and not result.daily_runs:
         pass_context.mark_idle()
     return result
 
@@ -316,7 +331,11 @@ async def mask_shard(shard_id: int, result: Result) -> None:
         await finish_drops(c, shard_id, found.moved, cell_rows=False)
     result.dropped += len(gone)
     await _org_lists(c, shard_id, found, result)
-    await store.drop_run(c, run)
+    # Only once every delete has returned: the daily step drops a handed run's partition.
+    if store.DAILY_STATES & kinds.keys():
+        await store.hand_over(c, run)
+    else:
+        await store.drop_run(c, run)
     await store.write_marks(
         c,
         [
@@ -332,6 +351,52 @@ async def mask_shard(shard_id: int, result: Result) -> None:
             if m.advance
         ],
     )
+
+
+async def mask_postings(c: ch.ContentShardClient, now: datetime) -> int:
+    """The daily step on the shard behind `c`, whose clock read `now`: one delete per
+    posting table of the handed runs' keys, with the restore markers counted from the
+    settle time and the orphan lag before `now`, as a run counts them; once both returned,
+    each run's partition dropped and the shard's `postings` mark written. Returns the runs
+    whose keys it deleted. A delete that fails drops nothing, and the next step names the
+    same runs."""
+    with within():
+        runs = await store.handed_runs(c)
+    if runs:
+        upto = now - timedelta(seconds=settings.knowledge_content_recount_settle_s)
+        cutoff = store.marker_cutoff(upto, orphan_lag_s())
+        for table in store.DAILY_MASKED:
+            pass_context.check_stop()
+            with within():
+                await store.mask_handed(c, table, runs, cutoff=cutoff)
+        for run in runs:
+            await store.drop_run(c, run)
+    await store.write_marks(c, [store.shard_mark_row(POSTINGS, now)])
+    return len(runs)
+
+
+async def last_daily_step(c: ch.ContentShardClient) -> datetime:
+    """When the daily step last went through on the shard behind `c`, by the shard's clock:
+    its `postings` mark, or the epoch."""
+    mark = (await store.marks(c, [POSTINGS])).get((0, 0, POSTINGS))
+    return EPOCH if mark is None else mark.watermark
+
+
+async def _daily_step(shard_id: int, result: Result) -> None:
+    """The daily step on shard `shard_id`, once its `postings` mark is a compaction interval
+    old (`content_compaction_interval_hours`): as often as the compaction pass runs it. One
+    that fails leaves the handed runs to the next pass."""
+    try:
+        c = await content_directory.writer_client(shard_id)
+        now = await store.now(c)
+        interval = timedelta(hours=settings.content_compaction_interval_hours)
+        if now - await last_daily_step(c) >= interval:
+            result.daily_runs += await mask_postings(c, now)
+    except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
+        log.warning(
+            "content masking: shard %d's daily step left for the next pass: %s", shard_id, e
+        )
+        pass_context.note_failure(e, f"content shard {shard_id} daily step")
 
 
 async def start_over(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None:

@@ -261,6 +261,13 @@ def _unfurl_meta(section: UnfurlMark | None) -> dict[str, object]:
     return {"unfurl": {"url": section.url, "fetched_at": time_text(section.fetched_at)}}
 
 
+def noise_flags(title: str, chunks: Sequence[Chunk | StructuralChunk], metadata: str) -> list[bool]:
+    """Whether each chunk's section is noise, as its `chunk_metadata` labels it, for a
+    document of `title` and `metadata` (JSON)."""
+    labels = _noise_labels(title, chunks, loom_titled=loom_titled(json_object(metadata)))
+    return [bool(label) for label in labels]
+
+
 def _noise_labels(
     title: str, chunks: Sequence[Chunk | StructuralChunk], *, loom_titled: bool
 ) -> list[dict[str, object]]:

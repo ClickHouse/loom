@@ -957,6 +957,21 @@ async def test_a_running_backup_holds_the_next_back(look: _Look) -> None:
     assert look.deleted == []
 
 
+async def test_a_dropped_shards_backups_go_once_no_look_holds_its_lease(look: _Look) -> None:
+    """Fails when a look at the shard that holds its backup lease, and may start a backup of
+    it, fails an org deletion's step, which counts a round, where a backup the service takes
+    is a wait; or when a backup is deleted while the look holds the lease."""
+    dropped = Shard(1, "dedicated", "acme", "ours", "shard_1", "active", 1 << 40)
+    full = _backup(HOUR, full=True)
+    look.listings["0/1"] = [full]
+    look.busy.add("content-backup:1")
+    assert await app.forget_dropped(dropped, "ours-writer:9440") is False
+    assert look.deleted == []
+    look.busy.clear()
+    assert await app.forget_dropped(dropped, "ours-writer:9440") is True
+    assert look.deleted == [f"0/1/{full.name}"]
+
+
 @pytest.mark.parametrize(
     ("concurrency", "started"), [(1, ["shard_1"]), (2, ["shard_1", "shard_3"])]
 )

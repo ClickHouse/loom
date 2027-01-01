@@ -4,7 +4,9 @@ recorded as `memory.auto_supersede_refused` (reason `lower_standing_successor`).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,6 +16,7 @@ from server.memory.app import auto_resolution as ar
 from server.memory.app import standing as row_standing
 from server.memory.domain import protection, standing
 from server.memory.store import protection_gate
+from tests.unit import clickhouse_local
 from tests.unit.test_auto_resolution import (
     _CH,
     _fake_supersede,
@@ -25,6 +28,7 @@ from tests.unit.test_auto_resolution import (
 )
 
 _SHA = "a" * 64
+_NEW = "33333333-3333-4333-8333-333333333333"  # the labelled write's row
 
 
 @pytest.fixture(autouse=True)
@@ -541,6 +545,101 @@ async def test_a_refusal_in_a_derived_shadow_is_recorded_and_flags_no_row(
     assert wrote == ["o2"] and refused == ["o1"] and flagged == set()
     (subject,) = _refusals(emitted)
     assert [e["memory_id"] for e in subject["kept"]] == ["o1"]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("reads_its_set", [True, False], ids=["its_set_read", "no_set_read"])
+async def test_a_labelled_write_retires_a_peer_of_its_set_behind_the_row_it_stored(
+    monkeypatch: pytest.MonkeyPatch, emitted, tmp_path: Path, reads_its_set: bool
+) -> None:
+    """A caller's labelled memory.set stored its row in `ns`'s derived shadow under set 7
+    and refines a peer of that set there, of the row's own standing. `apply_refines` and
+    `standing.behind` read the row through the store's read by id on clickhouse-local, as
+    the request's label scope reads the shadow it is stored in: the writer's own row is
+    found whether or not the caller reads set 7, and the peer retires behind it. Fails
+    when that read finds no row, which takes the successor as one of the lowest standing,
+    so the peer outranks it and stays live, or when a scope is built for the shadow's own
+    name, which holds none of its sets and keeps every row of it."""
+    from server.auth import namespace_labels
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.memory.app.provenance import writer_actor
+    from server.memory.store import MemoryRow, build_memory_version_row
+    from server.operations.base import Role
+
+    kept = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory"))
+    set_current_auth(
+        AuthInfo(
+            subject="ana",
+            org="o",
+            namespaces=("ns",),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        new = MemoryRow(
+            memory_id=_NEW,
+            org="o",
+            namespace="ns~derived",
+            agent="a",
+            user_id="u",
+            session_id="s-new",
+            memory_key="user_city",
+            memory_type="semantic",
+            value="lives in Lyon",
+            confidence=1.0,
+            version=200,
+            pinned=False,
+            created_at=datetime(2026, 1, 2),
+            expires_at=None,
+            source_class="asserted",
+            label_set_id=7,
+            input_namespaces=["r1#0"],
+            actor=writer_actor(),
+        )
+        await kept.insert("loom.memory", [build_memory_version_row(new)])
+
+        async def no_removals(org: str) -> Any:
+            return namespace_labels._Removals(())
+
+        asked: list[tuple[str, ...] | None] = []
+
+        async def with_shadows(org: str, scope: LabelScope) -> LabelScope:
+            asked.append(scope.targets)
+            if scope.targets != ("ns",) or not reads_its_set:
+                return scope
+            return replace(scope, shadows={"ns~derived": (7,)})
+
+        monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+        monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+        monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+        wrote = _fake_supersede(monkeypatch, {"o1"}, current={"o1": _held("asserted")})
+        from server.memory.app.conflicts import apply_refines
+
+        refused: list[str] = []
+        await apply_refines(
+            org="o",
+            namespace="ns~derived",
+            new_memory_id=_NEW,
+            new_memory_key="user_city",
+            refined_peers=[_peer("o1")],
+            ch=kept,
+            refused=refused,
+        )
+        assert (wrote, refused) == (["o1"], [])
+        assert _refusals(emitted) == []
+        assert [r["memory_id"] for r in _retirements(emitted)[0]["retired"]] == ["o1"]
+        behind = await row_standing.behind(
+            "o", "ns~derived", [{"memory_id": "o1", "superseded_by": _NEW}], ch=kept
+        )
+        assert behind == {"o1": standing.class_standing("asserted")}
+        # Every scope the reads took is the namespace's: none was built for the shadow.
+        assert asked == [("ns",)]
+    finally:
+        set_current_auth(None)
 
 
 async def test_a_writers_decision_retires_its_own_rows_whatever_their_standing(

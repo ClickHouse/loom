@@ -132,7 +132,9 @@ async def _answers(
     async def administers(src: KnowledgeSource) -> bool:
         return admin
 
-    return await source_unread.answers(srcs, details, admin=administers, op=OP, rows=rows)
+    return await source_unread.answers(
+        srcs, details, admin=administers, op=OP, counted=True, rows=rows
+    )
 
 
 def _dump(found: dict[str, Any]) -> dict[str, Any]:

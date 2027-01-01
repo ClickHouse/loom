@@ -977,7 +977,7 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | ------------- | ------------------ | -------------------------------------------------------------------------------------------- |
 | `would_apply` |                    | A run would propose this memory to the destination.                                          |
 | `noop`        | `pending`          | The destination holds this memory as a proposal nobody has decided yet.                      |
-| `noop`        | `deferred`         | The rule already holds 25 undecided proposals. A run after some are decided proposes it.     |
+| `noop`        | `deferred`         | The rule holds 25 undecided proposals that every reader reads, or of this copy's label.      |
 | `noop`        | `stopped_matching` | The destination holds a copy the rule proposed, and the rule no longer selects its source.   |
 | `noop`        | `diverged`         | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
 | `refused`     | `collision`        | Another memory you read in the destination, or an earlier one of this preview, uses the key. |
@@ -1000,8 +1000,12 @@ filed at the key with no agent, user or session, where the proposal would be sto
 refuses the run as `collision` whether you read it or not. A service account's preview and
 run, and a scheduled run, judge every memory at the key. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
-the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
-do not read too.
+the number of the rule's undecided proposals you read. The bound of 25 counts the ones
+every reader of the namespace reads, so a proposal you do not read takes no place under
+it. A run also holds the proposals of each label to 25, which it judges once it computes
+a copy's label: your own run, or a run you asked for while you read the source, answers
+a memory whose copy's label holds 25 as `deferred` whether or not you read the proposals
+of that label.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
 `-`), a memory outside the caller's read scope, or a labelled memory the caller is not
@@ -1057,10 +1061,12 @@ A run is refused before any memory is read when:
   Narrow the conditions: a run never covers a part of what a rule selects. A service
   account's run of such a rule answers 200 with `outcome: refused`.
 
-A rule holds at most 25 undecided proposals. A run writes up to that bound in key order
-and reports the rest as `noop` with `deferred`; run the rule again after a reviewer has
-decided some. One run of a rule writes at a time: a run sent while another is writing
-answers 503 `OVERLOADED` and writes nothing, so send it again once the first has answered.
+A rule holds at most 25 undecided proposals that every reader of the namespace reads,
+and at most 25 of each label that some readers do not read. A run writes up to the first
+bound in key order and reports the rest as `noop` with `deferred`, as it reports a memory
+whose copy's label already holds 25; run the rule again after a reviewer has decided
+some. One run of a rule writes at a time: a run sent while another is writing answers 503
+`OVERLOADED` and writes nothing, so send it again once the first has answered.
 
 One memory's refusal does not fail the run. A memory whose source changed between the
 evaluation and the write is `refused` with `changed`, one whose copy's label names more

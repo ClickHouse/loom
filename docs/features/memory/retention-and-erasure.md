@@ -197,7 +197,14 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   document within 14 days brings it back; `memory.restore` brings it back alone, and it
   then stays while its document is gone. A decision whose document was removed for
   privacy is purged, every version and copy, and cannot be restored
-  ([decision lineage](../../architecture/decision-lineage.md#the-cascade)).
+  ([decision lineage](../../architecture/decision-lineage.md#the-cascade)). That includes
+  the copy a labelled write stored in the namespace's derived shadow; the decision
+  cascade also finds and purges the copies a purge that took the namespace's name alone
+  left there. Such a copy stays while a person stands behind it and loses from its
+  history the other texts the extractor wrote, unless a provider's terms removed the
+  document, which takes a pinned copy too. It cannot find the copies a purge under an
+  `erasure` cause left there, since that purge deletes the decision's lineage outright
+  ([residue in the derived shadow](../../architecture/decision-lineage.md#residue-in-the-derived-shadow)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of
   every read, then purged the same way before the decision itself, the promoted row at
@@ -214,16 +221,26 @@ stored `memory.ask` answer with the rows of its window leaves the row out from t
 moment as well ([stored answers](search-and-ask.md#memoryask)). The
 `memory_expiry_sweep` worker then applies the writer's `on_expire` as a new version:
 
-| `on_expire`           | Effect                                                                                                                       |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `tombstone` (default) | Tombstoned, with the 14-day restore window.                                                                                  |
-| `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05). |
-| `anonymize`           | The value is replaced by a marker and embeddings dropped; the row stays as proof it existed.                                 |
+| `on_expire`           | Effect                                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tombstone` (default) | Tombstoned, with the 14-day restore window.                                                                                                                                               |
+| `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05).                                                              |
+| `anonymize`           | The value is replaced by a marker; the row's evidence, rejection reason, entities, concepts and set-aside note are cleared and its embeddings retired. The row stays as proof it existed. |
+
+After an `anonymize` expiry, `memory.history` and the SQL surface's
+`sql_v1_memory_history` return no value and no hash for the expiry's version or for any
+version of the key below it
+([what the views never show](../../reference/sql-surface.md#what-the-views-never-show)).
 
 In a ClickHouse namespace with its own `retention_days`, the table TTL handles
 rows with an `expires_at`. The sweep still processes observation timers there.
 Under the Postgres authority no table TTL deletes memory. The sweep handles both
 expiries and observation timers.
+
+`memory.promote` refuses a row that carries an expiry whose `on_expire` is `anonymize`
+(422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry. A shared
+copy is a row of its own, and an expiry set on its source later leaves the copy's row as
+it is.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the

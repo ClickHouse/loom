@@ -4334,19 +4334,22 @@ async def text_left(
 
 
 async def tagged_left(org: str, namespace: str, keys: Sequence[str], tags: Sequence[str]) -> int:
-    """The live heads of `keys` in `namespace`, any writer's, whose tags still hold one of
-    `tags`: what a tag clear left on the authority."""
+    """The live heads of `keys` under either name of `namespace` (`naming.key_names`: a
+    labelled write stores a head in the derived shadow), any writer's, whose tags still
+    hold one of `tags`: what a tag clear left on the authority."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     tags = sorted({t for t in tags if not pg.unstorable(t)})
-    if not wanted or not tags or pg.unstorable((org, namespace)):
+    names = [n for n in key_names(namespace) if not pg.unstorable((org, n))]
+    if not wanted or not tags or not names:
         return 0  # Postgres holds no such head
     return int(
         await pg.fetchval(
-            "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "SELECT count(*) FROM loom.memory_current WHERE org = $1 "
+            "AND namespace = ANY($2::text[]) "
             "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL "
             "AND row->'tags' ?| $4::text[]",
             org,
-            namespace,
+            names,
             wanted,
             tags,
         )
@@ -5796,8 +5799,9 @@ def _parent_reach(
     sessions: Sequence[str],
     run_id: str | None,
 ) -> str:
-    """The ` AND` terms that keep `parent_heads`' key heads to the read's agent, user,
-    session, session set and run; their values go on the end of `args`."""
+    """The ` AND` terms that keep a read of `loom.memory_current c` (`parent_heads`' key
+    heads, `usage_rows`, `newest_live_ids`) to the read's agent, user, session, session
+    set and run; their values go on the end of `args`."""
     reach = ""
     if agent is not None:
         args.append(agent)
@@ -5872,25 +5876,30 @@ async def usage_rows(
     namespaces: Sequence[str],
     memory_keys: Sequence[str],
     *,
+    agent: str | None,
     user_id: str | None,
     session_id: str | None,
     session_ids: Sequence[str],
+    run_id: str | None,
 ) -> list[dict[str, Any]]:
     """`memory.search`'s `include_usage` rows from the heads, by (org, namespace,
     memory_key): for each (namespace, memory_key) with a live head, every live head's
     memory_id (`mids`), each head's (agent, user_id, memory_id) (`copies`) and the greatest
     `pinned`, `evidence_count` (a head's counter row's when greater) and
-    `reinforcement_count` (`reinforcement_base`) over them. Only the heads of `user_id`, of
-    `session_id` and of the sessions in `session_ids` count when given, inside the
-    request's label scope with no version an open publication request lets in, which no
-    search serves (`label_scope.without_requested`): the copies the reader may see. The
-    three are required, so no caller counts every user's or session's heads by leaving
-    them out. A set none of whose sessions Postgres can store names no head. None of those
-    fields is sealed, so the rows are not opened."""
+    `reinforcement_count` (`reinforcement_base`) over them. Only the heads of `agent`, of
+    `user_id`, of `session_id`, of the sessions in `session_ids` and of `run_id` count
+    when given (`_parent_reach`), inside the request's label scope with no version an open
+    publication request lets in, which no search serves
+    (`label_scope.without_requested`): the copies the reader may see. The five are
+    required, so no caller counts every agent's, user's, session's or run's heads by
+    leaving them out. A bound Postgres cannot store, or a set none of whose sessions it
+    can store, names no head. None of those fields is sealed, so the rows are not opened."""
     namespaces = [ns for ns in namespaces if not pg.unstorable(ns)]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     sessions = pg.storable(session_ids)
-    if not namespaces or not memory_keys or pg.unstorable([org, user_id, session_id]):
+    if not namespaces or not memory_keys:
+        return []
+    if pg.unstorable([org, agent, user_id, session_id, run_id]):
         return []
     if session_ids and not sessions:
         return []
@@ -5901,7 +5910,7 @@ async def usage_rows(
     where = (
         f"c.org = $1 AND {in_label} AND c.memory_key = ANY($2::text[])"
         " AND c.row->>'tombstoned_at' IS NULL"
-    ) + _user_session_and(args, user_id, session_id, sessions)
+    ) + _parent_reach(args, agent, user_id, session_id, sessions, run_id)
     # A field a row leaves out is at its default (`SPARSE_DEFAULTS`): 1 for evidence_count
     # and reinforcement_count, 0 for pinned. `pinned` is cast to boolean because writers
     # store it as 1 or as true.
@@ -6677,34 +6686,46 @@ async def newest_live_ids(
     pairs: Iterable[tuple[str, str]],
     *,
     scope: Any,
+    agent: str | None,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: Sequence[str],
+    run_id: str | None,
     label: LabelScope | None = None,
 ) -> list[dict[str, Any]]:
     """`usage.newest_key_ids` from the authority: for each (namespace, memory_key), the live
-    head inside `scope`, and inside `label`'s condition when one is given, with the newest
+    head inside `scope`, inside the agent, user, session, session set and run a read was
+    bounded to (`_parent_reach`; None, or an empty set, names every one, and the five are
+    required) and inside `label`'s condition when one is given, with the newest
     `updated_at`, the later commit on a tie, read through `memory_current_by_key`
-    (storage-authority.md, usage credit)."""
+    (storage-authority.md, usage credit). A bound Postgres cannot store names no head."""
     wanted = sorted({p for p in pairs if not pg.unstorable(p)})
-    if not wanted or pg.unstorable(org):
+    sessions = pg.storable(session_ids)
+    if not wanted or pg.unstorable([org, agent, user_id, session_id, run_id]):
         return []  # no head holds what Postgres cannot store
-    if label is None:
-        return await _newest_heads(org, wanted, scope)
-    return await _newest_admitted_heads(org, wanted, scope, label)
-
-
-async def _newest_heads(
-    org: str, wanted: list[tuple[str, str]], scope: Any
-) -> list[dict[str, Any]]:
-    """`newest_live_ids` with no label condition, for the usage fold's acted credit and a
-    request with no caller (auth off): the newest live head of each pair."""
+    if session_ids and not sessions:
+        return []
+    # $1 the org, $2 and $3 the pairs' namespaces and keys, then the scope's and the bounds'.
     args: list[Any] = [org, [ns for ns, _k in wanted], [k for _ns, k in wanted]]
-    in_scope = pg_scope_and(scope, args)
+    in_reach = pg_scope_and(scope, args) + _parent_reach(
+        args, agent, user_id, session_id, sessions, run_id
+    )
+    if label is None:
+        return await _newest_heads(args, in_reach)
+    return await _newest_admitted_heads(args, in_reach, label)
+
+
+async def _newest_heads(args: list[Any], in_reach: str) -> list[dict[str, Any]]:
+    """`newest_live_ids` with no label condition, for the usage fold's acted credit and a
+    request with no caller (auth off): the newest live head of each pair of `args` inside
+    `in_reach`, the scope's and the bounds' terms."""
     sql = f"""
         SELECT h.memory_id::text AS memory_id, k.ns AS namespace, k.key AS memory_key
         FROM unnest($2::text[], $3::text[]) AS k(ns, key)
         CROSS JOIN LATERAL (
-            SELECT memory_id FROM loom.memory_current
+            SELECT memory_id FROM loom.memory_current c
             WHERE org = $1 AND namespace = k.ns AND memory_key = k.key
-              AND row->>'tombstoned_at' IS NULL{in_scope}
+              AND row->>'tombstoned_at' IS NULL{in_reach}
             ORDER BY (row->>'updated_at') COLLATE "C" DESC, seq DESC
             LIMIT 1
         ) AS h
@@ -6713,21 +6734,19 @@ async def _newest_heads(
 
 
 async def _newest_admitted_heads(
-    org: str, wanted: list[tuple[str, str]], scope: Any, label: LabelScope
+    args: list[Any], in_reach: str, label: LabelScope
 ) -> list[dict[str, Any]]:
     """`newest_live_ids` under the reader's label condition `label`, rendered as its point
-    lookup renders it: the newest live head of each pair among those the condition
-    admits."""
-    args: list[Any] = [org, [ns for ns, _k in wanted], [k for _ns, k in wanted]]
-    in_scope = pg_scope_and(scope, args)
+    lookup renders it: the newest live head of each pair of `args` inside `in_reach` among
+    those the condition admits."""
     admitted = label_scope.pg_namespaces(label, label_scope.binder(args), table="loom.memory")
     sql = f"""
         SELECT h.memory_id::text AS memory_id, k.ns AS namespace, k.key AS memory_key
         FROM unnest($2::text[], $3::text[]) AS k(ns, key)
         CROSS JOIN LATERAL (
-            SELECT memory_id FROM loom.memory_current
+            SELECT memory_id FROM loom.memory_current c
             WHERE org = $1 AND namespace = k.ns AND memory_key = k.key
-              AND row->>'tombstoned_at' IS NULL{in_scope} AND {admitted}
+              AND row->>'tombstoned_at' IS NULL{in_reach} AND {admitted}
             ORDER BY (row->>'updated_at') COLLATE "C" DESC, seq DESC
             LIMIT 1
         ) AS h
@@ -6820,7 +6839,7 @@ def _profile_built_from(f: Mapping[str, str]) -> str:
 def _unscrubbed(f: Mapping[str, str]) -> str:
     """A row a redaction has yet to clear, in the table whose fields are `f`: one not
     redacted, or one an `anonymize` expiry stamped, whose stored reason starts with the
-    expiry's marker and which holds the columns a redaction clears. A redacted row that
+    expiry's marker and which can hold the columns a redaction clears. A redacted row that
     stores no reason reads NULL there, and is not one. ClickHouse's test
     (`redaction._UNSCRUBBED`) also takes a redacted row without the marker whose
     rejection reason is left; the authority holds no such row."""
@@ -7322,23 +7341,28 @@ def _pairs_where(alias: str) -> str:
 
 async def identities_at_keys(
     org: str, namespace: str, keys: Sequence[str]
-) -> list[tuple[str, str, str, str, datetime | None, str]]:
-    """(agent, user_id, session_id, memory_key, written_at, memory_id) of every head at
-    `keys` in `namespace`, a deleted one too; one statement on `memory_current_by_key`.
-    `written_at` is the head's write time, None for another hand's delete: the decision
-    cascade's own privacy tombstone counts (`delete_marks.CASCADE_PRIVACY_TRACE`)."""
+) -> list[tuple[str, str, str, str, datetime | None, str, bool]]:
+    """(agent, user_id, session_id, memory_key, written_at, memory_id, moved) of every
+    head at `keys` in `namespace`, a deleted one too; one statement on
+    `memory_current_by_key`. `written_at` is the head's write time, None for another
+    hand's delete: the decision cascade's own privacy tombstone counts
+    (`delete_marks.CASCADE_PRIVACY_TRACE`). `moved`: the head is the tombstone a move left
+    (`labels.SUPERSEDED_TRACE`), the memory living on under the key's other name."""
     named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})
     if not named:
         return []
     rows = await pg.fetch(
         "SELECT agent, user_id, session_id, memory_key, memory_id::text AS memory_id, "
         "CASE WHEN row->>'tombstoned_at' IS NULL OR starts_with(row->>'source_trace', $4) "
-        "THEN (row->>'updated_at')::timestamp END AS written_at FROM loom.memory_current "
+        "THEN (row->>'updated_at')::timestamp END AS written_at, "
+        "(row->>'tombstoned_at' IS NOT NULL AND row->>'source_trace' IS NOT DISTINCT FROM $5)"
+        " AS moved FROM loom.memory_current "
         "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[])",
         org,
         namespace,
         named,
         CASCADE_PRIVACY_TRACE,
+        SUPERSEDED_TRACE,
     )
     return [
         (
@@ -7348,6 +7372,7 @@ async def identities_at_keys(
             r["memory_key"],
             r["written_at"],
             r["memory_id"],
+            bool(r["moved"]),
         )
         for r in rows
     ]

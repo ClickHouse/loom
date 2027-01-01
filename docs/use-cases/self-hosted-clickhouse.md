@@ -245,9 +245,10 @@ the default `dev/local` scope and database `loom`.
 
 The history shows both versions, with each `value` returned as a JSON string. The
 single-user example leaves `actor` blank. On an authenticated deployment, it identifies
-the writer's token subject. The view returns NULL for a redacted `value` or any version
-of a key ever labeled `high` and gives the reason in `value_withheld`. Under the
-Postgres authority, the version appears once it has been
+the writer's token subject. The view returns NULL for a redacted `value`, any version of
+a key ever labeled `high` and every version of a key at or below the newest one an
+`anonymize` expiry wrote, and gives the reason in `value_withheld`. Under the Postgres
+authority, the version appears once it has been
 [published to ClickHouse](../reference/sql-surface.md#freshness).
 
 ### Trace a saved memory to its agent run

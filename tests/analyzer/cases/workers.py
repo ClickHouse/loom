@@ -76,6 +76,12 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
             for stop in bounds[1:]
         ),
         sw.HIGH_WITH_EMBEDDING_SQL,
+        *(  # a page of the keys whose live `high` head has a live embedding row
+            sweep_sql.high_with_embedding_keys_sql(
+                org=ORG if scoped else None, namespace=NS if scoped else None, after=after
+            )
+            for after in bounds[:2]
+        ),
         reinforcement_lookup_sql(),
         folds_by_memory_sql(),
         REGISTRY_CLASS_SQL,
@@ -159,6 +165,10 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await status_store.last_passes("embedding_worker", "deploy:workers:", this_host=True, ch=ch)
     # What one worker's passes of 28 days counted: its own range of the sort key.
     await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
+    # The integrity census's newest row and its age, from which a pass reads a count.
+    from server.observability import integrity_census
+
+    await integrity_census.stored_reading("high_with_embedding", ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store
@@ -881,10 +891,13 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The decision purge's statements: the ids, records and shared keys read first, every
     delete, the graph rows only the purged keys link, the reads of unfinished mutations
-    and of what each mutation table still holds, each mutation, and the residue; and the
-    derived purge's: the identities at its keys, a writer's records of any schema and its
-    deletes with a row kept at a key, the tables only a derived row fills, the key tables
-    and suggestions of the keys it takes whole, and the shared identity's residue."""
+    and of what each mutation table still holds, each mutation, and the residue; the
+    versions under a key's other name that state a text a version plan purges or that of
+    a memory version it scrubs under the namespace's name; and the derived purge's: the
+    identities at its keys, a writer's records of any schema and its deletes with a row
+    kept at a key, the tables only a derived row fills, the key tables and suggestions of
+    the keys it takes whole, and the shared identity's residue."""
+    from server.core.naming import shadow_of
     from server.memory.store import decision_purge as D
 
     keys = ["decision:a"]
@@ -903,6 +916,23 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     rows = {(*D.EXTRACTOR, "decision:a"): {_PURGED_ID}, (*_PERSON, "note:b"): {_OTHER_ID}}
     await D.send_mutations(ORG, NS, rows, ch=ch)
     await D.residue(ORG, NS, keys, ids, ch=ch)
+    await D.versions_stating(
+        ORG,
+        (shadow_of(NS), *D.EXTRACTOR, "decision:a"),
+        ["ab" * 32],
+        scrubbed=[2],
+        scrubbed_in=NS,
+        keeping=["cd" * 32],
+        ch=ch,
+    )
+    await D.versions_stating(
+        ORG,
+        (shadow_of(NS), *D.EXTRACTOR, "decision:a"),
+        [],
+        keeping=["cd" * 32],
+        written_by=["worker:knowledge-source-sync"],
+        ch=ch,
+    )
     kept = [("bot", "u1", "s2", "note:b")]
     await D.identities_at(ORG, NS, ["note:b"], ch=ch)
     await D.record_ids(ORG, NS, ["note:b"], identity=_PERSON, derived=True, ch=ch)
@@ -910,8 +940,10 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, ["note:b"], {}, ["rec-2"], identity=_PERSON, derived=True, kept=kept, ch=ch
     )
     for identity in (_PERSON, D.SHARED):
-        await D.delete_derived(ORG, NS, ["note:b"], identity=identity, ch=ch)
-    await D.delete_key_derived(ORG, NS, ["note:c"], [(*_PERSON, "note:b")], ch=ch)
+        await D.delete_derived(ORG, NS, ["note:b"], identity=identity, kept=(), side_kept=(), ch=ch)
+    await D.delete_key_derived(
+        ORG, NS, ["note:c"], [(*_PERSON, "note:b")], cited=["note:b", "note:c"], ch=ch
+    )
     await D.residue(ORG, NS, ["note:b"], {}, identity=D.SHARED, ch=ch)
 
 
