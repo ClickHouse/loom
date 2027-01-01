@@ -595,7 +595,7 @@ async def binds_helper(
     marker: str,
     helpers: list[CodeUnit],
 ) -> bool:
-    """Resolve a sibling package through its complete initializers at the indexed head."""
+    """Check the public binding through the package initializers at the indexed head."""
     plan = _plan(
         (owner, unit.symbol.partition("::")[2]),
         [_without_repeated_context(unit)],

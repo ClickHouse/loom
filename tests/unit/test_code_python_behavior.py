@@ -34,12 +34,13 @@ _CHECK = "def resolve(value):\n    if value is NO_VALUE:\n        return fallbac
 
 def _unit(name: str, rank: int, path: str = _BUILDER, source: str = "") -> CodeUnit:
     source = source or f"def {name}():\n    pass\n"
+    start = rank * 20
     return CodeUnit(
         unit_id=name,
         path=path,
         symbol=path[:-3].replace("/", ".") + "::" + name,
-        start_line=rank * 10,
-        end_line=rank * 10 + source.count("\n") - 1,
+        start_line=start,
+        end_line=start + source.count("\n") - 1,
         kind="function",
         via="both",
         lexical_rank=rank,
@@ -79,6 +80,22 @@ def _state() -> _SearchState:
     )
 
 
+def _local_sources(rows: list[CodeUnit]) -> dict[str, bytes]:
+    sources = {
+        "src/record/__init__.py": b"from .api import field\nfrom .build import NO_VALUE\n",
+        _BUILDER: b"NO_VALUE = object()\n",
+    }
+    for row in sorted(rows, key=lambda u: u.start_line):
+        text = sources.get(row.path, b"")
+        pad = row.start_line - 1 - text.count(b"\n")
+        if pad < 0:
+            continue
+        span = row.end_line - row.start_line + 1
+        lines = row.body.splitlines(keepends=True)[-span:]
+        sources[row.path] = text + b"\n" * pad + "".join(lines).encode()
+    return sources
+
+
 async def _window(
     state: _SearchState,
     ranked: list[CodeUnit],
@@ -88,19 +105,52 @@ async def _window(
     top_k: int = 5,
     repo: Any = None,
 ) -> list[CodeUnit]:
-    return await _order_window(
-        repo if repo is not None else cast(Any, object()),
-        "acme",
-        "code-record",
-        state,
-        ranked,
-        query=query,
-        top_k=top_k,
-        path_prefix="",
-        sort_by="score",
-        min_fan_in=0,
-        exclude_unit_ids=None,
-        allow_forwarded=allow,
+    with pytest.MonkeyPatch.context() as patch:
+        if repo is None:
+            repo = _verified_repo(patch, _local_sources(ranked))
+        return await _order_window(
+            repo,
+            "acme",
+            "code-record",
+            state,
+            ranked,
+            query=query,
+            top_k=top_k,
+            path_prefix="",
+            sort_by="score",
+            min_fan_in=0,
+            exclude_unit_ids=None,
+            allow_forwarded=allow,
+        )
+
+
+def _verified_repo(
+    monkeypatch: pytest.MonkeyPatch, sources: dict[str, bytes], *, case: str = "bound"
+) -> SimpleNamespace:
+    head = "a" * 40
+    files = {
+        p: dict(indexed_commit=head, index_error="", blob_sha=blob_sha(data), loc=data.count(b"\n"))
+        for p, data in sources.items()
+    }
+    monkeypatch.setattr(
+        public_import, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=WHOLE_TREE)
+    )
+    monkeypatch.setattr(
+        public_import,
+        "present_dir",
+        AsyncMock(return_value="" if case == "unavailable" else "checkout"),
+    )
+    monkeypatch.setattr(
+        gitrepo.LocalBlobBatch,
+        "read",
+        AsyncMock(side_effect=lambda commit, path, **kw: sources[path]),
+    )
+    monkeypatch.setattr(public_import, "_RANK_SECONDS", 10.0)
+    return SimpleNamespace(
+        get_state=AsyncMock(side_effect=[head, "b" * 40 if case == "moved" else head]),
+        file_rows_for_paths=AsyncMock(
+            side_effect=lambda org, ns, paths: {p: files[p] for p in paths if p in files}
+        ),
     )
 
 
@@ -398,6 +448,59 @@ async def test_two_implementations_of_the_public_function_in_one_package_keep_th
     assert await _window(_state(), rows, query) == await _window(_state(), rows, query, allow=False)
 
 
+async def test_a_method_hint_must_occur_in_the_public_source() -> None:
+    rows = _method_pool()
+    public = rows[1]
+    public.body = "Generate __format__.\ndef field():\n    pass\n"
+    assert await _window(_state(), rows, _METHOD) == await _window(
+        _state(), rows, _METHOD, allow=False
+    )
+
+
+async def test_a_local_check_must_read_the_marker_exported_by_its_package(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _pool()
+    sources = _local_sources(rows)
+    sources["src/record/__init__.py"] = b"from .api import field, NO_VALUE\n"
+    api = "src/record/api.py"
+    sources[api] = sources[api].replace(b"\n", b"NO_VALUE = object()\n", 1)
+    sources[_BUILDER] = sources[_BUILDER].replace(
+        b"NO_VALUE = object()", b"from otherlib import NO_VALUE"
+    )
+    repo = _verified_repo(monkeypatch, sources)
+    state = _state()
+    assert await _window(state, rows, _MARKER, repo=repo) == await _window(
+        _state(), rows, _MARKER, allow=False
+    )
+    assert not state.result.score_explanation_extra
+
+
+@pytest.mark.parametrize("query", [_MARKER, _METHOD])
+@pytest.mark.parametrize("case", ["bound", "wrong_export", "rebound", "unavailable"])
+async def test_a_local_helper_needs_a_verified_public_binding(
+    monkeypatch: pytest.MonkeyPatch, query: str, case: str
+) -> None:
+    rows = _pool() if query == _MARKER else _method_pool()
+    sources = _local_sources(rows)
+    if case == "wrong_export":
+        entry = "src/record/__init__.py"
+        sources[entry] = sources[entry].replace(b".api", b".other")
+    if case == "rebound":
+        sources[_BUILDER] += b"resolve = other\n" if query == _MARKER else b"wrap_format = other\n"
+    repo = _verified_repo(monkeypatch, sources, case=case)
+    state = _state()
+    after = await _window(state, rows, query, repo=repo)
+    if case == "bound":
+        assert after[1].unit_id == ("resolve" if query == _MARKER else "build_format")
+        assert state.result.score_explanation_extra == (
+            "sentinel" if query == _MARKER else "generated_method"
+        )
+    else:
+        assert after == await _window(_state(), rows, query, allow=False)
+        assert not state.result.score_explanation_extra
+
+
 @pytest.mark.parametrize("query", [_MARKER, _METHOD])
 @pytest.mark.parametrize(
     "case",
@@ -489,31 +592,7 @@ async def test_a_sibling_package_must_bind_the_public_function(
         sources[module] = sources[module].replace(b"Generate", b"Skip")
     if case == "split":
         sources[module] += b"    return new_field()\n"
-    head = "a" * 40
-    files = {
-        p: dict(indexed_commit=head, index_error="", blob_sha=blob_sha(data), loc=data.count(b"\n"))
-        for p, data in sources.items()
-    }
-    monkeypatch.setattr(
-        public_import, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=WHOLE_TREE)
-    )
-    monkeypatch.setattr(
-        public_import,
-        "present_dir",
-        AsyncMock(return_value="" if case == "unavailable" else "checkout"),
-    )
-    monkeypatch.setattr(
-        gitrepo.LocalBlobBatch,
-        "read",
-        AsyncMock(side_effect=lambda commit, path, **kw: sources[path]),
-    )
-    monkeypatch.setattr(public_import, "_RANK_SECONDS", 10.0)
-    repo = SimpleNamespace(
-        get_state=AsyncMock(side_effect=[head, "b" * 40 if case == "moved" else head]),
-        file_rows_for_paths=AsyncMock(
-            side_effect=lambda org, ns, paths: {p: files[p] for p in paths if p in files}
-        ),
-    )
+    repo = _verified_repo(monkeypatch, sources, case=case)
     # The retained lines alone could suggest a different public binding.
     rows.extend(
         [

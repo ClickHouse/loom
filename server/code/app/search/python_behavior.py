@@ -32,6 +32,15 @@ _CALL = re.compile(r"(?<![\w.:>])([a-z]\w*)\s*\(")
 _QUALIFIED = re.compile(r"(?<![\w.:>])([a-z]\w*)\.([a-z]\w*)\s*(\([^()]*\))")
 
 
+def _visible(unit: CodeUnit) -> CodeUnit:
+    """Check only the source span, without retrieval context or later pieces."""
+    lines = retained_source_lines(
+        dict(content=unit.body, start_line=unit.start_line, end_line=unit.end_line)
+    )
+    source = "".join(lines or ())
+    return unit if source == unit.body else unit.model_copy(update={"body": source})
+
+
 def _target(query: str, ranked: list[CodeUnit]) -> tuple[str, str, str, CodeUnit] | None:
     """Connect the question's public spelling to one implementation package."""
     if "```" in query or "~~~" in query:
@@ -82,8 +91,10 @@ def _target(query: str, ranked: list[CodeUnit]) -> tuple[str, str, str, CodeUnit
     if len({u.path for _, u in candidates}) != 1:
         return None
     for i, u in candidates:
-        if i < _FIRST_PAGE and u.via == "both" and (not method or name in u.body[:MAX_BODY_CHARS]):
-            return name, method, owner, u
+        if i < _FIRST_PAGE and u.via == "both":
+            visible = _visible(u)
+            if visible.body and (not method or name in visible.body[:MAX_BODY_CHARS]):
+                return name, method, owner, visible
     return None
 
 
@@ -125,34 +136,9 @@ def _method_part(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> str:
     return ""
 
 
-def _local_source(unit: CodeUnit, duplicates: list[CodeUnit]) -> str:
-    """A later chunk can change how the first chunk binds a name."""
-    lines = retained_source_lines(
-        dict(content=unit.body, start_line=unit.start_line, end_line=unit.end_line)
-    )
-    if not lines:
-        return ""
-    end = unit.end_line
-    source = "".join(lines)
-    others = [u for u in duplicates if u.path == unit.path and u.symbol == unit.symbol]
-    for part in sorted(others, key=lambda u: u.start_line):
-        if (
-            part.start_line != end + 1
-            or not part.body.startswith(continuation_prefixes())
-            or len(part.body) + len(source) > MAX_BODY_CHARS
-        ):
-            return ""
-        tail = part.body.partition("\n")[2]
-        if len(tail.splitlines()) != part.end_line - end:
-            return ""
-        source = source.rstrip("\n") + "\n" + tail
-        end = part.end_line
-    return source
-
-
 def _sources(
-    ranked: list[CodeUnit], name: str, method: str, package: str, duplicates: list[CodeUnit]
-) -> list[int]:
+    ranked: list[CodeUnit], name: str, method: str, package: str
+) -> list[tuple[int, CodeUnit]]:
     # File saturation can push both helpers past the cursor cutoff. Bound
     # the candidates by their original retrieval ranks, before that decay.
     paths = {
@@ -169,7 +155,7 @@ def _sources(
             or is_generated_file(u.path)
         )
     }
-    found: dict[str, int] = {}
+    found: dict[str, tuple[int, CodeUnit]] = {}
     parsed = 0
     for i, u in enumerate(ranked):
         if (
@@ -189,30 +175,28 @@ def _sources(
         parsed += 1
         if parsed > _MAX_FUNCTIONS:
             return []
-        fn = python_function(_local_source(u, duplicates))
+        source = _visible(u)
+        fn = python_function(source.body)
         if (
             not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef)
             or fn.name != bare_name(u.symbol)
             or fn.name == name
         ):
             continue
-        # A continuation can disprove a binding. It cannot supply the
-        # return or comparison the caller needs to see on this page.
-        visible = u.end_line - u.start_line + 1
         if method:
-            role = _method_part(fn, name) if fn.end_lineno and fn.end_lineno <= visible else ""
+            role = _method_part(fn, name)
         else:
-            role = "check" if identity_check(fn, name, visible_lines=visible) else ""
+            role = "check" if identity_check(fn, name) else ""
         if role:
             if role in found:
                 return []
-            found[role] = i
+            found[role] = i, source
     if method:
         if "template" in found and "wrapper" in found:
             a, b = found["template"], found["wrapper"]
-            if ranked[a].path == ranked[b].path == ranked[0].path and ranked[a].via == "both":
+            if a[1].path == b[1].path == ranked[0].path and a[1].via == "both":
                 return [a, b]
-    elif "check" in found and ranked[found["check"]].via == "both":
+    elif "check" in found and found["check"][1].via == "both":
         return [found["check"]]
     return []
 
@@ -251,13 +235,13 @@ async def place_python_behavior(
         return ranked
     name, method, owner, public = target
     package = public.path.rpartition("/")[0]
-    # For a sibling import, binds_helper reads the entire defining module.
-    sibling = package.removeprefix("src/") != owner
-    selected = _sources(ranked, name, method, package, [] if sibling else duplicates)
+    sources = _sources(ranked, name, method, package)
+    selected = [i for i, _ in sources]
     if not selected or 0 in selected:
         return ranked
     # A later definition can replace the first one even if the page shows only one.
-    first = {(u.path, u.symbol): u.end_line for u in [public, *(ranked[i] for i in selected)]}
+    helpers = [u for _, u in sources]
+    first = {(u.path, u.symbol): u.end_line for u in [public, *helpers]}
     if any(
         (end := first.get((u.path, u.symbol))) is not None
         and (u.start_line <= end or not u.body.startswith(continuation_prefixes()))
@@ -292,9 +276,7 @@ async def place_python_behavior(
         if any(bare_name(ranked[i].symbol).casefold() in mentioned for i in displaced):
             return ranked
         reason = "generated_method"
-    if sibling and not await binds_helper(
-        repo, org, ns, st, owner, public, "" if method else name, [ranked[i] for i in selected]
-    ):
+    if not await binds_helper(repo, org, ns, st, owner, public, "" if method else name, helpers):
         return ranked
     st.result.score_explanation_extra = reason
     return [
