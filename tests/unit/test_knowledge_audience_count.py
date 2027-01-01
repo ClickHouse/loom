@@ -6,25 +6,28 @@ none of them, and count each document ranked ahead of the last row they serve un
 them from their text; the keyword leg ranks each once and counts against the page it
 serves; the vector leg ranks them in a read of their own, through their vector index
 where the request may read it, and counts those at or nearer than its page's last hit; a
-search of several passes counts them once, against the page its passes serve together; a
-statement that does not rank (`search._where`) never reads them; and a count that fails,
-runs past the wait once the page is read or is not sent for want of a free pool slot,
-cut namespaces past the cap or in a named set, or an active mirrored or observed source
-in the namespaces a search reads for an audience, whose copies no count covers, mark the
-tally. Under an assistant answer's token the answer's cut is ranked the same way beside
-the page and counted into the answer alone, by a request of the answer's org and token
-alone, by the vector leg and by the legs ranked by words or by date, a literal search's
-included; beside it, the rows the token's label check leaves out for a label set naming
-a namespace of that cut are judged for the asker and counted into the answer alone under
-`label`, none for a cut that names no label set; a count of it that is not sent, fails
-or runs past the wait counts and marks nothing. Each leg of a fused search ranks those
-against the page the search serves, not its wider pool, and the word leg ranks one page
-for them, not the two it ranks for its own page; a deeper fetch counts none of them
-again, and the counts beside the legs of one search build the token's scope of the cut
-and the scope judged for the asker once each. That count runs apart from the request: a
-cut whose label set carries items leaves the op's reply, its coverage block and per-item
-entry, and what the request noted as they were without it, and one whose check could not
-verify counts nothing and leaves the answer verified.
+search of several passes counts them once, against the page its passes serve together;
+the shadow rows the audience withheld for their label are ranked beside the vector leg's
+page, or beside the page of a search by words alone or by date, which runs no vector
+leg, by its own order; a statement that does not rank (`search._where`) never reads
+them; and a count that fails, runs past the wait once the page is read or is not sent
+for want of a free pool slot, cut namespaces past the cap or in a named set, or an
+active mirrored or observed source in the namespaces a search reads for an audience,
+whose copies no count covers, mark the tally. Under an assistant answer's token the
+answer's cut is ranked the same way beside the page and counted into the answer alone,
+by a request of the answer's org and token alone, by the vector leg and by the legs
+ranked by words or by date, a literal search's included; beside it, the rows the token's
+label check leaves out for a label set naming a namespace of that cut are judged for the
+asker and counted into the answer alone under `label`, none for a cut that names no
+label set; a count of it that is not sent, fails or runs past the wait counts and marks
+nothing. Each leg of a fused search ranks those against the page the search serves, not
+its wider pool, and the word leg ranks one page for them, not the two it ranks for its
+own page; a deeper fetch counts none of them again, and the counts beside the legs of
+one search build the token's scope of the cut and the scope judged for the asker once
+each. That count runs apart from the request: a cut whose label set carries items leaves
+the op's reply, its coverage block and per-item entry, and what the request noted as
+they were without it, and one whose check could not verify counts nothing and leaves the
+answer verified.
 
 A defect these fail on: a row of a cut namespace served, a cut namespace bound in an
 unranked read or a postings ranking, a postings ranking that takes a key set for them, a
@@ -42,9 +45,11 @@ by date that counts none of the answer's cut, a row labelled with the answer's c
 served, uncounted or counted for an asker who does not read its label or whose token's
 gate check of it could not verify, a fused leg's count of the answer ranked against its
 pool, a word leg's count of more rows than its page holds, a leg's count that builds a
-label scope another leg's count built, a deeper fetch that counts the answer again, or
-cut namespaces past the cap or in a named set or mirrored copies lost to the audience
-dropped without a mark."""
+label scope another leg's count built, a deeper fetch that counts the answer again, a
+search by words or by date that leaves the rows its audience withheld for their label
+uncounted, counts one the caller cannot read or one past its page, or a fused search
+that ranks them twice, or cut namespaces past the cap or in a named set or mirrored
+copies lost to the audience dropped without a mark."""
 
 from __future__ import annotations
 
@@ -1608,18 +1613,29 @@ class _Worded:
     """The statements of a search by date or by words over the chunks here, each
     answered from those of the namespaces it binds: an order statement by date
     (`page_k`) the newest first, a ranking from the text (`window`) the best scored
-    first, and a keyed read (`keys`) those at its keys. Every statement's text and
-    parameters are kept in `sent`."""
+    first, and a keyed read (`keys`) those at its keys. A row that carries a
+    `label_set_id` answers only a statement that binds that set (`ls_l*`), as the label
+    condition reads it. Every statement's text, parameters and query tag are kept in
+    `sent` and `tags`."""
 
     def __init__(self, *rows: dict[str, Any]) -> None:
         self.rows = rows
         self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.tags: list[str] = []
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
         params = params or {}
         self.sent.append((sql, params))
+        self.tags.append(current_query_tag())
         names = params.get("nss") or ()
-        found = [r for r in self.rows if r["namespace"] in names]
+        sets = {
+            i for k, v in params.items() if k.startswith("ls_l") and isinstance(v, list) for i in v
+        }
+        found = [
+            r
+            for r in self.rows
+            if r["namespace"] in names and r.get("label_set_id") in {None, *sets}
+        ]
         if "page_k" in params:
             return sorted(found, key=lambda r: r["dated_at"], reverse=True)[: params["page_k"]]
         if "window" in params:
@@ -2290,3 +2306,164 @@ async def test_a_count_of_the_answer_beside_any_leg_not_sent_or_not_finished_mar
     assert degradations.current() == []
     assert (store.sent > 0) is (broken != "no_room")
     assert store.stopped is (broken == "slow")
+
+
+# ---- rows a search by words or by date withheld for their label
+
+
+class _WithheldSets:
+    """The request's label scope loader (`namespace_labels.request_scope`) over stores
+    faked here, which notes each scope a read takes as the loader does: `k`'s shadow holds
+    set 7, whose every entry the caller holds and the group does not, so the group
+    withholds it (`LabelScope.withhold`), and set 8, which names a namespace the caller
+    does not read, so no scope of the request names it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(namespace_labels, "_removals", self._removals)
+        monkeypatch.setattr(namespace_labels, "_scope", self._scope)
+        monkeypatch.setattr(namespace_labels, "_with_shadows", self._with_shadows)
+        monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+
+    async def _removals(self, org: str) -> Any:
+        return namespace_labels._Removals(())
+
+    async def _scope(self, auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        return LabelScope(targets=targets, org=org)
+
+    async def _with_shadows(self, org: str, found: LabelScope, **_: Any) -> LabelScope:
+        if "k" not in (found.targets or ()):
+            return found
+        return dataclasses.replace(found, withhold={"k~derived": (7,)})
+
+
+# `k`'s shadow rows: doc/w1 of set 7 scores higher and is newer than the page's last row,
+# doc/w2 of set 7 neither, and doc/x1 of set 8, which the caller cannot read, both.
+SHADOW_WORDED = (
+    {**_worded("k~derived", "doc/w1", "2024-03-09 12:00:00", 8.7), "label_set_id": 7},
+    {**_worded("k~derived", "doc/w2", "2024-01-01 09:00:00", 0.5), "label_set_id": 7},
+    {**_worded("k~derived", "doc/x1", "2024-03-09 18:00:00", 8.9), "label_set_id": 8},
+)
+WORDS_OR_DATE = pytest.mark.parametrize(
+    "sent",
+    [{"search_mode": "lexical", "top_k": 2}, {"order": "recent", "top_k": 2}],
+    ids=["lexical", "recent"],
+)
+
+
+@WORDS_OR_DATE
+async def test_a_search_by_words_or_by_date_counts_the_rows_its_audience_withheld_for_their_label(
+    monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any]
+) -> None:
+    """A search by words alone or by date runs no vector leg: beside its page it ranks, by
+    its own order, the shadow rows the group withheld for their label, as the vector leg
+    scans them, and the one ranked onto the page is counted under `withheld.label`, so the
+    leg reads searched. The row of a set the caller cannot read is in no statement. Fails
+    when such a search leaves those rows uncounted and its leg partial for the audience,
+    serves one, counts one past the page or one the caller cannot read, or reads their
+    text."""
+    _by_words(monkeypatch)
+    _WithheldSets(monkeypatch)
+    store = _Worded(*WORDED, *SHADOW_WORDED)
+    reply = (await _replied(monkeypatch, None, store=store, **sent))[0]
+    assert [hit["source_uri"] for hit in reply["results"]] == ["a", "b"]
+    [leg] = reply["coverage"]["legs"]
+    assert leg["state"] == "searched" and reply["coverage"]["withheld"] == {"label": 1}
+    [(sql, params)] = _cut_statements(store, "k~derived")
+    assert params["ls_l0"] == [7] and "content," not in sql
+
+
+async def _word_or_date_page(leg: str, store: Any, **kw: Any) -> list[search.ChunkHit]:
+    """The page of a search of `k` by words (`lexical`) or by date (`recent`), with `kw`
+    set on its query."""
+    if leg == "lexical":
+        return await search.lexical_search(_keyword(**kw), ch=store)
+    q = _query(recent=True, tokens=["renewal"], **kw)
+    return (await search.recent_page(q, ch=store)).hits
+
+
+@pytest.mark.parametrize("leg", ["lexical", "recent"])
+async def test_a_word_or_date_leg_counts_the_withheld_rows_ranked_onto_its_page(
+    monkeypatch: pytest.MonkeyPatch, leg: str
+) -> None:
+    """The count is a statement of its own beside the page, under the request's query tag
+    with a step of its own: of `k`'s shadow rows, doc/w1, ahead of the page's last row, is
+    counted under `label` and settles the shadow, doc/w2, past it, is not, and doc/x1, of a
+    set the caller cannot read, is not read. A search that counts nothing sends no such
+    statement. Fails when a leg ranked by words or by date counts none of them, counts one
+    past its page or one the caller cannot read, or spends the count under the request's
+    own tag."""
+    _nothing_withheld(monkeypatch)
+    _withheld_scope(monkeypatch)
+    monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", _no_postings)
+    store = _Worded(*WORDED, *SHADOW_WORDED)
+    with coverage_tally.collect() as tally, query_tag("knowledge.search req-1"):
+        tally.labels_taken.add("k~derived")
+        hits = await _word_or_date_page(leg, store, counts_labels=True)
+    assert [(h.namespace, h.source_uri) for h in hits] == [("k", "a"), ("k", "b")]
+    assert tally.withheld == {"label": {("k~derived", "doc/w1")}}
+    assert not tally.audience_uncounted
+    [tag] = [
+        tag for (_, p), tag in zip(store.sent, store.tags, strict=True) if _binds(p, "k~derived")
+    ]
+    assert tag == "knowledge.search req-1 audience_count"
+    store = _Worded(*WORDED, *SHADOW_WORDED)
+    with coverage_tally.collect() as tally:
+        await _word_or_date_page(leg, store)
+    assert _cut_statements(store, "k~derived") == [] and tally.counts() == {}
+
+
+@WORDS_OR_DATE
+async def test_a_label_count_of_a_word_or_date_search_that_fails_leaves_the_leg_partial(
+    monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any]
+) -> None:
+    """The count beside a search by words or by date that fails leaves the page served,
+    is noted for the answer's `degraded` and leaves the leg partial for the audience, never
+    a zero count. Fails when a failed count fails the page or reads as counted."""
+    _by_words(monkeypatch)
+    _WithheldSets(monkeypatch)
+    store = _CountsFail(_Worded(*WORDED, *SHADOW_WORDED))
+    reply = (await _replied(monkeypatch, None, store=store, **sent))[0]
+    assert [hit["source_uri"] for hit in reply["results"]] == ["a", "b"]
+    [leg] = reply["coverage"]["legs"]
+    assert (leg["state"], leg["reason"]) == ("partial", "audience")
+    assert reply["coverage"]["withheld"] == {} and store.sent == 1
+    assert [n.split(" (")[0] for n in degradations.current()] == ["knowledge: audience_uncounted"]
+
+
+async def test_a_fused_search_leaves_the_label_count_to_its_vector_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fused search counts the rows withheld for their label once, beside its vector
+    leg; its word leg, which counts them in a search by words alone, leaves them. Fails
+    when a fused search ranks them twice or a search by words alone not at all."""
+    from server.core import ch as ch_mod
+    from server.knowledge.app import search_legs
+
+    asked: dict[str, bool] = {}
+
+    def leg(name: str) -> Any:
+        async def run(q: search.HybridSearchQuery, **_: Any) -> list[search.ChunkHit]:
+            asked[name] = q.counts_labels
+            return []
+
+        return run
+
+    async def stats(ch: Any, **_: Any) -> tuple[float, list[float]]:
+        return 3.0, [1.0]
+
+    monkeypatch.setattr(ch_mod, "get_client", RecordingCH)
+    monkeypatch.setattr(search_legs.knowledge_bm25, "lexical_stats", stats)
+    for name in (
+        "hybrid_search",
+        "lexical_search",
+        "keys_search",
+        "literal_scan",
+        "rewrite_search",
+    ):
+        monkeypatch.setattr(search, name, leg(name))
+    q = _keyword(counts_labels=True)
+    await search_legs.collect(q, "hybrid", fusion=DEFAULT_FUSION)
+    assert asked["hybrid_search"] and not asked["lexical_search"]
+    asked.clear()
+    await search_legs.collect(q, "lexical", fusion=DEFAULT_FUSION)
+    assert asked == {"lexical_search": True}
