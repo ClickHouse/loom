@@ -50,6 +50,7 @@ from server.core.errors import (
     BackendUnavailableError,
     ChecksRequiredError,
     OverloadedError,
+    PreconditionFailedError,
     ProviderUnavailableError,
     ValidationError,
 )
@@ -62,6 +63,7 @@ from server.knowledge.app import (
     source_profile,
     writes,
 )
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.item_derive import KEYS_PER_READ, WORKER, run_pass
 from server.knowledge.domain import item_derive as domain
 from server.knowledge.domain.document_gate import HeldDocument
@@ -104,6 +106,7 @@ from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.clock_fake import ManualClock
+from tests.unit.test_source_counts_served import _install
 
 ORG, NS, MIRROR = "acme", "docs-ns", "acl-" + "1" * 24
 AT = datetime(2026, 12, 1, 9, 0)
@@ -1708,13 +1711,90 @@ async def test_a_cancel_answers_the_counts_only_of_a_source_shown_to_its_namespa
         lap.done, lap.total = 5, 9
         key, _control = item_derive_keys(src)
         world.states[(ORG, home(src)[0], key)] = lap.stored()
-        answers[src.name] = await item_derive.set_derivation(src, "cancel")
+        answers[src.name] = await item_derive.set_derivation(src, "cancel", counted=True)
     assert {n: (a.state, a.done, a.total) for n, a in answers.items()} == {
         "docs": ("cancelled", 5, 9),
         "drive": ("cancelled", 0, 0),
     }
     _key, control_key = item_derive_keys(drive)
     assert world.states[(ORG, MIRROR, control_key)]["source_id"] == drive.source_id
+
+
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+async def test_a_cancel_answers_the_lap_s_counts_only_to_an_admin_served_every_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A lap counts every copy of a shared source, a hidden one's included. Fails when an
+    update that cancels it answers an admin whose labels may hide a document of the
+    namespace counts that tell the world with a hidden copy from the one without it, or
+    does not mark them withheld; or an admin served every row is not answered them
+    (`sources._set_derivation`)."""
+
+    async def read(src: KnowledgeSource) -> StoredProfile:
+        return world.profiles[src.source_id]
+
+    async def admitted(*_: Any) -> None:
+        return None
+
+    async def no_registration(src: KnowledgeSource) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(source_profile, "read", read)
+    monkeypatch.setattr(source_ops, "require_source_admin", admitted)
+    monkeypatch.setattr(source_ops, "card_update_registration", no_registration)
+    _install(monkeypatch, partial=partial)
+    src = _src()
+    world.source(src, PLAIN, 2)
+    key, control_key = item_derive_keys(src)
+    answers = []
+    for total in (9, 10):  # the lap without the hidden copy and the one with it
+        lap = DeriveState(src.source_id, profile_version=2)
+        lap.start(Phase.BACKFILL, 2, world.wanted(src), 1.0)
+        lap.done, lap.total = 5, total
+        world.states[(ORG, NS, key)] = lap.stored()
+        world.states.pop((ORG, NS, control_key), None)
+        out = await source_ops._set_derivation(src, "cancel")
+        assert out.derivation is not None
+        d = out.derivation
+        answers.append((out.counts_withheld, d.state, d.done, d.total))
+    assert answers == (
+        [(True, "cancelled", 0, 0)] * 2
+        if partial
+        else [(False, "cancelled", 5, 9), (False, "cancelled", 5, 10)]
+    )
+
+
+async def test_a_cancel_of_an_assigned_source_makes_no_count_decision(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update reaches the re-derivation of an assigned source, whose copies take a
+    profile at their next upload and run no lap: its cancel is refused, and an answer for
+    it would carry no lap counts. Fails when it makes the count decision first, which
+    loads the caller's label scope and holds back the request's store figures."""
+    from server.core import request_work
+    from server.knowledge.app import served_counts
+
+    decided: list[str] = []
+
+    async def read(src: KnowledgeSource) -> StoredProfile:
+        return world.profiles[src.source_id]
+
+    async def admitted(*_: Any) -> None:
+        return None
+
+    async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
+        decided.append(namespace)
+        return False
+
+    monkeypatch.setattr(source_profile, "read", read)
+    monkeypatch.setattr(source_ops, "require_source_admin", admitted)
+    monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
+    src = _src(credential_mode="worker", worker_subject="sa:worker")
+    world.source(src, PLAIN, 2)
+    work = request_work.RequestWork()
+    with request_work.bind(work), pytest.raises(PreconditionFailedError):
+        await source_ops._set_derivation(src, "cancel")
+    assert (decided, work.store_parts_withheld) == ([], False)
 
 
 async def test_a_cancel_or_resume_is_refused_while_the_kind_gate_cannot_be_read(
@@ -1736,7 +1816,7 @@ async def test_a_cancel_or_resume_is_refused_while_the_kind_gate_cannot_be_read(
     world.states[(ORG, NS, key)] = lap.stored()
     for action in ("cancel", "resume"):
         with pytest.raises(OverloadedError) as e:
-            await item_derive.set_derivation(src, action)
+            await item_derive.set_derivation(src, action, counted=True)
         assert e.value.extra["reason"] == "rollout_incomplete"
     assert (ORG, NS, control_key) not in world.states
 

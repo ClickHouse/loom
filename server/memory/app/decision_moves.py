@@ -130,6 +130,7 @@ from server.memory.domain.lineage import (
     extractor_key,
     orphan_marked,
     own_edges,
+    restore_edge,
 )
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.set_chunk_session import set_chunk_session_id
@@ -506,8 +507,9 @@ async def _judge(
     for k, (row, own, lineage) in standing.items():
         active = next((r for r in held.get(k, []) if r.status == "active"), None)
         record = parse_record_json(active.record_json) if active is not None else {}
-        edge = next((e for e in own if e.state == "kept"), own[0])
-        frozen = decision_frozen_reason(row, record, edge, content_author=authors.get(k))
+        frozen = decision_frozen_reason(
+            row, record, restore_edge(own), content_author=authors.get(k)
+        )
         out[k] = _Judged(row, own, frozen, lineage)
     return out
 
@@ -1362,7 +1364,7 @@ async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apa
             if orphan_marked(held):
                 continue
             own = own_edges(str(row.memory_id), held)
-            edge = next((e for e in own if e.state == "kept"), None)
+            edge = restore_edge(own)
             author = authors.get(k)
             if restore_recorded(row, edge) or any(
                 e.state == "deleted" and e.kept_by == RESTORED for e in own

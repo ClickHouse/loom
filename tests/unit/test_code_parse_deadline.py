@@ -232,6 +232,67 @@ def test_a_header_whose_parse_stops_is_read_as_not_indexed(
 
 
 @pytest.mark.usefixtures("fresh_child")
+def test_a_cold_start_is_shared_with_concurrent_callers_and_the_first_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from server.code.domain.extract import bounded_parse
+
+    entered, proceed = threading.Event(), threading.Event()
+    start = bounded_parse._start
+    launches = []
+
+    def launch() -> Any:
+        entered.set()
+        assert proceed.wait(5)
+        launches.append(start())
+        return launches[-1]
+
+    monkeypatch.setattr(bounded_parse, "_start", launch)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(bounded_parse.start_if_cold)
+        try:
+            assert entered.wait(5)
+            assert not bounded_parse.cold()
+            assert not pool.submit(bounded_parse.start_if_cold).result(timeout=5)
+        finally:
+            proceed.set()
+        assert first.result()
+    assert not bounded_parse.cold() and not bounded_parse.start_if_cold()
+    pf, error = parse_for_ingest("ok.go", b"package x\nfunc f() {}\n")
+    assert error == "" and pf and len(pf.symbols) == 1
+    assert launches == [bounded_parse._idle]
+
+
+@pytest.mark.usefixtures("fresh_child")
+def test_a_cold_start_reaps_a_child_that_started_past_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.domain.extract import bounded_parse
+
+    wait = bounded_parse.LockWait(30)
+    start = bounded_parse._start
+    launched = []
+
+    def launch() -> Any:
+        launched.append(start())
+        wait.deadline = 0
+        return launched[-1]
+
+    monkeypatch.setattr(bounded_parse, "_start", launch)
+    token = bounded_parse.LOCK_WAIT.set(wait)
+    try:
+        assert not bounded_parse.start_if_cold()
+        assert not bounded_parse.start_if_cold()
+    finally:
+        bounded_parse.LOCK_WAIT.reset(token)
+    assert len(launched) == 1 and launched[0].returncode is not None
+    assert bounded_parse._idle is None and not wait.gave_up
+
+
+@pytest.mark.usefixtures("fresh_child")
 def test_two_threads_never_parse_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
 

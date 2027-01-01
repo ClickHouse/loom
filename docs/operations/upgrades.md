@@ -2565,6 +2565,23 @@ what your operators rely on:
 - The instance transfers (`instance.export`, `instance.import` and their bundle parts) stay
   platform ops, and a bundle still carries the whole orgs it names, content included.
 
+## Document windows in exact tokens
+
+Under an OpenAI, compatible, Gemini or Bedrock embedder, a document written after the
+upgrade is cut into windows of the stated size in real cl100k tokens. Builds before it
+counted about four characters a token, about 18% more tokens than cl100k finds in English
+text, so their windows held fewer tokens than the settings stated: an English document
+now makes about 15% fewer windows, and as many fewer vectors. A Chinese, Japanese or
+Korean document makes more, as that count put its text at about a quarter of its tokens.
+A document already stored keeps its windows until it is written again or re-chunked
+(`loom rechunk`, [re-chunking stored documents](../features/knowledge.md#re-chunking-stored-documents)):
+its chunks belong to the version that wrote them.
+
+The server image carries the cl100k file. A server from source reads it from the
+directory `TIKTOKEN_CACHE_DIR` names, or fetches it at its first start under such an
+embedder; with neither it refuses to start, and `loom doctor` fails naming the variable
+([input limits](../architecture/llm-architecture.md#input-limits)).
+
 ## Upgrade procedure
 
 Before replacing replicas, check whether the
