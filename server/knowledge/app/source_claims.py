@@ -407,7 +407,11 @@ async def served_document_heads(
     """The live head at each of `source_uris` that `knowledge.get` serves, by address, read
     without its text, as `served_heads` serves it, with the UTF-8 bytes of its text
     (`CONTENT_BYTES`), for each address the read of `namespace` does not withhold
-    (`copy_freshness.served`). The caller notes each head on the run's record beside the
+    (`copy_freshness.served`), judged as `knowledge.get` judges it, under the request's
+    label scope of the target. The caller notes each head on the run's record beside the
     reply's own rows (`citations.served_revision_heads`, `proposal_sources._documents`)."""
-    uris = await copy_freshness.served(org, namespace, list(dict.fromkeys(source_uris)))
+    scope = await documents_repo.judged_scope(org, namespace)
+    uris = await copy_freshness.served(
+        org, namespace, list(dict.fromkeys(source_uris)), scope=scope
+    )
     return await served_heads(org, namespace, uris, deleted=False, sized=True)
