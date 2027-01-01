@@ -35165,6 +35165,99 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_restore_existing_target.py` check N's side; the
       mixed-version gate does not check this rule.
 
+1334. **A native withhold is judged by the document its caller is served** (no migration, no
+      setting, no stored form, no wire field; `copy_freshness.kept` with a scope,
+      `documents.served_tags`, `documents.judged_scope`). On N, `knowledge.get` today and at
+      a past time, the passages a run at a past time was served, `knowledge.outline`, the
+      chunks `knowledge.synthesize` reads of a document, both reads of a citation check and
+      the check of what a shared row may cite, a proposal's document sources and a get's
+      read of an address's drafts pass the request's label scope of the target to the
+      withhold check, and a write's label of the documents it cites passes it only where a
+      native withhold reads the tags. Where that scope's condition reads a label column and
+      a native withhold applies, the check reads the tags of the one name, the target or a
+      derived shadow, whose head the scope serves, and of the target whenever the scope
+      admits its head: every version of the target, and the versions of a shadow the scope
+      admits. Under the Postgres authority it judges the heads the authority answers as well
+      as ClickHouse's, with the tags of those it picks, and reads them before its tags read.
+      N-1 reads the tags of every row of the target there: a document the caller's labels
+      hide that carries a withheld source's tag answers the address as missing where N
+      serves the shadow's document the caller reads, a shadow document the caller reads that
+      carries such a tag is served where N answers missing, and under the Postgres authority
+      a tagged first revision not published yet is served where N answers missing. N-1's
+      citation check, its check of what a shared row may cite and its run replay judge as
+      N-1's `knowledge.get` does. While both serve, a request's answer follows the build
+      that served it. A rollback needs no step.
+      `tests/unit/test_withheld_address_figures.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1335. **A labelled write refuses an entry of an incarnation an erasure replaced, and a
+      namespace erasure's census counts the reached rows a late write left** (no
+      migration, no setting, no wire field; `labels._fenced`, `label_reach.residue`,
+      `steps_labels.count_reached`, `steps_pg.count_pg_reached`, `census.REACHED_RESIDUE`).
+      N reads the incarnation of every namespace a write's label entries and removal
+      entries name, in the statement that reads its target's, and refuses a write with an
+      entry of an incarnation that is not its name's current one with 503
+      `derivation_pending` before it stores the label set, a removal entry or the row. N-1
+      stores such a write; no reader holds the entry, so its row is served to no one. N
+      also checks again right before an insert that lands long after its label: a
+      capture's turns stored apart (no evidence row or chunk, `projection_skipped`), their
+      chunks and a retry of them, which N gives up as `label_erased` where N-1 stores the
+      chunks, and a `put_batch`, whose label state N stores right before the batch's rows
+      where N-1 stores it before the page fetches and the embedding call. A
+      restore, its reconcile and a declassify rewrite store the labels stored rows carry as
+      they are on both builds. N's namespace census counts the rows of other namespaces the
+      erased names reach that the request's plan admits, as `label_reached:<table>`, and a
+      count fails the try and reopens `label_reached.erase`. N-1 counts none: it completes a
+      saga beside such a row, and ignores the keys in a residue N recorded, so a saga N
+      failed on them and N-1 resumes completes without the step. While both builds serve,
+      a namespace erasure can so complete with a row stored, served to no one, that a
+      later erasure of the name takes. Once N serves alone, run
+      `loom erasure-re-verify --completed-since <the upgrade's start> --resume`: for each
+      completed namespace erasure it counts those rows and runs `label_reached.erase` again
+      under the request's plan. A rollback needs no step.
+      `tests/unit/test_record_write.py`, `tests/unit/test_working_memory_pg.py`,
+      `tests/unit/test_label_entries_as_stored.py`, `tests/unit/test_label_erased_late.py`
+      and `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1336. **A request's answer run as private work keeps the marks of its checks** (no
+      migration, no setting, no stored form, no wire field; `fail_closed.private_answer`,
+      `fail_closed.unkept_in_private_work`, `mcp_worker_approval._require_caller`,
+      `connected_sources.add`, `check` and `update`, `consolidate._mirror_reads`). On N, a
+      check that keeps no mark of its own and could not verify inside the private work a
+      request whose read plan binds a mirror runs its answer in marks the answer the
+      server's, as it does on a request that reads no mirror: a label condition that rests
+      on a grant a removal entry needs (`namespace_labels._scope`), or the gate's label step
+      under a check that neither keeps its mark through private work nor drops it there by
+      design. That holds in `knowledge.list`, `knowledge.search` and its pages,
+      `knowledge.synthesize`, `knowledge.inspect`, `knowledge.source.inspect`, a parked
+      page, `memory.ask`'s knowledge scope, `insights.query`'s doc sets and a
+      `context.pack`, `memory.stack` or `search.query` section. So do a connected source's
+      add, check and update and the MCP source worker's setup, approval and authorization
+      handlers when the caller's grant could not be read, and a consolidation's reads of
+      mirrored copies, a decision evidence check's read of a mirrored copy's turns, an
+      assigned source's switch preview over its mirror and the read of a per-item
+      decision's row or key by id, when a label condition among them rests on a grant that
+      could not be read. N counts such a request as the server's failure in its ledger
+      row's `status_class` (the deployment's event views), where N-1 drops the mark inside
+      that private work and counts it as answered, or as the caller's refusal. A check
+      whose mark private work drops by design, such as a person's home check, the mentor's
+      code listing or a vocabulary's admin check, marks nothing there on both builds. A
+      request marked as a mirror's, such as a connected source's add, check or update,
+      stays out of the SLOs on both builds; on N, a request nothing marks so, such as a
+      worker setup call, counts in them as a failure. Every reader of the mark inside such
+      a block reads none on both builds, so both answer the same and write the same data
+      rows; only the ledger row's `status_class` differs by the replica while both serve. A
+      rollback needs no step. `tests/unit/test_private_answer_marks.py`,
+      `tests/unit/test_fail_closed_private_work.py`,
+      `tests/unit/test_gate_label_marks_kept.py`, `tests/unit/test_source_list_result.py`,
+      `tests/unit/test_source_checked_stack.py`, `tests/unit/test_mcp_worker_approval.py`,
+      `tests/unit/test_connected_source_operations.py`,
+      `tests/unit/test_per_item_decision_reads.py`, `tests/unit/test_consolidate.py`,
+      `tests/unit/test_decision_evidence.py`, `tests/unit/test_assigned_switch_plan.py`
+      and `tests/unit/test_decision_review_op.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1334. **A source's removal, retention preview and rule preview count its documents only for
       a caller whose labels hide none of the namespace's** (no migration, no setting, no
       stored form; wire fields `counts_withheld` on `would_delete` and on a rule preview,

@@ -9,18 +9,21 @@ the namespaces a read names or covers (`readable._gated`) and the role checks th
 which field classes a read shows of the namespaces the caller names, is served or may
 read (`field_access.held`, through `field_masking.masking_for`). A document's
 dependants, which a link read finds past rows the caller may not read, keep it through
-their caller (`item_links_read.uncounted`)."""
+their caller (`item_links_read.uncounted`). A check whose mark private work drops by design
+keeps it to itself there, inside a block that keeps its checks' marks too
+(`fail_closed.unkept_in_private_work`), and marks the request outside private work."""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterator
+from contextlib import AbstractContextManager
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import authz, namespace_labels
+from server.auth import authz, fail_closed, namespace_labels
 from server.core import request_work
 from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError
@@ -529,3 +532,79 @@ async def test_a_person_s_home_check_leaves_the_request_unmarked_whether_a_home_
     with private_work():
         assert await private_notes._asker(ORG, "team") is None
     assert not work.answered_unverified
+
+
+async def _home_check(mp: pytest.MonkeyPatch) -> None:
+    from server.memory.app import private_notes
+
+    mp.setattr(private_notes, "check_authorized", authz.check_authorized)
+    mp.setattr(private_notes, "current_auth", object)
+    mp.setattr(private_notes, "asking_person", lambda org: "ana")
+    mp.setattr(private_notes, "ready", AsyncMock(return_value=True))
+    mp.setattr(private_notes, "home_of", AsyncMock(return_value=HIDDEN))
+    assert await private_notes._asker(ORG, "team") is None
+
+
+async def _mentor_code(mp: pytest.MonkeyPatch) -> None:
+    from server.auth import reach
+    from server.code.app import repos
+    from server.insights.app import mentor
+
+    async def listing(auth: Any, org: str) -> list[str] | None:
+        # The listing's gate stops at the label step of a code namespace's label.
+        assert await namespace_labels._held(cast(Any, None), org, "labels") == "unverified"
+        return None
+
+    mp.setattr(repos, "known_readable_namespaces", listing)
+    with reach.bound(reach.for_token(None, ORG)):
+        assert await mentor._readable_code(None, ORG) is None
+
+
+async def _vocabulary_admin(mp: pytest.MonkeyPatch) -> None:
+    from server.identity.app import vocabulary
+
+    stale = cast(Any, SimpleNamespace(repo_ids=(), stale_count=1))
+    assert not (await vocabulary.reader_view(ORG, HIDDEN, stale)).admin
+
+
+# The checks whose mark private work drops by design that run in a request's answer block:
+# a startup pack's or a search's private notes, a pack's mentor section and its vocabulary.
+_DROPPED: dict[str, Callable[[pytest.MonkeyPatch], Awaitable[None]]] = {
+    "home_check": _home_check,
+    "mentor_code": _mentor_code,
+    "vocabulary_admin": _vocabulary_admin,
+}
+
+
+def _answer_block() -> AbstractContextManager[None]:
+    """The block a request whose plan binds a mirror runs its answer in."""
+    return fail_closed.private_answer()
+
+
+_PRIVATE: dict[str, Callable[[], AbstractContextManager[object]]] = {
+    "private_work": private_work,
+    "answer_block": _answer_block,
+}
+
+
+@pytest.mark.parametrize("block", sorted(_PRIVATE))
+@pytest.mark.parametrize("site", sorted(_DROPPED))
+async def test_a_check_whose_mark_private_work_drops_leaves_the_request_unmarked_there(
+    work: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, site: str, block: str
+) -> None:
+    """Fails when the block a request whose plan binds a mirror runs its answer in
+    (`fail_closed.private_answer`) carries the mark of a check private work drops by design:
+    a person's home check would then mark the request only where a home exists."""
+    with _PRIVATE[block]():
+        await _DROPPED[site](monkeypatch)
+    assert not work.answered_unverified
+
+
+@pytest.mark.parametrize("site", sorted(_DROPPED))
+async def test_a_check_whose_mark_private_work_drops_marks_the_request_outside_it(
+    work: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, site: str
+) -> None:
+    """Fails when such a check stops marking a request that runs no private work, which
+    counts a label step it could not verify as the server's failure."""
+    await _DROPPED[site](monkeypatch)
+    assert work.answered_unverified
