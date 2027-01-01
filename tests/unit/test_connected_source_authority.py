@@ -11,23 +11,26 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
 
+from server.auth import fail_closed
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.clients import _vendor, connected_oauth
 from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import CredentialRefused
-from server.core import ch, grant_cache, secrets_at_rest
+from server.core import ch, grant_cache, request_work, secrets_at_rest
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import seal, unseal
 from server.erasure.app import ledger_reads
 from server.erasure.store import census
+from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import media_sources, mirror_readiness
+from server.knowledge.app import connected_sources, media_sources, mirror_readiness
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE, ConnectedAccount, stopped
 from server.knowledge.domain.sources import KnowledgeSource
 from server.operations.base import Role, grant_rank
@@ -676,3 +679,37 @@ async def test_source_deleted_during_rotation_withholds_delivery_and_keeps_owner
     assert state.fences[accounts._fence_key(retained.connection_id)] == retained.connection_id
     assert unseal(CREDENTIAL_PURPOSE, retained.credential_enc) == _ROTATED
     assert retained.connected_at is not None and len(state.refresh_requests) == 1
+
+
+@pytest.mark.parametrize("call", ("check", "update", "live_read"))
+async def test_a_checkout_whose_grant_could_not_be_read_marks_only_an_act_on_the_account(
+    world, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """A check and an update of a connected source run whole as private work, and a person
+    refused there because their grant could not be read makes the refusal the server's. A
+    live read's checkout (a live search leg, a fresh re-read of a copy) answers unavailable
+    and marks nothing, as the reach check ahead of it does, even inside a block that keeps
+    its checks' marks (`fail_closed.private_answer`)."""
+    state, _http = world
+    source = state.source
+    assert source is not None
+    # The gate's verdict when a read it needed failed; `row_in_scope` runs as it is.
+    reach = AsyncMock(return_value=None)
+    monkeypatch.setattr(accounts.authz, "row_reach", reach)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), acting_as(_auth()), pytest.raises(ValidationError):
+        if call == "check":
+            await connected_sources.check(source)
+        elif call == "update":
+            update = KnowledgeSourceUpdateInput(
+                org="team", namespace="shared-space", name="documents"
+            )
+            await connected_sources.update(source, update)
+        else:
+            with fail_closed.private_answer():
+                await _resolve()
+    # The owner's probe checks at writer, a checkout for a read or an update at viewer.
+    role = Role.WRITER if call == "check" else Role.VIEWER
+    reach.assert_awaited_once_with("team", "shared-space", role)
+    assert bag.answered_unverified is (call != "live_read")
+    assert state.refresh_requests == [] and state.writes == []

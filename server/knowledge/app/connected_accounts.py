@@ -1324,7 +1324,9 @@ class SourceAuthority:
         org, subject = await _requester(auth, live_read=self._live_read)
         if org != self.source.org or subject != self.requester:
             raise unavailable()
-        if not await authz.row_in_scope(org, self.source.namespace, self._role):
+        if not await _grant_in_scope(
+            org, self.source.namespace, self._role, live_read=self._live_read
+        ):
             raise unavailable()
         current = await store.get(self._account.org, self._account.subject, self._account.kind)
         if current is None or current.connection_id != self._account.connection_id:
@@ -1362,7 +1364,9 @@ async def resolve(
         raise unavailable()
     auth = current_auth()
     actual_org, subject = await _requester(auth, live_read=live_read)
-    if actual_org != org or not await authz.row_in_scope(org, namespace, Role.VIEWER):
+    if actual_org != org or not await _grant_in_scope(
+        org, namespace, Role.VIEWER, live_read=live_read
+    ):
         raise unavailable()
     source = await source_store.get_source(org, namespace, name)
     if (
@@ -1402,10 +1406,20 @@ async def _requester_standing(
     if (
         org != source.org
         or subject != requester
-        or not await authz.row_in_scope(org, source.namespace, role)
+        or not await _grant_in_scope(org, source.namespace, role, live_read=live_read)
         or current_auth() is not auth
     ):
         raise unavailable()
+
+
+async def _grant_in_scope(org: str, namespace: str, role: Role, *, live_read: bool) -> bool:
+    """The requester's grant check of a checkout. For a live read (a live search leg, a
+    fresh read) it follows the live leg rule: a grant that could not be read answers the
+    read unavailable and marks nothing, as the reach check ahead of it does
+    (`LiveReach._read`), so one outage lands in one status class. Any other checkout's
+    refusal marks the answer the server's, which the block its handler runs in keeps
+    (`fail_closed.private_answer`)."""
+    return await authz.row_in_scope(org, namespace, role, hides_answer=not live_read)
 
 
 async def resolve_probe(source: KnowledgeSource, *, deadline: float) -> SourceAuthority:

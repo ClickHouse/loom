@@ -1197,7 +1197,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
-    "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.memory.store.pg_records:kind_heads": (
+        f"{_WRITER_TESTED}, and its read of the writer's memory row at the key "
+        "(`_WRITER_LABEL`) gives the run's record the label each head is judged by"
+    ),
     "server.memory.store.pg_records:writer_heads": (
         "a redaction's and the decision purge's read of the heads one writer (agent, user, "
         "session) wrote at named keys, with the removal entries of that writer's memory row "
@@ -1535,10 +1538,11 @@ PLAIN_SCOPE: dict[str, str] = {
         "matching sentences are cut, so a row it left out would reach the team; it serves none"
     ),
     "server.memory.app.copy_rules:_evaluate": (
-        "a copy rule decides each candidate on every row at its key, under the destination "
-        "and its derived shadow, so a run never writes over a copy blind; each row says "
-        "whether the request's scope admits it, and the answer tells the caller nothing of "
-        "a row it does not read"
+        "a copy rule reads every row at each candidate's key, under the destination and its "
+        "derived shadow, so a run never writes over a copy blind; each row says whether the "
+        "request's scope admits it, a person's call judges the key less the copies the "
+        "caller is not served, and the answer tells the caller nothing of a row it does not "
+        "read"
     ),
     "server.memory.store.copy_rules:copies": (
         "the bound of a rule's undecided proposals counts every one of them, under the "
