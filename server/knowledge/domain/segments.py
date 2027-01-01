@@ -171,9 +171,9 @@ def of_chunks(
             c.section_path,
             c.speakers,
             m,
-            c.section_depth,
-            c.section_idx,
-            n,
+            depth=c.section_depth,
+            section_idx=c.section_idx,
+            noise=n,
         )
         for c, m, n in zip(
             chunks, marks or [VISIBLE] * len(chunks), noise or [False] * len(chunks), strict=True
@@ -203,8 +203,8 @@ def of_blocks(
         at = content.find(c.text, after)
         if at < 0:
             raise ValueError("an extracted chunk's text is not in its document's text")
-        depth = len(c.section_path)
-        windows.append(ChunkWindow(at, at + len(c.text), c.section_path, (), m, depth, 0, n))
+        path = c.section_path
+        windows.append(ChunkWindow(at, at + len(c.text), path, mark=m, depth=len(path), noise=n))
         after = at + 1
     return split(content, windows, hidden=hidden)
 

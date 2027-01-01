@@ -1,14 +1,13 @@
 """A content namespace's reads by address on a Postgres database and content shards of the
 test's own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#get-list-and-grep):
-a get serves the written text opened under its source key, and a history read decides
-access by the newest head; a list pages the namespace's heads in key order, leaving out
-what the caller cannot read; a grep narrows by its terms, or pages every document without
-one, returns each matching line and resumes where its last page stopped, a page holding
-the documents whose text fits it; the head functions answer the written heads, and the
-live ones leave out a deleted head; an outline rebuilds each chunk's window and counts the
-hidden ones; a bot's
-rule is promoted while a live head serves its document; and another org's documents of the
-same names are never read."""
+a get serves the written text opened under its source key, and a history read decides access
+by the newest head; a list pages the namespace's heads in key order, leaving out what the
+caller cannot read; a grep narrows by its terms, or pages every document without one,
+returns each matching line and resumes where its last page stopped, a page holding the
+documents whose text fits it; the head functions answer the written heads, and the live ones
+leave out a deleted head; an outline rebuilds each chunk's window and counts the hidden
+ones; a bot's rule is promoted while a live head serves its document; and another org's
+documents of the same names are never read."""
 
 from __future__ import annotations
 

@@ -1485,8 +1485,8 @@ The memory stack's knowledge read of a content namespace is a search's page rank
 vector leg alone (`vector_only`): no lexical or glossary leg runs, so a passage with no
 vector is never served, as the cell's semantic read serves none. Each passage is a chunk hit
 of its document's version at its head's revision, with the class its text is read by and its
-section's noise label, and the page comes with the search's coverage
-(`stack_knowledge.content_ranked`).
+section's noise label, and the page comes with the search's coverage, whose `unembedded`
+entry names the namespaces that hold such passages (`stack_knowledge.content_ranked`).
 
 ### Hedging
 
@@ -2716,8 +2716,9 @@ keeps its count until the daily recount corrects it
 A search reads the serving model's count in its slices' plan statement, which the process
 keeps with the slice's statistics (`vector_codes.slice_stats`), and names the namespaces
 that count chunks in its `coverage`: the knowledge leg's `partial` entry, reason
-`unembedded`, with those namespaces, some of whose chunks only their words find. The search
-reads no `embed_queue` row and adds nothing to its candidate statement.
+`unembedded` ("some text has no vector"), with those namespaces, some of whose chunks only
+their words find, and a vector-only search none. The search reads no `embed_queue` row and
+adds nothing to its candidate statement.
 
 ## Metering
 

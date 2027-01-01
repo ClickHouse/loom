@@ -219,9 +219,9 @@ def _windows(chunks: Sequence[OldChunk], starts: Sequence[int], text: str) -> li
             c.path,
             c.speakers,
             c.mark,
-            c.depth,
-            c.section_idx,
-            c.noise,
+            depth=c.depth,
+            section_idx=c.section_idx,
+            noise=c.noise,
         )
         for c, at in zip(chunks, starts, strict=True)
     ]

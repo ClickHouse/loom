@@ -20,11 +20,7 @@ from server.knowledge.domain.sources import json_object
 from server.knowledge.store import shard_heads, shard_segments
 from server.knowledge.store.document_text import TEXT_COLUMNS
 from server.knowledge.store.documents import DocumentRow, _hydrate
-from server.knowledge.store.source_documents import (
-    _LIST_COLUMNS,
-    _TITLE_COLUMNS,
-    _metadata_fields,
-)
+from server.knowledge.store.source_documents import LIST_COLUMNS, TITLE_COLUMNS, metadata_fields
 
 
 async def _row(
@@ -95,7 +91,7 @@ async def title_projection(
     meta = json_object(str(row.get("metadata") or ""))
     revised = meta.get("source_revision")
     return {
-        **{c: row.get(c) for c in _TITLE_COLUMNS},
+        **{c: row.get(c) for c in TITLE_COLUMNS},
         "doc_format": _doc_format(row, meta),
         "source_scheme": _scheme(source_uri),
         "source_revision": revised if isinstance(revised, str) else "",
@@ -108,13 +104,13 @@ async def list_projection(
     """`source_documents.list_projection` of a content namespace's document: its list
     fields at the admitted live version, the text ones from its segments and its head
     (`shard_segments.text_at`)."""
-    texts = tuple(c for c in (*_LIST_COLUMNS, "content_preview") if c in TEXT_COLUMNS)
+    texts = tuple(c for c in (*LIST_COLUMNS, "content_preview") if c in TEXT_COLUMNS)
     row = await _row(org, namespace, source_uri, version, revision, texts)
     if row is None:
         return None
-    out = {c: row.get(c) for c in (*_LIST_COLUMNS, "content_preview")}
+    out = {c: row.get(c) for c in (*LIST_COLUMNS, "content_preview")}
     out["tags"] = list(out["tags"] or ())
-    out.update(_metadata_fields(row.get("metadata")))
+    out.update(metadata_fields(row.get("metadata")))
     return out
 
 
