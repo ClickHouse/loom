@@ -325,18 +325,20 @@ async def group_indexes(c: ch.ContentShardClient, org_id: int, ns_id: int) -> li
 # it. A failed one counts: a step it completed does not run again when it resumes. On the
 # cell's own service, where every erasure is recorded.
 _ERASURES = (
-    "/* content:restore_erasures */ SELECT DISTINCT scope_value "
+    "/* content:restore_erasures */ SELECT id, scope_value "
     "FROM loom.erasure_requests FINAL WHERE org = {org:String} AND scope_type = 'user_id' "
     "AND (completed_at IS NULL OR completed_at >= {since:DateTime})"
 )
 
 
-async def erasures_since(cell: ch.CHClient, org: str, since: datetime) -> list[str]:
-    """The user of each user erasure of `org` that may have run after `since`
+async def erasures_since(
+    cell: ch.CHClient, org: str, since: datetime
+) -> list[tuple[uuid.UUID, str]]:
+    """The id and user of each user erasure of `org` that may have run after `since`
     (`_ERASURES`). A decision statement: a restore leaves each user's content out."""
     with ch.decision_reads():
         rows = await cell.query_all(_ERASURES, {"org": org, "since": since})
-    return [str(r["scope_value"]) for r in rows]
+    return [(uuid.UUID(str(r["id"])), str(r["scope_value"])) for r in rows]
 
 
 _SIZES = (

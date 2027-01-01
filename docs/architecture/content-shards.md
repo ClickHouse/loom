@@ -2956,8 +2956,10 @@ Each namespace, under its writer leases:
   more than an hour before the batch was logged, the margin of the writer's clock against
   the service's, and writes over the batch's versions what the erasure's step would have: an
   `erased` head for a version whose head is an erased user's, and `<erased>` in each person
-  column that names an erased user. A failed erasure counts: a step it completed does not
-  run again when it resumes.
+  column that names an erased user. Of a document an active legal hold names it writes
+  neither, but a `hold_waits` row per hold and erasure, which the release leg runs. Holds
+  that cannot be read fail the run, which runs again. A failed erasure counts: a step it
+  completed does not run again when it resumes.
 - Each bucket gets a `writer_epochs` row above every epoch the shard holds of the namespace
   and every replayed head's, and the heads the run writes for user erasures go in that
   epoch, so the next holder's heads outrank every replayed one.
