@@ -254,10 +254,10 @@ def test_a_runs_wait_follows_the_scope_it_loaded(monkeypatch: pytest.MonkeyPatch
         waits.append((list(namespaces), kw.get("scope")))
         yield
 
-    async def run_trace_keys(*_: Any, **__: Any) -> list[str]:
+    async def run_trace_keys(*_: Any, **__: Any) -> list[Any]:
         return []
 
-    async def judge(keys: set[str]) -> set[str]:
+    async def judge(hits: set[Any]) -> set[Any]:
         return set()
 
     loads: list[list[str]] = []
@@ -270,7 +270,7 @@ def test_a_runs_wait_follows_the_scope_it_loaded(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(pg_validation, "published_reads", published)
     monkeypatch.setattr(memory_repo, "run_trace_keys", run_trace_keys)
     run = key_holders.run_keys_served(ORG, NS, "r1", 5, judge=judge)
-    assert asyncio.run(run) == ([], set())
+    assert asyncio.run(run) == key_holders.RunKeys([], set(), [])
     ((names, waited_under),) = waits
     assert names == [NS, shadow_of(NS)] and waited_under is loaded and loads == [[NS]]
 
