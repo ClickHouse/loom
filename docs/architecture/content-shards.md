@@ -2295,7 +2295,10 @@ the shard's lease (`content-backup:<shard>`):
    ClickHouse would count over the whole backup. It starts none while
    `content_backup_concurrency` backups of other shards run on the service, so a
    warehouse's shards spread over the hours rather than all back up beside its inserts and
-   merges at once.
+   merges at once. A backup that hangs holds back the later ones of its shard, and counts
+   toward that limit, until an operator ends it on the service
+   (`KILL QUERY WHERE query_kind = 'Backup'`, with `query_id` from `system.backups` where
+   several run).
 3. It deletes the backups no restore in the window needs: one not running and not complete,
    and every one started before the newest full backup that is a window old, whose chain
    restores any time in the window. A chain is so kept up to two windows, 14 days by
@@ -2799,7 +2802,8 @@ A whole shard restores into a new shard:
    warehouse or `--warehouse`; ClickHouse reads an increment's chain back to its full
    backup. A restore whose `system.backups` row is gone, which a restart of the service or a
    read on another server of it brings about, fails, and the run started again restores
-   anew. On ClickHouse Cloud the operator restores the service backup into a new service,
+   anew, as does one an operator ended with `KILL QUERY`: a restore has no time limit.
+   On ClickHouse Cloud the operator restores the service backup into a new service,
    which `--warehouse` names (`--writer`, `--search` and `--cloud-service` register it): a
    warehouse other than the lost one's, holding no registered shard, whose restore has
    brought the database. The service keeps every database's old name, so a `--database`

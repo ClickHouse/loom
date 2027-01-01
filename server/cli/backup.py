@@ -76,8 +76,9 @@ POLL_S: Final = 5.0  # not a setting: the pace of a wait's reads, which changes 
 # another backup or restore where the server runs one at a time.
 WAIT_S: Final = 600.0  # not a setting: a run that gives up runs again at its next schedule
 FOLD_ROUNDS: Final = 3
-BACKUP_ENDS: Final = frozenset({"BACKUP_CREATED", "BACKUP_FAILED"})
-RESTORE_ENDS: Final = frozenset({"RESTORED", "RESTORE_FAILED"})
+# The cancelled ones are a copy an operator killed.
+BACKUP_ENDS: Final = frozenset({"BACKUP_CREATED", "BACKUP_FAILED", "BACKUP_CANCELLED"})
+RESTORE_ENDS: Final = frozenset({"RESTORED", "RESTORE_FAILED", "RESTORE_CANCELLED"})
 NO_DESTINATION: Final = (
     "LOOM_BACKUP_DESTINATION is not set: name a named collection on a bucket "
     "(s3:<collection>) or a backup disk (disk:<disk>)"

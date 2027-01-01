@@ -2113,6 +2113,21 @@ def test_the_backup_reads_ask_every_replica_of_a_replicated_database(
         assert sql.endswith("SETTINGS skip_unavailable_shards = 1")
 
 
+@pytest.mark.parametrize(
+    ("ends", "status"),
+    [(backup.BACKUP_ENDS, "BACKUP_CANCELLED"), (backup.RESTORE_ENDS, "RESTORE_CANCELLED")],
+)
+def test_a_copy_an_operator_killed_has_ended(ends: frozenset[str], status: str) -> None:
+    """Fails when the wait for a killed backup or restore goes on, as its row stays."""
+
+    class _Killed:
+        async def query_one(self, _sql: str, _params: Any) -> dict[str, Any]:
+            return {"status": status, "error": "Code: 394. Query was cancelled.", "total_size": 0}
+
+    wait = asyncio.wait_for(backup._poll("loom-x", ends, "", _Killed()), timeout=5)
+    assert asyncio.run(wait) == (status, "Code: 394. Query was cancelled.", 0)
+
+
 # -- readers of the record ------------------------------------------------------------------
 
 
