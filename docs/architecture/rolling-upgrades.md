@@ -38904,6 +38904,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_kept_heads.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1447. **A namespace rollback to a time before an `anonymize` expiry of a key reinstates
+      the version the expiry wrote** (no migration, no setting, no wire field; no stored
+      row changes shape; `history.rollback_change_rows`,
+      `history.rollback_incoming_labels`, `namespace_rollback.apply_rollback`). For a key
+      whose newest version at or before `as_of` is no delete, N's plan takes as the key's
+      version then the newest version that carries the expiry's `redaction_reason` where
+      one lies above `as_of`, under the name that stores it: the expiry's own version, or
+      a version that kept the marker since, such as a delete of the anonymized row. A key
+      whose live row is that version is not planned. A key that was a delete at `as_of`
+      under such a version has no version then to N, which removes its live row as it
+      removes a key created since. Where no such version lies above `as_of`, N's plan
+      takes the key's highest version at or before `as_of`, which N-1's plan takes for
+      every key. Both builds remove a key with no version at or before `as_of` and plan
+      every other key the same. N's apply leaves a key to reinstate whose live row carries
+      the marker above the version planned, one an expiry wrote after the plan read the
+      key, and counts it under `skipped_already_gone`. While both builds serve, a rollback
+      is planned and written by the build that answers it, and the same rollback sent
+      again to N plans each key by N's rule. The version N writes is the key's newest
+      anonymized version, so `memory.history` on either build lists every version below it
+      as its redaction marker, a value written between the expiry and the rollback
+      included, and a later rollback on N to a time before it sets the key back to that
+      version. Both builds write rows of the same shape, so rolling the upgrade back needs
+      no step. `tests/unit/test_rollback_anonymized_versions.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

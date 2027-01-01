@@ -951,7 +951,7 @@ Return every memory head in a namespace to the version it had at `as_of`.
 | --- | --- | --- |
 | `dry_run` | `bool` | Echoes the request: true when nothing was written. |
 | `as_of` | `datetime` | The instant rolled back to, as UTC. |
-| `version_at` | `int` | `as_of` as an epoch-nanosecond version: the highest version a key may keep. |
+| `version_at` | `int` | `as_of` as an epoch-nanosecond version: a key goes back to its highest version at or below it, or to the version an `anonymize` expiry wrote of it since. |
 | `reinstate` | `int` | Keys whose head was (or would be) replaced by an older version. |
 | `remove` | `int` | Keys created after as_of that were (or would be) tombstoned, and keys whose head the caller reads over a version at as_of it does not read, which are tombstoned the same way. |
 | `skipped_no_head` | `int` | Keys with history at as_of but no live row (hard-deleted): left alone. |

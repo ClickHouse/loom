@@ -3901,6 +3901,21 @@ async def _rollback_heads(client: _SettingsRecorder) -> None:
         await namespace_rollback._reinstated("acme", "team", [action], ch=client)
 
 
+async def _rollback_plan(client: _SettingsRecorder) -> None:
+    """A rollback's read of each key's version as of the instant, which decides what is
+    put back as the key's head."""
+    await namespace_rollback.change_rows(
+        "acme",
+        "team",
+        5,
+        memory_keys=None,
+        limit=10,
+        retention_days=None,
+        now=naive_utc_now(),
+        ch=client,
+    )
+
+
 async def _viewer_compute(client: _SettingsRecorder) -> None:
     """A compute read by a caller who is not an org admin: the compute statement, which
     leaves the held and marked rows out, so its answer decides which calls the caller reads
@@ -4255,6 +4270,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "stored apart link recheck in the target": _stored_apart_target_recheck,
     # What a rollback puts back over, and whose links it retires.
     "rollback heads": _rollback_heads,
+    # Which version a rollback puts back: the one an `anonymize` expiry wrote, where one did.
+    "rollback plan": _rollback_plan,
     # What a copy rule's copy replaces, and whose links it retires.
     "copy heads": lambda c: copy_ops.copy_heads(
         [("acme", n, "-", "-", "-", "k") for n in ("team", "team~derived")], ch=c

@@ -1405,7 +1405,8 @@ class NamespaceRollbackInput(BaseModel):
     `as_of`.
 
     Head-state rollback: for each key, the highest version stamped at or
-    before `as_of` (from loom.memory_versions) is re-inserted as the new
+    before `as_of` (from loom.memory_versions), or the version an
+    `anonymize` expiry wrote of the key since, is re-inserted as the new
     head; keys that did not exist yet are tombstoned. Embeddings are
     regenerated from the reinstated heads by the embedding worker. Defaults
     to a dry run that reports the plan; set `dry_run=false` to apply.
@@ -1429,7 +1430,8 @@ class NamespaceRollbackOutput(BaseModel):
     dry_run: bool
     # The instant rolled back to, as UTC.
     as_of: datetime
-    # `as_of` as an epoch-nanosecond version: the highest version a key may keep.
+    # `as_of` as an epoch-nanosecond version: a key goes back to its highest version at or
+    # below it, or to the version an `anonymize` expiry wrote of it since.
     version_at: int
     # Keys whose head was (or would be) replaced by an older version.
     reinstate: int
@@ -1440,7 +1442,8 @@ class NamespaceRollbackOutput(BaseModel):
     skipped_no_head: int = 0
     # Keys created after as_of that are already tombstoned; where the caller may not read
     # every row, also a key whose readable head deletes a version at as_of hidden from the
-    # caller, or whose head was written after the call read it.
+    # caller, or whose head was written after the call read it. Also a key to reinstate
+    # whose head an `anonymize` expiry wrote after the call read it, which stays that head.
     skipped_already_gone: int = 0
     # Keys left as they are: a person pinned or verified the memory, and the namespace's
     # `memory_protection` lets only a person's own call change one.
