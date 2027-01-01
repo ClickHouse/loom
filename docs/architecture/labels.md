@@ -1817,7 +1817,9 @@ reads (`past_time.retired_in_second`, `holds_imported`), the link reads
 the parse, mark and stratum reads (`document_parses._scoped`, the other reads of
 `document_marks` by namespace, `decision_strata._names`), a source's copies
 (`sources.source_documents`, `count_documents`, `count_items`, `sample_source_uris`,
-`documents.shared_items`, `held_items`, `item_addresses`, `uris_at_address_sha256`,
+the counts of an assigned source's copies by its key range, `count_assigned_copies`,
+`count_copies_by_source` and `count_stale_lists`, `documents.shared_items`,
+`held_items`, `item_addresses`, `uris_at_address_sha256`,
 `discussion_turns.precision_counts`) and the protection reads (`documents.protected_in`,
 `holds_protected`). In conversations: the reads of an import's turns in
 `conversation.undo_import` and the evidence recall (`evidence_recall.recall_page`). In
@@ -1863,6 +1865,21 @@ no labelled row and no shadow's row: no write path stores one there
 (`declassify.NOT_REWRITTEN`), each row is written under the namespace its request names,
 and a request cannot name a shadow (`naming.SHADOW_REFUSED`). No hidden row sorts beside a
 target's rows there, so their scans keep their figures.
+
+A copy of a namespace source names no namespace in its label, but it can carry a removal
+entry, and it is stored in the namespace itself, so the counts by a source's key range read
+it whatever their caller reads. The withheld copies that `knowledge.source.list` and
+`knowledge.source.inspect` answer in `copies_withheld` are counted under the caller's scope
+of the namespace over its own rows (`sources._copies_served`, with
+`label_scope.removals_and`): a copy that carries a removal the caller does not hold is left
+out, as every other read of the source answers it missing, and while the removals cannot be
+read so is every copy that carries one the caller does not hold. The count still reads the
+source's key range whole, so the request holds its figures back by that scope before the
+first count statement, and by the org check where the scope leaves nothing out. A count
+with no scope decides what happens to the copies, a retirement, a worker turn's room or a
+switch's preview, and counts every copy; it holds by the org check. A mirror's copies carry
+no label column (`source_worker_turns.upload_label`), and `count_stale_lists` runs as
+private work inside a request, which counts none of its statements.
 
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
