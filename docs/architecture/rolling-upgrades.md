@@ -36562,7 +36562,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1379. **A decision read takes an owner's or decision maker's name, person keys and group
       from the ref only when the stored people-field match reads the same keys from the
       ref's text** (no migration, setting or wire field; what a read serves of any other
-      ref differs by build, and nothing stored changes). The people read
+      ref differs by build, and nothing already stored is rewritten). The people read
       (`decision_people.read_people`) parses a ref's text in Python and the stored
       people-field match (`record_rewrites.ref_holds`) reads its `keys` with ClickHouse's
       `JSONExtract`. N reads a ref only from a text the two read alike: a JSON object with

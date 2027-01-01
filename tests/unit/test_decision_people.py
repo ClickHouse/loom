@@ -206,8 +206,8 @@ def _nested(depth: int) -> str:
 
 
 # A ref text by its form, with the person the people read serves of a record that stores
-# it beside the name `_STORED`: the ref's name, keys and group of a text the stored
-# people-field match reads the same keys from, else the stored name alone.
+# it beside the name `_STORED`: the ref's name, keys and group of a text of the form the
+# read and the stored people-field match cannot read apart, else the stored name alone.
 _REFS: dict[str, tuple[str, PersonRef]] = {
     "to-record": (dp.to_record(People(owner=_TEAM))["owner_ref"], _TEAM),
     "to-record-no-keys": (
@@ -279,8 +279,8 @@ def test_the_people_read_serves_a_ref_only_of_a_text_the_stored_match_reads_alik
 ) -> None:
     """Each ref text of `_REFS`, stored as an owner's and as a decision maker's beside
     the name `_STORED`: the read serves the ref's name, its non-empty keys and its group
-    of a text the stored people-field match reads the same keys from, and the stored
-    name with no key and no group of any other text. Fails when the read serves a name,
+    of a text of the form the two readers cannot read apart, and the stored name with
+    no key and no group of any other text. Fails when the read serves a name,
     a key or a group of a text `_REFS` lists as unreadable, when it raises on one, and
     when it reads the stored name of a form `to_record` writes or of a valid ref written
     by hand."""

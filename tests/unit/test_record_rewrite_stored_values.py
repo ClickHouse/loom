@@ -1005,8 +1005,8 @@ async def test_a_ref_row_that_names_keys_twice_is_read_back_as_a_value_the_rewri
     keys of its last member but the person's, in the record's text and in its field row:
     the row read back is a `value` that holds that text with no evidence id, as a value
     the change brings, and every other row is read back as stored. Fails when the row
-    read back holds the stored text or the person's key, is in another state, or keeps
-    the evidence id stated for the stored text."""
+    read back holds the stored text or the person's key, is in another state, keeps the
+    evidence id stated for the stored text, or differs in another column or the version."""
     ch = _on_tables(tmp_path, monkeypatch)
     whole = {**SAID, "owner_ref": ref}
     record = {k: v for k, v in _row(OTHER, _text(whole), "active").items() if v is not None}

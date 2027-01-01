@@ -33,7 +33,6 @@ from server.memory.app import decision_versions_read as dvr
 from server.memory.app import records as record_app
 from server.memory.app import speaker_decisions as sd
 from server.memory.app.decisions import parse_record_json
-from server.memory.domain.decision_people import PersonRef, read_people
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
 from server.memory.domain.redaction_lineage import Version
@@ -302,16 +301,16 @@ async def test_a_rewrite_leaves_no_key_in_a_record_whose_text_the_json_functions
     assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {}
 
 
-async def _kept_with_owner_ref(path: Path, ref: str, **more: Any) -> KeptCH:
+async def _kept_with_owner_ref(path: Path, ref: str) -> KeptCH:
     """A database kept under `path` holding the kept decision at key k1: one active record
-    whose `owner_ref` is the text `ref`, beside the values `more`, with its version row
-    and the field rows of its outcome and its owner ref."""
+    whose `owner_ref` is the text `ref`, with its version row and the field rows of its
+    outcome and its owner ref."""
     rid = "00000000-0000-0000-0000-0000000000a1"
     tables = (*_RECORD_TABLES, *_DEPENDENT_TABLES)
     ch = KeptCH(path, *(ddl(t) for t in tables), view("memory_record_versions_mv"))
     held = {"schema_id": "00000000-0000-0000-0000-0000000000c1", "schema_name": SCHEMA_NAME}
     held |= {"org": "acme", "namespace": NS, "memory_key": "k1", "identity_agent": "planner"}
-    text = json.dumps({"outcome": "ship", "owner_ref": ref, **more})
+    text = json.dumps({"outcome": "ship", "owner_ref": ref})
     await ch.insert(
         "loom.memory_records",
         [held | {"record_id": rid, "record_json": text, "status": "active"}],
@@ -356,23 +355,6 @@ async def test_a_rewrite_leaves_no_key_in_a_ref_that_names_keys_twice(
     )
     assert [r["value_string"] for r in refs] == [cleared]
     assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {}
-
-
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_people_read_serves_no_key_of_a_ref_whose_first_keys_member_holds_none(
-    tmp_path: Path,
-) -> None:
-    """A kept decision's record, its version and its owner ref's field row, the ref naming
-    `keys` twice, the first member with no key and the last with one, under another name
-    than the stored one. The record is read back as stored, and the people read serves
-    the owner by the stored name with no key. Fails when the people read serves the ref's
-    name or a key of a ref the stored match reads none of."""
-    ref = '{"keys":[],"name":"A. Ruiz","keys":["pk-ana"]}'
-    ch = await _kept_with_owner_ref(tmp_path, ref, owner="Ana Ruiz")
-    (row,) = await ch.query_all("SELECT record_json FROM loom.memory_records FINAL")
-    stored = parse_record_json(row["record_json"])
-    assert stored["owner_ref"] == ref
-    assert read_people(stored, writer_agent="planner").owner == PersonRef("Ana Ruiz")
 
 
 def _side(keys: list[str]) -> str:
