@@ -778,6 +778,7 @@ async def handle_namespace_tune(input: NamespaceTuneInput) -> NamespaceTuneOutpu
             input.org,
             [input.namespace],
             lambda reason: run.skipped.append(f"{pg_validation.PROJECTION}: {reason}"),
+            scope=await pg_validation.caller_scope(input.org, [input.namespace]),
         )
         if "memories" in input.sources
         else nullcontext()

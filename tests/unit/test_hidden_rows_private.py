@@ -67,6 +67,7 @@ async def test_a_document_delete_over_a_hidden_document_counts_as_one_over_none(
 
     monkeypatch.setattr(documents_repo, "get_one", noted_get_one)
     monkeypatch.setattr(docs.writes, "_delete_found", noted_delete)
+    _noted_label_reads(world, monkeypatch, running)
 
     async def delete() -> Any:
         return (await docs._delete()).model_dump()
@@ -117,13 +118,33 @@ async def test_a_document_delete_over_a_held_hidden_document_logs_it_from_no_req
     assert hidden.apart == [line]
 
 
+def _noted_label_reads(world: Any, monkeypatch: pytest.MonkeyPatch, running: _Running) -> None:
+    """The label reads of the address under either name (`documents._newest_rows`, which
+    `_newest` runs uncounted for a derived shadow), answered from the world's rows, a
+    deleted one included, each noted on the running world: a delete served no document
+    judges the address by them (`documents.moved_away`)."""
+    from server.knowledge.store import documents as documents_repo
+
+    async def newest_rows(
+        org: str, namespace: str, uris: list[str], *_: Any, **__: Any
+    ) -> dict[str, dict[str, Any]]:
+        running.note(f"labels {namespace}")
+        doc = world.live.get(namespace)
+        return (
+            {} if doc is None or doc.source_uri not in uris else {doc.source_uri: doc.model_dump()}
+        )
+
+    monkeypatch.setattr(documents_repo, "_newest_rows", newest_rows)
+
+
 def _noted_documents(
     world: Any, monkeypatch: pytest.MonkeyPatch, running: _Running, *, authority: str
 ) -> dict[str, Any]:
-    """The document world's reads, counts, head checks, refusals, governance removals and
-    tombstones, each noted on the running world. Returns, by namespace, the head Postgres
-    holds above ClickHouse's copy at the address (a `DocumentHead`, none at first): the
-    head check answers it, and ClickHouse's copy where there is none."""
+    """The document world's reads, counts, head checks, refusals, governance removals,
+    tombstones and label reads (`_noted_label_reads`), each noted on the running world.
+    Returns, by namespace, the head Postgres holds above ClickHouse's copy at the address
+    (a `DocumentHead`, none at first): the head check answers it, and ClickHouse's copy
+    where there is none."""
     from server.core import pg
     from server.knowledge.store import chunks as knowledge_repo
     from server.knowledge.store import documents as documents_repo
@@ -177,6 +198,7 @@ def _noted_documents(
     monkeypatch.setattr(docs.writes, "_delete_found", noted_delete)
     monkeypatch.setattr(docs.writes.governance_journal, "removal", noted_removal)
     monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    _noted_label_reads(world, monkeypatch, running)
     return above
 
 
