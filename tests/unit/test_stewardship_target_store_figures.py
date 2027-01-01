@@ -9,10 +9,14 @@ scope whose condition reads a label column holds them back whatever this replica
 of the org's labels, one that reads it only for the version an open publication request
 lets in among them, as a document's head read judges by it; under the plain filter the
 org decides: an org with no label set and no removal entry keeps its figures.
+`stewardship.list` reads every item's row (`store.namespace_state`), then each item's
+head, and decides by the same scope before its first read.
 
 A defect these fail on: an op whose `Server-Timing`, or whose answer, tells a hidden
-assigned target from a key nobody assigned; an op that sends its first statement before it
-decides; and one that holds the figures back in an org that holds no labelled row.
+assigned target from a key nobody assigned; a list whose `Server-Timing` tells a namespace
+whose one item is hidden from one with no item; an op that sends its first statement
+before it decides; and one that holds the figures back in an org that holds no labelled
+row.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ from server.knowledge.store import documents
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
     StewardshipGetInput,
+    StewardshipListInput,
     StewardshipReviewInput,
 )
 from server.memory.app import stewardship as app
@@ -252,15 +257,23 @@ async def _run(
 ) -> tuple[Any, str]:
     """The answer, or the refusal by its type and message, of `op` on `target` over `ch`,
     and the request's `Server-Timing`."""
+    return await _timed(lambda: OPS[op](target), target[1], ch, monkeypatch)
+
+
+async def _timed(
+    call: Callable[[], Awaitable[Any]], key: str, ch: _TargetCH, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, str]:
+    """The answer of `call` over `ch`, or its refusal by type and message with `key` left
+    out, and the request's `Server-Timing`."""
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     monkeypatch.setattr(reads, "_default_client", lambda: ch)
     monkeypatch.setattr(document_reads, "served_heads", ch.served_heads)
     monkeypatch.setattr(documents, "label_split", ch.label_split)
     with _request():
         try:
-            answer: Any = (await OPS[op](target)).model_dump()
+            answer: Any = (await call()).model_dump()
         except LoomServerError as e:
-            answer = (type(e).__name__, e.message.replace(target[1], "<key>"))
+            answer = (type(e).__name__, e.message.replace(key, "<key>"))
         return answer, server_timing_header(1, narrowed=False)
 
 
@@ -321,6 +334,61 @@ async def test_the_target_read_decides_before_its_first_statement(
     ch = _TargetCH([], [])
     _, timing = await _run(op, target, ch, monkeypatch)
     assert (ch.held, timing) == ([True], "app;dur=1")
+
+
+def _listed(target: Target) -> dict[str, Any]:
+    """The target's row of the namespace's items, as `namespace_state` selects it: assigned
+    and never reviewed."""
+    kind, key, agent = target
+    return {
+        "target_kind": kind,
+        "target_key": key,
+        "agent": agent,
+        "steward": ANA,
+        "review_every_days": 90,
+        "assigned_by": "human:bo@example.com",
+        "assigned_at": datetime(2026, 1, 1),
+        "result": "",
+        "sha256": "",
+        "target_version": 0,
+        "reviewed_by": "",
+        "reviewed_at": datetime(1970, 1, 1),
+        "target_revision": -1,
+    }
+
+
+@pytest.mark.usefixtures("fleet")
+@pytest.mark.parametrize("target", [MEMORY, DOCUMENT], ids=["memory", "document"])
+@pytest.mark.parametrize("scope", HIDING, ids=HIDING_IDS)
+async def test_a_list_times_an_item_whose_target_is_hidden_as_no_item(
+    target: Target,
+    scope: LabelScope,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`stewardship.list` reads the row of every item of the namespace, then its target's
+    head, and leaves out an item whose memory or document the scope hides. It decides its
+    figures before the first read by the scope a document's head is judged by, with the
+    version an open publication request lets in, so a namespace whose one item is hidden
+    answers and times as one with no item before this replica's org check has seen a
+    label."""
+    scope_of(scope)
+    org_labels(False)
+    hidden = _world(target, scope, assigned=True)
+    worlds = {
+        "no item": _TargetCH([], []),
+        "a hidden item": _TargetCH([_listed(target)], hidden.hidden, hidden.documents),
+    }
+
+    async def listed() -> Any:
+        return await app.handle_stewardship_list(StewardshipListInput(org=ORG, namespace=NS))
+
+    seen = {case: await _timed(listed, target[1], ch, monkeypatch) for case, ch in worlds.items()}
+    assert seen["no item"] == seen["a hidden item"]
+    assert seen["no item"][1] == "app;dur=1"
+    for case, ch in worlds.items():
+        assert ch.held and all(ch.held), (case, ch.held)
 
 
 # Each op and a target it reads: the namespace takes no review, which is refused unread.
