@@ -39,11 +39,16 @@ def _names(prefix: str, suffix: str) -> set[str]:
         return {after[1].lower()}
     if left not in {"the", "its"}:
         return set()
-    # Only an earlier mention can identify the owner of "its constructor".
-    return {name.lower() for name in re.findall(r"(?<![.:])\b_*[A-Z]\w*\b", prefix)}
+    # A qualified method call names the method, not a bare constructor owner.
+    return {name.lower() for name in re.findall(r"(?<![.:])\b_*[A-Z]\w*\b(?!\.\w|::)", prefix)}
 
 
-def _owner(ranked: list[CodeUnit], prefix: str, suffix: str) -> int | None:
+def named_owner(ranked: list[CodeUnit], query: str) -> int | None:
+    """The unique outline named by a constructor question, at any depth."""
+    parts = re.split(r"\bconstructor\b", query, maxsplit=2, flags=re.IGNORECASE)
+    if len(parts) != 2:
+        return None
+    prefix, suffix = parts
     names = _names(prefix, suffix)
     spelled = set(re.findall(r"\b_*[A-Z]\w*\b", f"{prefix} {suffix}"))
     selected = None
@@ -93,8 +98,8 @@ def place_constructor(
     st: _SearchState, ranked: list[CodeUnit], query: str, top_k: int
 ) -> list[CodeUnit]:
     """Use a named class's place for its constructor. Keep the file order and scores."""
-    parts = re.split(r"\bconstructor\b", query, maxsplit=2, flags=re.IGNORECASE)
-    if len(parts) != 2:
+    i = named_owner(ranked, query)
+    if i is None or i >= top_k:
         return ranked
     if (
         not st.fusion_signals
@@ -108,9 +113,6 @@ def place_constructor(
         or structural_kind(code_tokens(query)) != "function"
         or not asks_for_implementation(query)
     ):
-        return ranked
-    i = _owner(ranked, parts[0], parts[1])
-    if i is None or i >= top_k:
         return ranked
     owner = ranked[i]
     if owner.via != "both" or _noise_path(owner.path, prose=True) or is_ci_or_docs_path(owner.path):

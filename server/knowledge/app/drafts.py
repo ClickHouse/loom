@@ -33,7 +33,7 @@ from server.auth.sharing import is_collection
 from server.auth.single_user import single_user_person
 from server.code.app import repo_scope
 from server.code.domain.index.repos import RegistryUnread
-from server.core import audit_label, naming
+from server.core import audit_label, label_scope, naming, request_work
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
@@ -883,8 +883,10 @@ class GetReads:
     """What knowledge.get reads of a document's drafts, beside the document's own read:
     the drafts of the keep window without their text, the one asked for with its text,
     the caller's drafts stored open with their text when it asks for its own (`mine`),
-    whether the caller writes the namespace, and whether the namespace is a repository's
-    trunk (read only to decide another author's code draft for a reader)."""
+    whether the caller writes the namespace, the caller's label scope of the namespace's
+    target, which each draft is judged by against the head (`drafts.label_served`), and
+    whether the namespace is a repository's trunk (read only to decide another author's
+    code draft for a reader)."""
 
     actor: str
     writer: bool
@@ -892,6 +894,7 @@ class GetReads:
     asked: DraftRow | None
     own_texts: list[DraftRow]
     now: datetime
+    scope: label_scope.LabelScope
     trunk: bool = False
 
     def reads(self, row: DraftRow) -> bool:
@@ -907,12 +910,18 @@ class GetReads:
             or (self.trunk and drafts.drafted_from(row) == "code")
         )
 
+    def served_rows(self, live: Live) -> list[DraftRow]:
+        """The drafts of the keep window the caller is served against the head `live`
+        (`drafts.label_served`): a draft its label hides answers as none."""
+        return [r for r in self.rows if drafts.label_served(r, live, self.scope)]
+
     def cleared(self, live: Live, marks: Sequence[Mark]) -> frozenset[str]:
-        """The ids of the open `marks` an effective-open draft of the document clears, for
-        a writer of the namespace (none for another reader): leave those sections to it."""
+        """The ids of the open `marks` an effective-open draft of the document the caller
+        is served clears, for a writer of the namespace (none for another reader): leave
+        those sections to it."""
         if not self.writer:
             return frozenset()
-        waiting = [r for r in self.rows if drafts.effective_state(r, live) == "open"]
+        waiting = [r for r in self.served_rows(live) if drafts.effective_state(r, live) == "open"]
         return frozenset(m.mark_id for r in waiting for m in drafts.clears(r, marks))
 
     async def served(
@@ -924,21 +933,22 @@ class GetReads:
         (`draft_id`: a writer of the namespace or its author; `mine`: that open one), and
         for a writer every draft of the document within the window, open first. A writer's
         `draft_id` draft carries what publishing it does (`reviewed`; `synced_from` the
-        source the document syncs from). A draft the caller may not read (`reads`) is
-        served as an unknown id is: null; a reader of a repository's trunk reads its code
-        drafts."""
+        source the document syncs from). A draft the caller may not read (`reads`), or is
+        not served by its label (`served_rows`), is served as an unknown id is: null; a
+        reader of a repository's trunk reads its code drafts."""
         live = live_of(prior)
-        mine = drafts.open_of(self.rows, actor=self.actor, live=live)
+        rows = self.served_rows(live)
+        mine = drafts.open_of(rows, actor=self.actor, live=live)
         own_open = mine[0] if mine else None
-        yours = own_open or drafts.last_decision(
-            self.rows, actor=self.actor, live=live, now=self.now
-        )
+        yours = own_open or drafts.last_decision(rows, actor=self.actor, live=live, now=self.now)
         asked = self.asked
-        if asked is not None and not self.reads(asked):
+        if asked is not None and not (
+            self.reads(asked) and drafts.label_served(asked, live, self.scope)
+        ):
             asked = None
         if asked is None and own_open is not None:
             asked = next((r for r in self.own_texts if r.draft_id == own_open.draft_id), None)
-        lives = {(r.namespace, r.source_uri): live for r in self.rows}
+        lives = {(r.namespace, r.source_uri): live for r in rows}
         draft = None
         if asked is not None:
             draft = draft_out(asked, live, content=True)
@@ -947,9 +957,7 @@ class GetReads:
         return GetDrafts(
             your_draft=draft_out(yours, live) if yours is not None else None,
             draft=draft,
-            drafts=[draft_out(r, live) for r in _ordered(self.rows, lives)]
-            if self.writer
-            else None,
+            drafts=[draft_out(r, live) for r in _ordered(rows, lives)] if self.writer else None,
         )
 
 
@@ -970,29 +978,35 @@ async def get_reads(
     address answers as one that holds none. A native source's document is withheld where
     `knowledge.get` withholds the document it serves, judged under `scope`, the request's
     label scope of the target, which takes the namespace's own document, whose drafts
-    these are, whenever the scope admits its head (`documents.served_tags`). A writer
-    check that could not be read leaves out what a writer alone reads of the drafts: the
-    other authors' drafts, the marks an open draft clears and what publishing the named
-    draft does. It marks the request the server's where it alone withholds the draft
-    `draft_id` names. Another author's code draft named to a caller who does not write the
-    namespace reads the repository registry: on its trunk a reader reads it, and a
-    registry not read yet withholds it (closed), the server's too. Under a native withhold
-    the withhold's tags read takes in rows the caller's labels hide, and a withheld
-    address skips `label_hidden`: its one caller, `knowledge.get`, holds the request's
-    store figures back by the target's scope and the org before it starts this
+    these are, whenever the scope admits its head (`documents.served_tags`). A draft whose
+    recorded label the condition leaves out is left out by the drafts' read itself, before
+    its limit (`store.of_document`), and the named one as read (`drafts.recorded_served`);
+    every other is judged against the head when it is served (`GetReads.served_rows`). A
+    writer check that could not be read leaves out what a writer alone reads of the
+    drafts: the other authors' drafts, the marks an open draft clears and what publishing
+    the named draft does. It marks the request the server's where it alone withholds the
+    draft `draft_id` names. Another author's code draft named to a caller who does not
+    write the namespace reads the repository registry: on its trunk a reader reads it, and
+    a registry not read yet withholds it (closed), the server's too. Under a native
+    withhold the withhold's tags read takes in rows the caller's labels hide, and a
+    withheld address skips `label_hidden`: its one caller, `knowledge.get`, holds the
+    request's store figures back by the target's scope and the org before it starts this
     (`document_reads._current_answer`)."""
     now = naive_utc_now_ms()
     actor = document_rules.review_actor()
     withheld = await copy_freshness.hidden(org, namespace, source_uri, scope=scope)
-    if withheld or await documents_repo.label_hidden(org, namespace, [source_uri], own_write=True):
+    if withheld or await documents_repo.label_hidden(
+        org, namespace, [source_uri], own_write=True, scope=scope
+    ):
         writer = await authz.row_reach(org, namespace, authz.Role.WRITER)
-        return GetReads(actor, bool(writer), [], None, [], now)
+        return GetReads(actor, bool(writer), [], None, [], now, scope)
     with own_write_reads():  # a get right after a write held as a draft must see it
-        writer, rows, asked = await asyncio.gather(
+        writer, rows, named = await asyncio.gather(
             authz.row_reach(org, namespace, authz.Role.WRITER),
-            store.of_document(org, namespace, source_uri, since=now - _KEEP),
+            store.of_document(org, namespace, source_uri, since=now - _KEEP, scope=scope),
             store.get(org, namespace, source_uri, draft_id) if draft_id else _none(),
         )
+        asked = named if named is not None and drafts.recorded_served(named, scope) else None
         own = [r for r in rows if r.actor == actor and r.state == "open"] if mine else []
         texts = await store.full_rows(org, [(r.namespace, r.source_uri, r.draft_id) for r in own])
     trunk = False
@@ -1005,7 +1019,7 @@ async def get_reads(
                 unread = True
         if (writer is None and not trunk) or unread:
             note_answered_unverified()  # the named draft answers as an unknown id
-    return GetReads(actor, bool(writer), rows, asked, texts, now, trunk=trunk)
+    return GetReads(actor, bool(writer), rows, asked, texts, now, scope, trunk=trunk)
 
 
 async def _none() -> None:
@@ -1037,6 +1051,7 @@ async def listed(
     mine: Collection[str],
     writer_namespaces: Collection[str],
     uri_prefixes: Sequence[str] = (),
+    scope: label_scope.LabelScope | None = None,
 ) -> list[DraftOut]:
     """knowledge.list's `drafts`: the caller's own drafts in `mine` (`my_drafts`) and every
     author's drafts in `writer_namespaces` (`has_open_draft`), changed within the keep
@@ -1044,10 +1059,18 @@ async def listed(
     DRAFTS_LISTED_MAX. None at a withheld document, a copy of an assigned source nobody
     verified within the bound or a native source's past its deletion bound, nor at a
     document the label condition leaves out (`_lives`), as the list leaves the document
-    out."""
+    out, nor a draft the caller is not served by its label (`drafts.label_served`), each
+    left out by the statements that read them, so a hidden draft takes no place under the
+    limit, and judged again against the heads `_lives` reads. `scope`: the caller's label
+    scope over the namespaces, the list's (read here when not given); the request's store
+    figures are held back by it first."""
     since = naive_utc_now_ms() - _KEEP
     limit = drafts.DRAFTS_LISTED_MAX
-    held = await copy_freshness.withheld(org, sorted({*mine, *writer_namespaces}))
+    names = sorted({*mine, *writer_namespaces})
+    held = await copy_freshness.withheld(org, names)
+    if scope is None:
+        scope = await label_scope.scope(org, names)
+    await request_work.withhold_store_parts_under(org, scope)
     rows: dict[str, DraftRow] = {}
     if writer_namespaces:
         for r in await store.of_namespaces(
@@ -1056,6 +1079,7 @@ async def listed(
             since=since,
             uri_prefixes=uri_prefixes,
             limit=limit,
+            scope=scope,
             exclude=held.sql,
         ):
             rows[r.draft_id] = r
@@ -1067,11 +1091,17 @@ async def listed(
             since=since,
             uri_prefixes=uri_prefixes,
             limit=limit,
+            scope=scope,
             exclude=held.sql,
         ):
             rows[r.draft_id] = r
     lives = await _lives(org, list(rows.values()))
-    served = [r for r in rows.values() if (r.namespace, r.source_uri) in lives]
+    served = [
+        r
+        for r in rows.values()
+        if (live := lives.get((r.namespace, r.source_uri))) is not None
+        and drafts.label_served(r, live, scope)
+    ]
     ordered = _ordered(served, lives)[:limit]
     return [draft_out(r, lives[(r.namespace, r.source_uri)]) for r in ordered]
 
@@ -1080,21 +1110,26 @@ async def listed(
 class ListSelection:
     """knowledge.list's draft filters, resolved: `has_open_draft` over the listed
     namespaces the caller writes (None when not sent), `my_drafts` over every listed one
-    (None when not sent), for the caller `actor`."""
+    (None when not sent), for the caller `actor`, whose label scope over the listed
+    namespaces (`scope`, the list's) judges each draft by the label it records."""
 
     actor: str
     since: datetime
     writer_namespaces: tuple[str, ...] | None
     mine: tuple[str, ...] | None
+    scope: label_scope.LabelScope
 
     def term(self, org: str, params: dict[str, Any]) -> str:
-        """The list term keeping the documents the filters select; sets its parameters."""
+        """The list term keeping the documents the filters select, by the drafts the caller
+        is served there; sets its parameters."""
         terms = []
         if self.writer_namespaces is not None:
-            terms.append(store.open_keys_term(params, org, self.writer_namespaces))
+            terms.append(store.open_keys_term(params, org, self.writer_namespaces, self.scope))
         if self.mine is not None:
             terms.append(
-                store.actor_keys_term(params, org, self.mine, actor=self.actor, since=self.since)
+                store.actor_keys_term(
+                    params, org, self.mine, actor=self.actor, since=self.since, scope=self.scope
+                )
             )
         return " AND ".join(terms)
 
@@ -1105,6 +1140,7 @@ class ListSelection:
             mine=self.mine or (),
             writer_namespaces=self.writer_namespaces or (),
             uri_prefixes=uri_prefixes,
+            scope=self.scope,
         )
 
 
@@ -1128,6 +1164,7 @@ async def list_selection(
         since=naive_utc_now_ms() - _KEEP,
         writer_namespaces=writers,
         mine=tuple(namespaces) if my_drafts else None,
+        scope=await label_scope.scope(org, namespaces),
     )
 
 
@@ -1392,17 +1429,19 @@ async def handle_knowledge_draft_decide(
     """Publish or reject a document draft: a person's act over HTTP. A publish stores the
     draft text through the normal write path as its author, recorded as published by the
     person, with the decision's audit row written first; a reject stores the draft
-    `rejected` with the note. A repeat of a decision that landed answers it again. The
-    answer is masked for the person's field classes, as a fetch of the draft's address
-    masks the draft, and whole where they cannot be read (`field_masking.mask_decision`)."""
+    `rejected` with the note. A repeat of a decision that landed answers it again. A draft
+    the person is not served, by its address's row or by its label (`_hidden_from`),
+    answers as a missing one, before anything is decided and again under the claim: the
+    store figures are held back first and the same reads run for it as for an id no draft
+    holds (`_draft_read`). The answer is masked for the person's field classes, as a
+    fetch of the draft's address masks the draft, and whole where they cannot be read
+    (`field_masking.mask_decision`)."""
     _refuse_fields(input)
     publisher = provenance.deciding_actor()
     document_rules.require_person("draft", actor=publisher)
     channel = client_channel.resolve(input.client_channel, actor=publisher)
     with own_write_reads():
-        draft = await store.get(input.org, input.namespace, input.source_uri, input.draft_id)
-    if draft is None:
-        raise NotFoundError("no such draft")
+        draft = await _draft_read(input)
     if input.decision == "reject":
         out = await _reject(input, publisher, channel)
     else:
@@ -1542,11 +1581,56 @@ async def _record(
     )
 
 
+async def _narrowed(input: KnowledgeDraftDecideInput) -> label_scope.LabelScope | None:
+    """The deciding person's label scope of the draft's target when it leaves out a row of
+    the namespace; None when they are served every draft there. The request's store
+    figures are held back by that scope first (`documents.judged_scope`)."""
+    scope = await documents_repo.judged_scope(input.org, input.namespace)
+    return scope if scope.leaves_out(input.namespace) else None
+
+
+def _hidden_from(scope: label_scope.LabelScope, draft: DraftRow, prior: DocumentRow | None) -> bool:
+    """Whether a person under `scope` is not served `draft` at an address whose newest row
+    is `prior`: a live row their condition leaves out, whose revision the decision would
+    name, or a draft they are not served against it (`drafts.label_served`). A deleted
+    row there is not judged: a publish decides over it as their own write would
+    (`writes._publish_under_claim`), and a draft that records its label holds the
+    removals of the row it was written over."""
+    if prior is not None and prior.superseded_at is None and not label_scope.admits(prior, scope):
+        return True
+    return not drafts.label_served(draft, live_of(prior), scope)
+
+
+async def _draft_read(input: KnowledgeDraftDecideInput) -> DraftRow:
+    """The draft, read beside the address's newest row when the person's scope leaves a
+    row of the namespace out (`_narrowed`, which holds the store figures back first),
+    whatever the draft read finds. A draft the document does not hold, or one the person
+    is not served there (`_hidden_from`), answers as a missing one after the same
+    statements."""
+    org, ns, uri = input.org, input.namespace, input.source_uri
+    scope = await _narrowed(input)
+    draft, prior = await asyncio.gather(
+        store.get(org, ns, uri, input.draft_id),
+        # not served: the address's newest row, judged by the person's label condition
+        documents_repo.get_one(org, ns, uri, include_superseded=True)
+        if scope is not None
+        else _none(),
+    )
+    if draft is None or (scope is not None and _hidden_from(scope, draft, prior)):
+        raise NotFoundError("no such draft")
+    return draft
+
+
 async def _claimed_reads(
     input: KnowledgeDraftDecideInput,
-) -> tuple[DraftRow, DocumentRow | None, list[DraftRow]]:
-    """Under the claim: the draft, the document's newest row and its drafts."""
+) -> tuple[DraftRow, DocumentRow | None, list[DraftRow], label_scope.LabelScope | None]:
+    """Under the claim: the draft, the document's newest row, its drafts and the person's
+    scope when it leaves a row of the namespace out (`_narrowed`, which holds the store
+    figures back first). A draft erased since the read before the claim, or one the
+    person is no longer served there (`_hidden_from`: a new version of it, or a new row at
+    its address, with another label), answers as a missing one."""
     org, ns, uri = input.org, input.namespace, input.source_uri
+    scope = await _narrowed(input)
     with sequential_reads():
         draft = await store.get(org, ns, uri, input.draft_id)
         # not served: the prior row gives the live revision and whether the draft landed
@@ -1554,7 +1638,9 @@ async def _claimed_reads(
         rows = await store.of_document(org, ns, uri, since=naive_utc_now_ms() - _KEEP)
     if draft is None:  # erased since the read before the claim
         raise NotFoundError("no such draft")
-    return draft, prior, rows
+    if scope is not None and _hidden_from(scope, draft, prior):
+        raise NotFoundError("no such draft")
+    return draft, prior, rows, scope
 
 
 def _answer(
@@ -1589,7 +1675,7 @@ async def _reject(
     keeps a document's newest version alone, so no read is sure to find that revision's
     row."""
     async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
-        draft, prior, rows = await _claimed_reads(input)
+        draft, prior, rows, _ = await _claimed_reads(input)
         live = live_of(prior)
         if draft.state == "rejected":
             return _answer("rejected", draft, live)
@@ -1785,7 +1871,7 @@ async def _publish_claimed(
     write, and the draft's `published` version."""
     from server.knowledge.app import writes
 
-    draft, prior, rows = await _claimed_reads(input)
+    draft, prior, rows, scope = await _claimed_reads(input)
     live = live_of(prior)
     at = naive_utc_now_ms()
     if _landed(draft, prior, rows):
@@ -1832,10 +1918,14 @@ async def _publish_claimed(
     await _record_label(draft, columns, publisher)
     label = _published_columns(columns, prior, publish)
     await _record(input, draft, publisher, channel, label)
+    # The publish outdates every other open draft; the answer names those the person is
+    # served, as their review of the publish lists them (`_others_open`).
     outdates = [
         r.draft_id
         for r in rows
-        if r.draft_id != draft.draft_id and drafts.effective_state(r, live) == "open"
+        if r.draft_id != draft.draft_id
+        and drafts.effective_state(r, live) == "open"
+        and (scope is None or drafts.label_served(r, live, scope))
     ]
     result, unpublished = await _committed(prepared)
     if isinstance(result, write_outcome.Settled):  # a writer without the claim moved the head

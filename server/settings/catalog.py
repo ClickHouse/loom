@@ -1171,7 +1171,9 @@ class AuthSettings(BaseModel):
     identity_members_in_per_minute: Annotated[int, LIVE] = Field(default=60, ge=1, le=6000)
 
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
-    # it every row that carries a removal is hidden from every reader (fails closed).
+    # it every row that carries a removal is hidden from every reader (fails closed), and
+    # every document write and delete of the org is refused 503 until it holds fewer
+    # entries or this is raised past them.
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
     # Most rows one governance.declassify call may select; a larger selection is refused
     # 422 SCOPE_TOO_LARGE and is narrowed by run or time range.
@@ -3185,8 +3187,10 @@ class ErasureSettings(BaseModel):
     # `content_compaction_interval_hours`.
     erasure_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1)
     # Seconds one erasure step waits for its mutation (submitted with
-    # mutations_sync=0, polled in system.mutations); past it the saga fails
-    # naming the mutation.
+    # mutations_sync=0, polled in system.mutations until every replica lists it
+    # done); past it the saga fails naming the mutation. A wait inside a worker pass
+    # ends a minute before the worker pass's deadline at the latest, without counting
+    # the attempt, so in the erasure recovery worker a value over about 840 has no effect.
     erasure_mutation_wait_s: int = 3600
     # Seconds erasure waits for this replica's buffered events before deleting them;
     # a timeout leaves the saga retryable. Must be positive and finite.

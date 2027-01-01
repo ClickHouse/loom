@@ -131,10 +131,12 @@ class CodeSearchResult:
         )
 
     @property
+    def incomplete_retrieval(self) -> bool:
+        return bool(self.failure_reason or self.legs_timed_out or self.connectivity_gap)
+
+    @property
     def partial(self) -> bool:
-        return bool(self.failure_reason or self.legs_timed_out or self.connectivity_gap) or (
-            self.budget is not None and self.budget.partial
-        )
+        return self.incomplete_retrieval or (self.budget is not None and self.budget.partial)
 
     @property
     def partial_reason(self) -> str:
@@ -197,6 +199,8 @@ class _SearchState:
     definition_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     # Keep verified source together when it fits on the first page.
     body_group: tuple[str, ...] = ()
+    # These hits explain the same call, but their bodies are optional.
+    supporting_ids: tuple[str, ...] = ()
     named_method_id: str = ""
     imported_id: str = ""
     # the units a reranker ordered: saturation does not sort them by score again

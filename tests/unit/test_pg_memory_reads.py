@@ -173,6 +173,33 @@ async def test_heads_for_identity_read_the_readers_own_heads_of_a_set_a_limit_re
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("requested", [True, False])
+async def test_heads_for_identity_lets_in_a_requested_version_only_when_asked(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch, requested: bool
+) -> None:
+    """The reader holds an open publication request for a version in the shadow: the read
+    binds that version's id by default, and with `requested` False binds none of it, as
+    ClickHouse's `label_scope.where(..., requested=False)` renders it. Fails when the flag
+    does not reach the label condition."""
+    asked = str(uuid.uuid4())
+    scope = LabelScope(
+        targets=("n",),
+        org="o",
+        requested={"n~derived": (label_scope.RequestedRow(asked, 9, "c" * 64, "n"),)},
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await pg_memory.heads_for_identity(
+        ("o", "n", "a", "*", "*"), ["k"], scope=WHOLE_NAMESPACE, requested=requested
+    )
+    _sql, args = fake.only()
+    assert any(uuid.UUID(asked) in a for a in args if isinstance(a, list)) is requested
+
+
+@pytest.mark.asyncio
 async def test_heads_for_identity_reads_nothing_for_unstorable_text(fake: _PG) -> None:
     assert (
         await pg_memory.heads_for_identity(("o", "n", "a", "u", "s"), [NUL], scope=OWN_USER) == {}
@@ -957,6 +984,75 @@ async def test_active_heads_by_ids_pick_among_the_active_copies(fake: _PG) -> No
     assert "IS NULL AND coalesce(row->>'status', 'active') = 'active' ORDER BY" in sql
     # No usage counters: a canonical serves none (the head columns join a key to its wrap).
     assert "JOIN" not in sql.removeprefix(f"SELECT DISTINCT ON (namespace, memory_id) {head}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("newer", "served"), [("n", "n"), ("n~derived", "n~derived"), ("", "n")])
+async def test_source_heads_by_ids_filter_before_the_pick_and_keep_the_newer_name(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch, newer: str, served: str
+) -> None:
+    """The source memories `memory.evidence` serves for a derived row are read in one
+    statement: the newest head of each id under the target and its shadow inside the read
+    scope and the label scope, with no requested version, the deleted and `high` heads left
+    out before the pick, whatever the expiry; an id held under both names answers with its
+    newer head, whichever name holds it, and at one version (`newer` '') with the target's.
+    Fails when a `high` or deleted head hides an older one, when an open publication
+    request's version is let in, when an expired head is left out, or when the older head
+    of an id held in the target and the shadow answers, or the shadow's at one version:
+    the pick leans on no row order, and the fake returns the shadow's first."""
+    from server.core import label_scope
+
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    scope = LabelScope(
+        targets=("n",),
+        org="o",
+        shadows={"n~derived": (9,)},
+        requested={"n~derived": (label_scope.RequestedRow(b, 4, "c" * 64, "n"),)},
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        assert targets == ("n",)
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    fake.rows = [
+        _record(
+            _head(
+                namespace="n~derived",
+                memory_id=a,
+                version=3 if newer == "n~derived" else 2,
+                value="in n~derived",
+                label_set_id=9,
+                created_at=datetime(2026, 1, 1),
+            )
+        ),
+        _record(_head(memory_id=b, version=1, value="b", created_at=datetime(2026, 1, 1))),
+        _record(
+            _head(
+                memory_id=a,
+                version=3 if newer == "n" else 2,
+                value="in n",
+                created_at=datetime(2026, 1, 2),
+            )
+        ),
+    ]
+    heads = await pg_memory.source_heads_by_ids("o", "n", [a, b], scope=OWN_SESSION)
+    assert [(h["namespace"], h["memory_id"], h["value"]) for h in heads] == [
+        (served, a, f"in {served}"),
+        ("n", b, "b"),
+    ]
+    sql, args = fake.only()
+    assert args[:2] == ([uuid.UUID(a), uuid.UUID(b)], "o")
+    assert sql.startswith(f"SELECT DISTINCT ON (namespace, memory_id) {pg_memory.HEAD_COLUMNS}")
+    assert sql.endswith(
+        "AND row->>'tombstoned_at' IS NULL AND row->>'sensitivity' IS DISTINCT FROM 'high' "
+        "ORDER BY namespace, memory_id, version DESC"
+    )
+    assert "user_id = $" in sql and "session_id = $" in sql and [9] in args
+    assert "unnest(" not in sql and "expires_at" not in sql
+    assert await pg_memory.source_heads_by_ids("o", NUL, [a], scope=OWN_SESSION) == []
+    assert await pg_memory.source_heads_by_ids("o", "n", [], scope=OWN_SESSION) == []
+    assert len(fake.calls) == 1
 
 
 @pytest.mark.asyncio

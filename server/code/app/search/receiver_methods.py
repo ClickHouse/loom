@@ -231,7 +231,10 @@ def _conflicting_outline(outline: CodeUnit, members: list[CodeUnit], targets: se
 
 
 def _unchanged(
-    ranked: list[CodeUnit], methods: dict[str, list[int]], chain: list[_Function]
+    ranked: list[CodeUnit],
+    methods: dict[str, list[int]],
+    chain: list[_Function],
+    hidden: Sequence[CodeUnit],
 ) -> bool:
     # An earlier method or the constructor can replace a later call's target.
     names = {f.name for f in chain}
@@ -250,6 +253,13 @@ def _unchanged(
     others = set().union(*(_calls(fn, include_discarded=True) for fn in chain)) - names
     indices = [i for call in others for i in methods.get(call, ())]
     if len(indices) > 12:
+        return False
+    # A hidden continuation or second definition can write the attribute
+    # even when the first visible part of the discarded call does not.
+    checked = {unnumbered(ranked[i].symbol) for i in indices}
+    if checked and any(
+        u.path == ranked[0].path and unnumbered(u.symbol) in checked for u in hidden
+    ):
         return False
     for i in indices:
         if not (other := _method(ranked[i])):
@@ -410,7 +420,7 @@ def select_receiver(
         chain.append(fn)
         if key:
             break
-    if len(selected) == 1 or not _unchanged(ranked, methods, chain):
+    if len(selected) == 1 or not _unchanged(ranked, methods, chain, hidden):
         return ()
     indices = selected + methods.get("__init__", [])
     if not _consistent_outlines(ranked, hidden, owners, indices):
