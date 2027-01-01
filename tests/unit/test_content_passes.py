@@ -1904,10 +1904,10 @@ def _fake_doctor_reads(
     replaced: tuple[int, ...] = (),
     registry_error: Exception | None = None,
 ) -> list[str]:
-    """Fakes what the doctor's compaction line reads: a client, a cursor read that answers
-    `cursor`, or raises it when it is an exception, and a registry serving shards 5 and 6
-    and holding each shard of `replaced` replaced, which raises `registry_error` when set.
-    Returns the reads made, in order."""
+    """Fakes what the doctor's compaction line reads: the client, a cursor read that answers
+    `cursor` (or raises it), and a registry that serves shards 5 and 6, holds each shard in
+    `replaced` as REPLACED, and raises `registry_error` when given one. Returns the reads,
+    in order."""
     from server.cli import doctor
     from server.workers import status_store
 
