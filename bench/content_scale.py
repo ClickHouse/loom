@@ -58,6 +58,13 @@ H2, H3), fits each figure's growth and judges every gate against its line.
     drop   --results F            the services a run kept for the rung's suites
                                   (`--keep-services`) stopped and deleted, and the hours
                                   they were kept added to F's spend
+    suite  permissions|migration|leakage --results F --out S
+                                  a suite of rung H1 on the services its run kept
+                                  (`content_scale_suites`): the permission feed's drain,
+                                  gaps and listing; the cutover copy of the loaded corpus
+                                  written into main's tables; or the leakage suite against
+                                  a server on them. Each writes its section to S, which
+                                  judge reads with --section NAME=S
     growth --points P... [--rig F] --out F
                                   the vector-growth section from every source's points: the
                                   shared-slope fit, the generator pooled only if the rig's
@@ -825,6 +832,20 @@ def drop(args: argparse.Namespace) -> int:
     return 0
 
 
+def suite(args: argparse.Namespace) -> int:
+    """A suite of rung H1 on the services its run kept (`content_scale_suites`), its
+    section written to `--out`."""
+    from bench import content_scale_suites
+    from server.wiring import wire
+
+    why = content_scale_suites.refusal(args)
+    if why is not None:
+        print(f"refused: {why}", file=sys.stderr)
+        return 2
+    wire()  # the stamps and observers a server's writes take, which the suites' writes need
+    return content_scale_suites.run(args)
+
+
 def _checkpoints(value: str) -> tuple[int, ...]:
     return tuple(int(float(x)) for x in value.split(","))
 
@@ -978,6 +999,24 @@ def parser() -> argparse.ArgumentParser:
     )
     s = sub.add_parser("drop")
     s.add_argument("--results", required=True, help="the results of a run that kept them")
+    s = sub.add_parser("suite")
+    s.add_argument("name", choices=("permissions", "migration", "leakage"))
+    s.add_argument("--results", required=True, help="the results of a run that kept them")
+    s.add_argument("--out", required=True, help="the section, which judge reads with --section")
+    s.add_argument(
+        "--documents",
+        type=int,
+        help="permissions: the copies the feed changes, one namespace's at H1 by default; "
+        "migration: the corpus's documents copied, the rung's by default",
+    )
+    s.add_argument("--texts", help="migration: the corpus the run loaded")
+    s.add_argument(
+        "--database",
+        default="content_migration",
+        help="migration: the content database the cutover copies into",
+    )
+    s.add_argument("--batch", type=int, default=200, help="documents a write")
+    s.add_argument("--in-flight", type=int, default=8, help="writes at once")
     s = sub.add_parser("growth")
     s.add_argument("--points", action="append", required=True)
     s.add_argument("--rig", help="the rig's results, whose generator check decides pooling")
@@ -1003,6 +1042,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "transitions": transitions,
         "run": run,
         "drop": drop,
+        "suite": suite,
         "growth": growth,
         "judge": judge,
     }

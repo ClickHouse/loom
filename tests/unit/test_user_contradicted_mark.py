@@ -266,6 +266,8 @@ def _file_row(sha: str = SHA, namespace: str = "n") -> dict[str, Any]:
         "content_sha256": sha,
         "version": 1,
         "namespace": namespace,
+        "user_id": "-",
+        "session_id": "-",
     }
 
 
