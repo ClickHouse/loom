@@ -854,18 +854,18 @@ async def _hidden_targets(
     org: str, holds: Sequence[Hold], counted: _Counted, *, written: bool = False
 ) -> set[tuple[str, str]]:
     """The document targets of `holds`, by namespace and address, that answer as an
-    address holding nothing to the caller: beside a head the presence read leaves out, the
-    tombstone a labelled write left under the namespace when it moved the document into
-    the derived shadow under a set the caller does not read, which that read would title
-    (`documents.label_hidden` with `deleted_heads`). Read for each namespace `counted`
-    judges (`_Counted.judged`), under its scope, whatever the addresses hold, up to
-    `_LABEL_READS_AT_ONCE` namespaces at once; none in an org that may hold no labelled
-    row, where no shadow row outranks a tombstone and the presence read leaves out each
-    head the scope leaves out. `written` for the answer of a
-    hold this call stored, which a refusal would say failed: a label read that fails
-    takes every document target it was to judge as hidden, so each answers a `null` title
-    whatever is stored, and `degraded` names `hold_titles_unread`, under which such a
-    `null` means the title was not read. Otherwise the failure refuses the answer."""
+    address holding nothing to the caller: beside a head the presence read leaves out,
+    the tombstone a labelled write left under the namespace when it moved the document
+    into the derived shadow under a set the caller does not read, which that read would
+    title (`documents.label_hidden` with `deleted_heads`). Read for each namespace
+    `counted` judges (`_Counted.judged`), under its scope, whatever the addresses hold,
+    up to `_LABEL_READS_AT_ONCE` namespaces at once; none in an org that may hold no
+    labelled row, where no shadow row outranks a tombstone and the presence read leaves
+    out each head the scope leaves out. `written` for the answer of a hold this call
+    stored, which a refusal would say failed: a label read that fails takes every
+    document target it was to judge as hidden, so each answers a `null` title whatever
+    is stored, and `degraded` names `hold_titles_unread`, under which such a `null`
+    means the title was not read. Otherwise the failure refuses the answer."""
     docs: dict[str, list[str]] = {}
     for h in holds:
         named = [t.value for t in h.targets if t.kind == "document"]
