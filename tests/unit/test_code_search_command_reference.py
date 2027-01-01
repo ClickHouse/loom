@@ -132,6 +132,8 @@ async def test_a_lookup_or_a_different_invocation_keeps_the_order(query: str) ->
         "| ship export --compact | Enabled |\n| ship report --compact | Prints a summary |",
         "ship export --compact=false prints one complete summary.",
         "ship export --compact > output.txt",
+        "ship export --compact | tee output.txt",
+        "ship export --compact false prints a summary",
         "ship export --compact 2> outputs.log",
         "ship export --compact; ship report prints a summary.",
         "ship export --compact or ship report --compact prints an empty line.",
@@ -140,6 +142,40 @@ async def test_a_lookup_or_a_different_invocation_keeps_the_order(query: str) ->
 async def test_the_output_rule_must_belong_to_the_same_invocation(text: str) -> None:
     result = await _find(_Commands(text=text), _SWITCH)
     assert "command_reference" not in result.score_explanation
+
+
+@pytest.mark.parametrize(
+    ("query", "text"),
+    [
+        (
+            "When I run `ship export --format json`, what does it print by default?",
+            "ship export --format csv prints a table.",
+        ),
+        (
+            "When I run ship export --format json, what does it print by default?",
+            "ship export --format prints a table.",
+        ),
+        (
+            "I run ship /tmp/report.zip. What output is created?",
+            "ship verify checks a .zip archive and prints one summary line.",
+        ),
+        (
+            "I run ship create /tmp/report.zip. What output is created?",
+            "Usage: ship create <input>.zip",
+        ),
+    ],
+)
+async def test_argument_values_and_usage_lines_are_not_output_rules(query: str, text: str) -> None:
+    result = await _find(_Commands(text=text), query)
+    assert "command_reference" not in result.score_explanation
+
+
+async def test_a_bare_command_needs_an_example_with_the_input_type() -> None:
+    result = await _find(
+        _Commands(text="ship data.zip prints one line."),
+        "I run ship /tmp/report.zip. What output is created?",
+    )
+    assert "command_reference" in result.score_explanation
 
 
 async def test_a_neighboring_rule_cannot_describe_a_different_subcommand() -> None:

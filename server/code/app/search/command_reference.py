@@ -21,14 +21,20 @@ from server.code.domain.idents import spelled_names
 from server.code.domain.units import CodeUnit
 
 _INVOCATION = re.compile(
-    r"\b(?i:run|running|invoke|execute) `?"
-    r"([a-zA-Z][\w-]*(?: (?:-\w|[a-zA-Z][\w-]*)){0,2}) "
-    r"(--[a-zA-Z][\w-]*|[\w./-]+?(\.[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)?))"
-    r"`?(?=[ ,?!]|\. |$)"
+    r"\b(?i:run|running|invoke|execute) (?P<tick>`)?"
+    r"(?P<command>[a-zA-Z][\w-]*(?: (?:-\w|[a-zA-Z][\w-]*)){0,2}) "
+    r"(?P<input>(?P<switch>--[a-zA-Z][\w-]*)|[\w./-]+?(?P<suffix>\.[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)?))"
+    r"(?(tick)`|(?(switch)(?=[,?!]|\.(?: |$)|$)|(?=[ ,?!]|\.(?: |$)|$)))"
 )
 _OUTPUT = re.compile(
     r"\b(?:defaults?|outputs?|prints?|writes?|written|creates?|created|saves?|saved|"
     r"produces?|produced|returns?|exits?)\b",
+    re.I,
+)
+_PREDICATE = re.compile(
+    r"\b(?:prints|outputs|writes|saves|creates|produces|returns|exits|"
+    r"(?:is|are|will be) (?:written|saved|created|printed|returned|produced)|"
+    r"the default\b[^.?!\n]{0,64}\b(?:is|are))\b",
     re.I,
 )
 _DESTINATION = re.compile(
@@ -52,9 +58,9 @@ class CommandRequest(NamedTuple):
 
 def command_request(query: str) -> CommandRequest | None:
     """One invocation with a long option or a data filename and a question about output."""
+    query = " ".join(query.split())
     if len(query) > MAX_BODY_CHARS:
         return None
-    query = " ".join(query.split())
     if not query.endswith("?") or not (call := _INVOCATION.search(query)):
         return None
     from server.code.app.search.function_question import (
@@ -78,7 +84,7 @@ def command_request(query: str) -> CommandRequest | None:
     if (
         _INVOCATION.search(prose)
         or re.search(r"(?:^| )-[-a-zA-Z]|[|;&()]|```|~~~", prose)
-        or (call[3] and (lang_for_path(call[2]) or detect_by_extension(call[2])))
+        or (call["suffix"] and (lang_for_path(call["input"]) or detect_by_extension(call["input"])))
         or not _implementation_request(prose)
         or asks_for_tests(query)
         or _CODE_REQUEST.search(prose)
@@ -87,7 +93,7 @@ def command_request(query: str) -> CommandRequest | None:
         or not group_subject(subject, [], ())
     ):
         return None
-    return CommandRequest(prose, call[1], call[3] or call[2])
+    return CommandRequest(prose, call["command"], call["suffix"] or call["input"])
 
 
 def _matches(
@@ -112,24 +118,35 @@ def _matches(
     other = re.compile(rf"(?<![\w./-]){re.escape(executable)}(?![\w./-])")
     if request.argument.startswith("--"):
         for line in unit.body.splitlines():
-            rest, count = argument.subn(" ", line)
+            invocation = argument.search(line)
             if (
-                count == 1
-                and not re.search(r"--|[<>;&]", rest)
-                and not other.search(rest)
-                and _OUTPUT.search(rest)
+                invocation
+                and not re.search(r"--|[<>;&|]", argument.sub(" ", line))
+                and not other.search(argument.sub(" ", line))
+                and _PREDICATE.match(line[invocation.end() :].lstrip(" `:*-"))
             ):
                 return True
         return False
     # A filename suffix can be explained beside the usage example. The
     # example alone says nothing about the result of an invocation.
+    # Without a subcommand the executable alone cannot distinguish the
+    # requested usage from another one. Require a literal input example.
+    if request.command == executable:
+        example = re.compile(
+            rf"(?<![\w./-]){re.escape(executable)} [\w./-]+{re.escape(request.argument)}(?![\w./-])"
+        )
+        return any(
+            _PREDICATE.match(line[m.end() :].lstrip(" `:*-"))
+            for line in unit.body.splitlines()
+            if (m := example.search(line))
+        )
     paragraphs = re.split(r"\n\s*\n", unit.body)
     for i, p in enumerate(paragraphs):
         # A neighboring usage example cannot establish a rule about a
         # different subcommand of the same executable.
         if other.search(command.sub(" ", p)):
             continue
-        if argument.search(p) and _OUTPUT.search(argument.sub(" ", p)):
+        if argument.search(p) and _PREDICATE.search(argument.sub(" ", command.sub(" ", p))):
             if any(command.search(text) for text in paragraphs[max(0, i - 1) : i + 2]):
                 return True
     return False
