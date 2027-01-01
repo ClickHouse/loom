@@ -10385,6 +10385,9 @@ fn default_insights_query_output_namespaces_unread_count() -> Option<Integer> {
 fn default_insights_query_output_set_changed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_analysis_column_counts() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_insights_query_output_columns() -> Vec<AnalysisColumn> {
     serde_json::from_str("[]").expect("schema default")
 }

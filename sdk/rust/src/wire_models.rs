@@ -17487,6 +17487,8 @@ pub enum ChartDroppedReason {
     RowsCut,
     #[serde(rename = "counts_misassigned")]
     CountsMisassigned,
+    #[serde(rename = "partial_values")]
+    PartialValues,
     #[serde(rename = "screened")]
     Screened,
     #[serde(other)]
@@ -61566,6 +61568,8 @@ pub struct AnalysisColumn {
     pub name: String,
     #[serde(rename = "type")]
     pub r#type: String,
+    #[serde(default = "default_analysis_column_counts")]
+    pub counts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

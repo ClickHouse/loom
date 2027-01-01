@@ -11510,6 +11510,7 @@ class ChartDropped(TypedDict, total=False):
             "too_many_charts",
             "rows_cut",
             "counts_misassigned",
+            "partial_values",
             "screened",
         ]
     ]
@@ -24158,6 +24159,7 @@ class InsightsQueryOutput(TypedDict, total=False):
 class AnalysisColumn(TypedDict, total=False):
     name: Required[str]
     type: Required[str]
+    counts: NotRequired[bool]
 
 
 class DocSetReport(TypedDict, total=False):

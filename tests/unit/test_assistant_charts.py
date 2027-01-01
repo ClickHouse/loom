@@ -205,6 +205,17 @@ def test_cut_rows_are_refused() -> None:
     assert _reason(_decl(), _receipt(rows_cut=True)) == "rows_cut"
 
 
+def test_over_a_cut_read_only_a_count_is_charted_as_a_lower_bound() -> None:
+    counted = _accepted(_decl(), _receipt(lower_bound=True, counts=(False, True, False)))
+    assert counted.lower_bound and counted.title == "Load (lower bound)"
+    # An average or a sum over the rows a cut read kept is no bound either way.
+    assert _reason(_decl(), _receipt(lower_bound=True, counts=(False,) * 3)) == "partial_values"
+    # A whole read bounds nothing, whatever the column measures.
+    assert not _accepted(_decl(), _receipt(counts=(False,) * 3)).lower_bound
+    # A live call's columns name no measure: its partial answer stays a lower bound.
+    assert _accepted(_decl(), _receipt(lower_bound=True, counts=None)).lower_bound
+
+
 def test_counts_a_cut_tested_set_may_have_misassigned_are_refused() -> None:
     # Such a count can be too high as well as too low: neither a chart nor its lower bound.
     assert _reason(_decl(), _receipt(misassigned=True)) == "counts_misassigned"

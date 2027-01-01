@@ -45,6 +45,8 @@ _CH_KINDS: Final[tuple[tuple[tuple[str, ...], Kind], ...]] = (
     (("Int", "UInt", "Float", "Decimal"), "number"),
     (("String", "FixedString", "Enum", "UUID", "IPv"), "text"),
 )
+# The `knowledge.query` aggregates whose value only grows with the rows they read.
+_PLAN_COUNTS: Final = frozenset({"count", "count_distinct"})
 _KNOWLEDGE_KINDS: Final[Mapping[str, Kind]] = {
     "number": "number",
     "date": "temporal",
@@ -58,10 +60,13 @@ class QueryReceipt:
     """One query result a chart may plot: the digest it is named by, as the op returned
     it (a `knowledge.query` result's is the host's, shown as `loom_receipt`), its columns,
     how each reads (`kinds`, one per column) and its rows, each the width of the columns.
-    `lower_bound`: a document set or a dataset read was cut, so a count is at least the
-    one shown. `rows_cut`: not every row of the result is in `rows`. `misassigned`: a set
-    a categorisation tests was cut, so a document it lost is counted under a later label
-    and a count can be too high as well as too low; such a result is no lower bound."""
+    `lower_bound`: a document set or a dataset read was cut, or a live call answered
+    partial, so a count is at least the one shown. `counts`: for each column, whether it
+    counts rows or values, the only value a cut read can only lower, so over a cut read
+    any other column covers only the rows read and is no bound; None for a live call,
+    whose columns name no measure. `rows_cut`: not every row of the result is in `rows`.
+    `misassigned`: a set a categorisation tests was cut, so a document it lost is counted
+    under a later label and a count can be too high; such a result is no lower bound."""
 
     digest: str
     columns: tuple[str, ...]
@@ -70,6 +75,7 @@ class QueryReceipt:
     lower_bound: bool
     rows_cut: bool
     misassigned: bool = False
+    counts: tuple[bool, ...] | None = None
 
 
 def bare(digest: str) -> str:
@@ -127,6 +133,7 @@ def _insights(_arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
             lower_bound=bool(cut) and not misassigned,
             rows_cut=_cut(result),
             misassigned=misassigned,
+            counts=tuple(c.get("counts") is True for c in result["columns"]),
         ),
     )
 
@@ -141,6 +148,7 @@ def _knowledge(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
         return ()
     ran = {"sql": receipt.get("sql"), "params": receipt.get("params")}
     names = tuple(name for name, _ in columns)
+    counted = _plan_counts(receipt.get("plan"))
     return (
         QueryReceipt(
             digest=sha256_value(["knowledge.query", arguments, ran, names, rows]),
@@ -151,7 +159,19 @@ def _knowledge(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
             # A page that continues a cut reply holds only the rows earlier pages left
             # out, though the last of them names no cut.
             rows_cut=_cut(result) or continues(arguments),
+            counts=tuple(name in counted for name in names),
         ),
+    )
+
+
+def _plan_counts(plan: Any) -> frozenset[str]:
+    """The result columns a `knowledge.query` plan counts: its `count` and
+    `count_distinct` aggregates, by name, which result columns never share."""
+    aggregates = plan.get("aggregates") if isinstance(plan, Mapping) else None
+    return frozenset(
+        a["name"]
+        for a in (aggregates if isinstance(aggregates, list) else ())
+        if isinstance(a, Mapping) and a.get("fn") in _PLAN_COUNTS and isinstance(a.get("name"), str)
     )
 
 

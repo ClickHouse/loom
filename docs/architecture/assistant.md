@@ -1109,6 +1109,7 @@ The host checks a declaration in this order, and the first check that fails refu
 | `rows_cut`           | names a result whose rows were cut: truncated, cut to a page, a later page of a cut reply, or a live call that ended `cut_off` |
 | `counts_misassigned` | names an `insights.query` result whose categorisation tests a set that was cut, so a count can be too high                     |
 | `missing_column`     | names an `x`, `y` or `color` that is not a column of the result, or one outside its schema                                     |
+| `partial_values`     | plots a `y` column that is no count, such as an average or a sum, over a result whose document set or dataset read was cut     |
 | `non_numeric`        | plots a `y` column that holds a value that is no finite number or numeric text, only nulls, or for an arc a value below 0      |
 | `too_many_points`    | plots more rows than `assistant_chart_max_points`                                                                              |
 | `too_many_series`    | splits the rows on `color`, or an arc on `x`, into more series than `assistant_chart_max_series`                               |
@@ -1130,17 +1131,23 @@ as such an op call does. The answer's text never changes. The same declaration a
 one chart.
 
 An accepted chart carries its `title`, with " (lower bound)" added when a document set or
-a dataset read was cut, or a live call answered `partial`, so a count is at least the one
-shown (`lower_bound`), its `mark`, `x`, `y` and `color`, the `receipt` digest as the op
-returned it, `points`, the rows it plots, and `spec`, a Vega-Lite v5 spec. The spec's
-`data.values` hold one object per row of the result, in its order, under the fixed keys
-`x`, `y` and `color`, so a column name with a dot or a bracket is never read as a field
-path, and each value as the row holds it; a `y`, or an `x` on a number scale, written as
-text, as a decimal or a large integer is, is parsed by the spec (`format.parse`). It
-holds no URL, named dataset or transform, so a chart never adds, drops or changes a row.
-A bar's `x` is ordinal in the result's order; a line's or a point's is temporal over
-dates, quantitative over numbers and ordinal otherwise; an arc puts `y` on `theta` and
-`x` on `color`; bars of one `x` split by `color` stand side by side.
+a dataset read was cut and `y` is a count, or a live call answered `partial`, so a count
+is at least the one shown (`lower_bound`). A count is an `insights.query` column the
+answer marks `counts: true` (`count`, `countDistinct` or `uniqExact` outermost, or a
+comparison's count) or a `knowledge.query` `count` or `count_distinct` aggregate. A sum is
+no count: it grows with the rows only while no value it adds is negative, which the answer
+does not check. A live call's columns name no measure, so its partial answer keeps the
+lower bound for any `y`. The chart then carries its `mark`, `x`, `y` and `color`, the
+`receipt` digest as the op returned it, `points`, the rows it plots, and `spec`, a
+Vega-Lite v5 spec. The spec's `data.values` hold one object per row of the result, in its
+order, under the fixed keys `x`, `y` and `color`, so a column name with a dot or a bracket
+is never read as a field path, and each value as the row holds it; a `y`, or an `x` on a
+number scale, written as text, as a decimal or a large integer is, is parsed by the spec
+(`format.parse`). It holds no URL, named dataset or transform, so a chart never adds,
+drops or changes a row. A bar's `x` is ordinal in the result's order; a line's or a
+point's is temporal over dates, quantitative over numbers and ordinal otherwise; an arc
+puts `y` on `theta` and `x` on `color`; bars of one `x` split by `color` stand side by
+side.
 
 A declaration counts as one tool call against `assistant_max_tool_calls` and
 [repeats](#repeats) as a call does: the same arguments again are answered with the first
@@ -1727,9 +1734,11 @@ answer other aggregate questions. Plans of one shape return one statement
 binds to no run once they ran with different fields or values. It tells the answer to cite
 the statement each result returns in a fenced `sql` block. When the SQL tool is offered,
 it tells the answer to give a count as a lower bound ("at least N") when a document set
-reports `truncated`, since the set holds fewer documents than matched, unless a truncated
-set reports `tested`: then it says no count is a bound and names the set, since a
-document that set lost is counted under a later label; and with either
+reports `truncated`, since the set holds fewer documents than matched, and to say that any
+other value, such as a sum, an average, a minimum or a maximum, covers only the documents
+the set kept, naming the set; unless a truncated set reports `tested`: then it says no
+count is a bound and names the set, since a document that set lost is counted under a
+later label; and with either
 tool, to say more rows matched than a result lists when the result reports `truncated`,
 since each count it lists stays exact. The block holds no statement of its own: the model
 writes each from the catalogues it reads. When the indexed sources do not answer, it tells
@@ -1935,7 +1944,10 @@ be too high, so the answer reports each tested set other than the one after `FRO
 with `tested: true` (`Report.tested` in `server/insights/domain/report.py`). An
 assistant answer gives no count of a result with a cut tested set as a lower bound,
 and charts none of it (`counts_misassigned`).
-A cut set after `FROM` or in a comparison makes each count a lower bound. No other form
+A cut set after `FROM` or in a comparison makes each count a lower bound, and the answer
+marks each such column `counts: true` (`Report.counted`). Any other value over a cut set,
+a sum, an average, a minimum or a maximum, covers only the documents the set kept and is
+no bound, so an assistant answer charts none of it (`partial_values`). No other form
 tests a set: a `WHERE` filter compares a column with values, never with a set. Loom
 binds each label as a parameter and tests a set through a subquery on that set's
 generated table (`_field` in `server/insights/store/report.py`).

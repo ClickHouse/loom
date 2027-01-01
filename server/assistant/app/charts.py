@@ -192,9 +192,10 @@ def check(
     (`receipts.find_receipt`, None for none), when the answer already holds `taken`
     charts, or the first reason it is refused, in this order: the answer holds its most
     charts; no receipt is named; the receipt's rows were cut; a set its query tests for a
-    label was cut (`QueryReceipt.misassigned`); a named column is not the receipt's; the
-    y column holds no number, or a value that is not one (an arc's, one below zero); more
-    rows than one chart plots; more series than one chart draws."""
+    label was cut (`QueryReceipt.misassigned`); a named column is not the receipt's; a
+    read was cut and the y column is no count (`QueryReceipt.counts`); the y column holds
+    no number, or a value that is not one (an arc's, one below zero); more rows than one
+    chart plots; more series than one chart draws."""
 
     def drop(reason: DropReason) -> ChartDropped:
         return ChartDropped(title=decl.title, reason=reason)
@@ -213,6 +214,9 @@ def check(
     if not set(named) <= set(receipt.columns):
         return drop("missing_column")
     y_at = receipt.columns.index(decl.y)
+    if receipt.lower_bound and receipt.counts is not None and not receipt.counts[y_at]:
+        # Over a cut read only a count is a lower bound; an average or a sum is neither.
+        return drop("partial_values")
     if not _plottable([row[y_at] for row in receipt.rows], arc=decl.mark == "arc"):
         return drop("non_numeric")
     if len(receipt.rows) > limits.max_points:
@@ -413,6 +417,11 @@ REFUSALS: Final[Mapping[DropReason | None, str]] = {
         "A set the query tests for a label was cut, so a document it lost is counted under "
         "a later label and a count can be too high. Give each tested set the filters of the "
         "set after FROM so that it is not cut, or chart a result that tests no cut set."
+    ),
+    "partial_values": (
+        "A document set or dataset the query read was cut and the y column is no count, so "
+        "its values cover only the rows read and are no bound. Chart a count, or narrow the "
+        "read so that it is not cut."
     ),
     None: "The declaration does not match the loom_chart schema.",
 }

@@ -168,6 +168,29 @@ def test_a_categorisation_tests_each_set_but_the_one_it_reads_from() -> None:
     assert parse("SELECT count() FROM docs_red WHERE title LIKE 'a%'").tested == frozenset()
 
 
+@pytest.mark.parametrize(
+    ("sql", "counted"),
+    [
+        (
+            "SELECT count() AS n, countDistinct(tag) AS t, uniqExact(title) AS u, "
+            "sum(length(title)) AS s, avg(length(title)) AS a, min(dated_at) AS lo, "
+            "max(dated_at) AS hi, toString(count()) AS c FROM docs_all ARRAY JOIN tags AS tag",
+            (True, True, True, False, False, False, False, False),
+        ),
+        ("SELECT (SELECT count() FROM docs_red), (SELECT count() FROM docs_blue)", (True, True)),
+        (_FIRST_MATCH, (False, True)),
+        ("SELECT toStartOfMonth(dated_at) AS m, count() FROM docs_all GROUP BY m", (False, True)),
+        ("SELECT * FROM docs_all", (False,) * 6),
+    ],
+)
+def test_a_field_counts_when_a_count_is_its_outermost_function(
+    sql: str, counted: tuple[bool, ...]
+) -> None:
+    # Only a count can only grow with rows a cut set left out; a sum is no count either,
+    # since it grows only while every value it adds is not negative.
+    assert parse(sql).counted == counted
+
+
 def test_a_categorisation_reads_only_the_sets_the_call_defines() -> None:
     def checked(names: list[str]) -> list[str]:
         query = InsightsQueryInput(

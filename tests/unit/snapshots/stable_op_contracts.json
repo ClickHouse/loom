@@ -335,6 +335,7 @@
       "too_many_charts",
       "rows_cut",
       "counts_misassigned",
+      "partial_values",
       "screened"
      ],
      "required": true,
@@ -5684,6 +5685,12 @@
      "required": true,
      "type": [
       "object"
+     ]
+    },
+    "columns[].counts": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "columns[].name": {
@@ -39185,6 +39192,7 @@
       "too_many_charts",
       "rows_cut",
       "counts_misassigned",
+      "partial_values",
       "screened"
      ],
      "required": true,
@@ -41427,6 +41435,7 @@
       "too_many_charts",
       "rows_cut",
       "counts_misassigned",
+      "partial_values",
       "screened"
      ],
      "required": true,

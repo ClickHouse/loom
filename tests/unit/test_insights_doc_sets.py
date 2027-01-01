@@ -1201,6 +1201,7 @@ def test_a_cut_set_a_categorisation_tests_leaves_no_count_a_lower_bound(
     out = asyncio.run(app.handle_insights_query(_query(_SORTED, sets)))
     (receipt,) = query_receipts("insights.query", {}, out.model_dump(mode="json"))
     assert receipt.lower_bound is lower_bound
+    assert [(c.name, c.counts) for c in out.columns] == [("colour", False), ("n", True)]
     assert [(r.name, r.truncated, r.tested) for r in out.doc_sets] == [
         ("all", "all" in cut, False),
         ("red", "red" in cut, True),

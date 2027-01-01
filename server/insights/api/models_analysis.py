@@ -62,6 +62,10 @@ class InsightsQueryInput(ReplyChars, PerItemInput, AudienceInput):
 class AnalysisColumn(BaseModel):
     name: str
     type: str
+    # The column counts rows or distinct values (`count`, `countDistinct` or `uniqExact`
+    # outermost, or a comparison's count), so a cut document set can only lower it; a
+    # sum, an average, a minimum, a maximum or any other value is no count.
+    counts: bool = False
 
 
 class DocSetCut(BaseModel):

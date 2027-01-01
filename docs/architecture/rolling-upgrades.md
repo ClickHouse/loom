@@ -39112,24 +39112,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1451. **An assistant answer gives no lower bound and draws no chart for an
-      `insights.query` result whose categorisation tests a document set that was cut**
-      (no migration, no setting, no stored form; one wire field added, `tested` on each
-      entry of `insights.query`'s `doc_sets`, and one value added to `charts_dropped`'s
-      `reason`, `counts_misassigned`; `receipts._insights`, `charts.check`). N reports
-      `tested: true` for each set a `multiIf` tests other than the one after `FROM`
-      (`Report.tested`), since a document such a set lost is counted under a later
-      label. An answer reads the results of its own process's calls, so N's answer
-      refuses a chart over a result with a cut tested set as `counts_misassigned`, and
-      its instructions say that no count of it is a bound. N-1 sends no `tested`, which
-      a client reads as false, and its answer titles such a chart " (lower bound)" and
-      tells the model the count is at least the one shown. While both serve, the same
-      question can get that chart on N-1 and none on N. An N-1 dashboard or chat app
-      shows `counts_misassigned` as a chart that could not be drawn, the words of a
-      reason it does not know. Nothing is stored in another shape, and a rollback needs
-      no step. `tests/unit/test_assistant_receipts.py` and
-      `tests/unit/test_insights_doc_sets.py` check N's side; the mixed-version gate does
-      not check this rule.
+1451. **An assistant answer over a cut document set or dataset claims a lower bound only
+      for a count the cut can only lower** (no migration, no setting, no stored form; two
+      wire fields added, `insights.query`'s `counts` on each entry of `columns` and
+      `tested` on each entry of `doc_sets`, and two values added to `charts_dropped`'s
+      `reason`, `counts_misassigned` and `partial_values`; `receipts._insights`,
+      `receipts._knowledge`, `charts.check`). N marks a column `counts: true` when a
+      count is its outermost function or it is a comparison's count (`Report.counted`),
+      and a set `tested: true` when a `multiIf` tests it and it is not the set after
+      `FROM` (`Report.tested`). An answer reads the results of its own process's calls.
+      N's answer refuses a chart over a result with a cut tested set as
+      `counts_misassigned`, and a chart whose `y` is no count over a cut document set or
+      an incomplete `knowledge.query` as `partial_values`; its instructions say that no
+      count is a bound when a cut set is tested, and that any other value over a cut set
+      covers only the documents it kept. N-1 sends neither field, which a client reads
+      as false; its answer titles both charts " (lower bound)" and tells the model any
+      count over a cut set is at least the one shown. While both serve, the same question can get such
+      a chart on N-1 and none on N. An N-1 dashboard or chat app shows either new reason
+      as a chart that could not be drawn, the words of a reason it does not know.
+      Nothing is stored in another shape, and a rollback needs no step.
+      `tests/unit/test_assistant_receipts.py` and `tests/unit/test_insights_doc_sets.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

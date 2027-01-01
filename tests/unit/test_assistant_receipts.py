@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.assistant.app.charts import Charting, ChartLimits
+from server.assistant.app.charts import Charting, ChartLimits, declare
 from server.assistant.domain.receipts import QueryReceipt, bare, find_receipt, query_receipts
 from server.live.domain.receipts import result_digest
 
@@ -143,6 +143,67 @@ def test_a_cut_set_a_categorisation_tests_makes_no_count_a_lower_bound(
     (receipt,) = query_receipts("insights.query", {}, _insights(doc_sets=sets))
     assert receipt.lower_bound is lower_bound
     assert receipt.misassigned is misassigned
+
+
+def _chart(found: tuple[QueryReceipt, ...], x: str, y: str) -> dict[str, Any]:
+    """What the model reads back for a bar of `y` by `x` over the one receipt in `found`."""
+    charting = Charting(ChartLimits(per_answer=2, max_points=100, max_series=5))
+    charting.add(found)
+    (receipt,) = found
+    raw = {"receipt": bare(receipt.digest), "mark": "bar", "x": x, "y": y, "title": "T"}
+    return declare(raw, charting)
+
+
+_LOWER = {"chart": {"title": "T (lower bound)", "points": 2, "lower_bound": True}}
+
+
+def _refused(answered: dict[str, Any]) -> Any:
+    """The reason a declaration was refused for, else what it answered."""
+    return answered["error"]["reason"] if "error" in answered else answered
+
+
+@pytest.mark.parametrize("cut", ["all", "a"])
+def test_over_a_cut_set_only_a_count_is_a_lower_bound(cut: str) -> None:
+    # A set keeps the documents it reached first: an average, a sum, a minimum or a
+    # maximum over them can sit on either side of the whole set's, and only a count can
+    # only grow with the documents the cut left out.
+    result = _insights(
+        columns=[
+            {"name": "day", "type": "Date"},
+            {"name": "tickets", "type": "UInt64", "counts": True},
+            {"name": "mean_age", "type": "Float64"},
+        ],
+        rows=[["2026-01-01", 12, 3.5], ["2026-01-02", 7, 1.25]],
+        doc_sets=[{"name": name, "truncated": name == cut} for name in ("a", "all")],
+    )
+    found = query_receipts("insights.query", {}, result)
+    assert _chart(found, "day", "tickets") == _LOWER
+    assert _refused(_chart(found, "day", "mean_age")) == "partial_values"
+
+
+def test_over_an_incomplete_dataset_only_a_count_is_a_lower_bound() -> None:
+    plan = {
+        "aggregates": [
+            {"fn": "count", "column": None, "name": "open"},
+            {"fn": "count_distinct", "column": {"dataset": "t", "name": "owner"}, "name": "owners"},
+            {"fn": "avg", "column": {"dataset": "t", "name": "age"}, "name": "age"},
+        ]
+    }
+    result = _knowledge(
+        columns=[
+            {"name": "team", "type": "string"},
+            {"name": "open", "type": "number"},
+            {"name": "owners", "type": "number"},
+            {"name": "age", "type": "number"},
+        ],
+        rows=[["core", 4, 2, 2.5], ["edge", 2, 1, 1.0]],
+        complete=False,
+        receipt={**_knowledge()["receipt"], "plan": plan},
+    )
+    found = query_receipts("knowledge.query", {"datasets": [{"alias": "t"}]}, result)
+    assert _chart(found, "team", "open") == _LOWER
+    assert _chart(found, "team", "owners") == _LOWER
+    assert _refused(_chart(found, "team", "age")) == "partial_values"
 
 
 def test_a_knowledge_query_result_is_one_receipt_with_the_host_digest() -> None:
