@@ -68,7 +68,6 @@ log = logging.getLogger(__name__)
 
 
 async def _promotion_source(input: MemoryPromoteInput) -> MemoryRow:
-    # Importing the store at module scope closes a cycle through the handlers.
     import server.memory.store as memory_repo
 
     src = await memory_repo.get_by_key(
