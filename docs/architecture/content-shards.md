@@ -3225,12 +3225,13 @@ The run brings the namespaces back several at once, smallest first, under one bo
 namespace's steps hold one slot, and during its `term_df` recount the statement that plans
 its term ranges, then each of the ranges, holds one instead. No more namespaces are under
 way than the bound, nor than `pg_pool_max_size`: a namespace's steps hold one pooled
-Postgres connection at a time, and past the pool a step would wait `pg_statement_timeout_ms`
-for one and fail, leaving its namespace `restoring`. A freed slot goes to the statement that
-has waited longest, so a namespace's next step can wait behind every range another has
-queued; the run never has more statements under way than the bound. The bound is at most
-`ch_pool_maxsize` when that is above 0: past the pool a statement would wait for a slot and
-be refused. Each namespace serves once its own steps end, while the others go on.
+Postgres connection at a time, and past the pool a step could wait out
+`pg_statement_timeout_ms` for one and fail, leaving its namespace `restoring`. A freed
+statement slot goes to the statement that has waited longest, so a namespace's next step can
+wait behind every range another has queued; the run never has more statements under way than
+the bound. The bound is at most `ch_pool_maxsize` when that is above 0: past the ClickHouse
+pool a statement would wait for a pool slot and be refused. Each namespace serves once its
+own steps end, while the others go on.
 
 The `term_df` recount reads the term ranges of the [daily recount](#the-daily-recount) and
 writes each range's corrections once it has read them. The ranges' terms are disjoint and
@@ -3274,7 +3275,8 @@ overrides.
 The content scale gates judge a full shard of the layout whose recount gains only from the
 namespaces at once: 10^4 namespaces of 10^5 chunks, each one range at the default
 `knowledge_content_recount_range_postings`, restored on writer replicas of 2 × 32 vCPU at
-the default 8. They fail a run set up otherwise (`bench/content_scale_gates.py`).
+the default 8, by a process whose `pg_pool_max_size` is at least 8 so that 8 namespaces are
+under way. They fail a run set up otherwise (`bench/content_scale_gates.py`).
 
 A namespace whose step fails is logged as it fails while the others go on, and stays
 `restoring`, named in `coverage`, if it failed before it was set `active`. The run then

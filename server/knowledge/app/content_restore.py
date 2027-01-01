@@ -883,12 +883,12 @@ async def _bring_back_all(
     lost: int,
     into: int,
 ) -> None:
-    """Each of `entries` brought back, smallest first, several at once but no more than
-    `pg_pool_max_size`: their steps and their recounts' statements share one bound of
-    `content_recount.now_concurrency()` at a time (`_bring_back`), and each serves once its
-    own steps end. One that fails is logged as it fails while the others go on, and stays
-    `restoring` if it failed before it was set `active`; the error of the smallest one that
-    failed is raised once every namespace has ended."""
+    """Each of `entries` brought back, smallest first, several at once but no more than the
+    statement bound nor `pg_pool_max_size`: their steps and their recounts' statements share
+    one bound of `content_recount.now_concurrency()` at a time (`_bring_back`), and each
+    serves once its own steps end. One that fails is logged as it fails while the others go
+    on, and stays `restoring` if it failed before it was set `active`; the error of the
+    smallest one that failed is raised once every namespace has ended."""
     sizes = await store.sizes(c, {(e.org_id, e.ns_id) for e in entries})
     ordered = sorted(entries, key=lambda e: (sizes.get((e.org_id, e.ns_id), 0), e.ns_id))
     at_once = content_recount.now_concurrency()
@@ -903,7 +903,7 @@ async def _bring_back_all(
             raise
 
     # No more namespaces under way than slots, nor than the Postgres pool: each runs its
-    # Postgres statements one at a time, and past the pool one would wait the statement
+    # Postgres statements one at a time, and past the pool one could wait out the statement
     # timeout for a connection and fail its namespace. A freed slot goes to the longest
     # waiter, so a namespace's next step can wait behind every range another has queued.
     under_way = min(at_once, settings.pg_pool_max_size)
