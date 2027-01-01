@@ -841,17 +841,24 @@ async def restored_residue(input: ErasureRequestInput, row: RequestRow) -> dict[
     tables as the saga's census counts them (`census.table_residue`): the same
     predicates, a user under each spelling and the person hashes its saga pinned, a
     namespace scope with its mirrors, the counts bounded in time stopping at the second
-    the erasure was recorded in, the rows a legal hold keeps left out. For a namespace
-    scope also, under `REACHED_RESIDUE` keys, the rows of other namespaces its names
-    reach that its plan admits (`label_reach.residue`): in each table the step erases
-    from, the document versions at an address no hold covers, in a derived shadow the
-    turns a capture stored apart that the reached rows still name, for which it reads
-    the links held for retry, and under the Postgres authority the heads the step erases
-    or blanks and, for those turns, the memory heads that stay. It counts no other row
-    of the Postgres authority and no object of the document bucket: neither was
-    restored, and each holds what the scope stored after the erasure. Decision
-    statements: a short count leaves a step out."""
-    with erasure_mutations.recorded_scope(row["requested_at"]), decision_reads():
+    the erasure was recorded in, the rows a legal hold keeps left out, and under the
+    Postgres authority the rows that name another user of the message keys a user
+    erasure recorded, which the census reads under the erasure's saga scope
+    (`steps_pg.erased_messages`). For a namespace scope also, under `REACHED_RESIDUE`
+    keys, the rows of other namespaces its names reach that its plan admits
+    (`label_reach.residue`): in each table the step erases from, the document versions
+    at an address no hold covers, in a derived shadow the turns a capture stored apart
+    that the reached rows still name, for which it reads the links held for retry, and
+    under the Postgres authority the heads the step erases or blanks and, for those
+    turns, the memory heads that stay. It counts no other row of the Postgres authority
+    and no object of the document bucket: neither was restored, and each holds what the
+    scope stored after the erasure. Decision statements: a short count leaves a step
+    out."""
+    with (
+        erasure_mutations.saga_scope(str(row["id"])),
+        erasure_mutations.recorded_scope(row["requested_at"]),
+        decision_reads(),
+    ):
         return await _scope_counts(input, row, erasure_census.table_residue)
 
 

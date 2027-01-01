@@ -5167,10 +5167,11 @@ def test_the_count_of_a_clickhouse_replay_is_the_table_census_of_the_erasure_s_s
     """The count a replay makes is the census of the ClickHouse tables alone
     (`census.table_residue`), called once with the entry's org, the census scope type,
     the scope with its mirrors, a user's spellings and contact keys, under the second
-    the erasure was recorded in; a namespace scope adds the rows of other namespaces its
-    names reach (`label_reach.residue`), read under that second too, and no other scope
-    reads them. Fails when the count is the whole residue census, which also reads the
-    Postgres authority's tables, or runs outside the recorded second."""
+    the erasure was recorded in and under the erasure's saga scope; a namespace scope adds
+    the rows of other namespaces its names reach (`label_reach.residue`), read under that
+    second too, and no other scope reads them. Fails when the count is the whole residue
+    census, which also reads the Postgres authority's tables, or runs outside the
+    recorded second or outside the saga scope."""
     from server.erasure.store import mutations
 
     counted: list[tuple[Any, ...]] = []
@@ -5190,8 +5191,8 @@ def test_the_count_of_a_clickhouse_replay_is_the_table_census_of_the_erasure_s_s
     async def table_residue(
         org: str, kind: str, scope: Any, *, spellings: Any, contact_keys: Any
     ) -> dict[str, int]:
-        at = mutations.recorded_at()
-        counted.append((org, kind, scope, list(spellings), list(contact_keys), at))
+        at, saga = mutations.recorded_at(), mutations.current_saga()[0]
+        counted.append((org, kind, scope, list(spellings), list(contact_keys), at, saga))
         return {"loom.conversations": 1}
 
     async def whole_census(*a: Any, **kw: Any) -> dict[str, int]:
@@ -5219,6 +5220,7 @@ def test_the_count_of_a_clickhouse_replay_is_the_table_census_of_the_erasure_s_s
             ["u1", "u1@example.com"] if user else [],
             ["k-u1"] if user else [],
             recorded,
+            entry["id"],
         )
     ]
     if reaches:
@@ -5226,6 +5228,70 @@ def test_the_count_of_a_clickhouse_replay_is_the_table_census_of_the_erasure_s_s
         assert found == {"loom.conversations": 1, "label_reached:loom.memory": 2}
     else:
         assert reached == [] and found == {"loom.conversations": 1}
+
+
+class _ErasedKeyCounts:
+    """A ClickHouse that answers 2 to a count over the message keys an erasure recorded
+    and 0 to every other count."""
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, int]:
+        return {"n": 2 if "{saved:" in sql or "{saved3:" in sql else 0}
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        return []
+
+
+def test_a_user_erasure_s_count_adds_the_rows_of_the_message_keys_its_erasure_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the count runs under the erasure's saga scope, so the
+    census of the ClickHouse tables reads the message keys the erasure recorded
+    (`steps_pg.erased_messages`) by the erasure's id and adds the rows of those keys
+    that name another user, as the saga's census counts them, and the replay runs
+    `conversations.tombstone` again over a checkpoint that names it. Fails when the
+    count runs outside that scope: the read of the keys names no erasure."""
+    from functools import partial
+
+    from server.erasure.store import census, memory_names
+
+    read: list[tuple[Any, ...]] = []
+    key = {"namespace": "n", "thread_id": "t", "agent": "a", "msg_id": "m1", "released_ts": None}
+
+    async def recorded_keys(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "FROM loom.erased_messages" in sql
+        read.append(args)
+        return [key]
+
+    async def spellings(org: str, kind: str, scope: Any) -> list[str]:
+        return ["u1"]
+
+    async def contact_keys(org: str, kind: str, scope: Any) -> list[str]:
+        return []
+
+    @contextlib.asynccontextmanager
+    async def erased_scope(org: str, kind: str, scope: Any) -> AsyncIterator[Any]:
+        yield scope
+
+    async def none_named(*a: Any, **kw: Any) -> memory_names.Named:
+        return memory_names.Named()
+
+    table_census = partial(census.table_residue, ch=_ErasedKeyCounts())
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", recorded_keys)
+    # The memories naming the user are read from the Postgres heads this case has none of.
+    monkeypatch.setattr(memory_names, "named_memories", none_named)
+    monkeypatch.setattr(replay, "census_spellings", spellings)
+    monkeypatch.setattr(replay, "census_contact_keys", contact_keys)
+    monkeypatch.setattr(replay, "erased_scope", erased_scope)
+    monkeypatch.setattr(replay.erasure_census, "table_residue", table_census)
+    monkeypatch.setattr(replay, "restored_residue", _RESTORED_RESIDUE)
+    entry = _completed(org="org-a", scope_type="user_id", scope_value="u1")
+    input, row = replay._request(entry)
+    found = asyncio.run(_RESTORED_RESIDUE(input, row))
+    assert read == [("org-a", uuid.UUID(entry["id"]))]
+    assert found["loom.conversations"] == 2 and found["loom.conversation_embeddings"] == 2
+    left_out = {_TURNS_STEP, "memory.retire"}
+    assert asyncio.run(replay._reopened(input, row, left_out)) == {_TURNS_STEP}
 
 
 def test_a_count_that_fails_leaves_the_replay_pending_with_no_step_run(
