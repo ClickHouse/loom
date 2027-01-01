@@ -20,10 +20,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core import label_scope, naming
 from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
@@ -54,25 +55,35 @@ HASH = "a" * 64
 READ, ITEMS, UNHELD = 7, 8, 9
 # Where the hidden copy is, and the namespace whose entry the partial caller lacks.
 HOMES = {"retiring": TEAM, "survivor": SURVIVOR, "other": OTHER}
+# Why the removals cannot be judged, where a read again may clear it (`_labels`).
+type Unread = Literal["raises", "removals", "gate", "past_bound"]
 
 
 def _labels(
     monkeypatch: pytest.MonkeyPatch,
     *,
     partial: frozenset[str] = frozenset(),
-    unread: bool = False,
+    unread: Unread | None = None,
     labelled: bool = False,
 ) -> None:
     """The request's label scope, as the loader builds it: each shadow holds a set the
     caller reads, one that carries items and one it does not hold, so no namespace's rows
     are kept whole (`label_scope.keeps_every_row`). Each namespace has a lapsed removal
-    entry, which the caller holds except in `partial`. `unread`: the scope cannot be read.
-    `labelled`: whether the org may hold a labelled row."""
+    entry, which the caller holds except in `partial`. `unread`: the loader raises, the
+    removals went unread, the gate check that holds the retiring namespace's entry could
+    not verify, or the org holds more removal entries than `label_removals_max`, each as
+    `namespace_labels._scope` builds it. `labelled`: whether the org may hold a labelled
+    row."""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        if unread:
-            raise BackendUnavailableError("the label state could not be read")
         names = tuple(targets or ())
+        if unread == "raises":
+            raise BackendUnavailableError("the label state could not be read")
+        if unread == "removals":
+            return LabelScope(targets=names, summary_unread=True, removals_unverified=True)
+        if unread == "past_bound":
+            return LabelScope(targets=names, summary_unread=True)
+        left_out = partial | ({TEAM} if unread == "gate" else set())
         shadows = [naming.shadow_of(n) for n in names]
         return LabelScope(
             targets=names,
@@ -80,8 +91,9 @@ def _labels(
             loaded={s: frozenset({READ, ITEMS, UNHELD}) for s in shadows},
             per_item={s: frozenset({ITEMS}) for s in shadows},
             items_judged={s: frozenset({ITEMS}) for s in shadows},
-            unheld={n: (ENTRY,) for n in names if n in partial},
-            lapsed_held={n: (ENTRY,) for n in names if n not in partial},
+            unheld={n: (ENTRY,) for n in names if n in left_out},
+            lapsed_held={n: (ENTRY,) for n in names if n not in left_out},
+            removals_unverified=unread == "gate",
         )
 
     async def possible(org: str) -> bool:
@@ -204,13 +216,16 @@ def test_a_partial_callers_confirm_is_refused_before_any_count(
     assert world.reads == [] and world.journal == [] and world.removed == []
 
 
+@pytest.mark.parametrize("unread", ["raises", "removals", "gate"])
 def test_an_unread_label_state_withholds_the_counts_and_refuses_the_confirm_to_retry(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, unread: Unread
 ) -> None:
-    """Fails when a dry run whose caller's label scope cannot be read answers counts, or
+    """Fails when a dry run whose caller's removals cannot be judged answers counts, or
     answers without noting it in `degraded`, or when such a confirm runs or is refused as
-    if the caller's labels hid a copy rather than for a retry."""
-    _labels(monkeypatch, unread=True)
+    if the caller's labels hid a copy rather than for a retry: the loader raised, returned
+    a scope whose removals went unread, or one whose gate check could not verify a lapsed
+    entry it left out (`removals_unverified`)."""
+    _labels(monkeypatch, unread=unread)
     degradations.begin()
     out = _call()
     assert out.counts_withheld and out.retiring[0].only_here is None
@@ -222,6 +237,31 @@ def test_an_unread_label_state_withholds_the_counts_and_refuses_the_confirm_to_r
         "label_state_unavailable",
     )
     assert (refused.extra["retryable"], refused.extra["retry_after_s"]) == (True, 5)
+    assert set(world.reads) == {("source_decisions", "")}  # the dry run's; no copy is read
+    assert world.journal == [] and world.removed == []
+
+
+def test_removals_past_their_bound_withhold_the_counts_and_name_the_bound(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, with more removal entries than `label_removals_max`, which hide the
+    copies from every caller, a dry run answers counts or does not note the bound in
+    `degraded`, or a confirm runs or is refused as if another admin could confirm it
+    rather than as `namespace_labels.short_scope` refuses such a scope."""
+    _labels(monkeypatch, unread="past_bound")
+    degradations.begin()
+    out = _call()
+    assert out.counts_withheld and out.retiring[0].only_here is None
+    [note] = degradations.on_response(out.model_dump())["degraded"]
+    assert note.startswith("knowledge.source.consolidate: label_removals_past_bound")
+    refused = _refused(dry_run=False, preview_sha256=HASH)
+    assert isinstance(refused, namespace_labels.LabelSetsPastBound)
+    assert (refused.code, refused.extra["reason"], refused.extra["retryable"]) == (
+        "BACKEND_UNAVAILABLE",
+        "label_state_unavailable",
+        True,
+    )
+    assert str(refused) == namespace_labels.past_removals("nothing was changed.")
     assert set(world.reads) == {("source_decisions", "")}  # the dry run's; no copy is read
     assert world.journal == [] and world.removed == []
 

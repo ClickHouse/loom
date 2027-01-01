@@ -3558,9 +3558,18 @@ reads no copy and answers `counts_withheld: true`:
 
 The decisions are counted for every caller, each judged by its own row. Such a caller's
 confirm answers `VALIDATION_FAILED` (422, `reason: labels_leave_rows_out`) before any count
-is read. A label state that cannot be read withholds the dry run's counts, which names
-`knowledge.source.consolidate: label_scope_unread` in `degraded`, and refuses the confirm
-with `BACKEND_UNAVAILABLE` (503, `reason: label_state_unavailable`, retryable). The
+is read. Where the removals cannot be judged, no caller is served the counts, and
+`copies_served` reads the scope's flags in the order `namespace_labels.short_scope`
+does. Removals that went unread, or a gate check that holds a lapsed entry that could
+not verify (`removals_unverified`), or a scope that could not be read at all, withhold
+the dry run's counts with `knowledge.source.consolidate: label_scope_unread` in
+`degraded`, and refuse the confirm with `BACKEND_UNAVAILABLE` (503,
+`reason: label_state_unavailable`, retryable); the dashboard says to reopen the dialog to
+retry. Removals read but more than `label_removals_max` (`summary_unread`) hide those
+rows from every caller: the dry run notes `label_removals_past_bound`, the dashboard names
+the setting, and the confirm is refused as `short_scope` refuses it, 503
+`label_state_unavailable` with a text that names `LOOM_LABEL_REMOVALS_MAX`, until the org
+holds fewer entries or an operator raises it. The
 labelled rows a per-item retirement leaves served to nobody sit in any namespace's shadow,
 under labels each item's list decides, which no label state vouches a caller reads:
 `labelled_rows` is counted for a request with no caller and in an org that may hold no
@@ -3571,8 +3580,8 @@ offered grant counts the items of a source it opens only where the caller is ser
 copy of that source's namespace, and answers them null otherwise. In an org that may hold
 a labelled row the request's store figures are held back (`served_counts.held_back`). The
 `labels_not_repointable` check below still reads whether any labelled row of the org
-carries a per-item copy a collection-wide survivor holds, whoever the caller: it keeps a
-retirement from serving that row to nobody.
+carries a per-item copy a collection-wide survivor holds, for a caller answered the
+counts: it keeps a retirement from serving that row to nobody.
 
 A label entry names a per-item copy by its mirror, whose list the item check reads, and a
 collection-wide copy has no list to name. So a per-item retiring copy whose survivor is

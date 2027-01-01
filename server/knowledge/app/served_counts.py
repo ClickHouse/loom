@@ -97,30 +97,56 @@ async def copies_served(
     records no count (`knowledge.source.consolidate`). A source keeps its copies in their
     home namespace, never in a derived shadow, so a copy carries no label set and is hidden
     from a reader only by a removal entry whose rule lapsed: a namespace is kept where the
-    caller's label scope read the removals and leaves out no row of the namespace itself
-    (`LabelScope.leaves_out`: no lapsed entry of it the caller does not hold, an entry whose
-    grant could not be verified among them). The shadow's label sets decide nothing here.
-    Decided from the label state alone, before any count is read, the scope taken inside
-    `request_work.uncollected()`. A scope that cannot be read keeps none, noted in
-    `degraded` (`label_scope_unread`); with `refuse_unread`, for a write that runs only for
-    a caller served every copy, it raises `LabelStateUnavailable` (503, retryable)
-    instead. Where it leaves one out, the request's store figures are held back
-    (`request_work.withhold_store_parts`). A request with no caller keeps every one."""
+    caller's label scope leaves out no row of the namespace itself (`LabelScope.leaves_out`:
+    no lapsed entry of it the caller does not hold). The shadow's label sets decide nothing
+    here. Decided from the label state alone, before any count is read, the scope taken
+    inside `request_work.uncollected()`. Where the removals cannot be judged, none is
+    kept, as `namespace_labels.short_scope` refuses: a scope that cannot be read, or whose
+    removals went unread or whose gate check that holds a lapsed entry could not verify
+    (`removals_unverified`), noted in `degraded` (`label_scope_unread`); removals read but
+    more than `label_removals_max` (`summary_unread`), which hide those rows from every
+    caller, noted as `label_removals_past_bound`. With `refuse_unread`, for a write that
+    runs only for a caller served every copy, either raises instead, 503 and `retryable`
+    as raised before the write ran: `LabelStateUnavailable`, and past the bound
+    `LabelSetsPastBound`, whose text names the setting that lifts it. Where it leaves one
+    out, the request's store figures are held back (`request_work.withhold_store_parts`).
+    A request with no caller keeps every one."""
     names = sorted(set(namespaces))
     if not names:
         return frozenset()
     try:
         with request_work.uncollected():
             scope = await label_scope.scope(org, names)
-        kept = frozenset(n for n in names if not scope.leaves_out(n))
     except Exception as e:  # an unread scope withholds the counts, or refuses a write
         if refuse_unread:
             raise namespace_labels.LabelStateUnavailable(retryable=True) from e
         degradations.partial(op, "label_scope_unread", e)
-        kept = frozenset()
+        scope = None
+    kept = frozenset() if scope is None else _copies_kept(scope, names, op, refuse_unread)
     if len(kept) < len(names):
         request_work.withhold_store_parts()
     return kept
+
+
+def _copies_kept(
+    scope: LabelScope, names: list[str], op: str, refuse_unread: bool
+) -> frozenset[str]:
+    """Those of `names` `scope` leaves out no row of, none where its removals cannot be
+    judged, in the order `namespace_labels.short_scope` reads the flags (`copies_served`)."""
+    if scope.removals_unverified:
+        if refuse_unread:
+            raise namespace_labels.LabelStateUnavailable(retryable=True)
+        degradations.partial(op, "label_scope_unread", "removals_unverified")
+        return frozenset()
+    # With the removals read, an unread summary is past `label_removals_max`.
+    if scope.summary_unread:
+        if refuse_unread:
+            raise namespace_labels.LabelSetsPastBound(
+                namespace_labels.past_removals("nothing was changed."), retryable=True
+            )
+        degradations.partial(op, "label_removals_past_bound", "LOOM_LABEL_REMOVALS_MAX")
+        return frozenset()
+    return frozenset(n for n in names if not scope.leaves_out(n))
 
 
 def _decided(

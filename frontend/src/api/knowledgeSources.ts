@@ -487,7 +487,7 @@ export interface ConsolidateOffer {
   role: "viewer";
   /** The people named in `losing_reach` it keeps reading. */
   keeps: number;
-  /** `items` is null where your labels may hide a row of the source's namespace. */
+  /** `items` is null where your labels may hide a copy in the source's namespace. */
   opens: { namespace: string; name: string; items: number | null }[];
   opens_truncated: boolean;
   renewal: GrantRenewalPreview;
@@ -528,12 +528,16 @@ export interface ConsolidateAnswer {
   offers: ConsolidateOffer[];
   /** '' when `counts_withheld`: such a caller's confirm is refused. */
   preview_sha256: string;
-  /** Your labels may hide a row of a namespace the consolidation counts: no count is
-   *  answered, and an admin whose labels hide none confirms it. */
+  /** Your labels may hide a copy in a namespace the consolidation counts, or Loom could
+   *  not judge them: no count is answered, and only an admin whose labels hide no copy
+   *  there confirms it. */
   counts_withheld: boolean;
   /** `<provider>: <effect>` notes of what the answer left out: a dry run that could not
    *  check a namespace for the caller lists none of its sources under an offer and notes
-   *  `identity: source_opens_unverified`. */
+   *  `identity: source_opens_unverified`; one whose counts are withheld because your labels
+   *  could not be read notes `knowledge.source.consolidate: label_scope_unread`, and
+   *  because the org holds more removal entries than the server reads
+   *  `knowledge.source.consolidate: label_removals_past_bound`. */
   degraded?: string[];
 }
 

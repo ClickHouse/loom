@@ -91,9 +91,9 @@ async def test_a_consolidation_repoints_the_label_of_the_rows_a_retiring_copy_st
     per_item: PerItemWorld,  # noqa: F811
     mint_test_token: Any,
 ) -> None:
-    """Fails when the dry run counts the rows carrying a shared item as left unserved, when
-    the confirm leaves them carrying the retiring copy, or when the rows then read for a
-    reader of the retiring copy who does not read the survivor's namespace."""
+    """Fails when the confirm leaves the rows carrying a shared item carrying the retiring
+    copy, or when the rows then read for a reader of the retiring copy who does not read
+    the survivor's namespace."""
     w = per_item
     central = await _mirrored_copy.install(
         w.org,

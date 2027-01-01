@@ -1795,6 +1795,26 @@ describe("Health → Sources → Duplicates", () => {
     expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 
+  it("names the bound when the org holds more removal entries than the server reads", async () => {
+    const withheld = { items: null, shared: null, only_here: null, only_here_named_truncated: null };
+    const dialog = await openConsolidate(
+      dryRun({
+        counts_withheld: true,
+        preview_sha256: "",
+        retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null })],
+        degraded: ["knowledge.source.consolidate: label_removals_past_bound (LOOM_LABEL_REMOVALS_MAX)"],
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "The organization holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so Loom shows no counts and no one can consolidate these registrations until it holds fewer entries, or an operator raises LOOM_LABEL_REMOVALS_MAX above them.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
+    expect(within(dialog).queryByText(/Reopen this dialog to retry/)).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
+  });
+
   it("counts everyone apart from the people it names", async () => {
     const dialog = await openConsolidate(
       dryRun({

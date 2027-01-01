@@ -60,8 +60,10 @@ never in a derived shadow, so this is decided from the caller's removal entries 
 before any count is read. Any other caller's dry run reads no copy: each count is null, no
 item is named, an outcome an option leaves to the counts is null, the survivor's readiness
 counts no copy, and no hash is answered (`counts_withheld`); its confirm is refused 422
-`labels_leave_rows_out` before any count is read, and a confirm whose caller's label state
-cannot be read 503 `label_state_unavailable`. The labelled rows a per-item retirement
+`labels_leave_rows_out` before any count is read. Where the removals cannot be judged,
+every signed-in caller's dry run is answered so, noted `label_scope_unread` where they
+went unread and `label_removals_past_bound` past `label_removals_max`, and its confirm is
+refused 503 `label_state_unavailable`, retryable. The labelled rows a per-item retirement
 leaves served to nobody are counted only for a request with no caller and in an org that
 may hold no labelled row, and an offered grant counts a source's items only where the
 caller is served every copy of its namespace.
@@ -162,7 +164,7 @@ _LABELS_LEAVE_ROWS_OUT: Final = (
     "a consolidation is confirmed only by a caller whose labels leave out no copy of a "
     "namespace it counts: the survivor's, each retiring registration's and those of the "
     "tenant's other registrations kept without a reason. Yours may hide one; an org admin "
-    "who holds every removal entry there confirms it"
+    "who holds every lapsed removal entry there confirms it"
 )
 # not a setting: how far past its bound a survivor's permission clock may run, a rule the
 # op's reference states too
@@ -394,8 +396,9 @@ async def _served(
     counted (`served_counts.copies_served`, which judges the namespace's removals alone): the
     survivor's, each retiring registration's, and those of the tenant's other registrations
     kept without a reason, whose copies the survivor's readiness counts (`_blocked`). A
-    confirm, which runs only for such a caller, refuses a label state that cannot be read
-    (`refuse_unread`); a dry run withholds the counts. A per-item copy lives in a mirror,
+    confirm, which runs only for such a caller, refuses 503 a label state whose removals
+    cannot be judged, unread or past `label_removals_max` (`refuse_unread`); a dry run
+    withholds the counts and notes why. A per-item copy lives in a mirror,
     where the item check decides its reader. The labelled rows a per-item retirement leaves
     served to nobody sit in any namespace's shadow under labels each item's list decides,
     which no label state vouches the caller reads: they are counted for a request with no

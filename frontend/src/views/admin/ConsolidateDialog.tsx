@@ -28,11 +28,16 @@ const OPENS_UNVERIFIED =
 const NAMED = 20;
 // What a dry run whose counts are withheld says, in place of the confirm.
 const WITHHELD =
-  "Your labels may hide copies these registrations count, so Loom shows no counts and you can't consolidate them. An org admin whose labels hide nothing here can.";
+  "Your labels may hide copies these registrations count, so Loom shows no counts and you can't consolidate them. An org admin whose labels hide no copy here can.";
 // What a dry run notes when it could not read the caller's labels, and what the dialog says.
 const LABELS_UNREAD_NOTE = "knowledge.source.consolidate: label_scope_unread";
 const LABELS_UNREAD =
   "Loom couldn't read your labels, so it shows no counts and you can't consolidate yet. Reopen this dialog to retry.";
+// What a dry run notes when the org holds more label removal entries than the server
+// reads, which hide copies from every admin, and what the dialog says.
+const PAST_BOUND_NOTE = "knowledge.source.consolidate: label_removals_past_bound";
+const PAST_BOUND =
+  "The organization holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so Loom shows no counts and no one can consolidate these registrations until it holds fewer entries, or an operator raises LOOM_LABEL_REMOVALS_MAX above them.";
 
 const path = (s: SourceAt) => `${s.namespace}/${s.name}`;
 const people = (n: number) => `${fmtInt(n)} ${n === 1 ? "person" : "people"}`;
@@ -77,6 +82,14 @@ function labelledLine(r: ConsolidateRetiring): string | null {
   if (!r.labelled_rows) return null;
   const n = `${fmtInt(r.labelled_rows)}${r.labelled_rows_truncated ? "+" : ""}`;
   return `${n} labelled or kept rows carry an item only it holds: after it retires they are served to nobody and listed for deletion.`;
+}
+
+/** Why a dry run answered no count: the caller's labels could not be read, the org holds
+ *  more removal entries than the server reads, or the caller's labels may hide a copy. */
+function withheldLine(degraded: string[]): string {
+  if (degraded.some((note) => note.startsWith(LABELS_UNREAD_NOTE))) return LABELS_UNREAD;
+  if (degraded.some((note) => note.startsWith(PAST_BOUND_NOTE))) return PAST_BOUND;
+  return WITHHELD;
 }
 
 /** Who loses reach: how many people, then those named, `everyone` and `public` in words;
@@ -299,7 +312,7 @@ export function ConsolidateDialog({
             )}
             {answer.counts_withheld && !done && (
               <p className="m-0 text-warn" role="status">
-                {answer.degraded?.some((note) => note.startsWith(LABELS_UNREAD_NOTE)) ? LABELS_UNREAD : WITHHELD}
+                {withheldLine(answer.degraded ?? [])}
               </p>
             )}
             <section aria-label="Retiring registrations" className="space-y-2">

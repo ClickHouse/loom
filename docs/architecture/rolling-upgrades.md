@@ -38081,9 +38081,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       outcome that `extend` or `keep_reason` leaves to the counts null, no
       `preview_sha256`, and none of `not_extendable`, `labels_not_repointable` or the
       readiness's `copies_per_item`; its confirm answers 422 `VALIDATION_FAILED` with
-      reason `labels_leave_rows_out` before any count is read. A label state N cannot read
-      withholds the dry run's counts and refuses the confirm with 503
-      `BACKEND_UNAVAILABLE`, reason `label_state_unavailable`, which a client retries. N
+      reason `labels_leave_rows_out` before any count is read. Removals N cannot judge
+      withhold every signed-in caller's counts, as `namespace_labels.short_scope`
+      refuses: removals unread (`removals_unverified`), noted `label_scope_unread` in
+      `degraded`, or more than `label_removals_max` (`summary_unread`), noted
+      `label_removals_past_bound`; the confirm then answers 503 `BACKEND_UNAVAILABLE`,
+      reason `label_state_unavailable`, retryable, past the bound with a text that names
+      `LOOM_LABEL_REMOVALS_MAX`. N
       counts a per-item registration's `labelled_rows` only for a request with no caller
       and in an org that may hold no labelled row, and an offered grant's `opens[].items`
       only where the caller's labels hide no copy in the source's namespace. N-1 counts
