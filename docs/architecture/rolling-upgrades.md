@@ -30747,25 +30747,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       drain (`instances.read_below`). Until then each pass answers `waiting`. The walk
       reads the namespaces that hold operands in order, 200 keys a page, each key once,
       and judges a page's keys by the heads it read before the page's delete. Under the
-      Postgres memory authority it reads the stamps ClickHouse holds. N's `memory.redact`
-      of a version deletes its operands whenever the version was redacted. On a cell the
-      walk holds where it is while the cell gate is shut or a move lists the org it
-      reached `moving`, `sealed` or `incoming`, and passes by an org listed `moved`, which
-      this cell no longer serves or changes. It keeps the time it started and its cursor
-      on `loom.worker_status` under either authority. The cursor names an org, a namespace
-      and an agent, never a user or a memory key, so a process that resumes from it reads
-      that agent's keys again, and a page read twice deletes nothing; a walk that has
-      passed names no place. A page that fails in a way a retry may pass is sent once more
-      while the pass has room for a page, and the next pass reads a page that failed
-      again. A pass that finds a beat of a process below 543 after that time, after a
-      rollback or from a replica that started late, drops the cursor, a passed walk's
-      included, and the walk starts again from the first namespace once no such process
-      can still write. N-1 has no such worker and leaves the worker lease to a live N
-      (rule 6). `tests/unit/test_redact_derived_facts.py`,
-      `tests/unit/test_redacted_operand_sweep.py` and
-      `tests/unit/test_derived_facts_plane.py` check N's side, and
-      `tests/integration/test_memory_history_redact.py` the redaction against a running
-      server; the mixed-version gate does not check this rule ([scrubbing
+      Postgres memory authority it reads the stamps ClickHouse holds, and it starts once
+      ClickHouse holds the row of every version redacted while a process below 543 could
+      still write (`pg_memory.redacted_owed`): a row whose version and stamp are no later
+      than the newest beat of such a process plus the live window, the drain and the
+      60-second clock margin between servers. While the delivery of such a version is
+      still to be sent, a parked one included, each pass answers `waiting` and logs the
+      org and namespace of one. N's `memory.redact` of a version deletes its operands
+      whenever the version was redacted. On a cell the walk holds where it is while the
+      cell gate is shut or a move lists the org it reached `moving`, `sealed` or
+      `incoming`, and passes by an org listed `moved`, which this cell no longer serves or
+      changes. It keeps the time it started and its cursor on `loom.worker_status` under
+      either authority. The cursor names an org, a namespace and an agent, never a user or
+      a memory key, so a process that resumes from it reads that agent's keys again, and a
+      page read twice deletes nothing; a walk that has passed names no place. A page that
+      fails in a way a retry may pass is sent once more while the pass has room for a
+      page, and the next pass reads a page that failed again. A pass that finds a beat of
+      a process below 543 after that time, after a rollback or from a replica that started
+      late, drops the cursor, a passed walk's included, and the walk starts again from the
+      first namespace once no such process can still write. N-1 has no such worker and
+      leaves the worker lease to a live N (rule 6).
+      `tests/unit/test_redact_derived_facts.py`,
+      `tests/unit/test_redacted_operand_sweep.py`,
+      `tests/unit/test_derived_facts_plane.py` and `tests/unit/test_pg_memory_reads.py`
+      check N's side, `tests/integration/test_memory_history_redact.py` the redaction
+      against a running server and `tests/integration/test_pg_delivery_barrier.py` the
+      read of the owed deliveries on a Postgres; the mixed-version gate does not check
+      this rule ([scrubbing
       history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
 
 1171. **The state of a decision that left is read over the rows its reader reads** (no

@@ -1,5 +1,5 @@
 import type { MineRows, MyNamespaceEntry } from "../api";
-import { hasOwnReach, rolePerRow } from "./role";
+import { readsEveryNamespace, readsEveryNamespaceOf, rolePerRow } from "./role";
 import { sameAnswer } from "./namespace";
 import { keepRoleLimits, roleLimits } from "./namespaceRole";
 import { reachRow, standardMemoryAccess } from "./ownReach";
@@ -66,7 +66,7 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
       linked &&
       linked !== reachRefused &&
       whoami.org === org &&
-      !hasOwnReach(whoami) &&
+      !readsEveryNamespace(whoami) &&
       rows !== myNamespaces &&
       rows.token_roles_read !== false &&
       hasGrant(linked) &&
@@ -95,7 +95,7 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
     // the shared answer and give subscribers a new list in that case.
     const checked = reachRefused ? sameAnswer(rows, [...rows]) : rows;
     const standard = new Set<string>();
-    if (hasOwnReach(whoami)) {
+    if (readsEveryNamespaceOf(whoami, org)) {
       for (const row of now.orgNamespaces) {
         if (row.restricted === false && row.namespace !== reachRefused) standard.add(row.namespace);
       }

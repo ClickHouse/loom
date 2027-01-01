@@ -7,10 +7,12 @@ import {
   hasAdminClaim,
   hasOrgAdminClaim,
   hasPlatformAdminClaim,
-  hasOwnReach,
   heldRole,
   isNamespaceAdmin,
+  readsEveryNamespace,
+  readsEveryNamespaceOf,
   readsOrg,
+  readsOrgOf,
   wieldedRoles,
 } from "./role";
 import {
@@ -47,6 +49,9 @@ const authOff: WhoAmI = { authenticated: false };
 // an org admin's own reach (whoami's `org_reach`), and a flat `*` claim.
 const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"], reads_org: true, org_reach: true };
 const starAdmin: WhoAmI = { ...adminJwt, namespaces: ["*"], reads_org: true };
+// A platform admin who is an org admin of its own org, `ops`, which it may leave for an org it
+// opens from Admin → Orgs.
+const platformOrgAdmin: WhoAmI = { ...orgAdmin, org: "ops", roles: ["PLATFORM_ADMIN", "ORG_ADMIN"] };
 
 const row = (namespace: string, role: MyNamespaceEntry["role"], status?: "active" | "pending"): MyNamespaceEntry => ({
   namespace,
@@ -169,7 +174,7 @@ describe("a platform_admin the token does not wield (whoami's wielded_roles)", (
   });
 });
 
-describe("readsOrg and hasOwnReach (whoami's reads_org: the reach past the claim and grants)", () => {
+describe("readsOrg(Of) (whoami's reads_org: the reach past the claim and grants)", () => {
   it("takes the server's answer, whatever the roles say", () => {
     expect(readsOrg(orgAdmin)).toBe(true);
     expect(readsOrg(starAdmin)).toBe(true);
@@ -184,13 +189,52 @@ describe("readsOrg and hasOwnReach (whoami's reads_org: the reach past the claim
   });
   it("is never true with auth off", () => {
     expect(readsOrg(authOff)).toBe(false);
-    expect(hasOwnReach(authOff)).toBe(false);
   });
-  it("hasOwnReach: an org admin's reach, not a `*` claim's or a platform admin's", () => {
-    expect(hasOwnReach(orgAdmin)).toBe(true);
-    expect(hasOwnReach({ ...platform, reads_org: true })).toBe(false);
-    expect(hasOwnReach(starAdmin)).toBe(false);
-    expect(hasOwnReach({ ...orgAdmin, reads_org: false })).toBe(false);
+  // Fails when a link or saved pick in an org a platform admin opened reads namespace.get on
+  // the reach the token holds in its own org.
+  it.each([
+    ["an org admin in its org", orgAdmin, "dev", true],
+    ["a `*` claim in its org", starAdmin, "dev", true],
+    ["a platform admin who administers its own org, there", platformOrgAdmin, "ops", true],
+    ["a platform admin who administers its own org, in an org it opened", platformOrgAdmin, "acme", false],
+    ["sign-in off", authOff, "dev", false],
+    ["no whoami yet", null, "dev", false],
+  ])("readsOrgOf: %s", (_, whoami: WhoAmI | null, org, reaches) => {
+    expect(readsOrgOf(whoami, org)).toBe(reaches);
+  });
+});
+
+describe("readsEveryNamespace(Of) (context.reads_every_namespace in the token's org)", () => {
+  // Fails when the picker or Browse asks namespace.list for a token it refuses, or drops the
+  // org's list for an org_admin claim the server reads the org whole for.
+  const starOrgAdmin: WhoAmI = { ...orgAdmin, namespaces: ["*"], org_reach: false };
+
+  it.each([
+    ["an org admin's own reach", orgAdmin, true],
+    ["an org_admin `*` claim without its own reach", starOrgAdmin, true],
+    ["an admin `*` claim", starAdmin, false],
+    ["a platform admin", { ...platform, reads_org: true }, false],
+    [
+      "an org admin's delegated, scoped or third-party token",
+      { ...orgAdmin, reads_org: false, org_reach: false },
+      false,
+    ],
+    ["sign-in off", authOff, false],
+    ["no whoami yet", null, false],
+  ])("readsEveryNamespace: %s", (_, whoami: WhoAmI | null, lists) => {
+    expect(readsEveryNamespace(whoami)).toBe(lists);
+  });
+
+  it.each([
+    ["an org admin in its org", orgAdmin, "dev", true],
+    ["an org admin in another org", orgAdmin, "acme", false],
+    ["a platform admin who administers its own org, there", platformOrgAdmin, "ops", true],
+    ["a platform admin who administers its own org, in an org it opened", platformOrgAdmin, "acme", false],
+    ["an org_admin `*` claim without its own reach, in its org", starOrgAdmin, "dev", true],
+    ["sign-in off", authOff, "dev", false],
+    ["no whoami yet", null, "dev", false],
+  ])("readsEveryNamespaceOf: %s", (_, whoami: WhoAmI | null, org, lists) => {
+    expect(readsEveryNamespaceOf(whoami, org)).toBe(lists);
   });
 });
 
