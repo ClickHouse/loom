@@ -25,6 +25,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.live.domain.model import Limits
 from server.memory.api.models_loom_search import SearchInput
 from server.observability import degradations
+from server.operations.base import Role
 from tests._inner_run import INNER_TIMEOUT_S
 from tests.unit._search_plan import plan_of, turns_found
 from tests.unit.conftest import _REPO
@@ -356,6 +357,7 @@ async def test_a_leg_whose_checkout_cannot_read_the_grant_is_unavailable_and_mar
     one outage lands in one status class. So it does inside the block a search whose plan
     binds a mirror runs its sections in (`fail_closed.private_answer`)."""
     checkout = False
+    checked: list[tuple[str, str, Role]] = []
 
     async def resolve(*args, **kwargs):
         nonlocal checkout
@@ -364,7 +366,10 @@ async def test_a_leg_whose_checkout_cannot_read_the_grant_is_unavailable_and_mar
 
     async def row_reach(org, namespace, role):
         # The broker's read of the caller's reach answers; the checkout's read fails.
-        return None if checkout else (org, namespace) == ("org", "allowed")
+        if not checkout:
+            return (org, namespace) == ("org", "allowed")
+        checked.append((org, namespace, role))
+        return None
 
     monkeypatch.setattr(live_search.connected_accounts, "resolve", resolve)
     monkeypatch.setattr("server.auth.authz.row_reach", row_reach)
@@ -373,7 +378,8 @@ async def test_a_leg_whose_checkout_cannot_read_the_grant_is_unavailable_and_mar
             result = await live_search.search("org", ["allowed"], "question", top_k=2)
     assert result is not None and result.hits == ()
     assert [(r.state, r.reason) for r in result.legs] == [("unavailable", None)]
-    assert checkout and not native.started.is_set()
+    # The checkout reached its own grant check, the one read that failed.
+    assert checked == [("org", "allowed", Role.VIEWER)] and not native.started.is_set()
     assert not work.answered_unverified
 
 

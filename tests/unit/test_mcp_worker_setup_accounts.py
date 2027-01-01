@@ -40,7 +40,7 @@ class _Caller:
         self.in_scope = [True]
         self.protected = True
 
-        async def row_in_scope(org, namespace, role, *, hides_answer=True):
+        async def row_in_scope(org, namespace, role):
             self.roles.append(role)
             return self.in_scope.pop(0) if len(self.in_scope) > 1 else self.in_scope[0]
 

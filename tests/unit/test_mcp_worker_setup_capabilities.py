@@ -119,9 +119,7 @@ class _Setup:
         self.account_reads: list[tuple] = []
         self.marked = False
 
-        async def row_in_scope(
-            org: str, namespace: str, role: Role, *, hides_answer: bool = True
-        ) -> bool:
+        async def row_in_scope(org: str, namespace: str, role: Role) -> bool:
             self.roles.append(role)
             return self.in_scope
 

@@ -69,13 +69,9 @@ def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
     )
 
 
-async def require_worker_setup_admin(
-    auth: AuthInfo, org: str, namespace: str, *, hides_answer: bool = True
-) -> str:
-    """The sign-in subject of a collection administrator whose token writes there.
-    `hides_answer=False` for a probe whose refusal leaves the caller an answer with less,
-    not a refusal: a grant that could not be read then marks nothing."""
-    return await _require_caller(auth, org, namespace, Role.ADMIN, hides_answer=hides_answer)
+async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -> str:
+    """The sign-in subject of a collection administrator whose token writes there."""
+    return await _require_caller(auth, org, namespace, Role.ADMIN)
 
 
 async def require_worker_member(auth: AuthInfo, org: str, namespace: str) -> str:
@@ -91,9 +87,7 @@ async def require_worker_writer(auth: AuthInfo, org: str, namespace: str) -> str
     return await _require_caller(auth, org, namespace, Role.WRITER)
 
 
-async def _require_caller(
-    auth: AuthInfo, org: str, namespace: str, role: Role, *, hides_answer: bool = True
-) -> str:
+async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) -> str:
     """The caller's subject when they hold `role` in the collection, in a protected session
     under their own sign-in; anyone else is refused the same way, whatever the collection
     holds."""
@@ -113,11 +107,10 @@ async def _require_caller(
         raise WorkerSetupRefused()
     try:
         # The handlers run as private work: a grant that could not be read still makes the
-        # refusal the server's (`keeping_unverified`), unless the probe's refusal leaves the
-        # caller an answer with less (`hides_answer` false), which marks nothing.
+        # refusal the server's (`keeping_unverified`).
         with keeping_unverified():
             await session_admission.require(auth)
-            if not await authz.row_in_scope(org, namespace, role, hides_answer=hides_answer):
+            if not await authz.row_in_scope(org, namespace, role):
                 raise WorkerSetupRefused()
             owner_org, subject = await connected_accounts.own_subject(auth)
     except (SessionProtectionRequiredError, AuthInsufficientError):

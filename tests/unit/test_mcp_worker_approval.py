@@ -119,7 +119,7 @@ class _Admin:
         monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
         monkeypatch.setattr(approval.session_admission, "require", AsyncMock())
         monkeypatch.setattr(
-            approval.authz, "row_in_scope", AsyncMock(side_effect=lambda *a, **k: self.admin)
+            approval.authz, "row_in_scope", AsyncMock(side_effect=lambda *a: self.admin)
         )
         monkeypatch.setattr(
             approval.connected_accounts,
