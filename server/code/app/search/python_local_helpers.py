@@ -14,16 +14,25 @@ from server.code.app.search.public_import import (
     _module,
     imported_function,
 )
-from server.code.app.search.python_bindings import binding_counts, writes_attribute
+from server.code.app.search.python_bindings import binding_counts
 from server.code.app.search.python_branches import _callee, _function
+from server.code.app.search.python_operations import _methods
 from server.code.app.search.ranked_python import plain_function, source_lines
-from server.code.app.search.receiver_methods import _OVERRIDES, _calls, _outline_source
+from server.code.app.search.receiver_methods import (
+    _OVERRIDES,
+    _calls,
+    _outline_source,
+    _replaced,
+    _unchanged,
+)
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.units import CodeUnit
 
 
-def _exported(root: CodeUnit, rows: list[CodeUnit], package: str, name: str) -> bool:
+def _exported(
+    root: CodeUnit, rows: list[CodeUnit], package: str, name: str, related: frozenset[str]
+) -> bool:
     directory, _, file = root.path.rpartition("/")
     if package == file.removesuffix(".py"):
         return True
@@ -47,26 +56,34 @@ def _exported(root: CodeUnit, rows: list[CodeUnit], package: str, name: str) -> 
         text += "".join(lines)
         end = part.end_line
     try:
-        return imported_function(path, name, {path: text}, {root.path}) == root.path
+        return (
+            imported_function(path, name, {path: text}, {root.path}, related=related) == root.path
+        )
     except (SyntaxError, ValueError, RecursionError):
         return False
 
 
-def _callback(fn: ast.FunctionDef, call: ast.Call) -> str:
+def _supplied(fn: ast.FunctionDef, call: ast.Call, *, bound: bool) -> set[str] | None:
     args = fn.args
     positional = [*args.posonlyargs, *args.args]
-    if len(call.args) > len(positional) or any(isinstance(arg, ast.Starred) for arg in call.args):
-        return ""
-    supplied = {arg.arg for arg in positional[: len(call.args)]}
+    # The constructor and instance method receive the newly created instance.
+    count = len(call.args) + int(bound)
+    if count > len(positional) or any(isinstance(arg, ast.Starred) for arg in call.args):
+        return None
+    supplied = {arg.arg for arg in positional[:count]}
     allowed = {a.arg for a in (*args.args, *args.kwonlyargs)}
     for kw in call.keywords:
         if not kw.arg or kw.arg in supplied or kw.arg not in allowed:
-            return ""
+            return None
         supplied.add(kw.arg)
     required = positional[: len(positional) - len(args.defaults)]
     required.extend(a for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is None)
-    if any(a.arg not in supplied for a in required):
-        return ""
+    return supplied if all(a.arg in supplied for a in required) else None
+
+
+def _callback(fn: ast.FunctionDef, supplied: set[str]) -> str:
+    args = fn.args
+    positional = [*args.posonlyargs, *args.args]
     defaults = [
         *zip(reversed(positional), reversed(args.defaults), strict=False),
         *zip(args.kwonlyargs, args.kw_defaults, strict=True),
@@ -89,16 +106,34 @@ def _callback(fn: ast.FunctionDef, call: ast.Call) -> str:
     return targets[0] if len(targets) == 1 else ""
 
 
+def _local_method(unit: CodeUnit, hidden: list[CodeUnit] | None = None) -> ast.FunctionDef | None:
+    if not (method := plain_function(unit, hidden or [])):
+        return None
+    args = method.args.posonlyargs or method.args.args
+    if not args or args[0].arg != "self" or binding_counts(ast.walk(method))["self"] != 1:
+        return None
+    for node in ast.walk(method):
+        match node:
+            case ast.Attribute(attr="__class__", ctx=ast.Load(), value=ast.Name(id=other)) if (
+                other != "self"
+            ):
+                continue
+        if _changes_receiver(node):
+            return None
+    return method
+
+
 def _receiver(
     ranked: list[CodeUnit],
     hidden: list[CodeUnit],
     fn: ast.FunctionDef,
     owner: str,
+    call: ast.Call,
 ) -> tuple[int, ...]:
     root = ranked[0]
     scope = root.symbol.rpartition("::")[0]
     calls = _calls(fn)
-    if len(calls) != 1 or fn.name in calls:
+    if len(calls) != 1 or fn.name in calls or any(map(_changes_receiver, ast.walk(fn))):
         return ()
     name = calls.pop()
     target = _callee(ranked, root, f"{scope}::{name}")
@@ -113,8 +148,11 @@ def _receiver(
         or cls.kind != "class_skeleton"
         or cls.elided
         or len(cls.body) > MAX_BODY_CHARS
-        or not (setup := plain_function(ranked[init], hidden))
-        or not (helper := plain_function(ranked[target], []))
+        or not (setup := _local_method(ranked[init], hidden))
+        or not isinstance(call.func, ast.Attribute)
+        or not isinstance(call.func.value, ast.Call)
+        or _supplied(setup, call.func.value, bound=True) is None
+        or not (helper := _local_method(ranked[target]))
         or not all(
             cls.start_line < ranked[i].start_line <= ranked[i].end_line <= cls.end_line
             for i in (0, init, target)
@@ -134,26 +172,16 @@ def _receiver(
     body = _class_body(parsed[0], parsed[1], owner, members)
     if not body or binding_counts(ast.walk(parsed[0])).keys() & _OVERRIDES:
         return ()
-    for method in (setup, fn, helper):
-        args = method.args.posonlyargs or method.args.args
-        if (
-            not args
-            or args[0].arg != "self"
-            or binding_counts(ast.walk(method))["self"] != 1
-            or writes_attribute(ast.walk(method), members)
-            or any(
-                _changes_receiver(n)
-                for n in ast.walk(method)
-                if not (
-                    isinstance(n, ast.Attribute)
-                    and n.attr == "__class__"
-                    and isinstance(n.ctx, ast.Load)
-                    and isinstance(n.value, ast.Name)
-                    and n.value.id != "self"
-                )
-            )
-        ):
-            return ()
+    declarations = {owner: {cls.start_line: source.partition("\n")[0]}}
+    if any(_replaced(u, declarations, members) for u in (*ranked, *hidden) if u.path == root.path):
+        return ()
+    methods = _methods(ranked, scope)
+    if not methods:
+        return ()
+    # The constructor may span several chunks. Use its complete parsed body once.
+    slots = {name: [i] for name, i in methods.items() if name != "__init__"}
+    if not _unchanged(ranked, slots, [setup, fn, helper], hidden, read_method=_local_method):
+        return ()
 
     # Only include a constructor when the callee reads the state it sets.
     def fields(method: ast.FunctionDef, context: type[ast.expr_context]) -> set[str]:
@@ -201,13 +229,11 @@ def select_local_helpers(
     subject = query[: match.end()] + ")" + query[end:]
     # A decorator in the setup can have the same name as a lookup verb.
     subject = re.sub(r"(?<![\w.])@\w+\.\w+\b(?=[^?]*\. )", "@decorator", subject)
-    if not asks_for_behavior_source(subject):
+    supplied = _supplied(fn, call, bound=bool(owner))
+    if supplied is None or not asks_for_behavior_source(subject):
         return None
     rows = [*ranked, *hidden]
-    if match[2]:
-        if not _exported(root, rows, match[2], owner or name):
-            return None
-    elif any(
+    if not match[2] and any(
         u.path != root.path and unnumbered(u.symbol).endswith("::" + root.symbol.partition("::")[2])
         for u in rows
     ):
@@ -224,9 +250,9 @@ def select_local_helpers(
             if u.path == root.path
         ):
             return None
-        selected = _receiver(ranked, hidden, fn, owner)
+        selected = _receiver(ranked, hidden, fn, owner, call)
     else:
-        target = _callback(fn, call)
+        target = _callback(fn, supplied)
         index = _callee(ranked, root, f"{root.symbol.partition('::')[0]}::{target}")
         if (
             not target
@@ -239,6 +265,9 @@ def select_local_helpers(
     if not selected or selected[1] < _FIRST_PAGE:
         return None
     units = [ranked[i] for i in selected]
+    related = frozenset(bare_name(u.symbol) for u in units)
+    if match[2] and not _exported(root, rows, match[2], owner or name, related):
+        return None
     for unit in units[:2]:
         if sum(unnumbered(u.symbol) == unit.symbol for u in local) != 1 or _rebound(unit, local):
             return None

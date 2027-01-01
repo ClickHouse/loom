@@ -178,3 +178,62 @@ async def test_ambiguous_binding_keeps_the_original_page(method: bool, issue: st
         rows[-1].end_line += 1
     assert await place_related(state, rows, _METHOD if method else _DEFAULT, hidden) is rows
     assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "Writer.render = custom",
+        "Writer._format = custom",
+        "Writer.__init__ = custom",
+        "Writer = Other",
+        "self._format = custom",
+    ],
+)
+async def test_visible_replacements_keep_the_original_order(replacement: str) -> None:
+    rows, state = _case(True), _state()
+    if replacement.startswith("self."):
+        rows[-2].body += "        self.install()\n"
+        rows[-2].end_line += 1
+        rows.append(_unit("Writer::install", 50, f"    def install(self): {replacement}\n"))
+    elif replacement.startswith("Writer."):
+        exports = next(u for u in rows if u.unit_id == "exports")
+        exports.body += replacement + "\n"
+        exports.end_line += 1
+    else:
+        alias = _unit("alias", 70, replacement + "\n")
+        alias.symbol, alias.kind = "", "other"
+        rows.append(alias)
+    assert await place_related(state, rows, _METHOD, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "constructor,arguments",
+    [
+        (", path", "row"),
+        (", *, path", "row"),
+        ("", ""),
+        ("", "row, extra"),
+        ("", "unknown=row"),
+        ("", "row, self=other"),
+        ("", "row, value=other"),
+        ("", "*values"),
+    ],
+)
+async def test_unbound_calls_cannot_supply_a_receiver_helper(
+    constructor: str, arguments: str
+) -> None:
+    rows, state = _case(True), _state()
+    rows[-2].body = rows[-2].body.replace("(self)", f"(self{constructor})")
+    query = _METHOD.replace("render(row)", f"render({arguments})")
+    assert await place_related(state, rows, query, []) is rows
+    assert not state.body_group
+
+
+async def test_receiver_calls_allow_optional_constructor_and_keyword_method_arguments() -> None:
+    rows, state = _case(True), _state()
+    rows[-2].body = rows[-2].body.replace("(self)", "(self, /, path=None)")
+    query = _METHOD.replace("render(row)", "render(value=row)")
+    await place_related(state, rows, query, [])
+    assert state.body_group == ("Writer::render", "Writer::_format", "Writer::__init__")
