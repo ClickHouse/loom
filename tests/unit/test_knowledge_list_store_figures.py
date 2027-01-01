@@ -17,7 +17,7 @@ in the org's open marks of every namespace, those its caller does not read inclu
 documents removed for privacy: each holds the figures back on every call. A `repo` list
 counts a namespace toward its cap only when it holds a mark in the repository that the
 caller's label scope serves (`document_marks.served_mark_namespaces`), judged apart from
-the request.
+the request, under its own name or its derived shadow's, which stands for it.
 
 The statements run on clickhouse-local against the production tables, so each answers the
 rows its condition admits, and the client folds the rows and bytes it read into the
@@ -27,7 +27,8 @@ A defect these fail on: a list whose answer, statements, `Server-Timing` or ledg
 tell a namespace whose only document is hidden from one that holds no document; a `repo`
 list whose figures tell a readable namespace whose only mark in the repository is on a
 hidden document from none, whose cap lets such a namespace cut one with a served mark,
-or whose judgement notes on the request what the candidates' scopes let in; a list
+that leaves out a namespace whose only served mark sits in its shadow, or whose
+judgement notes on the request what the candidates' scopes let in; a list
 statement sent before the figures are decided; and a list under the plain filter that
 holds its figures back in an org with no labelled row, or keeps them in one that may
 hold one.
@@ -379,6 +380,58 @@ async def test_a_repo_list_reports_a_hidden_documents_mark_as_no_mark(
         assert listed.held and all(listed.held), listed.held
     judging = [sql for sql, _params in hidden.statements if sql.startswith(JUDGING)]
     assert len(judging) == 1 and len(hidden.statements) == len(none.statements) + 1
+
+
+async def test_a_repo_list_lists_a_namespace_whose_only_mark_sits_in_its_shadow(
+    world: Callable[[Sequence[Doc]], Path],
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NS's only mark in the repository is on a document of its derived shadow in the set
+    the caller reads, stored under the shadow's name, which the gate refuses as a
+    namespace: fails when the shadow's name never stands for NS, so the list leaves out
+    a document the caller is served."""
+    scope_of(READS_A_SET)
+    org_labels(False)
+    listed = await _listed("repo", world([(SHADOW, "b.md", 1, ())]), monkeypatch)
+    assert [(r["namespace"], r["source_uri"]) for r in listed.answer["rows"]] == [(SHADOW, "b.md")]
+    assert listed.degraded == []
+
+
+@pytest.mark.parametrize(
+    "scope", ["reads a set", "requests a version", "plain filter", "leaves removed rows out"]
+)
+async def test_a_repo_list_reports_a_hidden_shadow_mark_as_no_mark(
+    scope: str,
+    world: Callable[[Sequence[Doc]], Path],
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NS's only mark in the repository is on a document of its shadow in a set the caller
+    does not read: whether the scope reads another set of the shadow, lets in another
+    version, reads none or leaves the target's removed rows out, the list answers, notes
+    and reports as a world with no such mark, with every statement sent after the hold;
+    a scope that reads no set of the shadow sends the same statements as that world.
+    Fails when the shadow's name lists NS, or counts it toward a cap as many as the
+    namespaces with a served mark, which would cut one of them and note the cut, or when
+    a scope that reads no set of the shadow judges it."""
+    scope_of({**HIDING, "plain filter": PLAIN}[scope])
+    org_labels(False)
+    monkeypatch.setattr(marks_read, "REPO_NAMESPACES_MAX", len(OTHERS))
+    served: list[Doc] = [(ns, "a.md", 0, ()) for ns in OTHERS]
+    none = await _listed("repo", world(served), monkeypatch)
+    hidden = await _listed("repo", world([*served, (SHADOW, "c.md", 2, ())]), monkeypatch)
+    assert (hidden.answer, hidden.degraded) == (none.answer, none.degraded)
+    assert {r["namespace"] for r in hidden.answer["rows"]} == set(OTHERS)
+    assert hidden.degraded == []
+    assert (hidden.timing, hidden.ledger) == (none.timing, none.ledger)
+    assert hidden.timing == "app;dur=1"
+    for listed in (none, hidden):
+        assert listed.held and all(listed.held), listed.held
+    if scope != "reads a set":  # a scope that reads no set of the shadow drops it unread
+        assert hidden.statements == none.statements
 
 
 async def test_a_repo_lists_judgement_notes_nothing_on_the_request(

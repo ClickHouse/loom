@@ -195,6 +195,10 @@ class _SearchState:
     concept_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     hyde_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     definition_rows: list[dict[str, Any]] = dc_field(default_factory=list)
+    # Keep verified source together when it fits on the first page.
+    body_group: tuple[str, ...] = ()
+    named_method_id: str = ""
+    imported_id: str = ""
     # the units a reranker ordered: saturation does not sort them by score again
     reranked: frozenset[str] = frozenset()
     # the listwise pick's model client, which writes the cause sentence after the

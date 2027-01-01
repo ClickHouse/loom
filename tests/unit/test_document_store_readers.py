@@ -232,6 +232,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "build_document_row",
             "carry_sticky",
             "check_storable",
+            "deleted_heads_and",  # a term over the key and label columns, no statement
             "documents_term",  # a term over the key columns, no statement
             "drop_committed",
             "excluded_sql",
@@ -564,6 +565,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     ),
     "knowledge.app.held_items._head": "writer",
     "knowledge.app.hold_release._retire": "retirement and sync",
+    # the label check of a hold's document targets: an address whose newest row the
+    # request's scope leaves out, or whose tombstone a shadow row it leaves out outranks,
+    # answers as one with no stored copy
+    "knowledge.app.legal_holds._hidden_targets": "bound",
     "knowledge.app.ingest._recheck": "writer",
     # a retry compares the stored head's times with the job's, so an older file never
     # overwrites the document or brings a deleted one back; no text reaches the caller
@@ -734,9 +739,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the sync's own unpublished copies of a stopped Slack channel, handed to removal
     "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
-    # the label check of the addresses a document rule names: a form whose newest row the
-    # request's scope leaves out answers as one with no stored copy
-    "knowledge.app.sources.document_addresses_in": "bound",
+    # the label check of the addresses a document rule or a hold's document names: a form
+    # whose newest row the request's scope leaves out answers as one with no stored copy
+    "knowledge.app.sources.judged_document_addresses": "bound",
     # A speaker preview lists the person's words in every copy the erasure that follows it
     # rewrites, a withheld one too.
     "knowledge.app.speaker_documents.derived_heads": "erasure",

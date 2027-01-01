@@ -1491,7 +1491,7 @@ def test_the_doctor_warns_of_each_shard_whose_rewrite_waits_past_its_bound(
             raise cursor
         return json.dumps(cursor)
 
-    async def client_read(_purpose: str, read: Any) -> Any:
+    async def client_read(_purpose: str, read: Any, *, timeout_s: float) -> Any:
         return await read("cell")
 
     shards = {s: Shard(s, "pooled", "", f"pool-{s}", "db", "", 0) for s in (5, 6)}

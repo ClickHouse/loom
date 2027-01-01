@@ -26,7 +26,10 @@ bounds and reduction statements leave out the other's rows
 (`label.kept.memory_repo.past_time`), and so does memory.record.query, whose statement at
 a past time, and where its record history starts, take only the namespace's rows and the
 shadow's records of the set read (`label.kept.record_query`). A source's held list and its
-count keep each held row by its document's newest row (`label.held_rows`). The pinned rows
+count keep each held row by its document's newest row (`label.held_rows`). A legal hold's
+page of documents and its counts per source judge a deleted head by the shadow's heads at
+the namespace's deleted addresses too, under a scope that reads one of the shadow's kept
+sets and one that reads none (`label.hold_deleted_heads`). The pinned rows
 that hold a write's key are read in the target and, for a labelled write, among the shadow
 rows of its own set (`label.pinned_key_holders`). In an org that may hold a labelled row,
 the decision cascade's counts of a reader every row of the namespace is served to leave
@@ -49,6 +52,7 @@ from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from tests.analyzer.cases import legs, planes, search
 from tests.analyzer.cases._common import (
+    KEPT_SETS,
     MODEL,
     NARROWING,
     NS,
@@ -645,6 +649,36 @@ async def _held_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     await held_items.held_counts(ORG, NS, ["handbook", "wiki"], cap=201, scope=scope, ch=ch)
 
 
+async def _hold_deleted_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A legal hold's page of documents, of every covered one and of those waiting, and
+    its counts per source, with the tombstone a labelled write left judged by the shadow's
+    rows (`documents.deleted_heads_and`): the loader's install says every org may hold a
+    labelled row. A scope that reads a kept set of the shadow leaves out the other's rows
+    by its own term, and one that reads no set leaves out every kept set the loader found
+    there."""
+    from server.knowledge.store import legal_holds
+
+    shadow = naming.shadow_of(NS)
+    sets = KEPT_SETS[:1] if c["reads"] == "a kept set" else ()
+    scope = LabelScope(
+        targets=(NS,), org=ORG, shadows={shadow: sets}, kept={shadow: frozenset(KEPT_SETS)}
+    )
+    with _installed(_load):
+        for waiting in (False, True):
+            await legal_holds.documents_page(
+                ORG,
+                NS,
+                7,
+                after="",
+                limit=101,
+                waiting_only=waiting,
+                scope=scope,
+                deleted_heads=True,
+                ch=ch,
+            )
+        await legal_holds.on_hold_by_source(ORG, NS, scope=scope, deleted_heads=True, ch=ch)
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -816,6 +850,14 @@ def cases() -> list[Case]:
             "server.knowledge.store.held_items",
             _under_forms(_held_rows),
             {"label": FORMS},
+        )
+    )
+    out.append(
+        Case(
+            "label.hold_deleted_heads",
+            "server.knowledge.store.legal_holds",
+            _hold_deleted_heads,
+            {"reads": ("a kept set", "no set")},
         )
     )
     return out
