@@ -36182,24 +36182,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       cached answers and precedents citing them, the learning candidates, key runs and
       suggestions once for both names under the namespace's name, and purges each name's
       rows in a call of their own, with their copies under that name and their other runs
-      and corrections under the namespace's name, keeping what a row kept under either name
-      shares; an identity whose head under a name is a move's tombstone keeps nothing
-      there. N-1 reads the namespace's
-      name alone: its people clear leaves the person's tags on a row in the shadow, its
-      census passes with them, its judge never finds a decision stored in the shadow, its
-      scrub leaves a kept decision's versions there, and its terms cascade leaves a
-      derived row stored there, purges the decision it was derived from, after which no
-      pass on N finds that row through the decision's edges again, and takes a key whole,
-      runs and candidates included, where only a row in the shadow stays. N-1 lists a
-      recorded decision whose row key names the shadow as it lists a shadow row, only
-      where the caller reads its label set, and lists and counts apart two records of one
-      decision under both names; a confirmation on N-1 that reaches one marks it judged
-      and leaves the decision, as N-1 leaves every decision stored in the shadow, so no
-      later preview lists it. While both serve, an erasure whose decisions step ran on N-1
-      and whose census runs on N finds the tags or versions left in the shadow and reopens
-      the step, which N runs to the end; the reverse completes with them left, as every
-      erasure completed on N-1 did. A rollback needs no step: N-1 leaves the shadow's rows
-      from then on. `tests/unit/test_speaker_decisions_people.py`
+      and corrections under the namespace's name, keeping what a row kept under either
+      name shares; an identity whose head under a name is a move's tombstone keeps nothing
+      there. N-1 reads the namespace's name alone: its people clear leaves the person's
+      tags on a row in the shadow, its census passes with them, its judge never finds a
+      decision stored in the shadow, its scrub leaves a kept decision's versions there,
+      and its terms cascade leaves a derived row stored there, purges the decision it was
+      derived from, after which no pass on N finds that row through the decision's edges
+      again, and takes a key whole, runs and candidates included, where only a row in the
+      shadow stays. N-1 lists a recorded decision whose row key names the shadow as it
+      lists a shadow row, only where the caller reads its label set, and lists and counts
+      apart two records of one decision under both names; a confirmation on N-1 that
+      reaches one marks it judged and leaves the decision, as N-1 leaves every decision
+      stored in the shadow, so no later preview lists it. While both serve, an erasure
+      whose decisions step ran on N-1 and whose census runs on N finds the tags or
+      versions left in the shadow and reopens the step, which N runs to the end; the
+      reverse completes with them left, as every erasure completed on N-1 did. A rollback
+      needs no step: N-1 leaves the shadow's rows from then on.
+      `tests/unit/test_speaker_decisions_people.py`
       (`test_the_persons_tags_on_a_row_stored_in_the_shadow_are_found_and_counted`,
       `test_an_erasures_judgement_reads_the_versions_under_both_names`),
       `tests/unit/test_speaker_decisions_scrub.py`
@@ -36211,7 +36211,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`test_an_erasures_text_reads_take_a_decision_stored_in_the_shadow`),
       `tests/unit/test_speaker_outside.py`
       (`test_a_decision_stored_in_the_shadow_outside_the_reach_is_recorded_there_with_its_label`,
-      `test_a_later_confirmation_purges_a_decision_recorded_under_the_shadows_name`),
+      `test_a_later_confirmation_purges_a_decision_recorded_under_the_shadows_name`,
+      `test_a_held_decision_only_an_earlier_version_quotes_stays_with_it_scrubbed`),
+      `tests/unit/test_speaker_decisions_kept.py`
+      (`test_a_decision_only_earlier_versions_quote_stays_with_those_versions_scrubbed`),
+      `tests/unit/test_speaker_after_mined.py`
+      (`test_a_held_meetings_change_placed_as_an_earlier_version_or_a_proposal_is_scrubbed`),
       `tests/unit/test_outside_rows.py`
       (`test_a_preview_lists_a_decision_stored_in_the_shadow_only_where_its_label_reads`,
       `test_a_decision_recorded_under_both_names_is_listed_and_counted_once`,
@@ -36222,9 +36227,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`test_the_key_tables_go_once_for_both_names_under_the_namespaces_name`,
       `test_a_labelled_captures_chunk_links_go_with_its_row_in_the_shadow`,
       `test_a_cached_answer_citing_a_row_stored_only_in_the_shadow_goes_under_the_name`)
-      check N's side; the world of `tests/unit/speaker_world.py` answers the texts and
-      versions of a decision stored in the shadow only to a read with `apart`, as the
-      erasure reads. The mixed-version gate does not check this rule.
+      check N's side; the world of `tests/unit/speaker_world.py` answers the texts,
+      versions and judgement of a decision stored in the shadow only to a read with
+      `apart`, as the erasure reads. The mixed-version gate does not check this rule.
 
 1365. **A source read answers its governance counts only to a caller whose labels hide no
       document of the namespace, and in an org that may hold a labelled row a change waits
