@@ -20,6 +20,24 @@ ClickHouse:
 
 Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 
+The server stores no chat with the assistant, so a backup holds none: the dashboard keeps a
+person's chats in that person's browser for 30 days from last use
+([what is kept](../features/memory/retention-and-erasure.md#what-is-kept-and-for-how-long)).
+The chat app keeps its rows, which hold no message text, in a store of its own, a Postgres
+database or a SQLite file ([store modes](../architecture/chat-app.md#store-modes)): they are
+no Loom table, so a Loom backup does not cover them and a restore of Loom's tables leaves
+them as they are. A backup does hold what a chat source copied from a channel the chat app
+answers in, as that source's documents: the questions people posted there, like any other
+message, and the app's answers only where the source's `exclude_authors` does not name
+`answer_app`, which each source starts with
+([authors left out](../features/provenance.md#authors-a-chat-source-leaves-out)).
+`loom.answer_feedback` holds the record of an answer (the hash of its text, the namespaces
+it read, what it cited, its audience and its asker), its labels with their notes and the
+online judge's rows (a label, a verdict for each criterion and a fingerprint), with no text
+of a question or an answer
+([answer feedback](../architecture/assistant.md#answer-feedback)). The table is in the
+`content` group ([native backups](#native-backups)) and comes back with it.
+
 ## Choosing a backup
 
 | Method                                                | Covers                                                                          | Consistent snapshot                              | Use for                                                                                                      |
@@ -138,9 +156,14 @@ the order given. For each group it:
    waits only for the parts the connected replica has still to fetch: when a replica that
    is down alone holds one, the backup would lack it, and the sync fails the run after
    `receive_timeout`;
-7. sends `BACKUP … ASYNC` and polls `system.backups` until it ends. One still in progress
-   12 hours after the point fails the run, so no later run reads its `running` row as
-   stale while it goes on; the server goes on with the backup;
+7. sends `BACKUP … ASYNC`, with no time limit of its own, and polls `system.backups` until it
+   ends. One still in progress 12 hours after the point fails the run, so no later run
+   reads its `running` row as stale while it goes on; the server goes on with the backup.
+   With `allow_concurrent_backups` off, every later run fails until that backup ends.
+   To end one that hangs, and the run with it, read its `query_id` from `system.backups`
+   and send `KILL QUERY WHERE query_id = '<query_id>'`, both on the replica that takes it.
+   The settings profile of the user Loom connects as must allow `max_execution_time` 0, or
+   ClickHouse refuses each backup and restore;
 8. flushes the part log on every replica that answers within 30 seconds, skipping one
    that is down, and looks for a patch part written from the point until the backup
    ended. One found records the backup as failed and takes it once more with `-r1`, whose
@@ -374,9 +397,10 @@ With `--apply` it:
    refuses a set that holds no copy ([layouts](#backup-layouts)); then empties each
    group's tables of what the migration wrote into them and restores them
    (`RESTORE … ASYNC`, with the vector codec settings the migration created the coded
-   tables under), then records every `running` backup row the governance group brought
-   back as failed. Four differences come from the running deployment, not the migrations,
-   so each table they may touch first takes what it carried in the backup, from a copy of
+   tables under, and no time limit: one that hangs is ended as a backup is, by its
+   `query_id`, and the command fails), then records every `running` backup row the
+   governance group brought back as failed. Four differences come from the running
+   deployment, not the migrations, so each table they may touch first takes what it carried in the backup, from a copy of
    its definition alone there (`loom._restore_<id>_<table>`, dropped once read). A table
    the retention settings manage takes its copy's TTL, which no migration gives it. A
    table that held rows when a ClickHouse that sets the block-number columns only at
@@ -1132,11 +1156,11 @@ says; then:
    them ([labels](../architecture/labels.md#every-rewrite-carries-them)). The dry run
    says when it would.
    After a Postgres restore, `--apply` also stores in the label removal summary each
-   removal entry a ClickHouse row carries, since ClickHouse keeps the rows published after
-   the point and a row whose entry the restored summary lacks would be read by every
-   reader its removal leaves out
-   ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That read scans
-   every table whose rows carry removals, so an applied reconcile of either store runs
+   removal entry a ClickHouse row carries, or a decision purge recorded of a purged
+   decision's label, since ClickHouse keeps the rows published after the point and a row
+   whose entry the restored summary lacks would be read by every reader its removal leaves
+   out ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That read
+   scans every table whose rows carry removals, so an applied reconcile of either store runs
    under the deadline of the republish's bulk statements, not the read timeout.
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
@@ -1320,7 +1344,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   that second is a write the erasure did not cover. It runs a user erasure's
   `llm_response_cache.delete` whatever that checkpoint lists too: the step deletes
   cached model responses alone, which the next call stores again, so run again it
-  deletes nothing a user wrote. A replay keeps the documents a legal
+  deletes nothing a user wrote. It runs a `namespace` or `namespace_list` erasure's
+  `ask_precedents.delete` and `llm_response_cache.delete` whatever that checkpoint lists
+  as well: the two steps delete `memory.ask` precedents and cached model responses
+  alone, which the next ask or call stores again. A replay keeps the documents a legal
   hold covers, as every run of the erasure does: it reads the holds from ClickHouse
   `loom.legal_holds`, which the legal holds step below has brought up to date,
   and after a ClickHouse restore it writes the erasure's `waiting` rows of
@@ -1592,7 +1619,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   after the point; a redacted
   version that is the copy's live head again (the write that replaced it was lost) is
   scrubbed in place, and so is the plan item of the correction that published it, which
-  the copy may still hold. A user erasure's replay ends with the Postgres side of the
+  the copy may still hold. A version an `anonymize` expiry wrote is one of those
+  redactions only where a redaction scrubbed it ([scrubbing
+  history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)),
+  and that redaction runs again with no reason and no actor, while each row the expiry
+  stamped keeps its reason. A user erasure's replay ends with the Postgres side of the
   rewrite of the user's name on other writers' documents (`document_people.scrub`),
   whatever the restored ledger row records: `<erased>` stands in for a name set up to
   the second the erasure completed in, in the restored heads and owed rows but those of a
@@ -1868,6 +1899,7 @@ by id. The deployment serves nothing from step 1 to step 4. With an asynchronous
 | Marks of document sections whose code changed            | from a backup                    | `loom.document_open_marks`, `document_marks` and `document_mark_events` record what code did while nobody looked and who handled it; a re-parse raises no mark, so nothing rebuilds them                                                                                                        |
 | Vocabulary code refs and their confirmations             | from a backup                    | `loom.ontology_code_refs` holds each ref's baseline, its flag and the last confirmation, which no other table holds; the `ontology_code_refs_reconcile` worker writes a row again for a stored ref that has none, baselined at the indexed head, so a change made before the loss flags nothing |
 | The documents a page was built from                      | from a backup                    | `loom.document_links` records each page's sources and the revisions it used, which no text holds; `document_link_targets` comes back with it                                                                                                                                                    |
+| The stored finding counts of a namespace                 | from a backup                    | `loom.namespace_finding_counts` is in the `content` group and keeps one row a namespace and UTC day for 400 days; a curator pass stores only the row of the day it started, so nothing writes a lost earlier day again                                                                          |
 | Rows removed by an opt-in retention TTL                  | no                               | TTL deletes are final; only a backup taken before them                                                                                                                                                                                                                                          |
 | An org `org.delete` deleted, on a cell                   | no                               | the router keeps its name retired, and `loom reconcile` erases again the rows a restore brought back ([cells](../architecture/cells.md#restoring-a-cell))                                                                                                                                       |
 | An org `org.delete` deleted, with no router              | from a backup                    | a restore from before the deletion rewinds the org's directory row with its rows; delete it again                                                                                                                                                                                               |

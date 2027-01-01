@@ -7,7 +7,10 @@ from uuid import UUID
 import pytest
 
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX
+from server.auth.authz import row_in_scope
 from server.auth.jwt import AuthInfo
+from server.core import request_work
+from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     SessionProtectionRequiredError,
@@ -254,3 +257,26 @@ async def test_an_unreadable_protection_proof_is_not_answered_as_a_refusal(monke
     with pytest.raises(BackendUnavailableError) as unread:
         await approval.require_worker_setup_admin(admin.auth, "org", "team")
     assert unread.value is error
+
+
+@pytest.mark.parametrize("handler", ["approval", "member_in_private_work"])
+@pytest.mark.asyncio
+async def test_a_grant_that_could_not_be_read_marks_the_refusal_the_servers(
+    monkeypatch, handler: str
+) -> None:
+    """Fails when a source worker setup handler, which runs whole as private work, answers
+    a caller whose grant could not be read as refused and drops the mark that makes the
+    refusal the server's (`authz.row_in_scope`): the ledger row counted it as the
+    caller's."""
+    admin = _Admin(monkeypatch)
+    monkeypatch.setattr(approval.authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(approval.authz, "row_reach", AsyncMock(return_value=None))
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), pytest.raises(WorkerSetupRefused):
+        if handler == "approval":
+            await admin.apply()
+        else:
+            with private_work():
+                await approval.require_worker_member(admin.auth, "org", "team")
+    admin.replace_on.assert_not_awaited()
+    assert bag.answered_unverified

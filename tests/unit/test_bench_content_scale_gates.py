@@ -1,8 +1,9 @@
 """bench/content_scale_gates.py: each gate line's pass and fail and what follows the fail,
 the remedies' order by the path a search took, every row of a cell judged, a figure no
-section holds failing as not measured, the hosted rungs' own lines, and the rung table:
-which gates each rung judges, holds back or points elsewhere, and when a rung refuses to
-start. Pure: no server."""
+section holds failing as not measured, except in a rung L load gate, where it is recorded
+but for the checks the gate judges, the hosted rungs' own lines, and the rung table: which
+gates each rung judges, holds back or points elsewhere, and when a rung refuses to start.
+Pure: no server."""
 
 from __future__ import annotations
 
@@ -158,10 +159,21 @@ def passing_results() -> dict[str, Any]:
             ]
         },
         "filtered_rows": [
-            {"layout": layout, "share": share, "draws": [_draw(share)] * _draws(share)}
+            {
+                "layout": layout,
+                "share": share,
+                "draws": [_draw(share)] * _draws(share),
+                "granted": True,
+            }
             for layout in gates.GROUP_LAYOUTS
             for share in gates.FILTERED_SHARES
         ],
+        "directory_deal": {
+            "groups": 4096,
+            "documents_a_directory": 6.0,
+            "directories_a_group": 1.6,
+            "largest_directory_share": 0.8,
+        },
         "visibility": {
             "vector_p99_s": 300.0,
             "write_p99_ms": 400.0,
@@ -1330,6 +1342,85 @@ def test_filtered_rows_fail_a_cell_off_its_line(share, draws, check) -> None:
     assert gates.NARROW_LAYOUT not in found.then
 
 
+@pytest.mark.parametrize(
+    ("factor", "verdict", "pessimistic"),
+    [(1.3, "fail", False), (0.7, "pass", True), (1.0, "pass", False)],
+)
+def test_filtered_rows_fail_a_mean_over_the_line_alone(factor, verdict, pessimistic) -> None:
+    # Rows feed upper limits: a mean well under the model's line passes and says the model
+    # is pessimistic there.
+    results = passing_results()
+    line = passing_model()["filtered_rows"]["0.3"]
+    [cell] = [r for r in results["filtered_rows"] if r["layout"] == "fixed" and r["share"] == 0.3]
+    cell["draws"] = [_draw(0.3, line * factor)] * 4
+
+    found = _line("filtered_rows", results)
+
+    check = {c.name: c for c in found.checks}["fixed groups at f=0.3: rows"]
+    assert check.verdict == verdict
+    assert ("pessimistic" in check.detail) is pessimistic
+    assert found.verdict == verdict
+
+
+@pytest.mark.parametrize("share", [0.3, gates.NARROWEST])
+def test_a_directory_cell_is_judged_as_the_others_and_its_miss_amends_the_design(share) -> None:
+    results = passing_results()
+    [cell] = [
+        r for r in results["filtered_rows"] if r["layout"] == "directory" and r["share"] == share
+    ]
+    cell["draws"] = [_draw(share, 2000.0)] * _draws(share)
+
+    found = _line("filtered_rows", results)
+
+    failed = [c.name for c in found.checks if c.verdict == "fail"]
+    assert failed == [f"directory groups at f={share:g}: rows"]
+    # Never a probe count chosen from the result, nor the narrow layout.
+    assert found.then == f"directory groups at f={share:g}: {gates.DIRECTORY_REMEDY}"
+    cell["draws"] = [_draw(share, None)] * _draws(share)
+    assert _line("filtered_rows", results).then == found.then
+    results["filtered_rows"].remove(cell)
+    checks = {c.name: c for c in _line("filtered_rows", results).checks}
+    assert checks[f"directory groups at f={share:g}"].detail == "not measured"
+
+
+@pytest.mark.parametrize(
+    ("layout", "then"),
+    [
+        ("directory", gates.DIRECTORY_REMEDY),
+        ("proportional", "load more documents, so whole groups can read f"),
+    ],
+)
+def test_a_cell_no_grant_reached_fails_on_the_grant_alone(layout, then) -> None:
+    results = passing_results()
+    [cell] = [r for r in results["filtered_rows"] if r["layout"] == layout and r["share"] == 0.01]
+    cell.update(draws=[], granted=False)
+
+    found = _line("filtered_rows", results)
+
+    assert [(c.name, c.detail) for c in found.checks if c.verdict == "fail"] == [
+        (f"{layout} groups at f=0.01: grant", "no grant of whole groups reads f")
+    ]
+    assert found.then == f"{layout} groups at f=0.01: {then}"
+
+
+def test_filtered_rows_record_how_far_the_directory_deal_followed_topic() -> None:
+    results = passing_results()
+
+    found = _line("filtered_rows", results)
+
+    deal = {c.name: c for c in found.checks}["directory deal"]
+    assert (deal.verdict, deal.detail) == (
+        "recorded",
+        "6.0 documents a directory, 1.6 directories a group, 80% of a group's documents in "
+        "its largest directory, over 4,096 groups",
+    )
+    assert found.verdict == "pass"
+    del results["directory_deal"]
+    found = _line("filtered_rows", results)
+    assert found.verdict == "fail"
+    assert {c.name: c for c in found.checks}["directory deal"].detail == "not measured"
+
+
 def test_filtered_rows_name_a_truth_past_the_ranking_apart_from_a_recall_never_reached() -> None:
     results = passing_results()
     [cell] = [r for r in results["filtered_rows"] if r["layout"] == "fixed" and r["share"] == 0.03]
@@ -1631,9 +1722,12 @@ def test_gates_another_harness_reports_point_to_one_that_exists() -> None:
 
 
 def test_needs_are_held_by_importable_modules_only() -> None:
-    assert gates.SHARD_SEARCH.held()
-    assert gates.TRAINING.held()
-    assert gates.BACKUPS.held()
+    needs = {n for g in gates.GATES.values() for n in g.needs}
+    needs |= {n for r in gates.RUNGS.values() for n in r.needs}
+
+    # A renamed module fails here rather than holding its gates back unseen.
+    assert [n.label for n in needs if n.module and not n.held()] == []
+    assert [n.label for n in needs if not n.module] == [gates.CUTOVER.label]
     assert not gates.Need("x", "server.no_such_package.module").held()
 
 
@@ -1652,17 +1746,15 @@ def test_a_gate_whose_need_is_missing_is_held_back(monkeypatch) -> None:
     assert "erasure_lookup" in gates.plan(gates.RUNGS["L"])[0]
 
 
-def test_rungs_refuse_to_start_without_what_they_need() -> None:
-    assert gates.refusal(gates.RUNGS["L"]) is None
+def test_rungs_refuse_to_start_without_what_they_need(monkeypatch) -> None:
+    for name in ("L", "H1", "H2"):
+        assert gates.refusal(gates.RUNGS[name]) is None
+    assert gates.refusal(gates.RUNGS["H3"]) == f"rung H3 needs {gates.CUTOVER.label}"
+
     h2 = gates.RUNGS["H2"]
     assert {gates.MASKING, gates.ERASURE_AT_SCALE, gates.BACKUPS} <= set(h2.needs)
-    why = gates.refusal(h2)
-    assert why is not None
-    for need in h2.needs:  # each need the build lacks named, and none it holds
-        assert (need.label in why) is not need.held()
-    why = gates.refusal(gates.RUNGS["H3"])
-    assert why is not None
-    assert gates.CUTOVER.label in why and gates.MOVES.label in why
+    monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.BACKUPS)
+    assert gates.refusal(h2) == f"rung H2 needs {gates.BACKUPS.label}"
 
 
 def test_h3_needs_what_h2_needs_since_its_moves_mask_and_its_org_deletion_erases() -> None:
@@ -1814,19 +1906,95 @@ def test_at_rung_l_a_load_gates_checks_that_read_no_neighbourhood_are_judged(
     assert gates.rung_verdict(list(found.values())) == "fail"
 
 
-@pytest.mark.parametrize("name", LOAD_AT_L)
-def test_at_rung_l_a_load_gates_figure_no_section_holds_fails_as_not_measured(
-    monkeypatch, name
+# The load gates whose figures are judged on a hosted rung alone, by the rungs they are
+# judged at.
+HOSTED_ONLY = {"exhaustive": "H1", "latency": "H1", "lexical": "H2", "cost": "H2"}
+NOT_MEASURED_AS_LOAD = f"{gates.LOAD}; not measured"
+
+
+def test_at_rung_l_a_load_gates_figure_no_section_holds_is_recorded(monkeypatch) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    model = gates.Model.from_json(passing_model())
+    results = passing_results()
+    for name in HOSTED_ONLY:
+        del results[name]
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, model)}
+
+    for name in HOSTED_ONLY:
+        assert found[name].verdict == "recorded", name
+        assert {c.verdict for c in found[name].checks} == {"recorded"}
+        assert NOT_MEASURED_AS_LOAD in {c.detail for c in found[name].checks}, name
+    assert gates.rung_verdict(list(found.values())) == "pass"
+
+
+def _rows_left_out(cls: str, cache: str | None = None) -> Any:
+    """Takes out the searches of `cls`, of `cache` alone when given."""
+
+    def change(results: dict[str, Any]) -> None:
+        results["searches"] = [
+            r
+            for r in results["searches"]
+            if r["class"] != cls or (cache is not None and r["cache"] != cache)
+        ]
+
+    return change
+
+
+@pytest.mark.parametrize(
+    ("gate", "check", "change"),
+    [
+        ("end_to_end", gates.INGESTING, lambda results: results.pop("ingest")),
+        ("end_to_end", gates.LISTS_PROBED, _rows_left_out("one")),
+        ("cold", gates.COLD_ORG, _rows_left_out("org", "cold")),
+    ],
+)
+def test_at_rung_l_a_judged_check_no_section_holds_still_fails_as_not_measured(
+    monkeypatch, gate, check, change
 ) -> None:
     monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
     model = gates.Model.from_json(passing_model())
     results = passing_results()
-    del results["searches" if name in ("end_to_end", "cold") else name]
+    change(results)
 
     found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, model)}
 
+    assert found[gate].verdict == "fail"
+    failed = [c for c in found[gate].checks if c.verdict == "fail"]
+    assert failed == [gates.Check(check, "fail", "not measured")]
+    assert gates.rung_verdict(list(found.values())) == "fail"
+
+
+def test_at_rung_l_a_figure_a_load_gate_does_not_judge_is_recorded_when_missing(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    model = gates.Model.from_json(passing_model())
+    results = passing_results()
+    _rows_left_out("one", "cold")(results)
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, model)}
+
+    assert gates.Check("cold one", "recorded", NOT_MEASURED_AS_LOAD) in found["cold"].checks
+    assert found["cold"].verdict == "pass"  # on the whole org's coverage notes
+    assert gates.rung_verdict(list(found.values())) == "pass"
+
+
+@pytest.mark.parametrize(("name", "rung"), sorted(HOSTED_ONLY.items()))
+def test_a_load_gates_section_missing_on_the_hosted_rung_that_judges_it_fails(
+    monkeypatch, name, rung
+) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    model = gates.Model.from_json(passing_model())
+    results = passing_h1() if rung == "H1" else passing_h2()
+    found = {r.gate: r for r in gates.judge(gates.RUNGS[rung], results, model)}
+    assert found[name].verdict == "pass"
+    del results[name]
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS[rung], results, model)}
+
     assert found[name].verdict == "fail"
-    assert {c.detail for c in found[name].checks if c.verdict == "fail"} == {"not measured"}
+    assert "not measured" in {c.detail for c in found[name].checks if c.verdict == "fail"}
     assert gates.rung_verdict(list(found.values())) == "fail"
 
 
@@ -1909,8 +2077,7 @@ def test_judge_h2_on_its_own_lines_with_restore_and_backup_held_until_they_exist
     )
 
 
-def test_judge_h1_on_its_own_lines_with_the_spend_beside_them(monkeypatch) -> None:
-    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+def test_judge_h1_on_its_own_lines_with_the_spend_beside_them() -> None:
     model = gates.Model.from_json(passing_model())
 
     found = {r.gate: r for r in gates.judge(gates.RUNGS["H1"], passing_h1(), model)}
@@ -1918,13 +2085,28 @@ def test_judge_h1_on_its_own_lines_with_the_spend_beside_them(monkeypatch) -> No
     assert gates.rung_verdict(list(found.values())) == "pass", [
         (r.gate, c) for r in found.values() for c in r.checks if c.verdict == "fail"
     ]
-    assert {found[g].verdict for g in ("permissions", "erasure_passes", "migration")} == {"held"}
+    assert "held" not in {r.verdict for r in found.values()}
     assert "32 threads" in {c.name for c in found["latency"].checks}
     assert found["spend"].checks[0].detail == (
         "$9,000 over 30.0 h against the line's $10,000 (rung H1, real corpus: $6,000; rung H1, "
         "generator corpus: $3,000)"
     )
     assert "spend" not in {r.gate for r in gates.judge(gates.RUNGS["L"], passing_h1(), model)}
+
+
+def test_h1_fails_its_permissions_erasure_passes_and_migration_until_they_are_measured() -> None:
+    model = gates.Model.from_json(passing_model())
+    results = passing_h1()
+    unmeasured = ("permissions", "erasure_passes", "migration")
+    for name in unmeasured:
+        del results[name]
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["H1"], results, model)}
+
+    assert gates.rung_verdict(list(found.values())) == "fail"
+    for name in unmeasured:
+        assert found[name].verdict == "fail"
+        assert [c.detail for c in found[name].checks] == ["not measured"]
 
 
 def test_spend_not_logged_fails_and_no_line_says_so() -> None:

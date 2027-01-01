@@ -468,9 +468,10 @@ def current() -> RequestWork | None:
 def mark_answered_unverified() -> None:
     """Mark the request's answer the server's (`answered_unverified`) on the bag bound to
     this context, whatever private work hides it (`current`), for a block that keeps the
-    mark of a check it could not verify (`fail_closed.keeping_unverified`): the mark is an
-    authorization outcome the ledger row's `status_class` reads, not a diagnostic. Nothing
-    outside a request."""
+    mark of a check it could not verify (`fail_closed.keeping_unverified`), or a handler
+    that finds from checks it held apart that its refusal is the server's
+    (`mcp_worker_setup_link.handle_worker_unlink`): the mark is an authorization outcome the
+    ledger row's `status_class` reads, not a diagnostic. Nothing outside a request."""
     bag = _current.get()
     if bag is not None:
         bag.answered_unverified = True
@@ -1325,7 +1326,10 @@ def rows_apart() -> Iterator[RowsNoted]:
     the other notes `Served` holds, `audit_label.note`) in what it yields rather than for
     the request, in this task and the tasks it starts, whether or not a request is bound:
     for a read whose answer several requests take, each of which notes the rows for
-    itself (`note_rows`). A mark of a read of a mirror (`mark_mirrored`) is kept there as
+    itself (`note_rows`), and for a read started before its request knows whether its
+    answer serves the row it reads, whose notes are noted only once it does
+    (`document_reads._marks_apart`): what its label scopes let in included
+    (`note_admitted`). A mark of a read of a mirror (`mark_mirrored`) is kept there as
     well as made on the request, whose later reads turn private on it."""
     kept = RowsNoted()
     served, apart = _served.set(kept.served), _rows_apart.set(kept)

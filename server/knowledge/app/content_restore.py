@@ -111,6 +111,7 @@ from server.knowledge.app import (
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain import content_replay
+from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.knowledge.store import (
     access_groups,
     batch_logs,
@@ -276,11 +277,17 @@ async def plan(
 
 
 async def _pointed(onto: int, backup_started: datetime) -> list[str]:
-    """The namespaces of the claimed moves onto `onto` (`content_moves.claimed_onto`) that a
-    whole restore whose backup started at `backup_started` points at the shard it restores
-    into: those that flipped by then. Each claimed move onto the lost shard did, or the
-    backup was refused (`content_moves.check_backup`), and none flips onto the shard it
-    restores into before the transaction that sets the lost one `replaced` commits."""
+    """The `org/namespace` of each claimed move onto `onto` (`content_moves.claimed_onto`)
+    that flipped by `backup_started`: the moves a whole restore points at the shard it
+    restores into.
+
+    `content_moves.check_backup` refuses a backup older than the flip of a claimed move
+    onto the lost shard, so each such move flipped by then. It skips a move whose namespace
+    an erasure renumbered after the claim, as it matches a move by its ns id: `claimed_onto`
+    leaves that move out, and the transaction that sets the lost shard `replaced` ends it
+    `dropped` (`content_moves.retarget`). Nothing flips onto the new shard before that
+    transaction commits, so a move that flipped onto it after the backup started is not one
+    the restore pointed."""
     return sorted(
         f"{m.org}/{m.namespace}"
         for m in await content_moves.claimed_onto(onto)
@@ -547,8 +554,8 @@ async def _replay(
 
 @dataclass
 class Logged:
-    """What a move's replay of the postings found: the rows it inserted, and the versions
-    whose logged heads moved them to another group or made them live again
+    """What a move's replay of the postings and pairs found: the rows it inserted, and the
+    versions whose logged heads moved them to another group or made them live again
     (`content_replay.recoded`), judged against every head the shard then holds of their
     documents."""
 
@@ -565,11 +572,11 @@ async def replay_postings(
     *,
     recode: bool = False,
 ) -> Logged:
-    """Insert the `postings` rows of the documents in `entry`'s writer `buckets` that those
-    buckets logged since `since` and the shard behind `c` lacks, a page of
-    `content_restore_page_bytes` of logged payload at a time, `before_page` awaited ahead
-    of each page's inserts: a move's copy of the postings written after its whole copy of
-    them (`content_move`). With `recode`, the versions the logged heads `recoded` too,
+    """Insert the `postings` and `pair_postings` rows of the documents in `entry`'s writer
+    `buckets` that those buckets logged since `since` and the shard behind `c` lacks, a page
+    of `content_restore_page_bytes` of logged payload at a time, `before_page` awaited ahead
+    of each page's inserts: a move's copy of the rows written after its whole copy of them
+    (`content_move`). With `recode`, the versions the logged heads `recoded` too,
     which a split codes again on its target: a whole move copies its code rows."""
     cell = ch.get_client()
     cap = settings.content_restore_page_bytes
@@ -577,7 +584,7 @@ async def replay_postings(
 
     async def insert(page: Sequence[content_replay.Batch]) -> None:
         await before_page()
-        out.postings += await _insert_missing(c, entry, page, ("postings",))
+        out.postings += await _insert_missing(c, entry, page, POSTING_TABLES)
         if recode:
             out.recoded |= await _recoded(c, entry, page)
 
@@ -600,17 +607,16 @@ async def replay_postings(
 def _in_buckets(
     batch: content_replay.Batch, writer_buckets: int, buckets: Collection[int]
 ) -> content_replay.Batch:
-    """`batch`'s postings and heads of the documents in `buckets` of `writer_buckets`
-    alone. A bucket's log from before a change of bucket count holds documents of other
-    buckets now, which a move's target does not take."""
+    """`batch`'s postings, pairs and heads of the documents in `buckets` of
+    `writer_buckets` alone. A bucket's log from before a change of bucket count holds
+    documents of other buckets now, which a move's target does not take."""
 
     def kept(row: Mapping[str, Any]) -> bool:
         key = row["doc_key8"].to_bytes(8, "big") if "doc_key8" in row else bytes(row["doc_key"])
         return content_directory.doc_bucket(key, writer_buckets) in buckets
 
-    rows = {
-        name: [r for r in batch.rows.get(name, ()) if kept(r)] for name in ("postings", "heads")
-    }
+    names = (*POSTING_TABLES, "heads")
+    rows = {name: [r for r in batch.rows.get(name, ()) if kept(r)] for name in names}
     return dataclasses.replace(batch, rows=rows)
 
 
@@ -1014,7 +1020,8 @@ async def restore_shard(
     `source_lost` where not (`content_moves.end_from`): the restore deletes what the backup
     held of such a namespace, which serves from the move's target. Each move onto the shard
     whose drop was claimed goes on from the shard the run restores into, and the report
-    names its namespace (`content_moves.retarget`)."""
+    names its namespace, but one whose namespace an erasure renumbered since the claim
+    ends `dropped` (`content_moves.retarget`)."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")

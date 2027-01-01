@@ -376,24 +376,33 @@ async def flipped_onto(shard: int) -> list[Move]:
     """The flipped moves onto `shard` whose drop no run has claimed (`claim_drop`): until
     the target's next backup holds what they copied, no backup or batch log does, and a
     run claims the drop only once one does."""
-    return await _open_onto(shard, "flipped")
+    rows = await pg.fetch(
+        f"SELECT {_COLUMNS} FROM loom.content_moves "
+        "WHERE target = $1 AND ended_at IS NULL AND step = 'flipped' ORDER BY org, namespace",
+        shard,
+    )
+    return [_move(r) for r in rows]
+
+
+# The namespace of move `m` still has the id the move started with: a namespace erasure
+# gives it a fresh one and drops both copies of the old one.
+_SAME_ID = (
+    "EXISTS (SELECT 1 FROM loom.content_namespaces n WHERE n.org = m.org "
+    "AND n.namespace = m.namespace AND n.ns_id = m.ns_id)"
+)
 
 
 async def claimed_onto(shard: int) -> list[Move]:
-    """The open moves onto `shard` whose drop a run claimed (`claim_drop`). A whole restore
-    names those it points at the shard it restores into (`retarget`), read on the lost shard
-    until then and on the new one after. No worker runs a move, so each one's source copy
-    stays, and every erasure batch of its namespace writes it (`draining`), until
-    `loom content move` runs it again."""
-    return await _open_onto(shard, "dropping")
-
-
-async def _open_onto(shard: int, step: str) -> list[Move]:
+    """The open moves onto `shard` whose drop a run claimed (`claim_drop`) and whose
+    namespace keeps the id it moved with. A whole restore names those it points at the
+    shard it restores into (`retarget`), read on the lost shard until then and on the new
+    one after. No worker runs a move, so each one's source copy stays, and every erasure
+    batch of its namespace writes it (`draining`), until `loom content move` runs it
+    again."""
     rows = await pg.fetch(
-        f"SELECT {_COLUMNS} FROM loom.content_moves "
-        "WHERE target = $1 AND ended_at IS NULL AND step = $2 ORDER BY org, namespace",
+        f"SELECT {_COLUMNS} FROM loom.content_moves m WHERE target = $1 "
+        f"AND ended_at IS NULL AND step = 'dropping' AND {_SAME_ID} ORDER BY org, namespace",
         shard,
-        step,
     )
     return [_move(r) for r in rows]
 
@@ -453,7 +462,15 @@ async def retarget(conn: Any, lost: int, into: int) -> None:
     """Point every move onto `lost` whose drop a run claimed at `into`, in the transaction
     of `conn` that sets `lost` `replaced`: the whole restore of `lost` brought what such a
     move copied back on `into` from the backup the claim waited for, and its run goes on
-    with the drop from there."""
+    with the drop from there. One whose namespace an erasure renumbered since the claim
+    ends `dropped` instead, as its next run would end it (`content_move.move`): the erasure
+    drops both copies of the old id, and the restore deletes the rows its backup holds of
+    that id."""
+    await conn.execute(
+        "UPDATE loom.content_moves m SET step = 'dropped', ended_at = now() "
+        f"WHERE ended_at IS NULL AND step = 'dropping' AND target = $1 AND NOT {_SAME_ID}",
+        lost,
+    )
     await conn.execute(
         "UPDATE loom.content_moves SET target = $2 "
         "WHERE ended_at IS NULL AND step = 'dropping' AND target = $1",
@@ -601,11 +618,11 @@ class Buckets:
 
 def bucket_term(table: Table, buckets: Buckets | None) -> str:
     """The term that keeps a table's rows of a split's buckets by document key (its first 8
-    bytes in `postings`); '' for a whole move, and for a table no document key places.
-    `document_blobs` keeps the originals the buckets' heads name (`_copied_blobs`); a split
-    copies the other tables whole: sync entries, group members, and the access groups and
-    writer epochs, whose bucket numbers name other documents after a change of bucket
-    count."""
+    bytes in `postings` and `pair_postings`); '' for a whole move, and for a table no
+    document key places. `document_blobs` keeps the originals the buckets' heads name
+    (`_copied_blobs`); a split copies the other tables whole: sync entries, group members,
+    and the access groups and writer epochs, whose bucket numbers name other documents after
+    a change of bucket count."""
     if buckets is None:
         return ""
     cols = set(table.columns)
@@ -678,8 +695,8 @@ async def spans(
 
 @dataclass(frozen=True)
 class PostingKey:
-    """Where a posting sorts in its table's key after (org_id, ns_id): a range of the
-    namespace's postings ends at one."""
+    """Where a posting or a pair sorts in its table's key after (org_id, ns_id): a range of
+    the namespace's rows of the table ends at one."""
 
     term: int
     level: int
@@ -707,24 +724,30 @@ def _keys(side: str, key: PostingKey | None) -> dict[str, int]:
     return {f"{side}_term": key.term, f"{side}_level": key.level, f"{side}_doc": key.doc_key8}
 
 
-def bound_sql(after: bool, rows: int) -> str:
-    """The key of the namespace's postings row `rows` rows on, past the key `lo` when
-    `after`, read in the table's key order, which the shard reads its parts in."""
+def bound_sql(table: str, after: bool, rows: int) -> str:
+    """The key of the namespace's row of `table`, `postings` or `pair_postings`, `rows` rows
+    on, past the key `lo` when `after`, read in the table's key order, which the shard reads
+    its parts in."""
     return (
-        "/* content:move_postings_bound */ SELECT term, level, doc_key8 FROM postings "
-        f"WHERE {_NS}{f' AND {_AFTER}' if after else ''} "
+        "/* content:move_postings_bound */ SELECT term, level, doc_key8 "
+        f"FROM {quote_identifier(table)} WHERE {_NS}{f' AND {_AFTER}' if after else ''} "
         f"ORDER BY term, level, doc_key8 LIMIT 1 OFFSET {int(rows) - 1}"
     )
 
 
 async def postings_bound(
-    c: ch.ContentShardClient, org_id: int, ns_id: int, after: PostingKey | None, rows: int
+    c: ch.ContentShardClient,
+    table: str,
+    org_id: int,
+    ns_id: int,
+    after: PostingKey | None,
+    rows: int,
 ) -> PostingKey | None:
-    """The key of the namespace's postings row `rows` rows past `after` (from the first, for
-    None) on the shard behind `c`, None when no more than `rows` are left: the postings past
+    """The key of the namespace's row of `table` `rows` rows past `after` (from the first,
+    for None) on the shard behind `c`, None when no more than `rows` are left: the rows past
     `after` up to it are `rows` rows, and those that share its key."""
     params = {"org_id": org_id, "ns_id": ns_id, **_keys("lo", after)}
-    row = await c.query_one(bound_sql(after is not None, rows), params)
+    row = await c.query_one(bound_sql(table, after is not None, rows), params)
     if row is None:
         return None
     return PostingKey(int(row["term"]), int(row["level"]), int(row["doc_key8"]))
@@ -796,9 +819,9 @@ async def copy(
 def postings_sql(
     table: Table, source: Source, after: bool, upto: bool, buckets: Buckets | None = None
 ) -> str:
-    """The copy of the namespace's `postings` past the key `lo` when `after` and up to the
-    key `hi` when `upto`, of a split's `buckets` alone when given, that the target lacks
-    (`copy_sql`)."""
+    """The copy of the namespace's rows of `table`, `postings` or `pair_postings`, past the
+    key `lo` when `after` and up to the key `hi` when `upto`, of a split's `buckets` alone
+    when given, that the target lacks (`copy_sql`)."""
     where = _NS + (f" AND {_AFTER}" if after else "") + (f" AND {_UPTO}" if upto else "")
     return copy_sql(table, source, where, buckets)
 
@@ -813,9 +836,9 @@ async def copy_postings(
     upto: PostingKey | None,
     buckets: Buckets | None = None,
 ) -> int:
-    """Copy the namespace's `postings` past the key `after` (from the first, for None) up to
-    the key `upto` (to the last, for None), of `buckets` alone when given, that the target
-    behind `c` lacks. The rows written."""
+    """Copy the namespace's rows of `table` past the key `after` (from the first, for None)
+    up to the key `upto` (to the last, for None), of `buckets` alone when given, that the
+    target behind `c` lacks. The rows written."""
     params = {**source.params(), "org_id": org_id, "ns_id": ns_id}
     params |= _keys("lo", after) | _keys("hi", upto)
     if buckets is not None:

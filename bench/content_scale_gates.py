@@ -1,4 +1,5 @@
-"""The content scale ladder's rungs and gates (`bench/content_scale.py`). Pure: no I/O.
+"""The content scale ladder's rungs and gates (`bench/content_scale.py`). No I/O but reading
+a JSON file (`read_json`), such as the model file (`Model.read`).
 
 Four rungs measure the content shards' search path at growing sizes: L, 10^6 documents in
 local containers, and H1, H2 and H3, 10^8, 10^9 and 10^10 documents on services of their
@@ -12,12 +13,14 @@ gate, and gives its verdict: `pass`, `fail` with what follows the fail, or `reco
 a figure the rung measures and does not judge. A gate measured otherwise on a hosted rung
 has its line there (`RUNG_LINES`), and a hosted rung's spend, summed over its runs, is
 recorded beside its line. A figure a line needs and no section holds fails as not measured.
-Rung L's corpus is the generator's, which is load, not evidence: a gate whose figures read
-a recall, the rows scanned for one, scan work or term statistics is load there
-(`Gate.load`), and those figures' checks are recorded, never judged. Its checks that read
-no neighbourhood (`Gate.judged`) judge as written, and so do the other gates; a figure no
-section holds fails as not measured there too. A gate that judges a recall at rung L,
-`transitions`, reads a section measured on real vectors.
+Rung L's corpus is the generator's, which is load, not evidence: a gate whose figures read a
+recall, the rows scanned for one, scan work or term statistics is load there (`Gate.load`),
+and those figures' checks are recorded, never judged, measured or not. Its checks that read
+no neighbourhood (`Gate.judged`) judge as written, and a figure no section holds fails them
+as not measured, as it fails the other gates. The load gates' figures are judged on the
+hosted rungs, on real vectors, where a missing section fails: exhaustive at H1, latency at
+H1 and H2, lexical and cost at H2. A gate that judges a recall at rung L, `transitions`,
+reads a section measured on real vectors.
 The lines that rest on figures measured or priced before this harness, the lexical leg's
 cost fit, the statement counts per op, the vector leg's scoped p99, the scanned bytes a
 chunk, the planning line, the cost model's other lines, the reference ingest rate, the
@@ -28,9 +31,11 @@ rungs' other lines, come from a model file (`Model`), not from here.
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
@@ -159,12 +164,19 @@ FULL_SHARD_ROWS = 10**9  # a full 2.7 TB shard's rows
 SLICE_REACH = {"H1": 1e8, "H2": float(FULL_SHARD_ROWS)}
 # The filtered rows: the shares judged, the draws a share needs for its mean's standard
 # error to stay under 8% at the rig's worst spread (the narrowest from rung L's spread, in
-# the model), a draw's readable share within 5% of f, the mean within 25% of the model's.
+# the model), a draw's readable share within 5% of f, the mean at most 25% over the
+# model's. The groups' layouts: by index at a fixed count and in proportion, and by
+# directory in proportion.
 FILTERED_SHARES = (0.3, 0.1, 0.03, 0.01, 0.001)
 FILTERED_DRAWS = {0.3: 4, 0.1: 4, 0.03: 12, 0.01: 29}
 FILTERED_SHARE_BAND = 0.05
 FILTERED_BAND = 0.25
-GROUP_LAYOUTS = ("fixed", "proportional")
+GROUP_LAYOUTS = ("fixed", "proportional", "directory")
+# A miss of the directory layout's, whose groups follow topic, changes the design: it is
+# never answered by a probe count chosen from the result.
+DIRECTORY_REMEDY = (
+    "amend the design before the next hosted run; choose no probe count from this result"
+)
 ANSWER_DISTRACTOR = "inside a distractor namespace at f=0.3"
 # What follows each outcome but a pass of the embedder's cost run
 # (`bench/embedder_cost.py`).
@@ -222,6 +234,15 @@ LISTS_PROBED = "the one-namespace class probes its lists"
 COLD_ORG = "cold org"  # the whole org's cold answers: complete or marked incomplete
 
 
+def read_json(path: str) -> Any:
+    """The JSON a file holds. ValueError naming the file when it holds none, since a decode
+    or parse error's own message names no file."""
+    try:
+        return json.loads(Path(path).read_text())
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from e
+
+
 @dataclass(frozen=True)
 class Model:
     """The lines measured or priced before this harness, read from the model file: none has
@@ -266,6 +287,11 @@ class Model:
     org_cpu_s_a_shard: float | None = None
     # Rung H3's: the CPU ms a statement of each of `CONTROL_CELL` the model estimates.
     control_cell_ms: Mapping[str, float] = field(default_factory=dict)
+
+    @classmethod
+    def read(cls, path: str | None) -> Model:
+        """The model file's lines, none without one."""
+        return cls.from_json(read_json(path) if path else {})
 
     @classmethod
     def from_json(cls, d: Mapping[str, Any]) -> Model:
@@ -1025,11 +1051,13 @@ def filtered_draws(share: float, model: Model) -> int | None:
 
 def filtered_rows(results: Results, model: Model) -> GateResult:
     """At each share, the filtered rows scanned for recall 0.95, a cell's mean over its
-    draws, within `FILTERED_BAND` of the model's prediction, with each draw's readable
-    share within `FILTERED_SHARE_BAND` of f and enough draws; once with groups at a fixed
-    count and once in proportion to the namespace's size, the worse deciding."""
+    draws, at most `FILTERED_BAND` over the model's prediction, with each draw's readable
+    share within `FILTERED_SHARE_BAND` of f and enough draws; with groups at a fixed count,
+    in proportion to the namespace's size and by directory, the worst deciding. A cell that
+    no grant of whole groups reached fails, a directory cell's miss takes
+    `DIRECTORY_REMEDY`, and how far the directory deal followed topic is recorded."""
     rows = results.get("filtered_rows") or []
-    checks, then = [], []
+    checks, then = [_directory_deal(results.get("directory_deal"))], []
     for layout in GROUP_LAYOUTS:
         for share in FILTERED_SHARES:
             name = f"{layout} groups at f={share:g}"
@@ -1037,11 +1065,21 @@ def filtered_rows(results: Results, model: Model) -> GateResult:
             if not cell:
                 checks.append(_missing(name))
                 continue
+            if cell[0].get("granted") is False:
+                checks.append(Check(f"{name}: grant", "fail", "no grant of whole groups reads f"))
+                then.append(
+                    f"{name}: {DIRECTORY_REMEDY}"
+                    if layout == "directory"
+                    else f"{name}: load more documents, so whole groups can read f"
+                )
+                continue
             draws = cell[0]["draws"]
             found = _filtered_cell(name, share, draws, model)
             checks.extend(found)
             if any(d.get("past_ranking") for d in draws):
                 then.append(f"{name}: rank the truth deeper and run the leg again")
+            elif any(c.verdict == "fail" for c in found) and layout == "directory":
+                then.append(f"{name}: {DIRECTORY_REMEDY}")
             elif any(c.verdict == "fail" for c in found):
                 then.append(
                     "refit the filtered fit, the probes per share and the cost lines, and "
@@ -1050,6 +1088,19 @@ def filtered_rows(results: Results, model: Model) -> GateResult:
                 if share == NARROWEST:
                     then.append(NARROW_LAYOUT)
     return outcome("filtered_rows", checks, then)
+
+
+def _directory_deal(deal: Mapping[str, float] | None) -> Check:
+    if not deal:
+        return _missing("directory deal")
+    return Check(
+        "directory deal",
+        "recorded",
+        f"{deal['documents_a_directory']:.1f} documents a directory, "
+        f"{deal['directories_a_group']:.1f} directories a group, "
+        f"{deal['largest_directory_share']:.0%} of a group's documents in its largest "
+        f"directory, over {deal['groups']:,.0f} groups",
+    )
 
 
 def _filtered_cell(
@@ -1074,8 +1125,13 @@ def _filtered_cell(
         why = f"{short} of {len(draws)} draws never reached recall 0.95 in the lists probed"
         out.append(Check(f"{name}: rows", "fail", why))
         return out
-    scanned = [d["rows"] for d in draws]
-    out.append(_within(sum(scanned) / len(scanned), predicted, FILTERED_BAND, f"{name}: rows", ""))
+    # Rows feed upper limits, the price, latency and the narrow reader's budget, so only a
+    # mean over the line fails; one well under it says the model is pessimistic there.
+    mean = sum(d["rows"] for d in draws) / len(draws)
+    detail = f"{mean:,.1f} against {predicted:,.1f}"
+    if mean < (1 - FILTERED_BAND) * predicted:
+        detail += ": the model is pessimistic here"
+    out.append(_check(f"{name}: rows", mean <= (1 + FILTERED_BAND) * predicted, detail))
     return out
 
 
@@ -2042,8 +2098,8 @@ def line_of(gate: str, rung: str) -> Line:
 # --- the rungs ----------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Need:
-    """A capability a rung or a gate needs from the build, and the module that holds it;
-    None for one no build has yet."""
+    """A capability a rung or a gate needs from the build, and the module whose presence
+    marks it; None for one no build has yet."""
 
     label: str
     module: str | None
@@ -2061,11 +2117,14 @@ SHARD_SEARCH = Need("one candidate statement a shard", "server.knowledge.app.con
 TRAINING = Need("IVF lists trained on the shards", "server.knowledge.app.vector_training")
 MASKING = Need("the masking and compaction passes", "server.erasure.app.content_masking")
 BACKUPS = Need("content shards' backup and restore", "server.knowledge.app.content_restore")
-PERMISSION_FEEDS = Need("permission feeds with evidence", None)
-ERASURE_AT_SCALE = Need("erasure at petabyte scale", None)
-CUTOVER_COPY = Need("the content tier's migration copy", None)
+PERMISSION_FEEDS = Need("permission feeds with evidence", "server.knowledge.app.permission_feeds")
+# The compaction pass belongs to MASKING, so org deletion on content shards marks this one.
+ERASURE_AT_SCALE = Need("erasure at petabyte scale", "server.erasure.app.org_delete_content")
+CUTOVER_COPY = Need("the content tier's migration copy", "server.knowledge.app.content_cutover")
+# No op routes a search to the content shards yet; the change that routes them names its
+# module here.
 CUTOVER = Need("the content tier serving searches", None)
-MOVES = Need("dedicated shards and namespace moves", None)
+MOVES = Need("dedicated shards and namespace moves", "server.knowledge.app.content_move")
 
 
 @dataclass(frozen=True)
@@ -2211,16 +2270,16 @@ def judge(rung: Rung, results: Results, model: Model) -> list[GateResult]:
 
 def as_load(found: GateResult, judged: Collection[str] = ()) -> GateResult:
     """A load gate's line. Every check is recorded with the verdict its line gave, after
-    `LOAD`, so its figures never fail the rung; the checks `judged` names, which read no
-    neighbourhood, and checks not measured keep their verdict. The line's remedies follow
-    its figures' fails, so none follows here."""
-    checks = [
-        c if c.name in judged or c == _missing(c.name) else _load_check(c) for c in found.checks
-    ]
+    `LOAD`, so its figures never fail the rung, measured or not; the checks `judged` names,
+    which read no neighbourhood, keep their verdict. The line's remedies follow its figures'
+    fails, so none follows here."""
+    checks = [c if c.name in judged else _load_check(c) for c in found.checks]
     return outcome(found.gate, checks)
 
 
 def _load_check(c: Check) -> Check:
+    if c == _missing(c.name):
+        return Check(c.name, "recorded", f"{LOAD}; not measured")
     detail = f"{LOAD}; {c.verdict}" + (f": {c.detail}" if c.detail else "")
     return Check(c.name, "recorded", detail)
 

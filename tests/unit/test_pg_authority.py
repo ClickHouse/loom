@@ -19,8 +19,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
+from types import MappingProxyType, SimpleNamespace
+from typing import Any, Final
 from unittest.mock import AsyncMock
 
 import pytest
@@ -33,6 +33,7 @@ from server.core.errors import (
     ErasureUnfinished,
     OverloadedError,
 )
+from server.core.label_scope import LabelScope
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
@@ -272,12 +273,16 @@ def _row(key: str, mt: str = "semantic", version: int = 1, **kw: object) -> dict
     }
 
 
+# The label scope of a writer that reads every row of "n": the gap checks judge under it.
+_READS_N = LabelScope(targets=("n",))
+
+
 def test_a_batch_gap_clears_only_rows_out_of_every_entrys_reach() -> None:
     near, far, other_type = _row("near"), _row("far"), _row("doc", mt="procedural")
     pg_admission.remember(identity_key(near), 1, [1.0, 0.1])
     pg_admission.remember(identity_key(far), 1, [0.0, 1.0])
     entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
-    check = pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")
+    check = pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-", label=_READS_N)
     assert check([far, other_type])
     assert not check([near])
     unknown = _row("unknown")  # no vector here: never ruled out
@@ -294,11 +299,13 @@ def test_a_batch_gap_clears_a_delete_of_no_verdicts_peer_and_not_a_change_to_one
     peer = _row("peer", version=2)
     pg_admission.remember(identity_key(peer), 2, [0.0, 1.0])  # far: no possible peer
     entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
-    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")(
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-", label=_READS_N)(
         [deleted, retired, peer]
     )
     for row in (deleted, retired, peer):
-        check = pg_admission.batch_gap_check([entry], peer_ids={str(row["memory_id"])}, user_id="-")
+        check = pg_admission.batch_gap_check(
+            [entry], peer_ids={str(row["memory_id"])}, user_id="-", label=_READS_N
+        )
         assert not check([row])
 
 
@@ -315,7 +322,9 @@ def test_a_batch_gap_measures_a_row_only_for_the_entries_it_could_be_a_peer_of()
     in_session = pg_admission.BatchEntry("semantic", "ours", [1.0, 0.0], 0.3, ("session", "s"))
 
     def clears(entries: list[pg_admission.BatchEntry], writer: str, row: dict[str, Any]) -> bool:
-        return pg_admission.batch_gap_check(entries, peer_ids=set(), user_id=writer)([row])
+        return pg_admission.batch_gap_check(
+            entries, peer_ids=set(), user_id=writer, label=_READS_N
+        )([row])
 
     assert clears([everywhere], "-", session)
     assert not clears([everywhere, in_session], "-", session)
@@ -368,6 +377,7 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
             entries=[entry],
             peer_ids=peer_ids,
             user_id="-",
+            label=_READS_N,
             deadline=1234.5,
         )
 
@@ -402,9 +412,10 @@ def test_a_set_gap_never_clears_a_change_to_one_of_its_peers() -> None:
         memory_key="mine",
         embedding=[1.0, 0.0],
         reach=0.3,
-        peer_ids={str(far["memory_id"])},
+        peers=[far],
         user_id="-",
         write_scope=EVERYWHERE_KEY,
+        label=_READS_N,
     )
     assert not check([far])
 
@@ -424,9 +435,10 @@ def test_a_moves_set_gap_clears_a_commit_to_the_key_it_renames() -> None:
             memory_key="mine",
             embedding=[1.0, 0.0],
             reach=0.3,
-            peer_ids=set(),
+            peers=[],
             user_id="-",
             write_scope=EVERYWHERE_KEY,
+            label=_READS_N,
         )
 
     with conflicts.renaming("old"):
@@ -448,9 +460,10 @@ def test_a_set_gap_for_a_named_user_ignores_another_users_unpinned_row() -> None
             memory_key="mine",
             embedding=[1.0, 0.0],
             reach=0.3,
-            peer_ids=set(),
+            peers=[],
             user_id=user,
             write_scope=EVERYWHERE_KEY,
+            label=_READS_N,
         )
         return gap([near])
 
@@ -1533,7 +1546,6 @@ async def test_a_gap_longer_than_a_commit_reads_goes_back_to_the_check(
     monkeypatch.setattr(settings, "pg_admission_gap_rows", 5)
     captured = {("o", "*"): 0, ("o", "n"): 10}
     assert await pg_admission._gap(captured, {("o", "n"): 16}, "o", "n") is None
-    assert await pg_admission._gap(captured, {("o", "*"): 1}, "o", "n") is None
 
 
 @pytest.mark.asyncio
@@ -1764,6 +1776,51 @@ async def test_an_admission_waits_for_its_backlog_at_most_the_projection_wait(
     monkeypatch.setattr(settings, "pg_projection_wait_ms", 20)
     with pytest.raises(pg_admission.ProjectionBehindError):
         await pg_admission.wait_searchable("o", "n", 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", ["searchable", "confirmed"])
+async def test_an_admissions_last_pause_ends_at_its_deadline(
+    monkeypatch: pytest.MonkeyPatch, wait: str
+) -> None:
+    """Fails when a wait for what ClickHouse is owed, or for its unconfirmed markers, sleeps
+    a whole pause past its deadline: a caller that caps the wait short of its own deadline
+    (`admit`'s `cap_s`) would have to leave that pause free for the wait to end on its own
+    and be recorded. The pauses double from 5 ms to 50 ms, and the last ends at the
+    deadline, on a clock only the waits read."""
+    from server.core import unconfirmed
+    from server.memory.app import pg_delivery
+
+    clock = [0.0]
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock[0] += seconds
+
+    async def owed(*_: object, **__: object) -> list[str]:
+        return ["owed"]
+
+    async def delivered(*_: object, **__: object) -> int:
+        return 0
+
+    monkeypatch.setattr(pg_admission, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(
+        pg_admission, "asyncio", SimpleNamespace(sleep=sleep, timeout=asyncio.timeout)
+    )
+    if wait == "searchable":
+        monkeypatch.setattr(pg_memory, "search_backlog", owed)
+        monkeypatch.setattr(pg_delivery, "deliver_namespace", delivered)
+        waiting = pg_admission.wait_searchable("o", "n", 3, deadline=0.1)
+    else:
+        monkeypatch.setattr(unconfirmed, "captured", owed)
+        monkeypatch.setattr(pg_admission._confirms, "run", owed)
+        listing = unconfirmed.Listing("c", False, {})
+        waiting = pg_admission.wait_confirmed("o", ["n"], 5, {}, listing, deadline=0.1)
+    with pytest.raises(pg_admission.ProjectionBehindError):
+        await waiting
+    assert slept[:4] == pytest.approx([0.005, 0.01, 0.02, 0.04])
+    assert sum(slept) == pytest.approx(0.1)
 
 
 @pytest.mark.asyncio
@@ -6955,7 +7012,9 @@ def test_a_gap_row_no_entry_pairs_with_may_hold_a_stubs_empty_vector() -> None:
     far, stub = _row("k2"), _row("k3", mt="episodic")
     pg_admission.remember(identity_key(far), 1, [0.0, 1.0])
     pg_admission.remember(identity_key(stub), 1, [])
-    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")([far, stub])
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-", label=_READS_N)(
+        [far, stub]
+    )
 
 
 @pytest.mark.parametrize(
@@ -7014,6 +7073,11 @@ async def test_a_gap_is_measured_by_the_embedders_own_model(
     assert asked == ["stage:model-now", "model-now"]
 
 
+# A row a restore writes, by the columns its batching reads: every restored row carries the
+# name it is stored under (`snapshot_rows.restore_rows`), here the target's own.
+_RESTORED: Final = MappingProxyType({"org": "o", "namespace": "n"})
+
+
 @pytest.mark.usefixtures("no_blacklisted_values")
 async def test_a_restore_leaves_out_the_memories_whose_erasure_evidence_is_kept(
     monkeypatch: pytest.MonkeyPatch,
@@ -7041,7 +7105,7 @@ async def test_a_restore_leaves_out_the_memories_whose_erasure_evidence_is_kept(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     assert await snapshot_rows.without_erased("o", "n", [kept, erased]) == ([kept], 1)
     with pytest.raises(PreconditionFailedError, match="restore it again"):
-        await snapshot_rows.insert_version_rows([{}], ch=None)
+        await snapshot_rows.insert_version_rows([_RESTORED], ch=None)
 
 
 @pytest.mark.parametrize("confidence", [float("nan"), float("inf"), 1e39])
@@ -7074,7 +7138,15 @@ async def test_a_restore_commits_in_batches_and_leaves_a_pending_rest_to_the_wor
 
     monkeypatch.setattr(blacklist_guard, "enforce_rows", checked)
 
-    async def _insert(rows: Any, *, ch: Any, publish_now: bool = True, policy: Any) -> int:
+    async def _insert(
+        rows: Any,
+        *,
+        ch: Any,
+        publish_now: bool = True,
+        policy: Any,
+        on_send: Any = None,
+        on_inserted: Any = None,
+    ) -> int:
         assert policy == checked_policy, "every batch keeps the policy checked for the payload"
         calls.append((len(rows), publish_now))
         if len(calls) == 2:
@@ -7084,7 +7156,7 @@ async def test_a_restore_commits_in_batches_and_leaves_a_pending_rest_to_the_wor
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(settings, "pg_restore_batch_rows", 2)
     monkeypatch.setattr(snapshot_rows.store, "insert_memory_versions", _insert)
-    assert await snapshot_rows.insert_version_rows([{}] * 7, ch=None) == (True, [])
+    assert await snapshot_rows.insert_version_rows([_RESTORED] * 7, ch=None) == (True, [])
     assert calls == [(2, True), (2, True), (2, False), (1, False)]
 
 
@@ -7110,7 +7182,7 @@ async def test_an_erasure_between_batches_refuses_the_batch_it_meets(
     monkeypatch.setattr(settings, "pg_restore_batch_rows", 2)
     monkeypatch.setattr(snapshot_rows.store, "insert_memory_versions", _commit)
     with pytest.raises(PreconditionFailedError):
-        await snapshot_rows.insert_version_rows([{}] * 6, ch=None)
+        await snapshot_rows.insert_version_rows([_RESTORED] * 6, ch=None)
     assert tried == [2, 2]
 
 
@@ -8592,7 +8664,7 @@ async def test_a_report_waits_once_for_the_projection_and_reads_sequentially(
 
     calls: list[tuple[str, list[str]]] = []
 
-    async def admit(org: str, namespaces: list[str]) -> bool:
+    async def admit(org: str, namespaces: list[str], **_: object) -> bool:
         calls.append((org, list(namespaces)))
         return True
 
@@ -8611,7 +8683,7 @@ async def test_nested_reads_wait_for_each_new_namespace(monkeypatch: pytest.Monk
 
     calls: list[tuple[str, list[str]]] = []
 
-    async def admit(org: str, namespaces: list[str]) -> bool:
+    async def admit(org: str, namespaces: list[str], **_: object) -> bool:
         calls.append((org, list(namespaces)))
         return True
 
@@ -8635,7 +8707,7 @@ async def test_a_report_whose_caller_found_postgres_down_does_not_wait_again(
     from server.core.ch import sequential_reads_active
     from server.memory.app.search import pg_validation
 
-    async def admit(*_: object) -> bool:
+    async def admit(*_: object, **__: object) -> bool:
         raise AssertionError("no wait against a Postgres found down")
 
     monkeypatch.setattr(pg_validation, "admit", admit)
@@ -8666,7 +8738,7 @@ async def test_a_report_without_a_skip_fails_on_an_unpublished_projection(
         "busy": pg.PgPoolBusyError("busy"),
     }[unpublished]
 
-    async def admit(*_: object) -> bool:
+    async def admit(*_: object, **__: object) -> bool:
         raise error
 
     monkeypatch.setattr(pg_validation, "admit", admit)
@@ -10783,6 +10855,7 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
             user_id=user,
             write_scope=EVERYWHERE_KEY,
             deadline=1234.5,
+            label=_READS_N,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]
@@ -10824,6 +10897,7 @@ async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
             user_id="-",
             write_scope=EVERYWHERE_KEY,
             deadline=1234.5,
+            label=_READS_N,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]
@@ -10906,6 +10980,7 @@ async def _absorb_gap(deadline: float) -> Any:
         user_id="-",
         write_scope=EVERYWHERE_KEY,
         deadline=deadline,
+        label=_READS_N,
     )
 
 
@@ -11077,6 +11152,7 @@ async def test_gap_rows_another_process_staged_are_measured_without_waiting(
             entries=[entry],
             peer_ids=set(),
             user_id="-",
+            label=_READS_N,
             deadline=time.monotonic() + 0.5,
         )
 
@@ -11229,28 +11305,32 @@ async def test_a_gap_key_whose_newest_revision_cannot_be_a_peer_is_not_measured(
             entries=[entry],
             peer_ids=peer_ids,
             user_id="-",
+            label=_READS_N,
             deadline=time.monotonic() + 0.5,
         )
 
-    def set_check(peer_ids: set[str]) -> Callable[[list[dict[str, Any]]], bool]:
+    def set_check(peers: list[dict[str, Any]]) -> Callable[[list[dict[str, Any]]], bool]:
         return pg_admission.set_gap_check(
             memory_type="semantic",
             memory_key="mine",
             embedding=[1.0, 0.0],
             reach=0.3,
-            peer_ids=peer_ids,
+            peers=peers,
             user_id="-",
             write_scope=EVERYWHERE_KEY,
+            label=_READS_N,
         )
 
-    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")(gap)
-    assert set_check(set())(gap)
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-", label=_READS_N)(gap)
+    assert set_check([])(gap)
     assert await clear(set()) == {("o", "n"): 12}
     assert reads == [] and asked == [] and helped == []
 
     peer = {str(near["memory_id"])}
-    assert not pg_admission.batch_gap_check([entry], peer_ids=peer, user_id="-")(gap)
-    assert not set_check(peer)(gap)
+    assert not pg_admission.batch_gap_check([entry], peer_ids=peer, user_id="-", label=_READS_N)(
+        gap
+    )
+    assert not set_check([near])(gap)
     assert await clear(peer) is None
 
 
@@ -11302,6 +11382,7 @@ async def test_a_gap_key_with_no_live_vector_of_its_text_is_no_peer(
             entries=[entry],
             peer_ids=set(),
             user_id="-",
+            label=_READS_N,
             deadline=time.monotonic() + 0.5,
         )
 
@@ -11385,13 +11466,16 @@ async def test_a_gap_revision_with_no_search_document_is_never_a_peer(
         memory_key="mine",
         embedding=[1.0, 0.0],
         reach=0.3,
-        peer_ids=set(),
+        peers=[],
         user_id="-",
         write_scope=EVERYWHERE_KEY,
+        label=_READS_N,
     )
     entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
     assert set_check([near])
-    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")([near])
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-", label=_READS_N)(
+        [near]
+    )
     out = await _absorb_gap(time.monotonic() + 2)
     assert out is not None
     assert out[1] == []

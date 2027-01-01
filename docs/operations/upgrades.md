@@ -46,7 +46,8 @@ file while the old table holds rows. The deployment-moves
 gate (`scripts/gates/deployment_moves.py`) upgrades a ClickHouse deployment and a
 ClickHouse and Postgres deployment from the last release, with every kind of state, a
 volume of users, memories and documents with their original files, and an indexed
-repository, runs that rebuild, and reads them all back.
+repository, runs the table rebuild of each table that holds rows and that a migration the
+release lacks declares, and reads them all back.
 
 [Consolidating installations](./consolidation.md) joins deployments of one type and one
 version: upgrade each team's deployment in place first.
@@ -3175,6 +3176,33 @@ Upgrading to the first release after 1.4 does not roll: it is
     which matches an email's hash, confirms a candidate address; a saga no one can name
     is not requested again. As in step 10, a user erasure requested again also erases what
     the user wrote since.
+29. Moving to a build whose subject revocation reads a stored handle's case as `lowerUTF8`
+    reads it, a roll forward after a rollback included: once the newer build serves alone,
+    send each subject revocation an older build recorded again for a subject that holds
+    one of U+019B, U+0264, U+1C89–U+1C8A, U+A7CB–U+A7CF, U+A7D2–U+A7D5, U+A7DA–U+A7DC,
+    U+10D50–U+10D65, U+10D70–U+10D85, U+16EA0–U+16EB8 or U+16EBB–U+16ED3, or a Greek sigma
+    (U+03A3, U+03C2, U+03C3). Python keeps 55 capitals among those letters that
+    `lowerUTF8` lowers, and beside a character its Unicode data reads otherwise it can
+    pick the other sigma, so an older build left out a stored handle that is such a
+    subject in another case only by one of them, and that handle's tokens stay valid
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1343). List the
+    unexpired revocations: `loom revoke-token --list --json` on the host lists them all,
+    and `GET /v1/admin/revocations?limit=10000` up to 10,000, newest first. Each row
+    carries its subject (`jti`), its `kind`, its `org`, its `revoked_by`, its
+    `issued_before` and its `reason`. Take each row of `kind` `revocation` or `cutoff`
+    that carries an `org`, whose `revoked_by` starts with `admin:` or `security-event:`
+    and whose subject holds one of those characters: only those revocations read the
+    stored handles. An org admin's revocation and the CLI's read none, and an `org_admin`
+    row cuts off an org admin role alone. For each, send `POST /v1/admin/revoke_subject`
+    with a platform admin's token every org admits, the subject, the row's `org` and, when
+    the row has one, its `issued_before`: without it the request revokes outright, where
+    the first revocation only cut off the tokens issued before it. Pass the row's `reason`
+    too. A session-revoked event's revocation is a `cutoff` row 6 seconds past the event's
+    time. The request records the handles the older build left out and keeps an outright
+    `revocation` row as it is. It records a cutoff 6 seconds past the `issued_before`
+    sent, as every cutoff does, so each `cutoff` row of the subject is written again 6
+    seconds later, refusing a token issued in those seconds too, and names the resending
+    admin and the request's `reason`. Each request moves it again: send each subject once.
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -3208,13 +3236,15 @@ table ran on the other too, and that none still runs on the new layout. One eras
 saga's delete or update is one statement to these checks and to the swap's, on both
 tables or sent to one of them more than once: a refusal or a stop counts it as one and
 its `next:` line names it once for a table, as the last listed of its mutations reads,
-and it is done once each of its mutations is. A later erasure of the same rows is
-another statement, and so is an update sent again that sets another time; an org
-deletion's runs outside a saga, so the rollback names each table's for the other, which
-deletes nothing more there. On the old table it reads those since the new layout's
-metadata time: its creation, or a later `ALTER` of it (an index, a setting, a TTL),
-which leaves a delete on the old table before that `ALTER` uncompared. These times come
-from the replicas' clocks, which it takes to agree.
+and it is done once each of its mutations is. The checks read a statement as listed,
+less the hex after the saga in its tag and nothing else: a value it binds counts as
+written, so a delete or update of the saga that binds another value is another
+statement, and so are a later erasure of the same rows and an update sent again that
+sets another time; an org deletion's runs outside a saga, so the rollback names each
+table's for the other, which deletes nothing more there. On the old table it reads
+those since the new layout's metadata time: its creation, or a later `ALTER` of it (an
+index, a setting, a TTL), which leaves a delete on the old table before that `ALTER`
+uncompared. These times come from the replicas' clocks, which it takes to agree.
 
 A table keeps its last `finished_mutations_to_keep` finished mutations (100 by default, 0
 keeps all), so the rollback refuses once the new layout lists that many, or the old table
@@ -4450,6 +4480,11 @@ step 19 (rule 72).
 A user or speaker erasure the previous build completes can leave the rows of a user or
 person whose id or spelling holds a capital Python keeps and `lowerUTF8` lowers; request
 it again once the newer build serves, as in step 28 (rule 1324).
+
+A subject revocation the previous build records can leave out a stored handle that is its
+subject in another case only by a capital Python keeps and `lowerUTF8` lowers, the letter
+it lowers to, or a sigma the two lower apart; send it again once the newer build serves,
+as in step 29 (rule 1343).
 
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves

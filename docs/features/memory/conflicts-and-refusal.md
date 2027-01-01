@@ -33,8 +33,21 @@ reads and is compared with that user's rows only, so its verdict never merges it
 marks it a duplicate of, or retires or flags another user's row or a shared row (`user_id`
 `-`); another user's or a shared pinned row still refuses it ([pinned facts](#pinned-facts)).
 Same-key supersession under `newest_wins` and the value-update pass read the request's
-scope, so under a namespace-wide token they can retire another user's row. A write is
-compared only with rows of its own scope ([scoped
+scope, so under a namespace-wide token they can retire another user's row. In a write
+made in a request, same-key supersession never retires or flags a row a
+[label removal](../../architecture/labels.md#reading-labelled-rows) hides from the caller,
+and its records never name one: such a row stays live beside the write. The replay of a
+queued `memory.set_from_messages` (`defer`, or an agent on the operator's
+`extraction_defer_agents` list) and the observe worker's distillation of a session (its
+facts, transition events, hint and procedure) run in no request and are judged, their
+conflict check and same-key supersession alike, as a reader that holds no lapsed removal:
+beside the rows every reader of the namespace reads, whoever asked for the write. An
+enqueuer that holds a lapsed entry gets no more from a queued write than any other reader:
+the write is judged beside, and supersedes, only the peers and other rows of its key that
+every reader reads. A fact at a key whose own live version carries such an entry replaces
+that version, or is refused by its pin, as the same write made in a request does.
+
+A write is compared only with rows of its own scope ([scoped
 memories](../../architecture/memory-architecture.md#scoped-memories)): a write kept for
 one session is compared with that session's rows, one kept for a branch with that
 branch's rows, and a write that applies everywhere with the rows that apply everywhere,
@@ -1533,10 +1546,10 @@ the other facts.
 A copy rule's run writes copies, not `memory.set` writes
 ([run a rule](../namespaces-and-sharing.md#run-a-rule)). Each copy passes the blacklist
 (the memory is `refused` with `blacklisted`), the refusal of a deleted value (`refused`
-with `removed`), the hold of an unfinished erasure, the review fence and the lock on a row
-it would replace (`refused` with `held`). It does not pass conflict surfacing, duplicate
-detection or the pinned-peer check: the copy is a proposal, and the administrator who
-accepts it judges it against what the namespace holds.
+with `removed`), the hold of an unfinished erasure, the review fence and the lock or the
+pin on a row it would replace or supersede (`refused` with `held`). It does not pass
+conflict surfacing, duplicate detection or the pinned-peer check: the copy is a proposal,
+and the administrator who accepts it judges it against what the namespace holds.
 
 | Field          | Values                                                                                                                      |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------- |

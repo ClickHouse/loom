@@ -124,12 +124,15 @@ def test_the_postings_are_copied_by_a_range_of_their_key() -> None:
     assert "hi_" not in last and last.count(after) == 2
 
 
-def test_a_postings_range_ends_at_the_key_its_rows_reach_in_key_order() -> None:
-    sql = moves.bound_sql(after=True, rows=5)
-    assert sql.startswith("/* content:move_postings_bound */ SELECT term, level, doc_key8")
+@pytest.mark.parametrize("table", ["postings", "pair_postings"])
+def test_a_postings_range_ends_at_the_key_its_rows_reach_in_key_order(table: str) -> None:
+    sql = moves.bound_sql(table, after=True, rows=5)
+    assert sql.startswith(
+        f"/* content:move_postings_bound */ SELECT term, level, doc_key8 FROM `{table}` WHERE"
+    )
     assert "AND (term > {lo_term:UInt64}" in sql
     assert sql.endswith("ORDER BY term, level, doc_key8 LIMIT 1 OFFSET 4")
-    assert "{lo_" not in moves.bound_sql(after=False, rows=5)
+    assert "{lo_" not in moves.bound_sql(table, after=False, rows=5)
 
 
 def test_a_spans_read_names_each_span_of_insert_time_that_holds_a_row() -> None:
@@ -263,31 +266,33 @@ async def test_the_postings_go_in_key_ranges_that_cover_every_row_unchecked(
     monkeypatch: pytest.MonkeyPatch, ends: int
 ) -> None:
     """Each range starts past the key the last one ended at, the corpus term's several of
-    them included, and the last runs to the last row. No range is checked: the source takes
-    writes meanwhile, which the batch logs' replay carries."""
+    them included, and the last runs to the last row, of `postings` and then of
+    `pair_postings`, which no insert time ranges either. No range is checked: the source
+    takes writes meanwhile, which the batch logs' replay carries."""
     run, calls = _run(monkeypatch)
     monkeypatch.setattr(settings, "content_move_postings_rows", 10)
     keys = [moves.PostingKey(0, 0, 5), moves.PostingKey(0, 0, 9), moves.PostingKey(7, 2, 1)]
-    found = [*keys[:ends], None]
-    asked: list[moves.PostingKey | None] = []
-    ranges: list[tuple[moves.PostingKey | None, moves.PostingKey | None]] = []
+    tables_read = ("postings", "pair_postings")
+    found = {t: [*keys[:ends], None] for t in tables_read}
+    asked: list[tuple[str, moves.PostingKey | None]] = []
+    ranges: list[tuple[str, moves.PostingKey | None, moves.PostingKey | None]] = []
 
     async def tables(_t: Any, _s: Any, names: Any) -> list[moves.Table]:
         return [moves.Table(n, ("term",)) for n in names]
 
     async def bound(
-        c: Any, org_id: int, ns_id: int, after: moves.PostingKey | None, rows: int
+        c: Any, table: str, org_id: int, ns_id: int, after: moves.PostingKey | None, rows: int
     ) -> moves.PostingKey | None:
         assert (c, org_id, ns_id, rows) == ("src", 7, 11, 10)
-        asked.append(after)
-        return found.pop(0)
+        asked.append((table, after))
+        return found[table].pop(0)
 
     async def copy(
         c: Any, table: moves.Table, _s: Any, org_id: int, ns_id: int, after: Any, upto: Any, b: Any
     ) -> int:
-        assert (c, table.name, org_id, ns_id, b) == ("dst", "postings", 7, 11, None)
+        assert (c, org_id, ns_id, b) == ("dst", 7, 11, None)
         calls.append("copy")
-        ranges.append((after, upto))
+        ranges.append((table.name, after, upto))
         return 10
 
     async def check(*_a: Any) -> int:
@@ -299,10 +304,11 @@ async def test_the_postings_go_in_key_ranges_that_cover_every_row_unchecked(
     monkeypatch.setattr(moves, "check", check)
     await content_move._postings(run)
     ends_at = [None, *keys[:ends]]
-    assert asked == ends_at
-    assert ranges == list(zip(ends_at, [*keys[:ends], None], strict=True))
-    assert calls == ["announce", "copy", "answered"] * (ends + 1)
-    assert (run.report.ranges, run.report.rows) == (ends + 1, 10 * (ends + 1))
+    assert asked == [(t, key) for t in tables_read for key in ends_at]
+    spans = list(zip(ends_at, [*keys[:ends], None], strict=True))
+    assert ranges == [(t, *span) for t in tables_read for span in spans]
+    assert calls == ["announce", "copy", "answered"] * (ends + 1) * 2
+    assert (run.report.ranges, run.report.rows) == (2 * (ends + 1), 20 * (ends + 1))
 
 
 async def test_a_move_whose_row_ended_sends_nothing_more(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1101,7 +1107,7 @@ async def test_a_split_copies_no_code_row_or_centre_of_the_source_slice(
     run = await content_move._open(split)
     names = {t.name for t in run.tables}
     assert {"heads", "vectors", "access_groups"} <= names
-    assert not names & {"vector_codes", "vector_centres", "postings", "term_df"}
+    assert not names & {"vector_codes", "vector_centres", "postings", "pair_postings", "term_df"}
     assert run.buckets == moves.Buckets(*content_directory.bucket_keys(1, 1, 2))
     assert (run.report.source, run.report.first, run.report.last) == (1, 1, 1)
     found[0] = ENTRY

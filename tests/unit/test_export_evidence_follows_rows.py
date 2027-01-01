@@ -18,6 +18,7 @@ before any read."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -122,7 +123,11 @@ async def test_a_key_is_hidden_when_no_row_it_is_judged_by_is_read(scope: None) 
     }
     (read,) = ch.statements()
     assert "tombstoned_at IS NULL" not in read.sql and "isNull(tombstoned_at)" in read.sql
-    assert read.params["keys"] == sorted(set(asked))
+    # The keys go in one table of the request's body, not a form field at a time.
+    assert read.external_data is not None and "keys" not in read.params
+    (table,) = read.external_data.files
+    sent = [json.loads(line)["memory_key"] for line in table.data.decode().splitlines()]
+    assert (table.name, sent) == ("judged_keys", sorted(set(asked)))
     # Every row of the namespace and its shadow, whatever the caller may read, one answer
     # row per label set and state of a key, whatever its user and session.
     assert ["team", "team~derived"] in read.params.values()

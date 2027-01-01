@@ -1045,6 +1045,20 @@ judges a definition: its key is its identity
 ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 The writer's own identity is never a peer: its stored row is the one the write revises.
 
+The `newest_wins` read (`key_supersession.live_rows`) and `keys_held_elsewhere` take the
+request's label scope over the namespace's own rows (`key_supersession.same_key_scope`). For
+a write made in a request, an older row of the key that carries a label removal the caller
+does not hold, or any entry it does not hold while the removals could not be read, answers
+as missing: the write neither retires it nor flags it beside its own row, owes no judgement
+against it, and no `memory.auto_supersede` or `memory.auto_supersede_refused` record names
+it. So the write's status, a batch's `conflicted` keys and the request's store figures are
+those of a key that never held it, and the row stays live for the readers who hold its
+removal ([labels](labels.md#reading-labelled-rows)). The extraction queue's replay of a
+deferred `memory.set_from_messages` and the observe worker's distillation of a session run
+in no request and read in the scope of no principal ([deferred and ambient
+extraction](#deferred-and-ambient-extraction)): their same-key supersession leaves out
+every row whose removal lapsed, whoever asked for the write, a holder of the entry too.
+
 ### Standing of a retiring row
 
 Every automatic retirement asks one more question before it writes: does the row that
@@ -1363,7 +1377,7 @@ link's value. The rows read are the rows the links name: they do not grow with t
 sessions, agents or users that share a key name, and the test reads neither key links
 nor `loom.memory_versions`. Every write that links a pair or a triple to a row sets the
 key. A link with no key names no row and supports nothing. The first relink sweep a
-build begins writes each link stored without a key again with its row's key
+release begins writes each link stored without a key again with its row's key
 (`store.graph_relink.key_links`), and the keyed copy replaces the stored one at a merge.
 It leaves a link whose row is gone or is stored under another user, and a pair link of a
 `high` row to a pair the row does not name. The links are not read under `FINAL`, which
@@ -1878,6 +1892,27 @@ attribute its facts by, so it is extracted in the request and answers `deferred:
 Sent to the queue while an earlier window its caller queued for the session still waits
 there, it answers 503 `OVERLOADED` (`windows_queued`) before anything is stored, so its
 facts land after that window's ([drawn from restricted items](../features/memory/extraction.md#drawn-from-restricted-items)).
+
+The queue's replay and `observe_extract`'s distillation of a session, its facts and the
+transition events, hint and procedure it writes after them, run in no request and are
+judged in the [label scope](labels.md#reading-labelled-rows) of no principal, whoever
+asked for the write (`label_scope.judged_as`, `namespace_labels.unattended_loader`), also
+in the workers process, which installs no label loader. Every read of theirs that takes
+the request's label scope, the conflict check's, the existing memories the extractor is
+shown, the batch's read of its keys' versions (`labels.key_pairs`), same-key
+supersession's and the read of the session's earlier procedures among them, reads only the
+rows every reader of the namespace reads, and while the removals are unread no row that
+carries one. So neither write is merged into, stored as a duplicate of, refused by or
+flagged beside a peer whose removal lapsed, nor under `newest_wins` retires or names
+another such row of its key, and the distillation retires no such earlier procedure. A
+fact at a key whose own live version carries a lapsed entry is written alone under its
+label scope: like a request's write at the key, it replaces that version, or is refused by
+its pin. An enqueuer that holds such an entry gets no more from its queued write: the
+write is judged beside, and supersedes, only the peers and other rows of its key that
+every reader reads, and its fact at such a key goes alone, where the holder's own request
+could send it with the batch. The queue stores no identity for the replay to read by: none
+can widen it, and a token expired, revoked or signed by a key the operator has since
+removed cannot matter. With auth off every caller reads every row, and so does the replay.
 
 An `observe.record` that requests `demote_after_capture` schedules one confidence
 change after `capture_demote_days` from receipt. The observation can arrive after
@@ -2553,6 +2588,45 @@ and keeps the engine's cursors under `memory_code_links` and the checked head un
 names, re-hashes links after a rules change, records the [called code that
 changed](#called-code-that-changed) and runs the policies
 ([following code](living-documents.md#following-code)).
+
+A link stores the name its row is stored under and the memory id, and every read and
+pass that joins links to memory heads matches them on that pair
+(`store.code_links.stored_at`), but for the copies a moved row takes, below. A person's
+kept version in the derived shadow holds the shared row's id and, with the same text,
+files, repository and user, the same inputs hash, and keeps links of its own.
+`memory.get`, `memory.list`, `memory.bulk_get`, `memory.get_by_id` and `memory.for_file`
+serve the code state of each row they read from the links stored at its name and id
+alone, a symbol's lessons and the path lessons take a served row's state and times from
+them, and a pass over a rewritten or deleted row writes or tombstones those links and
+leaves the other name's as they are. `memory.for_file` reads the links stored under the
+names it addresses and not under their derived shadows, so it shows a shadow's row with
+no code state. A relabel in place keeps the name, so the links stay.
+
+A row moved between the target and its derived shadow with its text, by a labelled
+restatement or a declassification, tombstones its row under the old name as it writes
+the new one. A served row with no link under its name, whose id holds live links under
+the other name of its namespace all made from the same inputs, takes copies of those
+links with their state, baseline, `changed_since` and changed callees when a read of the
+heads of its id, taken for such a row alone, finds no live row under the other name.
+Beside a live row there, as for a shared row written again after a delete that left its
+kept version, or a kept version written with the shared row's text, the row is linked
+anew from its own text: the other row's links hold that row's code state, which a reader
+of this one may not be served. Each copy takes a fresh version, so it outlasts the
+tombstone of an earlier copy at its key, and is left uncovered so the follow engine
+checks it at the next head; the pass reads the row again after the insert, as it does a
+row it links, and links a text rewritten meanwhile. `memory.get`, `memory.list`,
+`memory.bulk_get`, `memory.get_by_id`, a symbol's lessons and the path lessons serve the
+code state the copies hold. The pass over a moved row's tombstone drops the old links. A
+row moved with another text is linked anew. The backfill reads rows by identity, so it
+can read a moved row's tombstone first: the old links go, and the moved row is linked
+anew.
+
+`namespace.restore` with `rebind_agent` writes a snapshot of a namespace into that
+namespace with each memory's id under the other agent, so one id has rows under two keys
+of one name. Those rows share the links stored there, since the sort keys of
+`memory_code_links` and `memory_event_refs` end at the namespace and the id, with no
+writer, user, session or key: both rows read those links, and a pass over either writes
+them. Telling them apart needs those keys to hold the row's identity.
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
@@ -4810,15 +4884,20 @@ its write, once per new decision, with the new decision's writer as the caller a
 as the successor; the edge is written only for the decisions it retired. A call retires
 behind at most two new decisions (`SUPERSEDE_CALLS`, which the op's latency budget prices),
 and the links of any other answer `write_failed`. Only the older decisions the accepted
-suggestions show retire (`chosen`): a key that holds any other live decision retires
-nothing. Their standing is not read: the new decision is most often a capture's
+suggestions show retire (`chosen`): a key that holds any other live decision the acceptor
+reads retires nothing, while a decision the acceptor's labels hide stays live and does not
+hold the key back, since `supersede_keys` reads the key under the request's label scope
+(`key_supersession.live_rows`). Their standing is not read: the new decision is most often a capture's
 `extracted` row, which stands below the `asserted` row `decision.record` wrote, and the
 retirement is the acceptor's choice after reading both, as a keep in review retires the
 rows it was shown ([standing](#standing-of-a-retiring-row)). A pin, a lock, and a decision
 of another person or session still stay live, and the suggestion stays pending; the pass
 suggests no older decision the new decision's writer may not retire, nor one whose key
 holds another live decision inside the writer's read scope
-(`decision_supersede.shared_keys`, the same read as the accept's). Nor does it suggest an
+(`decision_supersede.shared_keys`). The pass runs with no caller bound, so that read takes
+every row of the key, a decision some reader's labels hide included: an accept meets a
+hidden decision at a suggested key only when that decision was written after the
+suggestion. Nor does it suggest an
 older decision under any key but a decision key (`link_suggestions.validate` drops it as
 `not_decision_key`), since `supersede_keys` never reads such a key
 (`decision_supersede.named_keys`). A decision a capture wrote, or a memory adopted as a

@@ -13342,6 +13342,7 @@ type KnowledgeDeleteOutput struct {
 	MarksOpen        *[]MarkRef                `json:"marks_open,omitempty"`
 	Deleted          bool                      `json:"deleted"`
 	ChunksTombstoned int64                     `json:"chunks_tombstoned"`
+	Note             *string                   `json:"note,omitempty"`
 }
 
 // KnowledgeDocCluster is a model used by Loom operations.
@@ -15175,6 +15176,7 @@ type KnowledgeSourceEntry struct {
 	ExcludedItems            *map[string]int64                      `json:"excluded_items,omitempty"`
 	Rules                    Optional[[]RuleOut]                    `json:"rules,omitempty"`
 	Cascade                  Optional[CascadeCounts]                `json:"cascade,omitempty"`
+	CountsWithheld           Optional[bool]                         `json:"counts_withheld,omitempty"`
 	Card                     Optional[SourceCardSummary]            `json:"card,omitempty"`
 	Contract                 Optional[ContractView]                 `json:"contract,omitempty"`
 	TableContract            Optional[KnowledgeSourceTableContract] `json:"table_contract,omitempty"`
@@ -15476,6 +15478,7 @@ type KnowledgeSourceInspectOutput struct {
 	Rules                    Optional[[]RuleOut]                                `json:"rules,omitempty"`
 	Cascade                  *CascadeCounts                                     `json:"cascade,omitempty"`
 	Decisions                *SourceDecisions                                   `json:"decisions,omitempty"`
+	CountsWithheld           Optional[bool]                                     `json:"counts_withheld,omitempty"`
 	Card                     Optional[SourceCardSummary]                        `json:"card,omitempty"`
 	Contract                 Optional[ContractView]                             `json:"contract,omitempty"`
 	TableContract            Optional[KnowledgeSourceTableContract]             `json:"table_contract,omitempty"`
@@ -15979,8 +15982,8 @@ type KnowledgeSourceRemoveOutput struct {
 	Mirrored          *bool              `json:"mirrored,omitempty"`
 	Degraded          *[]string          `json:"degraded,omitempty"`
 	Name              string             `json:"name"`
-	DocumentsPending  *int64             `json:"documents_pending,omitempty"`
-	DocumentsOnHold   *int64             `json:"documents_on_hold,omitempty"`
+	DocumentsPending  Optional[int64]    `json:"documents_pending,omitempty"`
+	DocumentsOnHold   Optional[int64]    `json:"documents_on_hold,omitempty"`
 	Copies            *string            `json:"copies,omitempty"`
 	DocumentsWithheld *bool              `json:"documents_withheld,omitempty"`
 	ChangeID          *string            `json:"change_id,omitempty"`
@@ -16127,7 +16130,7 @@ type KnowledgeSourceSetRulesOutput struct {
 	Rules           *[]RuleOut            `json:"rules,omitempty"`
 	Previews        *[]RulePreview        `json:"previews,omitempty"`
 	WouldDelete     Optional[WouldDelete] `json:"would_delete,omitempty"`
-	ReturnsNow      *int64                `json:"returns_now,omitempty"`
+	ReturnsNow      Optional[int64]       `json:"returns_now,omitempty"`
 	ReturnsNowExact *bool                 `json:"returns_now_exact,omitempty"`
 	PendingChanges  *[]PendingChange      `json:"pending_changes,omitempty"`
 	Removed         *string               `json:"removed,omitempty"`
@@ -19209,6 +19212,7 @@ type MemoryBacklinksInput struct {
 	RunID           *string          `json:"run_id,omitempty"`
 	MemoryKey       string           `json:"memory_key"`
 	Limit           *int64           `json:"limit,omitempty"`
+	DependentsOnly  *bool            `json:"dependents_only,omitempty"`
 	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -26721,8 +26725,8 @@ type PendingChange struct {
 	ID          string                               `json:"id"`
 	Cause       string                               `json:"cause"`
 	DeletesAt   string                               `json:"deletes_at"`
-	Documents   int64                                `json:"documents"`
-	ByType      RetentionByType                      `json:"by_type"`
+	Documents   *int64                               `json:"documents"`
+	ByType      *RetentionByType                     `json:"by_type"`
 	Previous    Optional[map[string]json.RawMessage] `json:"previous,omitempty"`
 	Next        Optional[map[string]json.RawMessage] `json:"next,omitempty"`
 	ConfirmedBy Optional[string]                     `json:"confirmed_by,omitempty"`
@@ -29109,23 +29113,24 @@ type RuleOut struct {
 	Note          *string           `json:"note,omitempty"`
 	CreatedBy     *string           `json:"created_by,omitempty"`
 	CreatedAt     Optional[string]  `json:"created_at,omitempty"`
-	Removed       *int64            `json:"removed,omitempty"`
-	Excluded      *int64            `json:"excluded,omitempty"`
-	Unchecked     *int64            `json:"unchecked,omitempty"`
+	Removed       Optional[int64]   `json:"removed,omitempty"`
+	Excluded      Optional[int64]   `json:"excluded,omitempty"`
+	Unchecked     Optional[int64]   `json:"unchecked,omitempty"`
 	PendingChange *string           `json:"pending_change,omitempty"`
 }
 
 // RulePreview is a model used by Loom operations.
 type RulePreview struct {
-	Index     Optional[int64] `json:"index,omitempty"`
-	RuleID    *string         `json:"rule_id,omitempty"`
-	Kind      *string         `json:"kind,omitempty"`
-	Matches   int64           `json:"matches"`
-	Partial   *int64          `json:"partial,omitempty"`
-	Sample    *[]RuleSample   `json:"sample,omitempty"`
-	Unchecked *RuleUnchecked  `json:"unchecked,omitempty"`
-	Warnings  *[]string       `json:"warnings,omitempty"`
-	MeetingID *string         `json:"meeting_id,omitempty"`
+	Index          Optional[int64]         `json:"index,omitempty"`
+	RuleID         *string                 `json:"rule_id,omitempty"`
+	Kind           *string                 `json:"kind,omitempty"`
+	Matches        *int64                  `json:"matches"`
+	Partial        Optional[int64]         `json:"partial,omitempty"`
+	Sample         *[]RuleSample           `json:"sample,omitempty"`
+	Unchecked      Optional[RuleUnchecked] `json:"unchecked,omitempty"`
+	Warnings       *[]string               `json:"warnings,omitempty"`
+	MeetingID      *string                 `json:"meeting_id,omitempty"`
+	CountsWithheld *bool                   `json:"counts_withheld,omitempty"`
 }
 
 // RuleSample is a model used by Loom operations.
@@ -29899,6 +29904,7 @@ type RunRow struct {
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`
 	BudgetSeconds   *int64                      `json:"budget_seconds,omitempty"`
+	CountsWithheld  *bool                       `json:"counts_withheld,omitempty"`
 }
 
 // RunStateView is a model used by Loom operations.
@@ -32223,9 +32229,9 @@ type StillHeld struct {
 type StoreCheck struct {
 	State          string           `json:"state"`
 	CheckID        *string          `json:"check_id,omitempty"`
-	Checked        *int64           `json:"checked,omitempty"`
-	Total          *int64           `json:"total,omitempty"`
-	MissingAtStore *int64           `json:"missing_at_store,omitempty"`
+	Checked        Optional[int64]  `json:"checked,omitempty"`
+	Total          Optional[int64]  `json:"total,omitempty"`
+	MissingAtStore Optional[int64]  `json:"missing_at_store,omitempty"`
 	StartedAt      Optional[string] `json:"started_at,omitempty"`
 	FinishedAt     Optional[string] `json:"finished_at,omitempty"`
 	UsableUntil    Optional[string] `json:"usable_until,omitempty"`
@@ -35560,16 +35566,17 @@ type WorklistNotListed struct {
 
 // WouldDelete is a model used by Loom operations.
 type WouldDelete struct {
-	Documents        int64                `json:"documents"`
-	ByType           RetentionByType      `json:"by_type"`
-	DecisionsDeleted int64                `json:"decisions_deleted"`
+	Documents        *int64               `json:"documents"`
+	ByType           *RetentionByType     `json:"by_type"`
+	DecisionsDeleted *int64               `json:"decisions_deleted"`
 	Restorable       *bool                `json:"restorable,omitempty"`
-	DecisionsKept    int64                `json:"decisions_kept"`
-	DecisionsExact   *bool                `json:"decisions_exact,omitempty"`
+	DecisionsKept    *int64               `json:"decisions_kept"`
+	DecisionsExact   Optional[bool]       `json:"decisions_exact,omitempty"`
 	DocumentsOnHold  Optional[int64]      `json:"documents_on_hold,omitempty"`
-	UnknownTime      int64                `json:"unknown_time"`
-	Shortened        *int64               `json:"shortened,omitempty"`
+	UnknownTime      *int64               `json:"unknown_time"`
+	Shortened        Optional[int64]      `json:"shortened,omitempty"`
 	ShortenedOnHold  Optional[int64]      `json:"shortened_on_hold,omitempty"`
+	CountsWithheld   *bool                `json:"counts_withheld,omitempty"`
 	AsOf             string               `json:"as_of"`
 	ExpiresAt        string               `json:"expires_at"`
 	PreviewSHA256    *string              `json:"preview_sha256,omitempty"`

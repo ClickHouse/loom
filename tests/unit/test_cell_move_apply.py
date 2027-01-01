@@ -777,6 +777,27 @@ async def test_a_unit_c1_keeps_changing_in_the_last_pass_lifts_the_run(
     assert len(copies) == apply.CHECK_TRIES + 1
 
 
+@pytest.mark.asyncio
+async def test_the_last_pass_flushes_c1_with_no_status_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the flush takes the server's default 'throw': the error of a replica that
+    does not finish comes after the others' rows, mid-body, and the client sends the flush
+    again, waiting twice the server's DDL bound."""
+    sent: list[tuple[str, Any]] = []
+
+    class _C1:
+        async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> None:
+            sent.append((sql, settings))
+
+    run = _last_pass(monkeypatch, 0, [])
+    run.c1 = apply.fence.Side(None, "c", 2)
+    run.cells = _cells_of(source_ch=_C1())
+    await apply.last_pass(run)
+    flush = "SYSTEM FLUSH ASYNC INSERT QUEUE ON CLUSTER c"
+    assert sent == [(flush, {"distributed_ddl_output_mode": "none"})]
+
+
 class _Flipped(_Router):
     """The router of a move a run has flipped: each call logged and answered."""
 

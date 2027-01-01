@@ -197,7 +197,15 @@ describe("MembersDialog and the place's sources", () => {
   // repository of its org, and to no other op there without a role.
   const asOrgAdmin = (...mine: api.MyNamespaceEntry[]) =>
     useStore.setState({
-      whoami: { authenticated: true, subject: "olga", org: ORG, roles: ["ORG_ADMIN"], namespaces: [], reads_org: true },
+      whoami: {
+        authenticated: true,
+        subject: "olga",
+        org: ORG,
+        roles: ["ORG_ADMIN"],
+        namespaces: [],
+        reads_org: true,
+        org_reach: true,
+      },
       myNamespaces: Object.assign(mine, { token_roles_read: true }),
     });
   const repository = () => <MembersDialog open onOpenChange={() => {}} org={ORG} namespace="code-x" kind="code" />;
@@ -299,6 +307,7 @@ describe("MembersDialog and the place's sources", () => {
         roles: ["ORG_ADMIN"],
         namespaces: ["sealed"],
         reads_org: true,
+        org_reach: true,
       },
       myNamespaces: Object.assign([sealed], { token_roles_read: true }),
     });

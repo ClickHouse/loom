@@ -2070,7 +2070,10 @@ A verdict is served only for the text the proposal holds now, under the guide's 
 revision. An opinion on a proposal edited since, or given under an earlier revision of
 the guide, is withheld: `curator.status` lists the proposal under `opinions.withheld`
 with the reason, `proposal_changed` or `evidence_changed`, and no verdict, and counts
-it in `proposals.opinion_withheld`. The next pass asks about it again.
+it in `proposals.opinion_withheld`. The next pass asks about it again. A caller whose
+labels may hide a row of the namespace or of its shadow is listed no `proposal_changed`
+entry and counts none: the other text can be a copy of the proposal that caller cannot
+read.
 
 A namespace admin asks for opinions on chosen proposals without waiting for the next
 pass, at most 20 a request. `loom curator opinions` names the proposals by key, and in
@@ -2271,6 +2274,17 @@ They answer predicate questions without parsing text.
   ([scrubbing history](history-and-provenance.md#scrubbing-history-memoryredact),
   [decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
+- For a caller whose label condition leaves out a removal or reads some of the label sets
+  of the namespace's derived rows, a record a label keeps from them, by its current row or,
+  while it is its key's active record, by its writer's memory row at the key, takes no
+  place on a `memory.record.query` page, with or without a time field: a page holds
+  `limit` records the caller reads while more follow, and `truncated` says whether more
+  do, as in a namespace that never held the record. Any other caller's condition names the
+  namespace alone, and keeps none of its records from them. Under the Postgres memory
+  authority a caller whose label condition leaves out a removal first waits at the
+  namespace's delivery barrier for memory rows, once the query is checked, and is answered
+  503 `PROJECTION_BEHIND` past the wait
+  ([labels](../../architecture/labels.md#reading-labelled-rows)).
 - `memory.record.query` serves the most recently updated records first, and records
   updated in the same second in a fixed order of their ids, on every call and under
   either storage authority: the answer to a smaller `limit` starts the answer to a larger
@@ -2542,10 +2556,10 @@ Accepting a proposal with `memory.proposal_decide` sends `memory.written`.
 
 `memory.erased` carries the `erasure_id` the request returned and no key, user,
 identity or requester (`actor` is `-`, `request_id` empty): a namespace erasure goes to that namespace's webhooks, a user's erasure to
-every webhook of the org that takes the event, including namespaces that never held
-the user. `erasure.status` of a user's erasure answers only a flat org admin or
-platform admin whose token names the org, so a receiver's token cannot read the user
-id from it.
+every webhook of the org that takes the event, including namespaces that never held the
+user. `erasure.status` of a user's erasure answers only an org admin's own token of the org
+([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)), so
+a receiver's token cannot read the user id from it.
 
 A webhook may also name `source.erasure_notice`, which is no memory event: a table or push
 source's owner webhook takes it, and a registration without `events` leaves it out

@@ -296,7 +296,8 @@ class CuratorOpinion(BaseModel):
 
     # The proposal's stable id, the one `memory.proposals` lists it under.
     memory_id: str
-    # The proposal's key.
+    # The key of the copy of the proposal that was judged: of an id held at several
+    # keys, its newest row the caller reads under the namespace's own name.
     memory_key: str
     # `fits`, `does_not_fit` or `unclear`.
     verdict: CuratorCode
@@ -314,7 +315,7 @@ class CuratorWithheldOpinion(BaseModel):
 
     # The proposal's stable id, the one `memory.proposals` lists it under.
     memory_id: str
-    # The proposal's key.
+    # The key of the copy of the proposal that was judged, as in `CuratorOpinion`.
     memory_key: str
     # `proposal_changed` when the proposal holds other text than the model read, also
     # when the guide changed as well; `evidence_changed` when the text is the one the
@@ -364,7 +365,9 @@ class CuratorOpinions(BaseModel):
     # session has none.
     items: list[CuratorOpinion] = Field(default_factory=list)
     # One for each pending proposal with a stored opinion and none on its content now at
-    # the guide's revision now, in the order of `items`.
+    # the guide's revision now, in the order of `items`. A caller not served the pass's
+    # figures is listed no `proposal_changed` entry: the other text can be a copy of the
+    # proposal it does not read.
     withheld: list[CuratorWithheldOpinion] = Field(default_factory=list)
     # `too_large` when more proposals are pending than one listing reads
     # (`memory_proposals_scan_cap`): both lists are empty because a cut list would read
@@ -408,10 +411,12 @@ class CuratorPassedOver(BaseModel):
     memory_id: str
     # The proposal's key; "" for `not_pending`.
     memory_key: str = ""
-    # The first that holds: `not_pending` (no pending proposal of this namespace has the
-    # id), `sensitive` (marked `high`, or its text reads as sensitive), `scoped` (filed
-    # under a user or a session), `no_text` (its value is empty), `has_opinion` (an
-    # opinion on this text at the guide's revision is stored).
+    # The first that holds: `not_pending` (no pending proposal of this namespace that the
+    # caller reads has the id), `labelled` (the proposal is stored under a label, in the
+    # derived shadow, which the curator's worker never reads), `sensitive` (marked `high`,
+    # or its text reads as sensitive), `scoped` (filed under a user or a session),
+    # `no_text` (its value is empty), `has_opinion` (an opinion on this text at the
+    # guide's revision is stored).
     code: str
     # The words for `code`, the same on every surface.
     title: str
@@ -665,14 +670,17 @@ class CuratorLastPass(BaseModel):
     maintenance: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
     # The pass row's id, the one `run.get` and `run.list` serve it under.
     run_id: str
-    # When the pass started, as the run ledger serves it.
+    # When the pass started, as the run ledger serves it: the start of its tick.
     started_at: str
     # The row's status: `active` while the pass runs, then `completed` or `failed`.
     status: str
     # How the pass ended: `ok`, `time_bound`, `mode_changed`, `erasure`, `error` or
     # `abandoned`; '' while it runs, and for a row whose metadata cannot be read.
     outcome: str
-    # Milliseconds from the pass's start to the write that closed its row; 0 while it runs.
+    # Milliseconds from the write that opened the pass's row to the write that closed
+    # it, 0 while it runs; for a row a later tick closed as `abandoned`, from its start to
+    # the start of the pass that followed it. The start can be up to `TICK_START_SECONDS`
+    # before the open.
     duration_ms: int
     # The mode the pass ran in; '' for a row whose metadata cannot be read.
     mode: str
