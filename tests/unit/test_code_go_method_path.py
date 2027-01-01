@@ -241,6 +241,54 @@ async def test_an_embedded_field_can_name_the_type_that_implements_the_call() ->
     assert st.body_group == (_PUBLIC.unit_id, _PRIVATE.unit_id)
 
 
+@pytest.mark.parametrize("unknown", [False, True])
+async def test_different_field_targets_keep_the_ranked_body_under_budget(unknown: bool) -> None:
+    outer = _unit(
+        "Bundle::Build",
+        "func (b *Bundle) Build(s string) string {\n"
+        '    if s == "" { return b.fallback.build(s) }\n'
+        "    return b.normal.build(s)\n}",
+        12,
+    )
+    normal = _unit(
+        "printer::build", "func (p *printer) build(s string) string { return s }", 50, "output.go"
+    )
+    fallback = _unit(
+        "fallbackPrinter::build",
+        'func (p *fallbackPrinter) build(s string) string { return "default" }',
+        53,
+        "fallback.go",
+    )
+    field = "other" if unknown else "normal"
+    shape = _unit(
+        "Bundle",
+        f"type Bundle struct {{\n    fallback *fallbackPrinter\n    {field} *printer\n}}",
+        60,
+    )
+    rows = [_OPTIONS, _ALSO, outer, normal, *_fill(), fallback, shape]
+    st = _state()
+    _pin(st, _OPTIONS, _ALSO)
+    order = await _order(st, rows, _BUILD)
+    assert not st.body_group
+    assert normal.unit_id in [u.unit_id for u in order[:5]]
+    cap = budget_units(order[:5], 0)[1]
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=_BUILD,
+    )
+    assert normal.body in [u.body for u in st.result.units]
+    assert st.result.tokens_returned <= cap
+
+
 async def test_a_public_method_can_do_work_around_a_private_method_with_the_same_spelling() -> None:
     outer = _unit(
         "Bundle::Build",

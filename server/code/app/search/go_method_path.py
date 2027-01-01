@@ -133,7 +133,7 @@ def _field(units: dict[str, CodeUnit], owner: str, field: str, *, embedded: bool
 
 def _private(units: dict[str, CodeUnit], root: CodeUnit, decl: tuple[str, str]) -> CodeUnit | None:
     receiver, code = decl
-    owner, _, name = root.symbol.rpartition("::")
+    receiver_type, _, name = root.symbol.rpartition("::")
     body = code.partition("{")[2]
     if receiver in {"", "_"} or re.search(
         rf"\b{receiver}(?:\s*,\s*\w+)*(?:\s*:?=(?!=)|[ \t]+[\w*\[<])", body
@@ -141,8 +141,9 @@ def _private(units: dict[str, CodeUnit], root: CodeUnit, decl: tuple[str, str]) 
         return None
     # A matching spelling alone cannot tie two declarations to each other.
     # Check the type at each selector in the call, including promoted fields.
-    calls = re.finditer(rf"(?<![\w.]){receiver}((?:\.\w+){{0,2}})\.(\w+)\(", body)
+    calls = re.finditer(rf"(?<![\w.]){receiver}((?:\.\w+)*)\.(\w+)\(", body)
     forwards = re.fullmatch(r"\s*return [\w.]+\([^()]*\)\s*}", body)
+    target = None
     for m in calls:
         if (
             not m[2][0].islower()
@@ -150,10 +151,20 @@ def _private(units: dict[str, CodeUnit], root: CodeUnit, decl: tuple[str, str]) 
             or body[: m.start()].rstrip().endswith(".")
         ):
             continue
+        # Each branch starts from the same receiver. A fallback can call a
+        # different implementation with the same method name.
+        if m[1].count(".") > 2:
+            return None
+        owner = receiver_type
         for field in m[1].split(".")[1:]:
             owner = _field(units, owner, field)
-        return units.get(f"{owner}::{m[2]}") if owner else None
-    return None
+            if not owner:
+                return None
+        found = units.get(f"{owner}::{m[2]}")
+        if found is None or (target is not None and target is not found):
+            return None
+        target = found
+    return target
 
 
 def _pair_query(query: str, instance: str) -> str:
