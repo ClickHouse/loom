@@ -146,7 +146,8 @@ class _Caller:
     """The grants and canonical subject the auth reads answer, and every read made."""
 
     admin: bool = False
-    writer: bool = True
+    # The writer grant, or the error its read raises.
+    writer: bool | Exception = True
     # The canonical subject own_subject answers, or the error it raises.
     subject: str | Exception = "reader@example.com"
     grant_error: Exception | None = None
@@ -161,8 +162,9 @@ class _Seen:
     # Whether the list's and the inspect's request was marked as serving a mirror.
     list_marked: bool
     inspect_marked: bool
-    # Whether the list's request counts as the server's failure.
+    # Whether the list's and the inspect's request counts as the server's failure.
     list_unverified: bool
+    inspect_unverified: bool
 
 
 def _no_rates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -197,7 +199,10 @@ def _seen(
         caller.grants.append((role, hides_answer))
         if caller.grant_error is not None:
             raise caller.grant_error
-        return caller.admin if role == Role.ADMIN else caller.writer
+        answer = caller.admin if role == Role.ADMIN else caller.writer
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     if isinstance(caller.subject, Exception):
         caller.own.side_effect = caller.subject
@@ -227,6 +232,7 @@ def _seen(
                         listing.mirror_marked,
                         inspecting.mirror_marked,
                         listing.answered_unverified,
+                        inspecting.answered_unverified,
                     )
                 )
             return seen
@@ -273,6 +279,8 @@ _OUTAGE = BackendUnavailableError("grant store unavailable", operation="grants")
         (_Caller(subject=OWNER, writer=False), _PUBLIC),
         (_Caller(admin=True, subject=OWNER, writer=False), _OPERATOR),
         (_Caller(subject=OWNER, grant_error=_OUTAGE), _PUBLIC),
+        (_Caller(subject=OWNER, writer=_OUTAGE), _PUBLIC),
+        (_Caller(admin=True, subject=OWNER, writer=_OUTAGE), _OPERATOR),
         (_Caller(admin=True, subject=_OUTAGE), _OPERATOR),
         (_Caller(subject=_OUTAGE), _PUBLIC),
     ],
@@ -285,6 +293,8 @@ _OUTAGE = BackendUnavailableError("grant store unavailable", operation="grants")
         "owner-without-writer",
         "owner-without-writer-but-admin",
         "grant-read-fails",
+        "owner-whose-writer-grant-read-fails",
+        "admin-and-owner-whose-writer-grant-read-fails",
         "admin-whose-subject-read-fails",
         "reader-whose-subject-read-fails",
     ],
@@ -307,11 +317,13 @@ def test_a_registration_shows_its_binding_to_its_operators_and_its_account_to_it
     assert (seen.list_marked, seen.inspect_marked) == (private, private)
     dumped = seen.listed.model_dump_json()
     assert "urn:page" not in dumped and "approval" not in dumped
-    # The list reads the admin grant first, and one it could not verify counts as the
-    # server's failure; every other grant read decides only what the answer shows.
+    # List and inspect read the admin grant first, and the owner's writer grant once the
+    # caller is the registration's owner: a grant either could not verify counts the
+    # request as the server's failure, whichever field it gates.
+    unverified = caller.grant_error is not None or isinstance(caller.writer, Exception)
+    assert (seen.list_unverified, seen.inspect_unverified) == (unverified, unverified)
     assert caller.grants[0] == (Role.ADMIN, True)
-    assert all(hides is False for _, hides in caller.grants[1:])
-    assert seen.list_unverified is (caller.grant_error is not None)
+    assert all(hides for _, hides in caller.grants)
 
 
 _HINTED = "2026-01-01T00:05:00+00:00"
@@ -423,8 +435,8 @@ def test_any_other_source_has_no_worker_entry_and_asks_no_standing_for_one(
     )
     caller = _Caller(admin=True, subject=OWNER)
     seen = _seen(monkeypatch, [native, _assigned()], caller)
-    # Only the list's own admin read, which it asks whatever the namespace holds.
-    assert caller.grants == [(Role.ADMIN, True)] and caller.own.await_count == 0
+    # Only the admin read the list and each inspect ask first, whatever the source holds.
+    assert caller.grants == [(Role.ADMIN, True)] * 3 and caller.own.await_count == 0
     for each in seen:
         assert each.listed.worker is None and each.inspected.worker is None
         assert not each.list_marked and not each.inspect_marked

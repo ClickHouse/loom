@@ -37,6 +37,7 @@ from server.knowledge.domain.extract.artifact import (
 )
 from server.knowledge.store import datasets as repo
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.schema_ddl import column_names
 
 # The store's own, which the `stores` fixture fakes.
@@ -1383,6 +1384,44 @@ async def test_a_delete_of_snapshots_reads_the_dataset_ids_with_sequential_consi
     assert "SELECT DISTINCT dataset_id" in ch.calls[0].sql
     assert len(ch.calls) == 1 + len(after_read)
     assert not sequential_reads_active()
+
+
+def _catalog_row(dataset_id: str, doc_version: int, snapshot_id: int) -> str:
+    return (
+        "INSERT INTO loom.datasets (org, namespace, source_uri, dataset_id, doc_version,"
+        f" snapshot_id, version) VALUES ('org-a', 'a', '{_SOURCE}', '{dataset_id}',"
+        f" {doc_version}, {snapshot_id}, 1)"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary (clickhouse-local)")
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_delete_up_to_a_version_reads_the_datasets_up_to_it_alone(
+    authority: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete of a source's snapshots up to a version reads the ids of
+    datasets whose catalog rows are all past it: a later version's catalog row then adds
+    the read of the snapshots to keep and two deletes to a delete that has none to send,
+    and its dataset's id joins the delete of rows. The statements a delete sends depend on
+    the versions it retires alone."""
+    _authority(monkeypatch, authority)
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class Catalog(LocalCH):
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> int:
+            sent.append((sql.split(" WHERE ")[0], params))
+            return 0
+
+    later = Catalog(ddl("datasets"), _catalog_row("ds_later", 9, 90))
+    await repo.forget_published("org-a", "a", {_SOURCE: 7}, ch=later)  # type: ignore[arg-type]
+    assert sent == []
+    both = Catalog(ddl("datasets"), _catalog_row("ds_old", 7, 70), _catalog_row("ds_later", 9, 90))
+    await repo.forget_published("org-a", "a", {_SOURCE: 7}, ch=both)  # type: ignore[arg-type]
+    assert [what for what, _ in sent] == [
+        f"DELETE FROM {repo.ROWS}",
+        f"DELETE FROM {repo.DATASETS}",
+    ]
+    assert (sent[0][1]["ids"], sent[0][1]["keep"]) == (["ds_old"], [90])
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
