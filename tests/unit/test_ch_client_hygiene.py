@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from typing import Any
@@ -1695,23 +1696,36 @@ async def test_a_cut_in_a_retired_close_leaves_no_driver_open(
     await asyncio.gather(*slow)
 
 
-@pytest.mark.parametrize("how", ["hangs", "fails"])
+async def _close_hangs() -> None:
+    await asyncio.Event().wait()
+
+
+async def _close_fails() -> None:
+    raise OSError("closing failed")
+
+
+@pytest.mark.parametrize(
+    ("close", "error", "cut_s"),
+    [(_close_hangs, TimeoutError, 0.05), (_close_fails, OSError, None)],
+    ids=["hangs", "fails"],
+)
 async def test_a_cut_or_failed_current_close_leaves_no_driver_set(
-    monkeypatch: pytest.MonkeyPatch, how: str
+    monkeypatch: pytest.MonkeyPatch,
+    close: Callable[[], Awaitable[None]],
+    error: type[Exception],
+    cut_s: float | None,
 ) -> None:
     """As after a cut in a retired close: the current driver is force-closed and cleared,
     so `connected` answers False and a client connected again builds a new driver."""
     current = _FakeAsync()
     c = _client(monkeypatch, current)
-
-    async def fails() -> None:
-        raise OSError("closing failed")
-
-    monkeypatch.setattr(current, "close", asyncio.Event().wait if how == "hangs" else fails)
-    with pytest.raises(TimeoutError if how == "hangs" else OSError):
-        async with asyncio.timeout(0.05):
+    monkeypatch.setattr(current, "close", close)
+    with pytest.raises(error):
+        async with asyncio.timeout(cut_s):
             await c.disconnect()
     assert (current.forced, c.connected) == (True, False)
+    await c.connect()
+    assert c.connected and c._client is not current
 
 
 async def test_a_refused_insert_is_not_rerun_by_the_redescribe_ladder(

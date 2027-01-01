@@ -22,7 +22,6 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
-    Coroutine,
     Iterable,
     Iterator,
     Sequence,
@@ -52,7 +51,7 @@ from server.core import (
     scan_slots,
     write_deadline,
 )
-from server.core.background import gather_or_cancel
+from server.core.background import eager_gather, gather_or_cancel
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -2271,31 +2270,24 @@ class CHClient:
             await asyncio.gather(*proofs, return_exceptions=True)
             retired = list(self._retired.values())
             self._retired.clear()
-            for old in retired:
-                try:
-                    await old.close()
-                except Exception:  # noqa: BLE001 — closing is best effort
-                    pass
-                except BaseException:
-                    # A retired close waits for its statement, so a cut can land here: it
-                    # leaves no driver open. Forcing a driver that closed does nothing.
-                    for driver in retired:
+            try:
+                for old in retired:
+                    try:
+                        await old.close()
+                    except Exception:  # noqa: BLE001 — closing is best effort
+                        pass
+                if self._client is not None:
+                    await self._client.close()
+            except BaseException:
+                # A close waits for its statement, so a cut can land in any of them, and
+                # the current close can fail: no driver is left open. Forcing a closed
+                # driver does nothing.
+                for driver in [*retired, self._client]:
+                    if driver is not None:
                         driver._force_close()
-                    if self._client is not None:
-                        self._client._force_close()
-                        self._client = None
-                    raise
-            client = self._client
-            if client is not None:
-                try:
-                    await client.close()
-                except BaseException:
-                    # As a cut in a retired close: the driver is forced closed and cleared,
-                    # so `connected` answers False after a cut or failed close too.
-                    client._force_close()
-                    raise
-                finally:
-                    self._client = None
+                raise
+            finally:
+                self._client = None
         finally:
             for kept, transport in enumerate(idle):
                 try:
@@ -3656,28 +3648,12 @@ async def content_shard_client(host: str, port: int, database: str) -> ContentSh
     return client
 
 
-async def close_all(closes: Iterable[Coroutine[Any, Any, None]]) -> None:
-    """Run every close of `closes` at once, each started before this waits: a close that
-    fails or hangs leaves none of the others unstarted, and a cut cancels each close still
-    running, one already due included. The first failure is raised once every close
-    ended."""
-    # Eager: a plain gather's task starts at the loop's next turn, and a cut already due
-    # cancels it before its first line, so its driver would never be closed.
-    loop = asyncio.get_running_loop()
-    tasks = [asyncio.eager_task_factory(loop, close) for close in closes]
-    for ended in await asyncio.gather(*tasks, return_exceptions=True):
-        if isinstance(ended, BaseException):
-            raise ended
-
-
 async def disconnect_content_shard_clients() -> None:
-    """Close every content shard client this process reached, each close started at once:
-    one that fails or hangs leaves none of the others open, and a cut cancels each close
-    still running, which closes its drivers' connections without waiting for them. The
-    first failure is raised once every close ended."""
+    """Close every content shard client this process reached, all at once (`eager_gather`).
+    A close that is cut closes its drivers' connections without waiting for them."""
     clients = [client for client in _content_shards.values() if client.connected]
     _content_shards.clear()
-    await close_all([c.disconnect() for c in clients])
+    await eager_gather([c.disconnect() for c in clients])
 
 
 def describe_cache_clear() -> None:
