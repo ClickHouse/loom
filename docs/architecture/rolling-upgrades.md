@@ -36292,7 +36292,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_queued_write_label_scope.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1367. **A guarded `knowledge.update_metadata` and a guarded `knowledge.bulk_add` entry
+1370. **A guarded `knowledge.update_metadata` and a guarded `knowledge.bulk_add` entry
       below a head ClickHouse does not hold say so in their `note`** (no migration, no
       setting, no stored form; the answer field `note` of a `knowledge.bulk_add` entry's
       outcome; `writes._edit_under_claim`, `writes._entry_settled`,
