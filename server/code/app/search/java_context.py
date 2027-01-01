@@ -167,13 +167,18 @@ def _calls(
         if len(hits) != 1 or ranked[hits[0].index].path not in paths:
             return ()
         hit = hits[0]
-        # A format can qualify a noun in prose, as in "an XML tree has ...".
-        # A declaration has a boundary after the variable or a binding operator.
+        # A type name in setup can precede a description of the value.
+        # Do not let a suffix on a different owner override that evidence.
         declared = _assignment_types(text, "", receiver, receiver)
+        possible = {name for name in re.findall(r"\b[A-Z]\w*\b", text) if _receiver(receiver, name)}
+        possible.update(
+            name for name in re.findall(rf"\b([A-Z]\w*) +{receiver}\b", text) if not name.isupper()
+        )
         if (
             bindings.setdefault(receiver, hit.owner) != hit.owner
             or declared is None
             or declared - {hit.owner}
+            or possible - {hit.owner}
             or re.search(rf"\b(?!{hit.owner}\b)[A-Z]\w*(?:<[^<>]*>)? +{receiver}\b *[=):]", text)
             or not _accepts(hit, text, receiver)
         ):

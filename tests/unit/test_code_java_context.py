@@ -187,6 +187,23 @@ def test_a_format_in_a_sentence_need_not_declare_a_variable() -> None:
 
 
 @pytest.mark.parametrize(
+    "setup",
+    [
+        "I have a FileTree tree with two keys. ",
+        "I read a FileTree from a stream. ",
+        "I inspect the tree from FileTree. ",
+        "I have an Other tree containing two keys. ",
+    ],
+)
+async def test_an_explicit_competing_type_prevents_a_suffix_match(setup: str) -> None:
+    rows = _rows()
+    rows[0] = _unit(1, "FileTree")
+    st = _state(1)
+    await _order(st, rows, setup + _PAIR)
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
     "declaration",
     [
         "I have a `FileTree tree`.",
