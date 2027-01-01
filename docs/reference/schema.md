@@ -386,13 +386,13 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `memory_chunk_vectors_staging` | `MergeTree` | `(org, namespace, embedding_model, session_id, chunk_index, content_sha256)` | `(org, namespace, embedding_model)` |  | 1 skip index (vector_similarity) |
 | `memory_chunks` | `ReplacingMergeTree(created_at)` | `(org, namespace, session_id, chunk_index, content_sha256, import_user_id)` | `toYYYYMM(created_at)` |  |  |
 | `memory_code_link_queue` | `MergeTree` | `queued_at` | `toDate(queued_at)` | `toDateTime(queued_at) + toIntervalDay(7)` |  |
-| `memory_code_links` | `ReplacingMergeTree(version)` | `(org, code_namespace, path, qualified_name, namespace, memory_id)` |  |  | 4 skip index (bloom_filter) |
+| `memory_code_links` | `ReplacingMergeTree(version)` | `(org, code_namespace, path, qualified_name, namespace, memory_id, agent, user_id, session_id, memory_key)` |  |  | 4 skip index (bloom_filter) |
 | `memory_copy_rule_runs` | `ReplacingMergeTree(version)` | `(org, namespace, rule_id)` |  |  |  |
 | `memory_copy_rules` | `ReplacingMergeTree(version)` | `(org, namespace, rule_id)` |  |  |  |
 | `memory_doc_stats` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key)` |  |  |  |
 | `memory_drops` | `MergeTree` | `(org, namespace, stage, reason, ts)` |  | `ts + toIntervalDay(30)` |  |
 | `memory_embeddings` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key)` | `toYYYYMM(created_at)` |  | 15 skip index (bloom_filter, minmax, ngrambf_v1, set, text) |
-| `memory_event_refs` | `ReplacingMergeTree(version)` | `(org, namespace, memory_id, code_namespace, ref)` |  |  |  |
+| `memory_event_refs` | `ReplacingMergeTree(version)` | `(org, namespace, memory_id, code_namespace, ref, agent, user_id, session_id, memory_key)` |  |  |  |
 | `memory_evidence` | `ReplacingMergeTree(created_at)` | `(org, namespace, agent, user_id, session_id, observed_at, evidence_id)` | `toYYYYMM(created_at)` |  | 3 skip index (bloom_filter, text) |
 | `memory_exposure_breadth_hourly` | `AggregatingMergeTree` | `(org, namespace, actor, agent, hour)` | `toYYYYMM(hour)` | `hour + toIntervalDay(180)` |  |
 | `memory_exposures` | `MergeTree` | `(org, namespace, actor, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(180)` |  |

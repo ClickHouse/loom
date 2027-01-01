@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.called_helpers import _SCRIPT
+from server.code.app.search.emitted_hook import select_emitted_hook
 from server.code.app.search.factory_member import VerifyFactory, select_decorator
 from server.code.app.search.failure_source import select_failure
 from server.code.app.search.go_callbacks import extend_callback
@@ -140,6 +141,9 @@ async def place_related(
     query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
+    if ranked[0].path.endswith(".py") and (hook := select_emitted_hook(ranked, query, duplicates)):
+        generator, documentation = hook
+        return _place(st, ranked, query, duplicates, (generator,), entry=documentation)
     if "@" not in query and (failure := select_failure(ranked, query, duplicates)):
         # A package can also export a function with the package name.
         # "What does pkg use?" refers to the qualifier of pkg.api here.
