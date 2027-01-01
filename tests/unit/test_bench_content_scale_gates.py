@@ -1722,9 +1722,12 @@ def test_gates_another_harness_reports_point_to_one_that_exists() -> None:
 
 
 def test_needs_are_held_by_importable_modules_only() -> None:
-    assert gates.SHARD_SEARCH.held()
-    assert gates.TRAINING.held()
-    assert gates.BACKUPS.held()
+    needs = {n for g in gates.GATES.values() for n in g.needs}
+    needs |= {n for r in gates.RUNGS.values() for n in r.needs}
+
+    # A renamed module fails here rather than holding its gates back unseen.
+    assert [n.label for n in needs if n.module and not n.held()] == []
+    assert [n.label for n in needs if not n.module] == [gates.CUTOVER.label]
     assert not gates.Need("x", "server.no_such_package.module").held()
 
 
@@ -1743,17 +1746,15 @@ def test_a_gate_whose_need_is_missing_is_held_back(monkeypatch) -> None:
     assert "erasure_lookup" in gates.plan(gates.RUNGS["L"])[0]
 
 
-def test_rungs_refuse_to_start_without_what_they_need() -> None:
-    assert gates.refusal(gates.RUNGS["L"]) is None
+def test_rungs_refuse_to_start_without_what_they_need(monkeypatch) -> None:
+    for name in ("L", "H1", "H2"):
+        assert gates.refusal(gates.RUNGS[name]) is None
+    assert gates.refusal(gates.RUNGS["H3"]) == f"rung H3 needs {gates.CUTOVER.label}"
+
     h2 = gates.RUNGS["H2"]
     assert {gates.MASKING, gates.ERASURE_AT_SCALE, gates.BACKUPS} <= set(h2.needs)
-    why = gates.refusal(h2)
-    assert why is not None
-    for need in h2.needs:  # each need the build lacks named, and none it holds
-        assert (need.label in why) is not need.held()
-    why = gates.refusal(gates.RUNGS["H3"])
-    assert why is not None
-    assert gates.CUTOVER.label in why and gates.MOVES.label in why
+    monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.BACKUPS)
+    assert gates.refusal(h2) == f"rung H2 needs {gates.BACKUPS.label}"
 
 
 def test_h3_needs_what_h2_needs_since_its_moves_mask_and_its_org_deletion_erases() -> None:
@@ -2076,8 +2077,7 @@ def test_judge_h2_on_its_own_lines_with_restore_and_backup_held_until_they_exist
     )
 
 
-def test_judge_h1_on_its_own_lines_with_the_spend_beside_them(monkeypatch) -> None:
-    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+def test_judge_h1_on_its_own_lines_with_the_spend_beside_them() -> None:
     model = gates.Model.from_json(passing_model())
 
     found = {r.gate: r for r in gates.judge(gates.RUNGS["H1"], passing_h1(), model)}
@@ -2085,13 +2085,28 @@ def test_judge_h1_on_its_own_lines_with_the_spend_beside_them(monkeypatch) -> No
     assert gates.rung_verdict(list(found.values())) == "pass", [
         (r.gate, c) for r in found.values() for c in r.checks if c.verdict == "fail"
     ]
-    assert {found[g].verdict for g in ("permissions", "erasure_passes", "migration")} == {"held"}
+    assert "held" not in {r.verdict for r in found.values()}
     assert "32 threads" in {c.name for c in found["latency"].checks}
     assert found["spend"].checks[0].detail == (
         "$9,000 over 30.0 h against the line's $10,000 (rung H1, real corpus: $6,000; rung H1, "
         "generator corpus: $3,000)"
     )
     assert "spend" not in {r.gate for r in gates.judge(gates.RUNGS["L"], passing_h1(), model)}
+
+
+def test_h1_fails_its_permissions_erasure_passes_and_migration_until_they_are_measured() -> None:
+    model = gates.Model.from_json(passing_model())
+    results = passing_h1()
+    unmeasured = ("permissions", "erasure_passes", "migration")
+    for name in unmeasured:
+        del results[name]
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["H1"], results, model)}
+
+    assert gates.rung_verdict(list(found.values())) == "fail"
+    for name in unmeasured:
+        assert found[name].verdict == "fail"
+        assert [c.detail for c in found[name].checks] == ["not measured"]
 
 
 def test_spend_not_logged_fails_and_no_line_says_so() -> None:

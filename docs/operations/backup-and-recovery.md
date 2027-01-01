@@ -1165,16 +1165,16 @@ says; then:
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, with
-   `detail.reason: "head_unpublished"` for a text write or a delete, or `conflict` for a
-   write or a delete with `expected_revision`), a privacy removal that names it (409, with
-   no removal record written), and a hold release, or the store leg, the stale-copy step or
-   the owed thread purges of a governance pass, that would close a removal record, drop a
-   stale-copy entry, or settle an owed purge with nothing purged, at its address (the
-   namespace's release or the source's pass fails with the same 409 and runs again after the
-   reconcile); the reconcile publishes it again. `knowledge.bulk_delete` from a caller who
-   is not served that head, at an address where the caller is served no live document,
-   answers instead, as it does at that address without the head, but neither answers nor
-   retires a chunk there, which stays for whoever is served the head
+   `detail.reason: "head_unpublished"` for a text write, a metadata edit or a delete, or
+   `conflict` for a write or a delete with `expected_revision`), a privacy removal that
+   names it (409, with no removal record written), and a hold release, or the store leg,
+   the stale-copy step or the owed thread purges of a governance pass, that would close a
+   removal record, drop a stale-copy entry, or settle an owed purge with nothing purged, at
+   its address (the namespace's release or the source's pass fails with the same 409 and
+   runs again after the reconcile); the reconcile publishes it again. `knowledge.bulk_delete`
+   from a caller who is not served that head, at an address where the caller is served no
+   live document, answers instead, as it does at that address without the head, but neither
+   answers nor retires a chunk there, which stays for whoever is served the head
    ([labels](../architecture/labels.md#one-current-version-per-key)).
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address

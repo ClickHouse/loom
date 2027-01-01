@@ -250,8 +250,9 @@ async def test_the_first_pass_waits_the_wait_the_last_pass_chose(
             500.0,
             "interval",
         ),
-        # A lowered behind wait applies from the pass after the first: the row keeps no
-        # kind of wait, and 600 s is within the interval.
+        # A behind wait lowered from 600 to 60 under a day's interval: the row keeps no kind
+        # of wait, and the 600 s the last pass chose is within the interval, so the first
+        # pass keeps it and the lowered wait applies from the pass after it.
         (
             WorkerSpec("content_recount", DAY, AsyncMock(), behind_interval_seconds=60.0),
             DAY,

@@ -50,6 +50,7 @@ from server.knowledge.app import (
     vector_training,
 )
 from server.knowledge.domain import content_batch
+from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.knowledge.domain.org_lists import SummedVersion
 from server.knowledge.store import access_groups, pg_legal_holds, vector_codes
 from server.knowledge.store import org_lists as org_lists_store
@@ -91,10 +92,13 @@ def test_every_masked_table_is_a_content_table_keyed_by_version() -> None:
     shard_tables = {s.table for s in census.CONTENT_SHARD_SUBSTRATES}
     assert set(census.CONTENT_MASKS) <= shard_tables
     for table in store.MASKED:
-        key = {"doc_key8" if table == "postings" else "doc_key", "content_version"}
-        assert key <= columns[table], table
+        doc = "doc_key8" if table in POSTING_TABLES else "doc_key"
+        assert {doc, "content_version"} <= columns[table], table
     # Plaintext derived from a version's text, held keys and the moved per-document tables.
-    assert {"vector_codes", "chunk_terms", "postings", "held_keys", "vectors"} <= set(store.MASKED)
+    derived = {"vector_codes", "chunk_terms", "postings", "pair_postings", "vectors"}
+    assert derived | {"held_keys"} <= set(store.MASKED)
+    # A chunk's pairs go with the versions its postings go with.
+    assert store.MASKED["pair_postings"] == store.MASKED["postings"]
     assert {f"content.{t}" for t in census.CONTENT_MOVED} <= set(census.CONTENT_MASKS)
     # A dropped namespace leaves every table but its `placement` row and the pass's own.
     assert set(store.DROPPED) == set(columns) - {"placement", "pass_sets"}
@@ -120,10 +124,12 @@ def test_each_delete_reads_its_runs_keys_by_kind_with_its_tables_key_first() -> 
     heads = store.mask_sql("heads", ("head",), dropping=False)
     assert "(org_id, ns_id, doc_key, content_version, head_version) IN (SELECT" in heads
     assert store.mask_settings("heads") == patched
-    postings = store.mask_sql("postings", ("deleted",), dropping=False)
-    assert "(org_id, ns_id, doc_key8, content_version) IN (SELECT org_id, ns_id, " in postings
-    assert "reinterpretAsUInt64(reverse(substring(doc_key, 1, 8)))" in postings
-    assert store.mask_settings("postings") == {"allow_nondeterministic_mutations": 1}
+    for table in ("postings", "pair_postings"):
+        postings = store.mask_sql(table, ("deleted",), dropping=False)
+        assert postings.startswith(f"/* content:masking */ DELETE FROM {table} WHERE ")
+        assert "(org_id, ns_id, doc_key8, content_version) IN (SELECT org_id, ns_id, " in postings
+        assert "reinterpretAsUInt64(reverse(substring(doc_key, 1, 8)))" in postings
+        assert store.mask_settings(table) == {"allow_nondeterministic_mutations": 1}
     codes = store.mask_sql("vector_codes", ("erased",), dropping=True)
     assert "(org_id, ns_id, doc_key, content_version) IN (SELECT" in codes
     assert " OR (org_id, ns_id) IN (SELECT org_id, ns_id FROM pass_sets WHERE run = " in codes
@@ -159,6 +165,7 @@ def test_a_delete_that_takes_deleted_versions_leaves_those_restored_or_being_res
         "vector_codes",
         "chunk_terms",
         "postings",
+        "pair_postings",
         "embed_queue",
     }
 
@@ -896,6 +903,16 @@ async def test_a_group_a_batch_referenced_before_the_take_stays(
     names = [c[0] for c in compaction.calls]
     assert "delete_groups" not in names and names.count("hand_back") == 2
     assert result.groups == 0
+
+
+async def test_the_rewrite_takes_the_masked_parts_of_pair_postings(
+    shard: _Shard, compaction: _Compaction
+) -> None:
+    compaction.tables = [store.Masked("pair_postings", masked=True, patched=False)]
+    result = cc.Result()
+    await cc.compact_shard(5, result, 24)
+    assert [c[1] for c in _of(compaction.calls, "apply_mask")] == [("pair_postings",)]
+    assert (result.tables, result.statements) == (1, 1)
 
 
 async def test_patch_parts_are_rewritten_a_batch_at_a_time_and_sealed_masks_left(

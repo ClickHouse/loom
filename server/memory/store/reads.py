@@ -2357,8 +2357,10 @@ async def rows_at_keys(
     out, and a read that serves a key passes the request's. A write that decides on every
     row and answers its caller passes the caller's scope as `served` too: each row then
     says in `served` whether that scope admits it, beside the name it is stored under and
-    its label columns, for the audit row of a call that a row it was not served decided.
-    The read holds the request's store figures back by `label`
+    its label columns, for the audit row of a call that a row it was not served decided,
+    and of the live rows of other identities one that scope admits comes first, so a
+    caller that judges the key less the rows it is not served still finds a live one it
+    reads. The read holds the request's store figures back by `label`
     (`request_work.withhold_store_parts_under`): a plain one where the org may hold a
     labelled row. No key, no statement and no hold."""
     keys = sorted({k for k in memory_keys if k})
@@ -2369,10 +2371,11 @@ async def rows_at_keys(
     params: dict[str, Any] = {"org": org, "keys": keys}
     label = label_scope.without_requested(label)
     per_key = len(label_scope.read_names(label, table="loom.memory")) + 1
-    admitted = ""
+    admitted = served_first = ""
     if served is not None:
         term = label_scope.namespaces_sql(served, params, prefix="sv", table="loom.memory")
         admitted = f", namespace, label_set_id, input_namespaces, reach_removed, {term} AS served"
+        served_first = ", served DESC"
     sql = f"""
         SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
                tombstoned_at, content_sha256, cross_promoted_from_memory_id,
@@ -2381,7 +2384,7 @@ async def rows_at_keys(
         WHERE org = {{org:String}} AND /*label*/
           AND memory_key IN {{keys:Array(String)}}
         ORDER BY memory_key, (agent, user_id, session_id) = ('-', '-', '-') DESC,
-                 tombstoned_at IS NULL DESC
+                 tombstoned_at IS NULL DESC{served_first}
         LIMIT {per_key} BY memory_key
         {_SEQUENTIAL if sequential else ""}
         """

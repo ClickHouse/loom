@@ -95,17 +95,16 @@ def _judged_here(link: LinkRow) -> bool:
 
 async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
     """The links among `links` made from their stored memory as it is now, as they stand
-    for it (`standing`)."""
-    by_mid: dict[str, list[LinkRow]] = defaultdict(list)
-    for a in links:
-        by_mid[a["memory_id"]].append(a)
+    for it (`standing`): each head's links are those stored at its name and id
+    (`store.stored_at`)."""
+    held = store.by_stored(links)
     # The links handed in name their memories. The heads only decide which of those
     # links are current and none is served, so they are read whatever the request's scope.
     heads = await store.heads_by_identity(
         org, [store.linked_memory(a) for a in links], scope=WHOLE_NAMESPACE
     )
     with derived_once():  # each memory is asked for its trunk
-        return [a for h in heads for a in standing(org, h, by_mid.get(str(h["mid"]), []))]
+        return [a for h in heads for a in standing(org, h, held.get(store.stored_at(h), []))]
 
 
 async def stale_links(

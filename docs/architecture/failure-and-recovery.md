@@ -993,9 +993,10 @@ A hand-over stops the workers with the renewals current and is not a lapse. A sh
 the lease loop's renewals first and stops the workers only after the listeners and the
 instance row's stop write, so a lapse is judged as the renewals stood when the loop ended:
 the time the shutdown then takes does not count. The passes a hand-over cuts, or a shutdown
-whose renewals were current when the loop ended, run again at once after a restart, reruns
-included. A workers child reads no lapse either: its passes run in a process of their own
-and cannot hold the loop or the GIL its parent renews on. When a lapse cuts a pass:
+whose renewals were current when the loop ended, run again at once when the workers next
+start under the process that takes the lease, reruns included. A workers child reads no
+lapse either: its passes run in a process of their own and cannot hold the loop or the GIL
+its parent renews on. When a lapse cuts a pass:
 
 - a pass whose own hold ended within T/2 before the lapse was judged (the cut, or on a
   shutdown the end of the lease loop) is recorded `failed` with `LoopHeld` and waits at
