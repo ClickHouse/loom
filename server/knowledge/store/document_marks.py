@@ -861,21 +861,21 @@ async def namespace_open_counts(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """namespace -> its open marks a person can act on (no tombstone, not of returned
-    parts alone), for those of `namespaces` that hold one: one grouped read over
-    prefixes of the open table's key. The read scans the namespaces by name, so it holds
-    the request's store figures back where the org may hold a labelled row
-    (`request_work.withhold_store_parts_in`)."""
-    wanted = sorted(set(namespaces))
-    if not wanted:
-        return {}
-    await request_work.withhold_store_parts_in(org)
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT namespace, count() AS marks FROM {OPEN} FINAL WHERE org = {{org:String}}"
-        " AND namespace IN {nss:Array(String)} AND tombstoned_at IS NULL"
-        " AND returned_only = 0 GROUP BY namespace LIMIT {n:UInt32}",
-        {"org": org, "nss": wanted, "n": len(wanted)},
-    )
-    return {str(r["namespace"]): int(r["marks"]) for r in rows}
+    parts alone) on the documents the request is served (`_alarming`), for those of
+    `namespaces` that hold one: one grouped read over prefixes of the open table's key per
+    piece of the names a form field carries (`label_scope.pieces`), under that piece's
+    scope."""
+    client = ch or _default_client()
+    out: dict[str, int] = {}
+    for piece in label_scope.pieces(namespaces):
+        params: dict[str, Any] = {"org": org, "n": len(piece)}
+        served = await _alarming(org, piece, params)
+        rows = await client.query_all(
+            f"SELECT namespace, count() AS marks {served} GROUP BY namespace LIMIT {{n:UInt32}}",
+            params,
+        )
+        out.update({str(r["namespace"]): int(r["marks"]) for r in rows})
+    return out
 
 
 async def open_key_pages(
@@ -1175,18 +1175,20 @@ async def open_summary(
 
 async def _alarming(
     org: str,
-    namespace: str,
+    targets: Sequence[str],
     params: dict[str, Any],
-    exclude: Callable[[dict[str, Any]], str] | None,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
 ) -> str:
-    """'FROM <open table> FINAL WHERE …': the open marks under the namespace's own name
+    """'FROM <open table> FINAL WHERE …': the open marks under the own names of `targets`
     that alarm (some open part is not back to the text), on the documents `exclude` keeps
     (`excluded_sql`) and the request's label condition admits (`_served_open_set`, over
-    the target's own rows, `label_scope.without_shadows`): a worklist entry is addressed
-    in the namespace. The statement reads the open rows and documents of the name in the
-    granules it takes, a hidden document's too, so the request's store figures are decided
-    by the scope and the org before it (`request_work.decided_scope`), whatever it finds."""
-    scope = await request_work.decided_scope(org, [namespace])
+    the targets' own rows, `label_scope.without_shadows`): a worklist entry is addressed in
+    its namespace, and `namespace.list_mine` counts a namespace's marks beside its drafts,
+    which it counts under the namespace's own name. The statement reads the open rows and
+    documents of the names in the granules it takes, a hidden document's too, so the
+    request's store figures are decided by the scope and the org before it
+    (`request_work.decided_scope`), whatever it finds."""
+    scope = await request_work.decided_scope(org, targets)
     marked = " AND returned_only = 0" + excluded_sql(params, exclude)
     return _served_open_set(label_scope.without_shadows(scope), params, marked)
 
@@ -1202,7 +1204,7 @@ async def open_count(
     """How many open marks of the namespace alarm on the documents the request is served
     and `exclude` keeps (`_alarming`), counted up to `cap`."""
     params: dict[str, Any] = {"org": org, "cap": int(cap)}
-    served = await _alarming(org, namespace, params, exclude)
+    served = await _alarming(org, [namespace], params, exclude)
     rows = await (ch or _default_client()).query_all(
         f"SELECT count() AS n FROM (SELECT 1 {served} LIMIT {{cap:UInt32}})", params
     )
@@ -1222,7 +1224,7 @@ async def open_oldest(
     the oldest alarm first, at most `limit`: `source_uri`, `section_key`, `section_path`,
     `mark_id`, `worst_state` and `since`."""
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
-    served = await _alarming(org, namespace, params, exclude)
+    served = await _alarming(org, [namespace], params, exclude)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, section_key, section_path, toString(mark_id) AS mark_id,

@@ -1,20 +1,24 @@
-"""The `stale_section` kind of `namespace.worklist` counts and lists the open marks that
-alarm under the namespace's own name (`document_marks.open_count`, `open_oldest`). A mark
-holds no label column, so each statement keeps a mark only where the caller's label
-condition admits its document, as a stale list keeps one (`_served_open_set`), over the
-target's own rows: its entries are addressed in the namespace. Both statements read the
-open rows and documents of the name in the granules they take, a hidden document's too,
-so the request's store figures are decided by the scope and the org before them
-(`request_work.decided_scope`).
+"""Two reads count a namespace's open marks for a caller: the `stale_section` kind of
+`namespace.worklist`, which counts and lists the marks that alarm
+(`document_marks.open_count`, `open_oldest`), and the `open_marks` of a
+`namespace.list_mine` row asked with `include_review_counts`
+(`document_marks.namespace_open_counts`). A mark holds no label column, so each statement
+keeps a mark only where the caller's label condition admits its document, as a stale list
+keeps one (`_served_open_set`), over the namespace's own rows: a worklist entry is
+addressed in the namespace, and a row's drafts are counted under its own name. Each
+statement reads the open rows and documents of the name in the granules it takes, a
+hidden document's too, so the request's store figures are decided by the scope and the
+org before it (`request_work.decided_scope`). Label state that cannot be read fails the
+read, which each answers as it answers any failed read.
 
 The statements run on clickhouse-local against the production tables, and the client
 folds the rows and bytes each read into the request.
 
-A defect these fail on: a worklist whose count, entries, `Server-Timing` or ledger row
-tell a namespace that holds a document hidden from the caller, with an open mark, from
-one that holds none: a document under the namespace's name carrying a removal the caller
-does not hold, one carrying any removal where the removals could not be read, or another
-label set's document in the derived shadow.
+A defect these fail on: a count, a worklist entry, a `Server-Timing` or a ledger row that
+tells a namespace holding a document hidden from the caller, with an open mark, from one
+that holds none: a document under the namespace's name carrying a removal the caller does
+not hold, one carrying any removal where the removals could not be read, or another label
+set's document in the derived shadow.
 """
 
 from __future__ import annotations
@@ -29,13 +33,17 @@ from typing import Any
 import pytest
 
 import server.core.ch as ch_mod
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.core.ttl_cache import clear_all
+from server.identity.api.models import _MineEntry
+from server.identity.app import namespace_membership
 from server.knowledge.app import copy_freshness
 from server.knowledge.app import worklist as knowledge_worklist
 from server.memory.domain.worklist import Caller
+from server.observability import degradations
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, summarized
@@ -70,7 +78,13 @@ HIDING: dict[str, tuple[LabelScope, Doc]] = {
     ),
 }
 
-TABLES = ("documents", "document_parses", "document_open_marks", "document_marks")
+TABLES = (
+    "documents",
+    "document_parses",
+    "document_open_marks",
+    "document_marks",
+    "document_drafts",
+)
 
 
 def _documents(docs: Sequence[Doc]) -> list[str]:
@@ -128,8 +142,8 @@ class WorldCH:
 
 @pytest.fixture
 def world() -> Iterator[Callable[[Sequence[Doc]], Path]]:
-    """A database of the tables the kind reads, holding the documents given, each made
-    apart."""
+    """A database of the tables the two reads read, holding the documents given, each
+    made apart."""
     with tempfile.TemporaryDirectory(prefix="loom-worklist-world-") as root:
         made = 0
 
@@ -147,7 +161,8 @@ def world() -> Iterator[Callable[[Sequence[Doc]], Path]]:
 def scope_of(monkeypatch: pytest.MonkeyPatch) -> Callable[[LabelScope], None]:
     """Install a loader whose scope of NS is the one given, on the targets asked, under
     the ClickHouse memory authority, over a namespace with no withheld copy, where this
-    replica's org check has seen no label."""
+    replica's org check has seen no label, for a caller with no token, whose grant rows
+    decide where it publishes."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
 
     async def withheld(org: str, namespaces: Any, **_: Any) -> copy_freshness.Withheld:
@@ -177,25 +192,45 @@ def _request() -> Iterator[request_work.RequestWork]:
 
 @dataclasses.dataclass(frozen=True)
 class Listed:
-    """What the kind answered, what the request reported, and whether each statement was
-    sent with the request's figures already held back."""
+    """What a read answered, with what it noted in `degraded`, what the request reported,
+    and whether each statement was sent with the request's figures already held back."""
 
-    answer: tuple[int, bool, list[Any]]
+    answer: Any
+    degraded: list[str]
     timing: str
     ledger: dict[str, str]
     held: list[bool]
 
 
-async def _listed(path: Path, limit: int, monkeypatch: pytest.MonkeyPatch) -> Listed:
-    """The kind's answer for NS over the database under `path`, as an HTTP request reads
-    it."""
+async def _answered(read: Callable[[], Any], path: Path, monkeypatch: pytest.MonkeyPatch) -> Listed:
+    """What `read` answers over the database under `path`, as an HTTP request reads it."""
     clear_all()
     client = WorldCH(path)
     monkeypatch.setattr(ch_mod, "_ch", client)
-    with _request() as work:
-        answer = await knowledge_worklist.stale_sections(ORG, NS, limit, VIEWER)
+    with _request() as work, degradations.scoped():
+        answer = await read()
         timing = server_timing_header(1, narrowed=False)
-    return Listed(answer, timing, request_work_columns(work), client.held)
+        degraded = degradations.current()
+    return Listed(answer, degraded, timing, request_work_columns(work), client.held)
+
+
+async def _listed(path: Path, limit: int, monkeypatch: pytest.MonkeyPatch) -> Listed:
+    """The worklist kind's answer for NS, `limit` entries at most."""
+    return await _answered(
+        lambda: knowledge_worklist.stale_sections(ORG, NS, limit, VIEWER), path, monkeypatch
+    )
+
+
+async def _review_counts(path: Path, monkeypatch: pytest.MonkeyPatch) -> Listed:
+    """The review counts `namespace.list_mine` sets on a row of NS its caller writes:
+    `open_document_drafts` and `open_marks`."""
+
+    async def read() -> tuple[int | None, int | None]:
+        row = _MineEntry(namespace=NS, role="writer")
+        await namespace_membership._say_review_counts(ORG, [row])
+        return row.open_document_drafts, row.open_marks
+
+    return await _answered(read, path, monkeypatch)
 
 
 @pytest.mark.parametrize("limit", [10, 0], ids=["listed", "count only"])
@@ -238,3 +273,47 @@ async def test_a_plain_reader_is_listed_a_document_that_carries_a_removal(
     assert listed.answer[:2] == (2, False)
     assert [e.target_key for e in listed.answer[2]] == ["a.md", "d.md"]
     assert "ch;dur=" in listed.timing, listed.timing
+
+
+@pytest.mark.document_drafts
+@pytest.mark.parametrize("scope", sorted(HIDING))
+async def test_a_list_mine_rows_open_marks_count_a_hidden_document_as_none(
+    scope: str,
+    world: Callable[[Sequence[Doc]], Path],
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row of `namespace.list_mine` asked with `include_review_counts` counts the open
+    marks of the documents the caller is served under the namespace's own name, as its
+    drafts are counted: a namespace that holds a document the scope hides, with its mark,
+    answers the same `open_marks`, `Server-Timing` and ledger row as the namespace without
+    it, and neither carries store figures."""
+    found, hidden_doc = HIDING[scope]
+    scope_of(found)
+    none = await _review_counts(world([SERVED]), monkeypatch)
+    hidden = await _review_counts(world([SERVED, hidden_doc]), monkeypatch)
+    assert (hidden.answer, hidden.degraded) == (none.answer, none.degraded)
+    assert hidden.answer == (0, 1)
+    assert (hidden.timing, hidden.ledger) == (none.timing, none.ledger)
+    assert hidden.timing == "app;dur=1"
+    assert "out_ch_statements" not in hidden.ledger, hidden.ledger
+
+
+@pytest.mark.document_drafts
+async def test_a_list_mine_row_whose_label_state_is_unread_carries_no_count(
+    world: Callable[[Sequence[Doc]], Path],
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Where the label state cannot be read, no count of the row can be told from its
+    hidden rows: the row carries neither count, as after any failed count read, and
+    `degraded` names `review_counts_unread`."""
+    scope_of(LabelScope(targets=(NS,)))
+
+    async def unread(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    answered = await _review_counts(world([SERVED]), monkeypatch)
+    assert answered.answer == (None, None)
+    assert any("review_counts_unread" in str(note) for note in answered.degraded)

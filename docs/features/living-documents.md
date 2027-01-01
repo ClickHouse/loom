@@ -1921,7 +1921,10 @@ The answer carries the stored `rules` and `children_without`.
 - **No weekly reminder.** The weekly reminder covers namespaces, not collections. A
   collection's open drafts and open marks are counted for the people who can publish in
   it: `namespace.list_mine` with `include_review_counts: true` answers
-  `open_document_drafts` and `open_marks` on those rows, and null on the others.
+  `open_document_drafts` and `open_marks` on those rows, and null on the others. Each
+  counts only the drafts and marks of the collection's own documents the caller's labels
+  let them read; where the caller's label state cannot be read, the row carries null for
+  both and `degraded` names `review_counts_unread`.
 
 `collection.list` serves each collection's `document_rules`: null for one that holds
 none, and on every row when the rules could not be read, which `degraded` then names

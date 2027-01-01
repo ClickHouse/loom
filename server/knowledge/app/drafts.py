@@ -1134,7 +1134,9 @@ async def list_selection(
 async def review_counts(org: str, namespaces: Sequence[str]) -> dict[str, tuple[int, int]]:
     """namespace -> (its effective-open drafts, its open marks), 0 for none, for each of
     `namespaces`: what waits for a person who publishes there. One grouped read of each
-    table, side by side; the caller decided who may read the counts."""
+    table, side by side, each counting only what the request's label condition serves
+    under the namespaces' own names; the caller decided who may read the counts, and a
+    failed read, one of the label state included, raises."""
     if not namespaces:
         return {}
     drafts_by, marks_by = await asyncio.gather(
