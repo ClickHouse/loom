@@ -857,7 +857,10 @@ def _other_receiver(
 ) -> bool:
     # An explicit receiver can be absent from the ranking altogether.
     explicit = re.findall(
-        r"\b(?:on|for) (?:(?:a|an|the|another|my|our|this|that) )?(?:\w+::)*([A-Z]\w*)\b", prose
+        r"\b(?:on|for) (?:(?:a|an|the|another|my|our|this|that) )?"
+        r"(?:\w+\s*:(?!:)\s*)?(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?"
+        r"(?:\w+::)*([A-Z]\w*)\b",
+        prose,
     )
     if set(explicit) - {owner}:
         return True

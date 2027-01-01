@@ -339,6 +339,10 @@ async def test_qualified_calls_can_supply_an_independent_receiver(argument: str)
     "request_text",
     [
         "What does Pulse::signal return for a Clock?",
+        "What does Pulse::signal return for &Clock?",
+        "What does Pulse::signal return for &mut clocks::Clock?",
+        "What does Pulse::signal return on other: Clock?",
+        "What does Pulse::signal return on other: &mut Clock?",
         "I call signal() on another Clock. What happens?",
     ],
 )
