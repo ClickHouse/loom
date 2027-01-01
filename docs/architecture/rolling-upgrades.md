@@ -37930,6 +37930,49 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_refusal_fence.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1419. **`memory.evidence` takes a key's head under an open user or session axis from the
+      authority** (no migration, setting or wire field). Under a concrete agent and a `*`
+      user or session, N reads the key's head under the Postgres authority from the
+      authority (`pg_memory.heads_for_identity`), as its exact read does, and N-1 from
+      ClickHouse, which may not hold a write committed there yet. Until every replica runs
+      N, N-1 can answer such a read `found: false` right after a write, with the older
+      value after a revision or with a deleted memory until ClickHouse publishes the
+      change, and serves a reader that a revision's label leaves out the older version and
+      the turns its id links. Both builds read that head on `loom.memory`'s rules with no
+      version an open publication request lets in. N notes the head it serves for the
+      call's audit rows, so a labelled one takes its label there and the call's ledger row
+      keeps no argument; N-1 files those rows without the label and keeps the arguments. A
+      rollback needs no step. `tests/unit/test_memory_evidence_op.py`,
+      `tests/unit/test_audit_label_reads.py` and `tests/unit/test_pg_memory_reads.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1420. **A search at a past time takes each key's head, its rows and their count from the
+      versions the caller's labels admit.** For every caller whose labels read label
+      columns N takes the head of each key the legs rank, its rows and their count from
+      the versions the caller's labels admit, under each name apart for a caller that
+      reads a shadow, leaves out a key, or a name of it, whose deciding version is hidden,
+      and counts a consolidation after the record time only where the caller may read it;
+      N-1 takes them from every version under the name. Where a hidden version shares the
+      head version or lies above it, or was tagged `consolidated` after the record time,
+      the builds rank different keys and versions, so the hits, their `rank_score`,
+      `candidates_total` and the statements a request counts can differ between builds.
+      They also rank different keys for a caller that reads a shadow where no version is
+      hidden: a key under a name whose head today the caller may read but that held no
+      version at the record time, such as one a kept version or a move wrote after it,
+      passes the head test untested on N-1, and N tests it. A search has no cursor, so
+      each request answers whole on the build that serves it. On N the search's as-of
+      statement takes the label condition in its heads, rows, counts and consolidation,
+      and binds `w_s` for an `as_of` inside the DateTime range. Taking the head, its rows
+      and the consolidation from the versions the caller may read reads the label columns
+      of every version, and with `as_of` their start columns too: over 500,000 keys of
+      four versions, one in ten under a removal the caller lacks, it holds 8 percent more
+      memory about the record alone and 20 percent more with `as_of` for a caller that
+      reads no shadow, and 3 and 7 percent more for one that reads the shadow, with up to
+      7 percent more bytes, so a search near the limit on memory with the spill off that
+      N-1 answers can get its 422 on N. The change stores nothing, so a rollback needs no
+      step. `tests/unit/test_past_time_search_hidden_versions.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 1419. **A `conflicts.list` page cut inside a version goes on after its last row** (no
       migration, no setting; `row_cursor` and `next_row_cursor` on `conflicts.list`): N
       orders the rows of one version by the rest of `loom.memory`'s sort key after `org`,

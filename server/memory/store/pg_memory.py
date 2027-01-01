@@ -3806,6 +3806,7 @@ async def heads_for_identity(
     exclude_high_sensitivity: bool = False,
     retained_only: bool = False,
     own_kept: OwnKept | None = None,
+    requested: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """The live head of each key, by memory_key, with the identity's axes opened as
     `memory_repo.get_many_by_keys` opens them: '*' opens an axis, and under the wildcard
@@ -3815,7 +3816,8 @@ async def heads_for_identity(
     does. A head of a set read on the reader's own rows alone (`LabelScope.own_only`)
     answers only to the reader who wrote it, as `head_by_key` answers it. `own_kept`: the
     caller's own kept heads beside a user the read names (`_user_sql`), that user's head of
-    a key first."""
+    a key first. `requested` False leaves out a version an open publication request lets in
+    (`label_scope.without_requested`)."""
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     if not memory_keys or pg.unstorable(identity):
         return {}  # Postgres holds no such text, so no such key
@@ -3833,7 +3835,9 @@ async def heads_for_identity(
             continue
         args.append(value)
         where += f" AND {column} = ${len(args)}"
-    where += " AND " + await label_scope.where_pg(args, org=org, targets=[ns], table="loom.memory")
+    where += " AND " + await label_scope.where_pg(
+        args, org=org, targets=[ns], table="loom.memory", requested=requested
+    )
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     if exclude_high_sensitivity:
         where += " AND row->>'sensitivity' IS DISTINCT FROM 'high'"

@@ -173,6 +173,33 @@ async def test_heads_for_identity_read_the_readers_own_heads_of_a_set_a_limit_re
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("requested", [True, False])
+async def test_heads_for_identity_lets_in_a_requested_version_only_when_asked(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch, requested: bool
+) -> None:
+    """The reader holds an open publication request for a version in the shadow: the read
+    binds that version's id by default, and with `requested` False binds none of it, as
+    ClickHouse's `label_scope.where(..., requested=False)` renders it. Fails when the flag
+    does not reach the label condition."""
+    asked = str(uuid.uuid4())
+    scope = LabelScope(
+        targets=("n",),
+        org="o",
+        requested={"n~derived": (label_scope.RequestedRow(asked, 9, "c" * 64, "n"),)},
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await pg_memory.heads_for_identity(
+        ("o", "n", "a", "*", "*"), ["k"], scope=WHOLE_NAMESPACE, requested=requested
+    )
+    _sql, args = fake.only()
+    assert any(uuid.UUID(asked) in a for a in args if isinstance(a, list)) is requested
+
+
+@pytest.mark.asyncio
 async def test_heads_for_identity_reads_nothing_for_unstorable_text(fake: _PG) -> None:
     assert (
         await pg_memory.heads_for_identity(("o", "n", "a", "u", "s"), [NUL], scope=OWN_USER) == {}
