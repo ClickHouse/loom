@@ -41,6 +41,7 @@ from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.citation_pointer import MAX_STORED_BYTES
 from server.memory.domain.curator import MODE_OFF
+from server.memory.store.integrity import PRESENT_SQL
 from server.memory.store.rows import key_in_namespace
 
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
@@ -544,13 +545,17 @@ async def rows_by_key(
     *,
     statuses: Sequence[str],
     limit: int,
+    present: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The namespace's live rows under `keys` whose status is one of `statuses`, every
-    identity holding one: each with its `id` and full key. A key is held once by each
-    agent, user and session that wrote it, so the read stops at `limit` rows for each
-    slice of `keys` it sends. The rows are those the request reads as `pinned_rows` reads
-    them: its own rows of a set it reads on those alone, and no requested version. The
+    identity holding one: each with its `id` and full key. A person's kept version holds
+    the shared row's id and identity under the shadow: the two are one row here, and one
+    toward `limit`. A key is held once by each agent, user and session that wrote it, so
+    the read stops at `limit` rows for each slice of `keys` it sends. As in
+    `pinned_rows`, a set the caller reads only on their own rows yields only those rows.
+    The read excludes requested versions. With `present`, it also excludes expired rows
+    before the limit unless expiry only demotes them (`integrity.PRESENT_SQL`). The
     request's store figures are held back (`_held_scope`)."""
     scope = await _held_scope(org, namespace)
     if not keys:
@@ -562,7 +567,8 @@ async def rows_by_key(
         "lim": int(limit),
     }
     sql = label_scope.fill(
-        f"SELECT {_ROW} {_LIVE} AND memory_key IN {{keys:Array(String)}} LIMIT {{lim:UInt32}}",
+        f"SELECT DISTINCT {_ROW} {_LIVE} AND memory_key IN {{keys:Array(String)}}"
+        f"{f' AND {PRESENT_SQL}' if present else ''} LIMIT {{lim:UInt32}}",
         scope,
         params,
         table="loom.memory",
