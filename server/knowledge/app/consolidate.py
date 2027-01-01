@@ -56,21 +56,23 @@ to nobody and listed `label_item_gone`; the dry run counts those rows.
 The counts, and what they decide, go to a caller served every copy they count (`_served`):
 those of the survivor, of each retiring registration and of the tenant's other
 registrations kept without a reason. A copy read per item lives in a mirror, where each
-item's list decides who reads it, so no label state vouches that a caller reads them all: a
-request with a caller is answered the counts only where none of those registrations is read
-per item. A collection-wide copy lives in its home namespace, never in a derived shadow, so
-the rest is decided from the caller's removal entries alone. Both are decided before any
-count is read. Any other caller's dry run reads no copy: each count is null, no item is
-named, an outcome an option leaves to the counts is null, the survivor's readiness counts no
-copy, and no hash is answered (`counts_withheld`); its confirm is refused 422 before any
-count is read, `read_per_item` where a registration is read per item and
-`labels_leave_rows_out` where the caller's labels may hide a copy. Where the removals cannot
-be judged, every signed-in caller's dry run is answered so, noted `label_scope_unread` where
-they went unread and `label_removals_past_bound` past `label_removals_max`, and its confirm
-is refused 503 `label_state_unavailable`, retryable. So the labelled rows a per-item
-retirement leaves served to nobody are counted only for a request with no caller, and an
-offered grant counts a source's items only where the caller is served every copy of its
-namespace.
+item's list decides who reads it, so no label state vouches that a caller reads them all:
+while one of those registrations is read per item, the counts go only to a request that
+reads every copy, one with no principal and not narrowed to an audience
+(`reads_every_copy`), as every count of a mirror's copies does. A collection-wide copy
+lives in its home namespace, never in a derived shadow, so the rest is decided from the
+caller's removal entries alone. Both are decided before any count is read. Any other
+caller's dry run reads no copy: each count is null, no item is named, an outcome an option
+leaves to the counts is null, the survivor's readiness counts no copy, and no hash is
+answered (`counts_withheld`, with `read_per_item` where a registration is read per item);
+its confirm is refused 422 before any count is read, `read_per_item` where a registration
+is read per item and `labels_leave_rows_out` where the caller's labels may hide a copy.
+Where the removals cannot be judged, every signed-in caller's dry run is answered so, noted
+`label_scope_unread` where they went unread and `label_removals_past_bound` past
+`label_removals_max`, and its confirm is refused 503 `label_state_unavailable`, retryable.
+So the labelled rows a per-item retirement leaves served to nobody are counted only for a
+request that reads every copy, and an offered grant counts a source's items only where the
+caller is served every copy of its namespace.
 
 The op refuses 409 `consolidation_blocked`, before it reads any retiring registration's
 copies, while the survivor is not ready to take the tenant's copies (`_blocked`): its
@@ -97,7 +99,7 @@ from datetime import timedelta
 from typing import Any, Final, Literal
 
 from server.auth import authz, sharing
-from server.auth.context import current_auth
+from server.auth.context import current_auth, reads_every_copy
 from server.auth.fail_closed import keeping_unverified, private_answer
 from server.core import governance_journal, leases, request_work
 from server.core.background import bounded_gather
@@ -163,14 +165,17 @@ _PREVIEW_NEEDED: Final = (
 # not a setting: the most times a survivor's items may be stored across the tenant's
 # registrations kept without a reason, a rule the op's reference states
 COPIES_PER_ITEM_MAX: Final = 1.05
-# What a confirm by a caller, of registrations one of which is read per item, is told.
+# What a confirm that counts copies read per item, by a request that may not read every
+# copy, is told.
 _READ_PER_ITEM: Final = (
-    "a consolidation that counts copies read per item is not confirmed by a caller: each "
-    "item's list decides who reads such a copy, so no caller is vouched to read every copy "
-    "it counts, the survivor's, each retiring registration's and those of the tenant's "
-    "other registrations kept without a reason. Retire a duplicate with "
-    "knowledge.source.remove, or record why it stays with knowledge.source.update "
-    "(duplicate_reason)"
+    "a consolidation that counts copies read per item is confirmed only by a request with no "
+    "principal: each item's list decides who reads such a copy, so no caller is vouched to "
+    "read every copy it counts, the survivor's, each retiring registration's and those of "
+    "the tenant's other registrations kept without a reason. Finish it by hand: add the "
+    "entries of the duplicate's item list the survivor's lacks to the survivor "
+    "(knowledge.source.update with add_items), and once the survivor's next listing holds "
+    "them, remove the duplicate with its documents (knowledge.source.remove); or record why "
+    "it stays (knowledge.source.update with duplicate_reason)"
 )
 # What a confirm by a caller whose labels may hide a copy it counts is told.
 _LABELS_LEAVE_ROWS_OUT: Final = (
@@ -217,7 +222,8 @@ class _Retiring:
 class _Served:
     """Whether the caller is answered the counts over the copies the consolidation counts
     and what they decide (`counts`), decided before any count is read (`_served`); whether
-    they were withheld because a registration counted is read per item (`per_item`); and
+    they were withheld because a registration counted is read per item (`per_item`,
+    answered as `read_per_item`); and
     the tenant's other registrations, whose copies the survivor's readiness counts
     (`others`)."""
 
@@ -409,15 +415,17 @@ async def _served(
     the survivor, of each retiring registration and of the tenant's other registrations kept
     without a reason, whose copies the survivor's readiness counts (`_blocked`). A copy read
     per item lives in a mirror, where each item's list decides its reader, which no label
-    state vouches for: with one of those registrations read per item, a request with a
-    caller is answered no count, and its label state is not read. Otherwise the counts go
+    state vouches for: with one of those registrations read per item, only a request that
+    reads every copy (`reads_every_copy`: no principal, not narrowed to an audience) is
+    answered the counts, and another's label state is not read. Otherwise the counts go
     to a caller served every copy of each of their namespaces
     (`served_counts.copies_served`, which judges the namespace's removals alone). A confirm,
     which runs only for such a caller, refuses 503 a label state whose removals cannot be
     judged, unread or past `label_removals_max` (`refuse_unread`); a dry run withholds the
-    counts and notes why. A request with no caller has no reader to hide a copy from and is
-    answered them all, the labelled rows a per-item retirement leaves served to nobody
-    among them, which sit in any namespace's shadow under labels each item's list decides."""
+    counts and notes why. A request that reads every copy has no reader to hide one from
+    and is answered them all, the labelled rows a per-item retirement leaves served to
+    nobody among them, which sit in any namespace's shadow under labels each item's list
+    decides."""
     named = {survivor.source_id, *(s.source_id for s in retiring)}
     others = [
         r
@@ -425,7 +433,7 @@ async def _served(
         if r.source_id not in named and not r.duplicate_reason
     ]
     registrations = [survivor, *retiring, *others]
-    if current_auth() is not None and any(s.access in MIRROR_ACCESS for s in registrations):
+    if not reads_every_copy() and any(s.access in MIRROR_ACCESS for s in registrations):
         return _Served(False, True, others)
     counted = {s.namespace for s in registrations}
     kept = await served_counts.copies_served(
@@ -566,7 +574,7 @@ async def _shown(input: KnowledgeSourceConsolidateInput, plan: _Plan, r: _Retiri
         )
     if only_here:
         await _name(org, src, copies, first.only, view)
-        if src.access in MIRROR_ACCESS:  # counted only for a request with no caller
+        if src.access in MIRROR_ACCESS:  # counted only for a request that reads every copy
             await _labelled(org, copies, first.only, view)
     # Edges cite the source's documents in its namespace: a mirror's are never mined.
     tally = await decision_lineage.source_decisions(org, src.namespace, src.name)
@@ -1044,6 +1052,7 @@ def _answer(
         offers=offers,
         preview_sha256=plan.preview_sha256 if input.dry_run and plan.served.counts else "",
         counts_withheld=not plan.served.counts,
+        read_per_item=plan.served.per_item,
     )
 
 

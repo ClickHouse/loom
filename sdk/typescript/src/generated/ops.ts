@@ -15123,8 +15123,10 @@ export interface KnowledgeSourceConsolidateOutput {
   offers?: ConsolidateGrantOffer[];
   /** A dry run: send it back to confirm. It covers the registrations, the options and the live grants on every collection named and above, never the counts. '' when… */
   preview_sha256?: string;
-  /** True when a registration the consolidation counts is read per item, whose copies each item's list admits, or your labels may hide a copy in a namespace it… */
+  /** True when a registration the consolidation counts is read per item (read_per_item), or your labels may hide a copy in a namespace it counts, or the org's… */
   counts_withheld?: boolean;
+  /** True when the counts are withheld because a registration the consolidation counts is read per item, whose copies each item's list admits: only a request with… */
+  read_per_item?: boolean;
 }
 
 export interface KnowledgeSourceExcludeInput {

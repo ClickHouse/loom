@@ -25,6 +25,7 @@ from typing import Any, Literal
 
 import pytest
 
+from server.auth import context as auth_context
 from server.auth import namespace_labels
 from server.core import label_scope, naming
 from server.core.errors import BackendUnavailableError
@@ -309,6 +310,7 @@ def test_labelled_rows_are_counted_only_for_a_request_with_no_caller(
     world.labelled = {f"v1#{team.source_id}"}
     _labels(monkeypatch, labelled=labelled)
     monkeypatch.setattr(consolidate, "current_auth", lambda: object())
+    monkeypatch.setattr(auth_context, "current_auth", lambda: object())
     [retiring] = _call().retiring
     assert (retiring.only_here, retiring.labelled_rows, retiring.labelled_rows_truncated) == (
         None,
@@ -317,6 +319,7 @@ def test_labelled_rows_are_counted_only_for_a_request_with_no_caller(
     )
     assert ("rows_carrying_items", "") not in world.reads
     monkeypatch.setattr(consolidate, "current_auth", lambda: None)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: None)
     assert _call().retiring[0].labelled_rows == 1
 
 

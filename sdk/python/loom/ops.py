@@ -30830,6 +30830,7 @@ class KnowledgeSourceConsolidateOutput(TypedDict, total=False):
     offers: NotRequired[list["ConsolidateGrantOffer"]]
     preview_sha256: NotRequired[str]
     counts_withheld: NotRequired[bool]
+    read_per_item: NotRequired[bool]
 
 
 class ConsolidateRetiring(TypedDict, total=False):

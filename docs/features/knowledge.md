@@ -4966,10 +4966,27 @@ and a registration Duplicates does not list is refused (422, `not_central` or
 The counts go only to an admin served every copy they count: the survivor's, each
 retiring registration's and those of the upstream's other registrations kept without a
 reason. While one of those registrations is read per item, each item's list decides who
-reads its copies, so no admin is shown the counts and a confirm answers
-`VALIDATION_FAILED` (422, `reason: read_per_item`): remove such a duplicate with
-`knowledge.source.remove`, or record why it stays with its `duplicate_reason`. Only a
-request with no caller, as on a single-user server, consolidates it. Otherwise the counts
+reads its copies, so a request with a principal, or one narrowed to an audience, is shown
+no counts (`counts_withheld` and `read_per_item`), and its confirm answers
+`VALIDATION_FAILED` (422, `reason: read_per_item`). Only a request with no principal, as on
+a single-user server, consolidates it; the dialog gives the steps that finish it by hand:
+
+1. Grant the readers listed as losing reach who should keep reading, with the grants the
+   dialog offers.
+2. To keep the duplicate's items, add the entries of its item list the survivor's lacks
+   to the survivor with `knowledge.source.update` and `add_items`, to a survivor that
+   reads an item list. Send only the missing entries: one the survivor names in another
+   form replaces the survivor's.
+3. After the survivor's next complete listing, remove the duplicate with its documents
+   (`knowledge.source.remove` with `delete_documents: true`).
+
+Or keep the duplicate with `knowledge.source.update` and `duplicate_reason`. The survivor's
+items and the duplicate's copies end as a consolidation leaves them, but nothing is
+re-pointed first: where both copies are read per item, rows labelled with the duplicate's
+copy of an item both hold are served to nobody and listed for deletion, where a
+consolidation moves them to the survivor's copy; and where the duplicate is read
+collection-wide, the decisions mined from its copies are judged as for any removed source.
+None of the consolidation's checks runs. Otherwise the counts
 go only to an admin whose labels hide no copy in a namespace the consolidation counts:
 one that holds every lapsed removal entry of each of those namespaces. Any other admin's
 dry run answers `counts_withheld: true`, with each count null, no item named, an
@@ -4998,14 +5015,13 @@ each step is idempotent, so one sent again after a failure repeats none a previo
 finished. It answers `done` per registration, and lists
 no one losing reach: that is the dry run's to say.
 
-Where both copies are read per item, a confirm with no caller moves each labelled or kept
-row's entry for an item both hold to the survivor's copy, whose list then decides who
-reads the row.
-A label entry names a per-item copy, so a per-item registration whose survivor is read
-collection-wide cannot carry its rows over: while a labelled or kept row carries its copy
-of an item the survivor holds, the dry run and the confirm of a request with no caller
-answer `PRECONDITION_FAILED` (409, `reason: labels_not_repointable`). Pick a survivor read per item, or keep the
-registration with a reason. A row that another write moved while the confirm re-pointed
+Where both copies are read per item, a confirm with no principal moves each labelled or
+kept row's entry for an item both hold to the survivor's copy, whose list then decides who
+reads the row. A label entry names a per-item copy, so a per-item registration whose
+survivor is read collection-wide cannot carry its rows over: while a labelled or kept row
+carries its copy of an item the survivor holds, the dry run and the confirm of a request
+with no principal answer `PRECONDITION_FAILED` (409, `reason: labels_not_repointable`).
+Pick a survivor read per item, or keep the registration with a reason. A row that another write moved while the confirm re-pointed
 its label answers `OVERLOADED` (503, `reason: labels_moving`) before the registration is
 retired: send the same confirm again.
 

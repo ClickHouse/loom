@@ -28,7 +28,11 @@ const OPENS_UNVERIFIED =
 const NAMED = 20;
 // What a dry run whose counts are withheld says, in place of the confirm.
 const WITHHELD =
-  "Loom shows no counts, so you can't consolidate these registrations: a registration of this upstream may be read per item, whose copies each item's list admits, or your labels may hide copies they count. Remove a duplicate read per item, or record why it stays; otherwise an org admin whose labels hide no copy here can consolidate them.";
+  "Your labels may hide copies these registrations count, so Loom shows no counts and you can't consolidate them. An org admin whose labels hide no copy here can.";
+// What a dry run withheld because a registration is read per item says: no signed-in
+// admin consolidates it, so the dialog gives the steps that finish it by hand.
+const READ_PER_ITEM =
+  "A registration of this upstream is read per item, where each item's list decides who reads a copy, so Loom shows no counts and no signed-in admin can consolidate it here. To finish by hand, grant any reader listed above who should keep reading, add the entries of the duplicate's item list the survivor's lacks to the survivor (knowledge.source.update with add_items), and after the survivor's next complete listing remove the duplicate with its documents (knowledge.source.remove). Or record why it stays (knowledge.source.update with duplicate_reason). By hand, labelled rows carrying the duplicate's copies are not moved to the survivor's, and the survivor's readiness is not checked.";
 // What a dry run notes when it could not read the caller's labels, and what the dialog says.
 const LABELS_UNREAD_NOTE = "knowledge.source.consolidate: label_scope_unread";
 const LABELS_UNREAD =
@@ -76,10 +80,12 @@ function labelledLine(r: ConsolidateRetiring): string | null {
   return `${n} labelled or kept rows carry an item only it holds: after it retires they are served to nobody and listed for deletion.`;
 }
 
-/** Why a dry run answered no count: the caller's labels could not be read, the org holds
- *  more removal entries than the server reads, or a registration is read per item or the
+/** Why a dry run answered no count: a registration is read per item, the caller's labels
+ *  could not be read, the org holds more removal entries than the server reads, or the
  *  caller's labels may hide a copy. */
-function withheldLine(degraded: string[]): string {
+function withheldLine(a: ConsolidateAnswer): string {
+  if (a.read_per_item) return READ_PER_ITEM;
+  const degraded = a.degraded ?? [];
   if (degraded.some((note) => note.startsWith(LABELS_UNREAD_NOTE))) return LABELS_UNREAD;
   if (degraded.some((note) => note.startsWith(PAST_BOUND_NOTE))) return PAST_BOUND;
   return WITHHELD;
@@ -129,8 +135,9 @@ function grantMessage(o: ConsolidateOffer): string {
  * holds are extended into the survivor's, kept with a reason, or left to go with it. The
  * confirm sends the dry run's hash after a prompt; a dry run whose counts are withheld, as
  * they are where a registration is read per item or the admin's labels may hide a copy,
- * says so and offers no confirm. Only the newest call's answer is shown. `onClose` says
- * whether it ran.
+ * says so and offers no confirm, and one withheld because a registration is read per item
+ * gives the steps that finish it by hand. Only the newest call's answer is shown.
+ * `onClose` says whether it ran.
  */
 export function ConsolidateDialog({
   org,
@@ -306,7 +313,7 @@ export function ConsolidateDialog({
             )}
             {answer.counts_withheld && !done && (
               <p className="m-0 text-warn" role="status">
-                {withheldLine(answer.degraded ?? [])}
+                {withheldLine(answer)}
               </p>
             )}
             <section aria-label="Retiring registrations" className="space-y-2">

@@ -527,11 +527,13 @@ export interface ConsolidateAnswer {
   offers: ConsolidateOffer[];
   /** '' when `counts_withheld`: such a caller's confirm is refused. */
   preview_sha256: string;
-  /** A registration the consolidation counts is read per item, whose copies each item's
-   *  list admits, your labels may hide a copy in a namespace it counts, or Loom could not
-   *  judge them: no count is answered. No admin confirms one that counts copies read per
-   *  item; otherwise only an admin whose labels hide no copy there confirms it. */
+  /** A registration the consolidation counts is read per item (`read_per_item`), your
+   *  labels may hide a copy in a namespace it counts, or Loom could not judge them: no
+   *  count is answered, and only an admin whose labels hide no copy there confirms it. */
   counts_withheld: boolean;
+  /** The counts are withheld because a registration is read per item: no signed-in admin
+   *  confirms it, and it is finished by hand. Absent from an older server. */
+  read_per_item?: boolean;
   /** `<provider>: <effect>` notes of what the answer left out: a dry run that could not
    *  check a namespace for the caller lists none of its sources under an offer and notes
    *  `identity: source_opens_unverified`; one whose counts are withheld because your labels
