@@ -2280,25 +2280,31 @@ def _content_capacity_checks() -> list[tuple[str, str, str]]:
 
 
 def _content_compaction_checks() -> list[tuple[str, str, str]]:
-    """Under the Postgres authority, the `content_compaction` line: a WARN that the pass is
-    off while `erasure_reclaim_enabled` is false, reading nothing; otherwise a WARN for each
-    serving content shard whose rewrite waits for a writer replica past its compaction
-    bound, naming its warehouse, and one for the shards the cursor had no room to name,
-    read from the compaction worker's cursor, and from the registry only when a shard is
-    past its bound. Nothing under ClickHouse-only."""
+    """Under the Postgres authority, the `content_compaction` line, from the compaction
+    worker's cursor: a PASS when no shard waits past its bound, else a WARN for each serving
+    content shard whose rewrite waits for a writer replica past its compaction bound, naming
+    its warehouse, and one for the shards the cursor had no room to name. The content
+    directory's registry is read only for a shard past its bound.
+
+    While the worker is off (`erasure_reclaim_enabled` false), no look moves the cursor, so
+    the line says the pass is off and reads nothing. Nothing under ClickHouse-only."""
     import asyncio
 
     from server.core import pg
     from server.settings import settings
+    from server.workers.registry import enabled_worker_names
 
     if not pg.enabled():
         return []
-    if not settings.erasure_reclaim_enabled:
+    if "content_compaction" not in enabled_worker_names():
         # No look runs, so the cursor the last pass left says nothing now.
         off = (
             "the content compaction is off (LOOM_ERASURE_RECLAIM_ENABLED is false): no "
-            "content shard's masked rows are rewritten out of its parts, and they wait for "
-            "merges; set it true to run the pass"
+            "content shard runs the compaction pass "
+            "(docs/architecture/content-shards.md#the-compaction-pass), so the rows that "
+            "deletes masked stay in the parts until merges, and erased heads, finished hold "
+            "waits, unreferenced access groups and the centres of slices with an erased "
+            "version stay; set it true to run the pass"
         )
         return [("content_compaction", WARN, off)]
     from server.core import content_directory

@@ -2377,11 +2377,13 @@ for runs at the next pass over every shard, whole, and may wait up to one interv
 past its bound, with the hours past it and the command that records its warehouse's writer
 replicas, and of the shards the cursor had no room for. It reads the registry only for a
 shard past its bound, and skips one the registry no longer serves, which has nothing left to
-rewrite. With `erasure_reclaim_enabled` off no look moves the cursor, so the line warns that
-the pass is off and reads nothing. A waiting shard whose rewrite then fails moves to the
-failed shards, which the line does not check. The pass's worker status lists the waiting
-shards too (`deferred`), but the status row cuts that field at 200 characters, so it names
-only the first few.
+rewrite. While the worker is off (`erasure_reclaim_enabled` false) no look moves the cursor,
+so the line reads nothing and warns that no shard runs the pass: the rows that deletes
+masked wait for merges, and erased heads, finished hold waits, unreferenced groups and the
+centres of slices with an erased version stay. A waiting shard whose rewrite then fails
+moves to the failed shards, which the line does not check. The pass's worker status lists
+the waiting shards too (`deferred`), but the status row cuts that field at 200 characters,
+so it names only the first few.
 
 ### The space pass
 
