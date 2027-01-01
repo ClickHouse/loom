@@ -312,16 +312,20 @@ def generator_source(spec: corpus.Spec, total: int, count: int, batch: int) -> S
 
 def texts(path: Path) -> Iterator[tuple[int, str, str]]:
     """Each document of a JSONL file with its line's index and the directory of its path,
-    blank lines and documents with no text left out. ValueError at a line that is not a
-    JSON object, or a document that names no path: the directory layout deals it by that
-    directory."""
+    blank lines and documents with no text left out. ValueError at a line that is not UTF-8
+    or not a JSON object, or a document that names no path: the directory layout deals it
+    by that directory."""
     with path.open("rb") as f:
         for i, line in enumerate(f):
             if not line.strip():
                 continue
             try:
-                row = json.loads(line)
-            except ValueError as e:  # bad JSON, or bytes that do not decode
+                # Strict, as json.loads lets bytes through that spell a surrogate; utf-8-sig
+                # takes a byte order mark at the start of the file.
+                row = json.loads(line.decode("utf-8-sig"))
+            except UnicodeDecodeError as e:
+                raise ValueError(f"{path}, line {i + 1}: not UTF-8") from e
+            except ValueError as e:
                 raise ValueError(f"{path}, line {i + 1}: not a JSON object") from e
             if not isinstance(row, dict):
                 raise ValueError(f"{path}, line {i + 1}: not a JSON object")
@@ -330,7 +334,15 @@ def texts(path: Path) -> Iterator[tuple[int, str, str]]:
                 continue
             if not row.get("path"):
                 raise ValueError(f"{path}, line {i + 1}: a document names its path")
-            yield i, text, posixpath.dirname(str(row["path"]))
+            directory = posixpath.dirname(str(row["path"]))
+            try:
+                # A JSON escape can spell a lone surrogate, which the embedder's request and
+                # the directory's digest cannot encode.
+                text.encode()
+                directory.encode()
+            except UnicodeEncodeError as e:
+                raise ValueError(f"{path}, line {i + 1}: a lone surrogate, not UTF-8") from e
+            yield i, text, directory
 
 
 def chunk_texts(text: str, counter: Any) -> list[str]:
@@ -426,11 +438,11 @@ class Run:
     group_rows: dict[str, Counter[int]] = field(default_factory=lambda: defaultdict(Counter))
     wide_rows: Counter[str] = field(default_factory=Counter)
     # The directory namespace's documents by directory, in each of the `DEAL_SAMPLE`
-    # lowest-numbered of its groups to take a document, and those groups' numbers negated:
-    # a heap whose first entry is the largest.
+    # lowest-numbered of its groups to take a document.
     directories: dict[int, Counter[str | None]] = field(
         default_factory=lambda: defaultdict(Counter)
     )
+    # The sampled groups' numbers negated, a heap whose first entry is the largest group.
     sampled: list[int] = field(default_factory=list)
     rows: Counter[str] = field(default_factory=Counter)
     points: Points = field(default_factory=list)

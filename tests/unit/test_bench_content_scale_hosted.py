@@ -177,7 +177,7 @@ def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_
     undecodable = tmp_path / "undecodable.jsonl"
     undecodable.write_bytes(b'{"text": "a", "path": "a.md"}\n{"text": "caf\xe9"}\n')
     found = hosted.refusal(_args(*READY, "--texts", str(undecodable), "--model", model))
-    assert found == f"{undecodable}, line 2: not a JSON object"
+    assert found == f"{undecodable}, line 2: not UTF-8"
     missing = str(tmp_path / "missing.jsonl")
     assert missing in hosted.refusal(_args(*READY, "--texts", missing, "--model", model))
     assert "--cloud-org and --service" in hosted.refusal(_args("--hourly-usd", "9"))
@@ -193,14 +193,24 @@ def test_a_corpus_skips_blank_lines_and_names_the_line_it_cannot_read(tmp_path) 
     path.write_text(f"{named}\n\n{named}\n  \n")
     # Each document keeps its line's index, the blank lines between them counted.
     assert list(hosted.texts(path)) == [(0, "a b", "repo"), (2, "a b", "repo")]
-    # The file is read as UTF-8 whatever the locale's encoding.
-    path.write_bytes('{"text": "caf\u00e9", "path": "d\u00e9j\u00e0/a.md"}\n'.encode())
-    assert list(hosted.texts(path)) == [(0, "caf\u00e9", "d\u00e9j\u00e0")]
-    # Bad JSON and bytes that do not decode are both named by file and line.
-    undecodable = b'{"text": "caf\xe9", "path": "a.md"}'
-    for bad in (b'{"text": "a b" "path": "a.md"}', b'["a b"]', undecodable):
+    # A UTF-8 text and path decode to their characters, past a byte order mark.
+    accented = '{"text": "caf\u00e9", "path": "d\u00e9j\u00e0/a.md"}\n'.encode()
+    for data in (accented, b"\xef\xbb\xbf" + accented):
+        path.write_bytes(data)
+        assert list(hosted.texts(path)) == [(0, "caf\u00e9", "d\u00e9j\u00e0")]
+    # Bad JSON, bytes that do not decode, and an escaped lone surrogate in a text or a path
+    # are each named by file and line.
+    for bad, why in (
+        (b'{"text": "a b" "path": "a.md"}', "not a JSON object"),
+        (b'["a b"]', "not a JSON object"),
+        (b'{"text": "caf\xe9", "path": "a.md"}', "not UTF-8"),
+        # the bytes a surrogate would take in UTF-8, which json.loads of bytes lets through
+        (b'{"text": "a\xed\xa0\x80b", "path": "d/a.md"}', "not UTF-8"),
+        (b'{"text": "c\\ud800d", "path": "d/a.md"}', "a lone surrogate, not UTF-8"),
+        (b'{"text": "a b", "path": "d\\udc00/a.md"}', "a lone surrogate, not UTF-8"),
+    ):
         path.write_bytes(named.encode() + b"\n\n" + bad + b"\n")
-        with pytest.raises(ValueError, match=r"^.*c\.jsonl, line 3: not a JSON object$"):
+        with pytest.raises(ValueError, match=rf"^.*c\.jsonl, line 3: {why}$"):
             list(hosted.texts(path))
 
 
