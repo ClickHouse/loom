@@ -280,9 +280,11 @@ their in-flight writes. Include every API replica on Postgres. Each starts its
 own publication lanes even when another replica holds the worker lease. An older
 publisher rejects journal rows with nonempty phrases and can stall delivery.
 
-Until the live fleet reports support, Loom refuses writes with nonempty cues
-with HTTP 503 (`rollout_incomplete`), including bulk writes and imports. Writes
-without cues still work. Publication of already committed rows continues.
+Until the live fleet reports support, Loom refuses new rows with nonempty
+cues, including bulk writes and imports. A refused request can return HTTP 503
+(`rollout_incomplete`). If a bulk request with an idempotency key already
+committed an entry, check each result for `write_refused`. Writes without cues
+and publication of committed rows can continue.
 
 An older embedding worker can copy the cues from a stub while embedding only the
 answer. The stored cues then match the memory, so the orphan scan cannot detect
