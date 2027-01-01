@@ -36187,7 +36187,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_governance_counts_served.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1350. **A source worker's live read, and an unlink its two caller checks disagree on, mark
+1366. **A source worker's live read, and an unlink its two caller checks disagree on, mark
       the answer the server's when a grant could not be read** (no migration, no setting,
       no stored form, no wire field; `mcp_worker_protected._ProtectedRead.standing`,
       `fail_closed.keeping_unverified`, `mcp_worker_setup_link._unlinker`,
