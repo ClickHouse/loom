@@ -406,6 +406,8 @@ async def purge_keys(
     renamed: Mapping[str, str] = NONE_MOVED,
     with_ids: Mapping[str, Collection[str]] | None = None,
     both_names: bool = False,
+    held_there: Mapping[str, int] | None = None,
+    kept_there: Collection[str] = (),
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
     ValueError. `lineage` (the extractor's decisions, which alone have lineage edges and
@@ -428,10 +430,15 @@ async def purge_keys(
     beyond those its versions and head hold, as records and edges keep them once a
     retention window took the versions (`_purge_group`). `both_names`: a key whose rows
     under the namespace's name read clean then loses its rows under the key's other name
-    (`_purge_other_name`), and is confirmed only once neither name holds any; a decision
-    move's purge leaves them, since its copy takes the rows under the namespace's name
-    alone, and so does the purge of the records a user erasure finds under the name that
-    holds each. Answers the keys confirmed."""
+    (`_purge_other_name`), and is confirmed only once neither name holds any; the purge of
+    the records a user erasure finds under the name that holds each leaves them.
+    `held_there`: with `both_names`, the version of the newest row under each key's other
+    name its caller read under the key's review lease (a decision move's source side; none
+    for a key with no row there), at which the purge there finds that row or deletes
+    nothing there and leaves the key unconfirmed, for the caller to judge the row again.
+    `kept_there`: with `both_names`, the keys whose rows under the other name stay, as a
+    decision move leaves a served row there a person or a process stands behind: confirmed
+    once the namespace's name reads clean. Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []
@@ -466,6 +473,8 @@ async def purge_keys(
                         due_by=due_by,
                         saga=saga,
                         tag=tag,
+                        held_at=held_there,
+                        kept=kept_there,
                     )
                 if done and lineage:
                     done = await decision_lineage_links.erase_purged(
@@ -960,6 +969,8 @@ async def _purge_other_name(
     saga: str,
     tag: str,
     cited: bool = False,
+    held_at: Mapping[str, int] | None = None,
+    kept: Collection[str] = (),
 ) -> list[str]:
     """Of `keys`, whose rows under `namespace` read clean, those with nothing left under the
     key's other name either (`proposal_review.other_name`: the derived shadow, where a
@@ -971,22 +982,43 @@ async def _purge_other_name(
     was read from. A key whose rows there are not all gone yet is the caller's next
     call's. `cited`: before the group's steps there, the org's cached answers and
     precedents that cite a key with rows there go (`_drop_cited`), for a caller whose
-    purge under `namespace` deletes none of them."""
-    others = [other_name((org, namespace, *identity, k)) for k in keys]
+    purge under `namespace` deletes none of them. `held_at`: the version of each key's
+    newest row there its caller read (none for a key with no row read), checked before the
+    group's prune and again inside its fence (`_unmoved`): a key whose newest row there
+    stands at another version, a write since the read, leaves the group, keeps its rows
+    there and is not answered. `kept`: keys answered with their rows there left."""
+    todo = [k for k in keys if k not in kept]
+    if not todo:
+        return keys
+    others = [other_name((org, namespace, *identity, k)) for k in todo]
     other = others[0][1]
-    parts = list(ch_params.chunks_multi(keys, widths=_widths({}, {})))
+    parts = list(ch_params.chunks_multi(todo, widths=_widths({}, {})))
     clean = set(await _clean(org, other, identity, parts, {}, others, schemas=(SCHEMA_NAME,)))
-    held = [k for k in keys if k not in clean]
+    held = [k for k in todo if k not in clean]
     if not held:
         return keys
     if cited:
         await _drop_cited(org, namespace, held)
-    gone = set(
-        await _purge_group(
-            org, other, identity, held, vectors=vectors, due_by=due_by, saga=saga, tag=tag
-        )
-    )
-    return [k for k in keys if k in clean or k in gone]
+    gone: set[str] = set()
+    while held:
+        try:
+            gone = set(
+                await _purge_group(
+                    org,
+                    other,
+                    identity,
+                    held,
+                    vectors=vectors,
+                    due_by=due_by,
+                    saga=saga,
+                    tag=tag,
+                    held_at=held_at,
+                )
+            )
+            break
+        except HeadsMoved as e:
+            held = [k for k in held if k not in e.keys]
+    return [k for k in keys if k in kept or k in clean or k in gone]
 
 
 async def _drop_cited(org: str, namespace: str, keys: Sequence[str]) -> None:

@@ -21,6 +21,7 @@ from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.naming import is_shadow, shadow_of
 from server.erasure.app import saga_steps
 from server.knowledge.app import resting_documents
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision_moves
 from server.memory.app import decision_purge as app
 from server.memory.domain.labels import SUPERSEDED_TRACE
@@ -1078,7 +1079,7 @@ async def test_a_purge_under_the_other_name_alone_deletes_the_answers_citing_a_k
     assert world.cited == [] and world.log.count("after_graph@fence") == 2
 
 
-async def _a_decision_move(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+async def _a_copys_removal(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     _stored_apart(world)
     confirmed, stale = await decision_moves._purge(
         ORG, "team", ["decision:a"], until=time.monotonic() + 5, moved_to=None
@@ -1104,23 +1105,155 @@ async def _a_user_erasure(world: _World, monkeypatch: pytest.MonkeyPatch) -> Non
 
 @pytest.mark.parametrize(
     "purge",
-    [_a_decision_move, _a_user_erasure],
-    ids=["a decision move", "a user erasure's proven-query records"],
+    [_a_copys_removal, _a_user_erasure],
+    ids=["a move's copy removed at its target", "a user erasure's proven-query records"],
 )
 async def test_a_purge_of_one_name_leaves_the_rows_under_the_other(
     world: _World,
     monkeypatch: pytest.MonkeyPatch,
     purge: Callable[[_World, pytest.MonkeyPatch], Any],
 ) -> None:
-    """A decision move copies the rows under the namespace's name alone, and a user
-    erasure's census finds each proven-query record under the name that holds it and
-    judges its writers there: neither purge (`decision_moves._purge`,
-    `saga_steps._step_purge_proven_queries_by_user`) takes rows under the other name. Fails
-    when one does, as with `both_names`."""
+    """A decision move writes its copy under the target's name alone, so the removal of a
+    copy a stopped move left takes that name alone, and a user erasure's census finds each
+    proven-query record under the name that holds it and judges its writers there: neither
+    purge (`decision_moves._purge`, `saga_steps._step_purge_proven_queries_by_user`) takes
+    rows under the other name. Fails when one does, as with `both_names`."""
     world.instant = True
     await purge(world, monkeypatch)
     assert world.deleted_under and all(ns == "team" for _, ns in world.deleted_under)
     assert world.shadow_left == {"decision:a"} and len(world.fences) == 1
+
+
+def _moved_with_a_row_apart(world: _World, **there: Any) -> Any:
+    """The decision `decision:a` of `team` that a move copied and now purges: its served
+    head under `team`, and under the derived shadow's name the row an earlier build's
+    labelled write left there with the key's identity and id, served unless `there` says
+    otherwise, each name with a history. Answers the head under `team`."""
+    shadow = shadow_of("team")
+    a = _key("team", "decision:a")
+    head = _head("m-a")
+    world.heads = {
+        (ORG, *a): head,
+        (ORG, shadow, *a[1:]): _head(
+            "m-a", namespace=shadow, reach_removed=["r#0:set"], status="active", **there
+        ),
+    }
+    world.incarnations = {"decision:a": {"m-a"}}
+    world.versions_left = {"decision:a"}
+    world.shadow_left = {"decision:a"}
+    world.edges = {a: [_Edge(key=a, state="live", cause="", kept_by="", memory_id="m-a")]}
+    world.instant = True
+    return head
+
+
+def _authors(monkeypatch: pytest.MonkeyPatch, author: str | None) -> None:
+    """The author of the content of each row the move judges under the shadow's name
+    (`decision_lineage.content_authors_of`): None for one not read."""
+
+    async def authors(org: str, namespace: str, rows: list[Any]) -> dict[str, str]:
+        return {} if author is None else {r.memory_key: author for r in rows}
+
+    monkeypatch.setattr(decision_moves, "content_authors_of", authors, raising=False)
+
+
+_PLAIN = {
+    "pinned": False,
+    "verified_by": "",
+    "verified_sha256": "",
+    "tags": [],
+    "content_sha256": "sha-a",
+}
+
+
+@pytest.mark.parametrize("storage", ["clickhouse", "postgres"])
+@pytest.mark.parametrize(
+    "there",
+    [
+        {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE},
+        _PLAIN,
+    ],
+    ids=["history under a move back's tombstone", "a served row no one stands behind"],
+)
+async def test_a_moves_purge_takes_the_decisions_rows_under_the_source_s_shadow(
+    world: _World, monkeypatch: pytest.MonkeyPatch, storage: str, there: dict[str, Any]
+) -> None:
+    """A move copied the decision's rows under the source's name and purges the source
+    (`decision_moves.purge_moved`, the purge a move's source side runs). Fails when the
+    purge confirms the key with its rows under the source's derived shadow left: the
+    history under the tombstone a move back left there, or a served row a supersede that
+    failed left beside the head, would keep the decision's text there with the key's edges
+    written `deleted`, where no later erasure of the decision, which works on its key in
+    the target under both names, reaches it. Fails too when the edges are written before
+    the rows there are gone, or when, under Postgres, the authority's head there stays."""
+    monkeypatch.setattr(app.pg, "enabled", lambda: storage == "postgres")
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    shadow = shadow_of("team")
+    head = _moved_with_a_row_apart(world, **there)
+    assert await decision_moves.purge_moved(ORG, "team", {"decision:a": head}) == {"decision:a"}
+    steps = ("embeddings", "rows", "heads")
+    assert world.deleted_under == [(s, "team") for s in steps] + [(s, shadow) for s in steps]
+    assert world.shadow_left == set() and len(world.fences) == 2
+    if storage == "postgres":
+        assert world.pg_pairs == [[("team", "m-a")], [(shadow, "m-a")]] and world.heads == {}
+    last_delete = len(world.log) - 1 - world.log[::-1].index("heads_delete@fence")
+    assert last_delete < world.log.index("set_edge_state")
+
+
+@pytest.mark.parametrize(
+    ("there", "author"),
+    [
+        ({**_PLAIN, "pinned": True}, SYNC_WORKER_ACTOR),
+        (_PLAIN, "alice"),
+        (_PLAIN, None),
+    ],
+    ids=["pinned", "a person's edit", "its author not read"],
+)
+async def test_a_served_row_a_person_stands_behind_under_the_shadow_stays_through_a_move(
+    world: _World, monkeypatch: pytest.MonkeyPatch, there: dict[str, Any], author: str | None
+) -> None:
+    """The served row beside the head under the source's derived shadow is one a person
+    stands behind, as the cascade judges such a row (a pin, a person's edit, or an author
+    not read, which the frozen rule never guesses). Fails when the move's purge takes it,
+    a row its writer never asked to delete, or leaves the key unconfirmed for it: the
+    rows under the source's name go, the key is confirmed, and that row stays whole, as
+    the cascade's delete leaves such a row."""
+    _authors(monkeypatch, author)
+    shadow = shadow_of("team")
+    head = _moved_with_a_row_apart(world, **there)
+    assert await decision_moves.purge_moved(ORG, "team", {"decision:a": head}) == {"decision:a"}
+    assert world.deleted_under and all(ns == "team" for _, ns in world.deleted_under)
+    assert world.shadow_left == {"decision:a"} and len(world.fences) == 1
+    assert (ORG, shadow, *_key("team", "decision:a")[1:]) in world.heads
+    assert len(world.edge_writes) == 1
+
+
+async def test_a_row_written_under_the_shadow_since_the_moves_read_keeps_the_key_unconfirmed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pin, which takes no review lease, landed on the row under the source's derived
+    shadow after the move judged it as one no one stands behind. Fails when the purge takes
+    that row, which the pin now keeps, or confirms the key: the rows under the source's
+    name go, nothing under the shadow's name does, and no edge is written, so the move is
+    left `purging` and a later call judges the row again."""
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    shadow = shadow_of("team")
+    head = _moved_with_a_row_apart(world, **_PLAIN)
+    read = app.rows_under_other_name
+
+    async def read_before_the_pin(idents: list[Any]) -> dict[Any, Any]:
+        found = await read(idents)
+        return {i: SimpleNamespace(**(vars(row) | {"version": 6})) for i, row in found.items()}
+
+    monkeypatch.setattr(app, "rows_under_other_name", read_before_the_pin)
+    # One call: the purge is asked again only until its time is up.
+    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", 0.0)
+    assert await decision_moves.purge_moved(ORG, "team", {"decision:a": head}) == set()
+    assert world.deleted_under and all(ns == "team" for _, ns in world.deleted_under)
+    assert (
+        world.shadow_left == {"decision:a"}
+        and (ORG, shadow, *_key("team", "decision:a")[1:]) in world.heads
+    )
+    assert world.edge_writes == []
 
 
 async def test_the_names_only_the_group_holds_are_pruned_before_its_rows_go_and_after(

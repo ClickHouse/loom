@@ -41,7 +41,12 @@ recorded at the target before the ask is copied, or, for one filed while the cop
 right after the copy wrote it (`_carry_ask_labels`), so an erasure that reaches the label
 there finds the copy as it finds the ask. The lineage link set is then sent under the
 decision's new owner, with the scope links it held, and the decision purge removes every
-row of the key in the source namespace; its deletes run only while the source's head
+row of the key in the source namespace, under its derived shadow's name too (where a
+labelled write of an earlier build stored a decision), all but a served row there a person
+or a process stands behind, which stays, as the cascade's delete leaves one (`_apart`); a
+row there written since the move read it stays too, the key `purging` with its edges
+standing until a later call judges it again (`_finish_gone`). Its deletes run only while
+the source's head
 stands at the newest version the copy read, checked inside the fence that holds the key's
 writes back (`decision_purge.purge_keys`'s `held_at`), so a pin or an outcome, which take
 no review lease, written since the copy leaves the key `busy`. A decision's address names
@@ -92,7 +97,13 @@ from server.memory.app import (
     records,
 )
 from server.memory.app import decision_lineage_write as placing
-from server.memory.app.decision_lineage import decision_frozen_reason, memory_key_of, served
+from server.memory.app.decision_lineage import (
+    content_authors_of,
+    decision_frozen_reason,
+    frozen_by,
+    memory_key_of,
+    served,
+)
 from server.memory.app.decision_review import review_lease
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.provenance import acting_as, writer_actor
@@ -109,6 +120,7 @@ from server.memory.domain.lineage import (
     LineageEdge,
     MemoryKey,
     extractor_key,
+    orphan_marked,
     own_edges,
 )
 from server.memory.domain.record_kinds import KINDS
@@ -1295,6 +1307,49 @@ async def _link(
     return True
 
 
+class _Apart(NamedTuple):
+    """What the derived shadow of a move's source holds of its keys (`_apart`): the version
+    of each key's newest row there, and the keys whose row there stays."""
+
+    held: dict[str, int]
+    kept: frozenset[str]
+
+
+async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apart:
+    """The newest row of each of `memory_keys` under its other name
+    (`decision_purge.rows_under_other_name`: the derived shadow, where a labelled write of
+    an earlier build stored a decision with its identity and id), by its version, and the
+    keys whose row there is served with a person or a process behind it, judged as the
+    cascade judges the row beside a head (`frozen_by` over the row, its own kept edge and
+    the author of its content, an author not read keeping it and the orphaned purge's mark
+    keeping none). Read before any of the purge's deletes: the author is read from the
+    versions under `namespace` first. A move's purge takes every other row there, as the
+    cascade's delete of a decision takes both names, so no text of the decision stays
+    where no later erasure of it, which works on its key at the target, reaches."""
+    keys = {(org, *extractor_key(namespace, k)): k for k in memory_keys}
+    found = {
+        keys[i]: row for i, row in (await decision_purge.rows_under_other_name(list(keys))).items()
+    }
+    standing = {k: row for k, row in found.items() if served(row)}
+    kept: set[str] = set()
+    if standing:
+        with decision_reads(), own_write_reads():
+            edges = await decision_sources.edges_of_decisions(
+                org, [extractor_key(namespace, k) for k in standing]
+            )
+            authors = await content_authors_of(org, namespace, list(standing.values()))
+        for k, row in standing.items():
+            held = edges.get(extractor_key(namespace, k), [])
+            if orphan_marked(held):
+                continue
+            own = own_edges(str(row.memory_id), held)
+            edge = next((e for e in own if e.state == "kept"), None)
+            author = authors.get(k)
+            if author is None or frozen_by(row, edge, content_author=author):
+                kept.add(k)
+    return _Apart({k: int(row.version) for k, row in found.items()}, frozenset(kept))
+
+
 async def _purge(
     org: str,
     namespace: str,
@@ -1305,11 +1360,16 @@ async def _purge(
     renamed: Mapping[str, str] = NONE_MOVED,
     held: Mapping[str, int] | None = None,
     leased: Collection[str] = (),
+    both_names: bool = False,
     with_ids: Mapping[str, Collection[str]] | None = None,
 ) -> tuple[set[str], set[str]]:
     """The decision purge of each of `memory_keys` in `namespace`, a move's source side or a
     copy's removal at its target, called again while some are not yet confirmed (its
-    mutations are never awaited), until `until`. `moved_to`: the store that holds each
+    mutations are never awaited), until `until`. `both_names`, a move's source side: the
+    rows under each key's other name go too, but those a person or a process stands behind,
+    judged first (`_apart`) and passed with the version read there
+    (`decision_purge.purge_keys`' `both_names`); a copy is written under the target's name
+    alone, so its removal takes that name alone. `moved_to`: the store that holds each
     decision once its rows here are gone, at the key `renamed` names for it (its own for
     none), where a link another decision holds to it names it again (None for none: the link
     is dropped). `held`: the head version of each key the caller read under the review
@@ -1319,6 +1379,9 @@ async def _purge(
     confirmed, and those whose head moved before any of their deletes ran: a write since
     the read."""
     left = sorted(memory_keys)
+    apart = _Apart({}, frozenset())
+    if both_names and left:
+        apart = await _apart(org, namespace, left)
     confirmed: set[str] = set()
     stale: set[str] = set()
     # A call returned, so its deletes may have run: a head found moved after it is no
@@ -1340,6 +1403,9 @@ async def _purge(
                 moved_to=moved_to,
                 renamed=renamed,
                 with_ids=with_ids,
+                both_names=both_names,
+                held_there=apart.held,
+                kept_there=apart.kept,
             )
         except decision_purge.HeadsMoved as e:
             if not deleting:
@@ -1488,6 +1554,7 @@ async def _move_held(
         until=until,
         moved_to=to_store,
         renamed=renamed,
+        both_names=True,
         held=versions,
         leased=leased,
     )
@@ -1585,7 +1652,13 @@ async def _finish_gone(
         out |= dict.fromkeys((k for t, k in strays.items() if t not in removed), "purging")
     if landed:
         confirmed, _ = await _purge(
-            org, from_store, sorted(landed), until=until, moved_to=to_store, renamed=renamed
+            org,
+            from_store,
+            sorted(landed),
+            until=until,
+            moved_to=to_store,
+            renamed=renamed,
+            both_names=True,
         )
         out |= {k: "" if k in confirmed else "purging" for k in landed}
         await _audit_moved(
@@ -1775,9 +1848,10 @@ async def purge_moved(org: str, namespace: str, heads: Mapping[str, MemoryRow]) 
     """The decision purge of each decision of `heads` (key -> its head, read under its
     review lease, which the caller holds) in `namespace`, whose versions a narrowing
     copied into decisions of the mirror under other keys: its deletes run only while its
-    head stands at the version read, and a link another decision holds to it is dropped.
-    Called again while one is not confirmed, up to PURGE_WAIT_S. The keys confirmed, of
-    which none whose head moved since the read is."""
+    head stands at the version read, its rows under the derived shadow's name go too as a
+    move's source side's do (`_purge`'s `both_names`), and a link another decision holds to
+    it is dropped. Called again while one is not confirmed, up to PURGE_WAIT_S. The keys
+    confirmed, of which none whose head moved since the read is."""
     confirmed, _ = await _purge(
         org,
         namespace,
@@ -1786,6 +1860,7 @@ async def purge_moved(org: str, namespace: str, heads: Mapping[str, MemoryRow]) 
         moved_to=None,
         held={k: int(h.version) for k, h in heads.items()},
         leased=[str(h.memory_id) for h in heads.values()],
+        both_names=True,
     )
     return confirmed
 

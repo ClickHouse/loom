@@ -1397,10 +1397,25 @@ label: where the purge records one, the fence under the namespace's name recorde
 before any delete, from the tombstone there or, where the namespace held no head, from the
 row under the other name, so the label is read while the rows it comes from stand. The
 key's edges are written `deleted` only once neither name holds a row of it, so a purge
-confirmed leaves no copy of the decision's text in the shadow. A decision move's purge and
-the purge of the proven-query records a user erasure finds take the namespace's name
-alone: a move copies the rows under that name only, and the erasure's census finds each
-record under the name that holds it. The purge of what a privacy removal's version plan
+confirmed leaves no copy of the decision's text in the shadow. A decision move's purge of
+its source takes both names too, though the move copies the rows under the namespace's
+name only: a row left in the source's shadow would keep the decision's text where no later
+erasure of the decision, which works on its key in the target, reaches it. It reads each
+key's newest row under the other name first, under the decision's review lease, and keeps
+there only a served row a person or a process stands behind, judged as the cascade judges
+the row beside a head (a pin, an attestation, a person's edit, a recorded outcome or a
+restore, or an author not read, which the frozen rule never guesses), so the key is
+confirmed with that row left whole, as the cascade's delete leaves one; the history under
+a move back's tombstone, another hand's tombstone, a row in a status no verdict judges and
+a served row no one stands behind go (`decision_moves._apart`). The steps under the other
+name run only while the row there stands at the version read, checked before the prune and
+again inside the fence there (`purge_keys`' `held_there`): a pin written there since, which
+takes no review lease, keeps the row and leaves the key unconfirmed with its edges standing,
+so the cascade still reaches the row, and a move's purge that a later call finishes
+(`decision_moves._finish_gone`) judges it again. The removal of a move's copy
+and the purge of the proven-query records a user erasure finds take the namespace's name
+alone: a move writes its copy under the target's name only, and the erasure's census finds
+each record under the name that holds it. The purge of what a privacy removal's version plan
 takes under the other name (`decision_purge.purge_other_name`: the row beside the head, or
 the history the cascade's own purge left there) takes that name alone, with no lineage:
 the key's rows, records, edges and links under the namespace's name stay the decision's.
@@ -2620,8 +2635,10 @@ what an earlier one left.
   writes fewer rows than the count stops the move (`failed`) before the edges. Then
   the lineage link set is sent under the decision's owner in the namespace, with the
   scope links it held. Only for a key whose set was sent (else `busy`) the decision purge
-  removes every row of the key from the mirror with cause `moved`, which also erases the
-  links the mirror's owner held. A decision's address names the namespace that stores it,
+  removes every row of the key from the mirror with cause `moved`, under the mirror's
+  derived shadow too but a served row there a person or a process stands behind
+  ([the decision purge](#the-decision-purge)), which also erases the links the mirror's
+  owner held. A decision's address names the namespace that stores it,
   so it changes from `decision:<mirror>/<key>` to `decision:<namespace>/<key>`: the purge
   sends the set of each decision linking to the mirror address once, that link naming the
   namespace address by the same relation (`purge_keys`'s `moved_to`), under the review
@@ -2993,8 +3010,11 @@ reader still reads, so it is split by version rather than moved whole.
   row the decision's memory id or key names, or a link another decision holds to it: each
   names the whole decision, never a version, so no part can be told it is about, and a
   copy would show it to the readers of a part it may not speak of. The purge deletes them,
-  as a retired decision's purge does. Either way, the other sources' documents whose live
-  edges went with the decision are asked to be mined again, as for a retired one, once the
+  as a retired decision's purge does, and takes the decision's rows under the collection's
+  derived shadow as a move's purge of its source does
+  ([the decision purge](#the-decision-purge)). Either way, the other sources' documents
+  whose live edges went with the decision are asked to be mined again, as for a retired
+  one, once the
   move is done or the purge is confirmed, before the rows the change queued for the
   decision end; a move stopped at its copy asks too, so the decision left in the
   collection gets those edges back. One whose purge was not confirmed asks nothing, since

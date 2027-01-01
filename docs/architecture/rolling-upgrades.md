@@ -38476,6 +38476,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_residue.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1434. **A decision move's purge of its source takes the decision's rows under the source's
+      derived shadow, all but a served row there a person or a process stands behind** (no
+      migration, no setting, no wire field; `decision_moves._apart`, `decision_moves._purge`,
+      `decision_moves.purge_moved`, `decision_purge.purge_keys`,
+      `decision_purge._purge_other_name`). A labelled write of an earlier build stored some
+      decisions in the namespace's derived shadow with their identity and id. On N, the
+      purge a move runs at its source after its copy, the one a later call finishes once
+      the source's rows are gone (`decision_moves._finish_gone`), and a narrowing's purge of
+      a decision it split take each key's rows under the source's shadow's name too: the
+      history under a move back's tombstone, another hand's tombstone, a row in a status no
+      verdict judges, and a served row no one stands behind. Before its deletes N reads each
+      key's newest row there, one statement a purge, and for a served one the key's edges
+      and the author of its content, and it keeps a served row a person or a process stands
+      behind, as the cascade's delete keeps one, with the key confirmed; each purge call
+      then runs a residue check there too. The deletes there run only while the row there
+      stands at the version read, so a pin written since keeps the row and leaves the key
+      unconfirmed with its edges standing. N-1 purges the source's name alone and confirms
+      the key, so a decision N-1 moves keeps its rows under the source's shadow, its edges
+      written `deleted`, where no later pass on N finds them; the same holds for every
+      decision moved before the upgrade. A move N-1 left unconfirmed that N finishes takes
+      both names; one N left unconfirmed that N-1 finishes takes the source's name alone and
+      leaves the rows under the shadow's name. Both builds write the same rows otherwise,
+      and a rollback needs no step. `tests/unit/test_decision_moves.py`
+      (`test_a_moves_purge_takes_the_sources_rows_under_its_derived_shadow`,
+      `test_a_finished_move_purges_the_rows_under_the_sources_shadow_too`,
+      `test_a_copys_removal_takes_the_collections_name_alone`) and
+      `tests/unit/test_decision_purge.py`
+      (`test_a_moves_purge_takes_the_decisions_rows_under_the_source_s_shadow`,
+      `test_a_served_row_a_person_stands_behind_under_the_shadow_stays_through_a_move`,
+      `test_a_row_written_under_the_shadow_since_the_moves_read_keeps_the_key_unconfirmed`)
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
