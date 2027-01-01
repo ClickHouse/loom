@@ -4380,7 +4380,9 @@ async def _delete(
     may be that head's own at any version, as a metadata edit keeps an older version's and a
     deleted head can leave some below its tombstone, and stay for whoever is served it. Over
     a served live row the tombstone's commit refuses over any head above, one the request is
-    not served too (`head_refusal`, or a `conflict` when guarded)."""
+    not served too (`head_refusal`, or a `conflict` when guarded): the address holds one
+    head under the name, so the tombstone could land only by replacing that head, which no
+    read serves, and answering `deleted` without it would leave the row served."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     org, uri = input.org, input.source_uri

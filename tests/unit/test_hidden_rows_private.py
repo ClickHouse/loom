@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from server.core import label_scope, request_work
+from server.knowledge.app import writes
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.source_claims_fake import claims  # noqa: F401 — the module's source claims
 from tests.unit.test_hidden_removals_private import (
@@ -28,6 +29,9 @@ from tests.unit.test_hidden_removals_private import (
 from tests.unit.test_label_one_document import world  # noqa: F401 — fixture
 from tests.unit.test_record_write_cas import table  # noqa: F401 — fixture
 from tests.unit.test_working_memory_pg import store  # noqa: F401 — fixture
+
+# The refusal as written, before _noted_documents replaces it.
+_HEAD_REFUSAL = writes.head_refusal
 
 # ------------------------------------------------------------------------ knowledge.delete
 
@@ -384,6 +388,81 @@ async def test_under_postgres_a_delete_below_a_served_head_clickhouse_does_not_h
             await docs._delete()
         assert ("refusal c", False) in running.world.sent
     assert world.chunks == {docs.NS: 3} and docs.NS not in world.acted
+
+
+@pytest.mark.parametrize("guarded", [False, True], ids=["unguarded", "guarded"])
+async def test_under_postgres_a_served_row_below_a_head_clickhouse_does_not_hold_refuses_whatever_its_label(
+    world: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, guarded: bool
+) -> None:
+    """Fails when knowledge.delete of a live document its caller is served, under the
+    Postgres authority, below a head ClickHouse does not hold (one the read of the
+    document leaves out), answers, counts, logs or leaves the address otherwise when the
+    caller is not served that head (it carries a removal the caller does not hold) than
+    when it is. The address holds one head under the name, so the row's tombstone could
+    land only over that head, deleting a version no read serves: both refuse 409
+    `head_unpublished` at the tombstone's commit, or answer `conflict` naming the row read
+    when guarded, and delete, record and retire nothing, the head included."""
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store.pg_documents import HeadMoved
+    from tests.unit import test_label_one_document as docs
+
+    caplog.set_level(logging.WARNING)
+    docs._scope(monkeypatch, served=False, unheld="r9")
+    _org_labelled(monkeypatch, True)
+    running = _Running()
+    above = _noted_documents(world, monkeypatch, running, authority="postgres")
+    held: dict[str, dict[int, int]] = {}
+    _versioned_chunks(monkeypatch, running, held)
+    _real_delete_found(monkeypatch, running)
+    monkeypatch.setattr(docs.writes, "head_refusal", _HEAD_REFUSAL)  # as written
+    served = docs._doc(docs.NS, 1)
+
+    async def insert_one(row: dict[str, Any], *, over: int, **_: Any) -> None:
+        """The commit, which refuses a tombstone over a row below the head."""
+        running.note(f"commit {row['namespace']}")
+        assert above[docs.NS].version > over
+        raise HeadMoved(docs.URI)
+
+    async def head_versions(org: str, namespace: str, uris: Any) -> dict[str, int]:
+        running.note(f"head version {namespace}")
+        return {docs.URI: above[namespace].version}
+
+    async def head_columns(org: str, namespace: str, uris: Any, *_: Any, **__: Any) -> Any:
+        running.note(f"head row {namespace}")  # the read leaves the head out
+        return {docs.URI: {"source_uri": docs.URI, "version": served.version}}
+
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
+    monkeypatch.setattr(documents_repo, "head_versions", head_versions)
+    monkeypatch.setattr(documents_repo, "head_columns", head_columns)
+    fields = {"expected_revision": served.revision} if guarded else {}
+
+    async def delete() -> Any:
+        try:
+            return (await docs._delete(**fields)).model_dump()
+        except HeadMoved as refused:
+            return type(refused).__name__, refused.to_detail()
+
+    def address(removed: tuple[str, ...]) -> None:
+        world.live.clear()
+        world.put(served)
+        held[docs.NS] = {1: 3}
+        above[docs.NS] = documents_repo.DocumentHead(2, "", "-", 2, False, removed)
+
+    address(("r9",))
+    hidden = await _call(running, delete, caplog)
+    assert (world.live, held) == ({docs.NS: served}, {docs.NS: {1: 3}})
+    address(())
+    seen = await _call(running, delete, caplog)
+    assert hidden.answer == seen.answer
+    if guarded:
+        assert (seen.answer["outcome"], seen.answer["current"]["revision"]) == ("conflict", 1)
+    else:
+        assert seen.answer[0] == "HeadUnpublished"
+        assert seen.answer[1]["reason"] == "head_unpublished"
+    _same_request(hidden, seen)
+    assert (f"commit {docs.NS}", True) in hidden.sent
+    went = ("retire", "record", "leftovers")
+    assert [what for what, _ in hidden.sent if what.split()[0] in went] == []
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary (clickhouse-local)")
