@@ -22,9 +22,10 @@ counts once its writer stopped, in order: each op's most statements a call under
 its own, after a write that started each bucket's writer, the masking pass's deletes with
 their plans and reads, and keyed reads of each case with each timed round's figures, the
 warm ones after an untimed pass, and a refill search's rounds once its page's versions are
-ended; and the code partitions' parts read after the load and recorded. The rig's vector-growth section holds the recall
-across shards and, with a model, after 30 days of inserts. The results saver makes its
-file's directory when it is made. No server and no spend."""
+ended; and the code partitions' parts read after the load and recorded. The rig's
+vector-growth section holds the recall across shards and, with a model, after 30 days of
+inserts. The results saver makes its file's directory when it is made. No server and no
+spend."""
 
 from __future__ import annotations
 

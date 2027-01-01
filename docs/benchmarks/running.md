@@ -2453,8 +2453,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   queries in the second namespace after the documents a first search's page and margin
   showed had their versions ended; the worst case does the same after a deeper first page,
   with a rescoring that never stops early.
-- A resumed run writes the documents whose versions these sections ended again before it
-  checks its load.
+- A resumed run restores the versions these sections ended before it checks its load, and
+  writes a document again only where the masking pass deleted its version's code rows,
+  postings and chunk terms.
 - Right after the load, `vector_layout` holds the most parts a `vector_codes` partition of
   the run's namespaces holds, which the `vector_growth` gate records at rung `L`: the
   rig's recall and rows scanned do not depend on how the stack's merges split a partition.

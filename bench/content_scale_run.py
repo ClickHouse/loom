@@ -128,9 +128,10 @@ STEP_CALLS = {
 GETS = 1000  # documents each reader of the get gate gets at most
 # The keyed reads' refill and worst cases each search the first `KEYED_SEARCHES` queries in
 # `KEYED_NAMESPACE`, read whole, once a first search's page had its documents' versions
-# ended; the erasure section ends versions there too. No get reads that namespace, every
-# cell that reads it and the statements section run before, and a resumed run writes the
-# ended documents again (`load.load_documents`), so no other figure sees them.
+# ended; the erasure section ends versions there too. No get reads that namespace, and every
+# cell that reads it and the statements section run before. A resumed run restores the
+# versions the keyed searches ended, which no masking pass has reached, so the statements it
+# counts again find no second copy of their documents (`load.written_before`).
 KEYED_NAMESPACE = SCOPES["five"][1]
 KEYED_SEARCHES = 20
 # The rescoring margin of a worst-case search, in deviations: no stopping rule holds under

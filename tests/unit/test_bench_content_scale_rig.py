@@ -7,11 +7,12 @@ hybrid truth against a direct score of every row, namespace-wide chunks read by 
 and counted alone, equal scores at the fusion depth's cut kept by key, and the transitions:
 a cluster absent at training under the target at its calibrated probes and at the probes
 the recall check raises them to, which a raise to every list restores, the raise's growth up
-to every list, a row added since listed as the writer lists it, every transition written when every input is given, and
-one whose input is not left out for the gate to fail as not measured; a document's rows
-placed on one shard, a slice over shards against the same slice lone, and a slice whose
-inserts land far from its centres drifting past the gate's bound, its inserts short of the
-growth that makes a training due. Pure: no server."""
+to every list, a row added since listed as the writer lists it, of the ways a transition
+goes the one with the lowest `after` taken, every transition written when every input is
+given, and one whose input is not left out for the gate to fail as not measured; a
+document's rows placed on one shard, a slice over shards against the same slice lone, and a
+slice whose inserts land far from its centres drifting past the gate's bound, its inserts
+short of the growth that makes a training due. Pure: no server."""
 
 from __future__ import annotations
 
@@ -498,6 +499,28 @@ def test_a_row_added_after_a_training_joins_its_nearest_stored_centre(monkeypatc
     assert list(found) == [int(lists.ids[i]) for i in scores.argmax(axis=1)]
     # A training's own rows sit on the lists it assigned them.
     assert (rig.listed(lists, values[:2000]) == lists.rows).mean() > 0.95
+
+
+def test_of_the_ways_a_transition_goes_the_worst_is_the_one_with_the_lowest_after(
+    monkeypatch,
+) -> None:
+    # Tenfold growth in write order, then in random order: the first way has the lower
+    # `before`, the second the lower `after`, which alone fails the gate.
+    ways = iter([rig.Transition(0.90, 0.97, 3, 1.0), rig.Transition(0.93, 0.94, 3, 1.0)])
+
+    def transition(trained, now, kept, queries, *, seed):
+        return next(ways, rig.Transition(0.96, 0.99, 1, 1.0))
+
+    monkeypatch.setattr(rig, "transition", transition)
+    real = rig.Slice(np.zeros((160, 4), dtype=np.int8), np.ones(160, dtype=np.float32))
+
+    found = rig.transitions(real, np.zeros((1, 4)), seed=0)
+
+    assert found[rig.TENFOLD] == rig.Transition(0.93, 0.94, 3, 1.0)
+    section = {"transitions": {name: asdict(t) for name, t in found.items()}}
+    checks = {c.name: c for c in gates.transitions(section, gates.Model()).checks}
+    assert checks[rig.TENFOLD].verdict == "fail"
+    assert checks[rig.FIRST_HOUR].verdict == "pass"
 
 
 def test_kept_names_each_held_rows_place_in_the_training() -> None:

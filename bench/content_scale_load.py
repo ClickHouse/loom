@@ -11,10 +11,11 @@ batches make a training due. Once it is done, it runs the term statistics refres
 hourly worker does, each hour of term changes once it has settled (`term_statistics`), and
 waits for each slice's training to catch up (`trained`). A run that stopped part way is
 resumed on the same stack: a document already written is not written again, and its vectors
-are sent only where they did not all land. Rung H2 also places neighbour orgs of the
-ladder's own beside it (`neighbour`). It starts no server and answers no op, and it refuses
-a directory that holds an org not the ladder's: no caller's namespace is ever placed on a
-shard by it.
+are sent only where they did not all land; a version its last sections ended is restored, or
+written again once the masking pass took its index rows. Rung H2 also places neighbour orgs
+of the ladder's own beside it (`neighbour`). It starts no server and answers no op, and it
+refuses a directory that holds an org not the ladder's: no caller's namespace is ever placed
+on a shard by it.
 
 A search is measured in one of three cache states (`Cache`): warm, as the searches before it
 left the caches; cold data, the shards' filesystem caches dropped and every process's caches
@@ -471,6 +472,13 @@ _LANDED = (
     "AND ns_id = {ns_id:UInt64} AND doc_key IN {doc_keys:Array(FixedString(16))} "
     "AND model = {model:String} GROUP BY doc_key"
 )
+# The deleted versions of a resumed batch still indexed, keyed as `_LANDED` is: those whose
+# chunk terms are stored, which the masking pass deletes with their code rows and postings.
+_INDEXED = (
+    "SELECT DISTINCT doc_key, content_version FROM chunk_terms "
+    "WHERE content_version IN {versions:Array(UInt64)} AND org_id = {org_id:UInt64} "
+    "AND ns_id = {ns_id:UInt64} AND doc_key IN {doc_keys:Array(FixedString(16))}"
+)
 
 
 async def end_versions(entry: content_directory.Entry, uris: Collection[str]) -> int:
@@ -503,11 +511,55 @@ async def end_versions(entry: content_directory.Entry, uris: Collection[str]) ->
     return ended
 
 
+async def _restored(
+    entry: content_directory.Entry,
+    shard: ch.ContentShardClient,
+    ended: Sequence[StoredHead],
+    keys: Mapping[bytes, int],
+) -> set[bytes]:
+    """Of `ended`, the deleted heads of documents `keys` names, those whose version is still
+    indexed restored by their buckets' writers: the same version live again, so no second
+    copy of the document is searched beside it. The keys restored. RuntimeError for a
+    refused restore: nothing else writes these documents."""
+    if not ended:
+        return set()
+    rows = await shard.query_all(
+        _INDEXED,
+        {
+            "versions": sorted({h.content_version for h in ended}),
+            "org_id": entry.org_id,
+            "ns_id": entry.ns_id,
+            "doc_keys": sorted(bytes(h.doc_key) for h in ended),
+        },
+    )
+    indexed = {(bytes(r["doc_key"]), int(r["content_version"])) for r in rows}
+    restored = [h for h in ended if (bytes(h.doc_key), h.content_version) in indexed]
+    by_bucket: dict[int, list[Entry]] = {}
+    for h in restored:
+        key = bytes(h.doc_key)
+        bucket = content_directory.doc_bucket(key, entry.writer_buckets)
+        by_bucket.setdefault(bucket, []).append(
+            Entry(
+                source_uri=corpus.uri_of(keys[key]),
+                op=Op.RESTORE,
+                over=Read(h.content_version, h.head_version),
+                content_version=h.content_version,
+            )
+        )
+    for bucket, restores in sorted(by_bucket.items()):
+        refused = [r for r in await _write(entry, bucket, restores) if r is not None]
+        if refused:
+            raise RuntimeError(f"{len(refused)} restores refused, the first as {refused[0]}")
+    return {bytes(h.doc_key) for h in restored}
+
+
 async def written_before(
     entry: content_directory.Entry, indices: Sequence[int]
 ) -> dict[int, tuple[int, set[int]]]:
     """The documents of `indices` an earlier run wrote: each one's live content version and
-    the chunks whose vectors landed."""
+    the chunks whose vectors landed. A version that run's last sections ended is restored
+    first while the masking pass has left it indexed (`_restored`); once the pass took its
+    index rows, its document is left out, to be written again."""
     keys = {doc_address(corpus.uri_of(d)): d for d in indices}
     by_shard: dict[int, list[bytes]] = {}
     for k in keys:
@@ -516,8 +568,15 @@ async def written_before(
     out: dict[int, tuple[int, set[int]]] = {}
     for shard_id, part in by_shard.items():
         shard = await content_directory.writer_client(shard_id)
-        heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, part)
-        live = {bytes(h.doc_key): h.content_version for h in heads if h.state == "live"}
+        found = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, part)
+        heads = [h for hs in by_document(found).values() if (h := current(hs)) is not None]
+        ended = [h for h in heads if h.state == "deleted"]
+        restored = await _restored(entry, shard, ended, keys)
+        live = {
+            bytes(h.doc_key): h.content_version
+            for h in heads
+            if h.state == "live" or bytes(h.doc_key) in restored
+        }
         if not live:
             continue
         rows = await shard.query_all(
@@ -545,8 +604,9 @@ async def load_documents(
 ) -> tuple[Loaded, dict[int, int]]:
     """Documents `indices` of the corpus written into `entry`'s namespace, and each one's
     chunks. With `resume`, one an earlier run wrote is not drawn again: only its vectors
-    are, and only those that did not land are sent; one whose version that run's last
-    sections ended is written again over its ended head."""
+    are, and only those that did not land are sent. One whose version that run's last
+    sections ended is restored while that version is indexed, and written again over its
+    ended head once the masking pass took its index rows (`written_before`)."""
     before = await written_before(entry, indices) if resume else {}
     again: list[Embedded] = []
     counts: dict[int, int] = {}

@@ -413,7 +413,9 @@ def topics(slice_: Slice, documents: np.ndarray, *, seed: int) -> np.ndarray:
 
 
 def _worst(found: Sequence[Transition]) -> Transition:
-    return min(found, key=lambda t: (t.before, t.after))
+    """The way with the lowest `after`: it is never below `before`, being read at more
+    probes, so the gate passes a way on it."""
+    return min(found, key=lambda t: (t.after, t.before))
 
 
 def transitions(

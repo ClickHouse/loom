@@ -36,7 +36,9 @@ latency leg's searches at a rate, each answer complete, with the search service'
 counted and its busiest replica's CPU a second read from every replica's metric log, then
 the victim's beside the neighbour's load in a process of its own. And a directory layout's
 documents, each in its directory's group, which a reader granted it reads with the
-namespace-wide documents alone."""
+namespace-wide documents alone. A resumed load after the last sections ended a search's
+page: the versions the masking pass left indexed restored as they were and the others'
+documents written again, the search reading by key what it read before."""
 
 from __future__ import annotations
 
@@ -63,9 +65,11 @@ from bench import content_scale_rig as rig
 from bench import content_scale_run as run
 from bench import content_scale_slices as slices
 from server.core import ch, content_directory, rmt_carry
+from server.erasure.app import content_masking
 from server.erasure.store import content_passes
 from server.knowledge.app import content_search
 from server.knowledge.app import content_writer as cw
+from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.store import shard_writes, vector_codes
 from server.settings import settings
@@ -200,6 +204,76 @@ async def test_loaded_documents_answer_their_truth_alike_warm_and_cold(
             for found in pages.values():
                 assert found.reads.statements >= 1
                 assert found.reads.read_bytes > 0
+
+
+async def test_a_resumed_load_restores_the_ended_versions_the_masking_pass_left_indexed(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The earlier run's last sections ended a search's page, the masking pass reaching the
+    first two of its documents: a resumed load restores the others' versions as they were
+    and writes the two again, so the search reads by key what it read before. The pass
+    stages heads half a second old, not the recount's five minutes."""
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.5)
+    entry = await _namespace(shards, "ladder-resumed")
+    monkeypatch.setattr(load, "ORG", entry.org)
+    spec = corpus.Spec(seed=3, dims=load.width(entry), topics=8, words=40)
+    layout = corpus.Layout(DOCUMENTS, fixed_groups=GROUPS, wide_every=WIDE_EVERY)
+    docs = list(corpus.documents(spec, 0, DOCUMENTS))
+    await load.write_batch(entry, docs, layout)
+    shard = entry.shard_of_bucket(0)
+    client = await content_directory.writer_client(shard)
+    servers = await run.reached(shard, ch.get_client())
+    queries = corpus.queries(spec, 1)
+    search = load.search_of(
+        [entry.namespace], queries[0].text, range(GROUPS), whole_org=False, early=False
+    )
+
+    async def heads(uris: list[str]) -> dict[str, list[Any]]:
+        found = await shard_writes.heads_of(
+            client, entry.org_id, entry.ns_id, [doc_address(u) for u in uris]
+        )
+        by_key = {doc_address(u): u for u in uris}
+        out: dict[str, list[Any]] = {u: [] for u in uris}
+        for h in found:
+            out[by_key[bytes(h.doc_key)]].append(h)
+        return out
+
+    with load.generator_embeds(queries):
+        shown = [h.source_uri for h in (await search()).hits]
+        before, _ = await load.keyed(search, servers, load.Cache.WARM)
+    # A hit is a chunk: a document may show more than once.
+    page = list(dict.fromkeys(shown))
+    masked, indexed = page[:2], page[2:]
+    assert len(indexed) >= 2
+    versions = {u: hs[0].content_version for u, hs in (await heads(page)).items()}
+    await load.end_versions(entry, set(masked))
+    await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
+    # A task of its own: the pass sets its query tag on the context it runs in.
+    assert (await asyncio.create_task(content_masking.run([shard]))).shards == 1
+    await load.end_versions(entry, set(indexed))
+    terms = (
+        "SELECT count() AS n FROM chunk_terms WHERE content_version = {v:UInt64} "
+        "AND org_id = {o:UInt64} AND ns_id = {n:UInt64}"
+    )
+    ids = {"o": entry.org_id, "n": entry.ns_id}
+    for u in page:
+        [row] = await client.query_all(terms, {**ids, "v": versions[u]})
+        assert (int(row["n"]) > 0) == (u in indexed), u
+
+    resumed, _ = await load.load_documents(entry, spec, layout, list(range(DOCUMENTS)), resume=True)
+
+    assert resumed == load.Loaded(documents=DOCUMENTS, chunks=sum(len(d.texts) for d in docs))
+    found = await heads(page)
+    for u in indexed:
+        assert {h.content_version for h in found[u]} == {versions[u]}, u
+        assert cb.current(found[u]).state == "live", u
+    for u in masked:
+        head = cb.current(found[u])
+        assert head.state == "live" and head.content_version > versions[u], u
+    with load.generator_embeds(queries):
+        after, _ = await load.keyed(search, servers, load.Cache.WARM)
+        assert [h.source_uri for h in (await search()).hits] == shown
+    assert after == before
 
 
 async def test_a_directory_layout_lands_a_directorys_documents_in_one_readers_group(
