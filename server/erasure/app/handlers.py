@@ -917,21 +917,21 @@ async def _as_answered(
     *,
     notes: bool = True,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    """The ledger rows and the audit rows the caller is served as it reads them: an
-    erasure failure an older build wrote with the driver's text is cut, a copy's source is
-    named only to a caller who reads it, with one check per source of the rows given (each
-    call passes the rows of one page of one section), a legal hold op's, a source
-    removal's, a retention change's and an exclusion rule's counts are served only where
-    the caller's labels hide no row they count (`served_counts.audit_counts_shown`), the
-    namespaces of a changed default label, the namespace at the other end of a document
-    move, the namespaces a declassification dropped, the namespace a restored snapshot
-    was taken from and the namespace of a forked procedure's original only to one who
-    reads them, the namespaces an account's, a token's or a consent's row lists as held
-    only as the caller's read of the whole org shows them, beside the namespace the row
-    is filed under, and a repository group edit's members, or a trunk access change's
-    branches, only to one `code.repos` lists them to. With `notes` false, for rows the
-    call only decides about, a restricted namespace a check passes leaves no access row
-    (`readable_names`)."""
+    """The ledger rows and the audit rows the caller is served as it reads them: an erasure
+    failure an older build wrote with the driver's text is cut, a copy's source is named
+    only to a caller who reads it, with one check per source of the rows given (each call
+    passes the rows of one page of one section), a legal hold op's, a source removal's, a
+    retention change's and an exclusion rule's counts, and a source exclusion's `retired`,
+    are served only where the caller's labels hide no row they count
+    (`served_counts.audit_counts_shown`), the namespaces of a changed default label, the
+    namespace at the other end of a document move, the namespaces a declassification
+    dropped, the namespace a restored snapshot was taken from and the namespace of a forked
+    procedure's original only to one who reads them, the namespaces an account's, a token's
+    or a consent's row lists as held only as the caller's read of the whole org shows them,
+    beside the namespace the row is filed under, and a repository group edit's members, or a
+    trunk access change's branches, only to one `code.repos` lists them to. With `notes`
+    false, for rows the call only decides about, a restricted namespace a check passes
+    leaves no access row (`readable_names`)."""
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_names(
         org,

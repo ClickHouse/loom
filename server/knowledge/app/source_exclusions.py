@@ -38,6 +38,7 @@ ops start and store nothing for the source, and a call of this op writes the lis
 from __future__ import annotations
 
 import itertools
+from collections.abc import Iterable
 from typing import Any
 
 from server.core import request_work
@@ -277,7 +278,7 @@ async def handle_knowledge_source_exclude(
             # The label state the copies it retires are counted under: the audit row names
             # its lapsed removal entries, so that a reader is served `retired` only where
             # its labels hide none of those copies (`served_counts.audit_subject`).
-            await served_counts.counts_whole(src.org, src.namespace, op="knowledge.source.exclude")
+            await served_counts.record_labels(src.org, src.namespace)
         try:
             before: tuple[Exclusion, ...] | None = await held(src)
         except ExclusionsUnreadable:
@@ -305,15 +306,22 @@ async def handle_knowledge_source_exclude(
             await legal_holds.assert_not_held(
                 src.org, item.home, retired, verb="delete", named=named
             )
-        # The audit row keys only the entries let back in that the list held: a remove of
-        # an address it never held names no document, and keying one would hash a guess.
-        request_work.note_audit(
-            released_hmacs=sorted(
-                address_hmac(input.org, input.namespace, a)
-                for a in set(input.remove)
-                if domain.stored_uri(src, a) in listed
+        if scope is not None:
+            # The audit row names the list's changes by the entries, which inspect shows
+            # every reader of the namespace: each this call lists, an email thread at its
+            # first part's address whichever part was named, and each let back in that the
+            # list held, since a remove of an address it never held names no document and
+            # keying one would hash a guess. A mirrored source's list is shown to no
+            # reader, and its row names none of it (`exclude_audit_subject`).
+            note_list_changes(
+                src.org,
+                src.namespace,
+                listed=[
+                    *(entry.source_uri for entry in copies.values()),
+                    *listed.intersection(add),
+                ],
+                released=listed.intersection(remove),
             )
-        )
         if listed.intersection(remove):
             # Before the list is written: a call that fails between the two writes is
             # sent again, and only a list that still holds the entries asks for the
@@ -335,35 +343,56 @@ async def handle_knowledge_source_exclude(
     return KnowledgeSourceExcludeOutput(name=src.name, excluded=len(shown), retired=retired)
 
 
-def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> dict[str, Any]:
-    """Which source's list was changed, why, by how much and who asked: counts, the reason,
-    the requester sent (`audit_requester`), and the keyed hash (`address_hmac`) of each
-    address excluded and of each the handler noted it let back in from the list (what a
-    document check matches), never an address, an unkeyed hash of one, an upstream id or
-    a title. The caller is the row's actor.
+def note_list_changes(
+    org: str, namespace: str, *, listed: Iterable[str], released: Iterable[str]
+) -> None:
+    """Keep for the call's audit row (`exclude_audit_subject`) the keyed hash
+    (`address_hmac`) of each entry address the call lists, `listed`, and of each it let
+    back in from the list, `released`, each once and sorted."""
+    request_work.note_audit(
+        listed_hmacs=sorted({address_hmac(org, namespace, a) for a in listed}),
+        released_hmacs=sorted({address_hmac(org, namespace, a) for a in released}),
+    )
 
-    The list's entries are shown to every reader of the namespace, and so are the counts
-    and hashes of them. `retired` counts the copies the call retired, an email thread's
-    other parts among them, which are those the caller's label scope keeps: the row names
-    the lapsed removal entries of the namespace they were counted under (`LABELS_FIELD`,
-    `served_counts.labels`; null for a mirrored source's, whose copies no label scope
-    judges), and a reader is served the count only where its labels hide none of those
-    copies (`served_counts.audit_subject`)."""
-    return {
+
+def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> dict[str, Any]:
+    """Which source's list was changed, why, by how much and who asked: the reason, the
+    requester sent (`audit_requester`) and the list's size as list shows it (`excluded`),
+    never an address, an unkeyed hash of one, an upstream id or a title. The caller is the
+    row's actor.
+
+    For a source whose list every reader of the namespace is shown
+    (`knowledge.source.inspect`), the handler noted the list's changes by their entries
+    (`note_list_changes`): `add` counts the entries the call listed, an email thread once
+    at its first part's address whichever of its parts were named, and `address_hmacs`
+    holds their keyed hashes; `remove` counts the addresses sent to let back in, and
+    `released_hmacs` holds the keyed hash of each the list held. A document check matches
+    those hashes. `retired` counts the copies the call retired, an email thread's other
+    parts among them, which are those the caller's label scope keeps: the row names the
+    lapsed removal entries of the namespace they were counted under (`LABELS_FIELD`,
+    `served_counts.labels`), and a reader is served the count only where its labels hide
+    none of those copies (`served_counts.audit_subject`). A mirrored source's list is shown
+    to no reader, since each of its copies is shown only to the readers its access admits:
+    the handler notes none of its changes, and a row with no notes holds none of these."""
+    subject = {
         "org": input.org,
         "namespace": input.namespace,
         "name": response["name"],
         "reason": input.reason or "other",
         **audit_requester(input.org, input.namespace, input.requester),
-        "add": len(set(input.add)),
-        "remove": len(set(input.remove)),
         "excluded": response["excluded"],
+    }
+    notes = request_work.audit_notes()
+    if "listed_hmacs" not in notes:
+        return subject
+    return {
+        **subject,
+        "add": len(notes["listed_hmacs"]),
+        "remove": len(set(input.remove)),
         "retired": len(response["retired"]),
         LABELS_FIELD: served_counts.labels(),
-        "address_hmacs": sorted(
-            address_hmac(input.org, input.namespace, a) for a in set(input.add)
-        ),
-        "released_hmacs": list(request_work.audit_notes().get("released_hmacs", ())),
+        "address_hmacs": list(notes["listed_hmacs"]),
+        "released_hmacs": list(notes["released_hmacs"]),
     }
 
 
@@ -371,6 +400,7 @@ __all__ = [
     "exclude_audit_subject",
     "handle_knowledge_source_exclude",
     "held",
+    "note_list_changes",
     "refuses",
     "retire_held",
 ]

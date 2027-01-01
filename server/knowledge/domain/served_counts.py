@@ -49,8 +49,9 @@ RETENTION_EVENT: Final = "knowledge.source.set_retention"
 RULES_EVENT: Final = "knowledge.source.set_rules"
 EXCLUDE_EVENT: Final = "knowledge.source.exclude"
 # The subject keys each source event records its counts under. An exclusion's other fields
-# are its list's entries, which every reader of the namespace is shown
-# (`knowledge.source.inspect`).
+# name its list's entries, which every reader of the namespace is shown
+# (`knowledge.source.inspect`), and what its caller sent; a mirrored source's row, whose
+# list no reader is shown, records neither those entries nor `retired`.
 COUNT_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
     REMOVE_EVENT: ("documents_pending", "documents_on_hold"),
     RETENTION_EVENT: ("documents", "by_type"),

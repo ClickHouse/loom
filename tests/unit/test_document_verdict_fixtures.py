@@ -15,10 +15,11 @@ from typing import Any, get_args
 
 import pytest
 
+from server.core import request_work
 from server.erasure.app import hold_waits
 from server.knowledge.api.models_sources import KnowledgeSourceExcludeInput
 from server.knowledge.app import hold_release, removal_audit, speaker_documents
-from server.knowledge.app.source_exclusions import exclude_audit_subject
+from server.knowledge.app.source_exclusions import exclude_audit_subject, note_list_changes
 from server.knowledge.domain import served_counts
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.served_counts import NO_COUNTS
@@ -160,7 +161,10 @@ async def test_whole_purge_rows_carry_the_fixture_keys(
 def test_exclusion_rows_carry_the_fixture_keys() -> None:
     link = "https://drive.google.com/file/d/1AbC/view"
     input = KnowledgeSourceExcludeInput(org="acme", namespace="legal", name="a", add=[link])
-    subject = exclude_audit_subject(input, {"name": "a", "excluded": 1, "retired": [link]})
+    # The row of a source whose list every reader is shown, whose changes the handler noted.
+    with request_work.bind(request_work.RequestWork()):
+        note_list_changes("acme", "legal", listed=[link], released=[])
+        subject = exclude_audit_subject(input, {"name": "a", "excluded": 1, "retired": [link]})
     assert _key_sets("knowledge.source.exclude") == {frozenset(subject)}
     # As a reader whose labels may hide a copy it retired is answered it: `retired` null.
     cut = served_counts.audit_subject("knowledge.source.exclude", subject, NO_COUNTS)

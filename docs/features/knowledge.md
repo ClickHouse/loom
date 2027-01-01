@@ -4078,9 +4078,11 @@ part the call retires only the parts you named; the source's next turn retires t
   copies one
   `knowledge.delete` row with the reason `excluded`, except a mirrored source's, whose
   retirements write no such row since a mirror's counts are withheld. Neither holds an
-  address, an upstream id or a title. The exclusion row's `retired` counts the copies
-  your labels let you read; a reader whose labels may hide one of them reads it as null
-  beside `counts_withheld: true` ([audit](observability/audit.md)).
+  address, an upstream id or a title. The exclusion row keys the entries the list holds,
+  an email thread at its first part's address whichever part you named, and its
+  `retired` counts the copies your labels let you read; a reader whose labels may hide
+  one of them reads it as null beside `counts_withheld: true`. A mirrored source's row
+  holds no count and no hash ([audit](observability/audit.md)).
 
 A list Loom cannot decode is never read as empty. An assigned source with such a list is
 claimed by no turn, an upload in a running turn answers `CLAIM_LOST`, and `sync.status`

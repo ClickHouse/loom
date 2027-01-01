@@ -257,7 +257,9 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
       // Ids and kinds only: the row never holds a rule's value or note.
       return `${rulesLabel(subject)} for ${s("name")}`;
     case "knowledge.source.exclude": {
-      // Counts only: the row holds the addresses' hashes, never an address or a title.
+      // Counts only: the row holds the addresses' hashes, never an address or a title. A
+      // mirrored source's row holds no count, as its list is shown to no reader.
+      if (!("add" in subject) && !("remove" in subject)) return `Exclusion list changed for ${s("name")}`;
       const docs = (k: string) => {
         const n = Number(subject[k] ?? 0);
         return `${n} ${n === 1 ? "document" : "documents"}`;

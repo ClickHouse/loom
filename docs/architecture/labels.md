@@ -5951,8 +5951,9 @@ entry is not served, is listed by its address alone, with no title and no upstre
 a mirrored copy is. A claim names no upstream id for such an entry, so an assigned
 source's worker fetches and uploads that document each turn and is answered `unchanged`
 ([document sources](document-sources.md#a-sources-exclusion-list)). The call's audit row
-counts the copies it retired in `retired`, which a reader is served only where its labels
-hide none of them ([counts over every document](#counts-over-every-document)).
+keys the entries it lists, never a later part's address it was sent, and counts the
+copies it retired in `retired`, which a reader is served only where its labels hide none
+of them ([counts over every document](#counts-over-every-document)).
 
 A `document` rule of a source whose copies live in its namespace
 (`knowledge.source.set_rules`) resolves its address under the caller's label scope, its
@@ -7038,14 +7039,19 @@ caller counts every row. Where the caller's label scope cannot be read,
   `counts_whole` too, computes none.
 - A source's exclusion (`knowledge.source.exclude`) counts in `retired` the copies it
   retired, an email thread's other parts among them. Those are the copies its caller's
-  label scope keeps, so a copy another reader is not served can be among them. Its other
-  fields are the list's entries, their counts and their keyed hashes, which every reader
-  of the namespace is shown (`knowledge.source.inspect`), so the row goes to every reader
-  and a document check keeps its verdict. For a source whose copies live in the
-  namespace, the op takes `counts_whole` once its scope is taken, and the row names the
-  lapsed removal entries of the namespace the count was taken under (`label_hmacs`); a
-  mirrored source's row names none (`label_hmacs` null). The readers cut `retired` as
-  they cut the counts above.
+  label scope keeps, so a copy another reader is not served can be among them. For a
+  source whose copies live in the namespace, the row's other fields are the list's
+  entries, which every reader of the namespace is shown (`knowledge.source.inspect`),
+  and what the caller sent: `add` counts the entries the call listed and `address_hmacs`
+  holds their keyed hashes, an email thread's at its first part's address whichever of
+  its parts were named, so no hash names a later part the caller named; `remove` counts
+  the addresses sent to let back in, and `released_hmacs` keys those the list held. So
+  the row goes to every reader and a document check keeps its verdict. The op keeps the
+  label state of its scope (`served_counts.record_labels`), and the row names the lapsed
+  removal entries of the namespace the count was taken under (`label_hmacs`). The
+  readers cut `retired` as they cut the counts above. A mirrored source's list is shown
+  to no reader, so its row holds none of `add`, `remove`, `retired`, `label_hmacs` and
+  the hash lists, and `excluded` is 0, as list answers it.
 - Every reader of the namespace's audit lists the row, so `audit.list` and
   `erasure.export` cut its counts for each reader when the row is read
   (`served_counts.audit_counts_shown`, `served_counts.audit_subject`). A reader is served

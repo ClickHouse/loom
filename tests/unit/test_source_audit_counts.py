@@ -192,12 +192,16 @@ def _rules_row(w: GovWorld, hidden: bool) -> dict[str, Any]:
 def _written(
     event: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, hidden: bool
 ) -> dict[str, Any]:
-    """The subject the op of `event` writes in one world."""
+    """The subject the op of `event` writes in one world. An exclusion's op needs the
+    fixtures of `test_source_exclusions.py`, whose cases write its row through it
+    (`_counted`, `_audited` there), so it has no writer here."""
     if event == REMOVE:
         return _removal_row(request.getfixturevalue("fake"), monkeypatch, hidden)
     if event == RETENTION:
         return _retention_row(request.getfixturevalue("world"), hidden, dry_run=True)
-    return _rules_row(request.getfixturevalue("w"), hidden)
+    if event == RULES:
+        return _rules_row(request.getfixturevalue("w"), hidden)
+    raise ValueError(f"{event}: its row is written in test_source_exclusions.py")
 
 
 # ---- how a reader reads them ----

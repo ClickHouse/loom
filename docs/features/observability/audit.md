@@ -426,12 +426,15 @@ reader is served its counts only in an org that may hold no labelled row
 
 A source exclusion's `knowledge.source.exclude` row counts in `retired` the copies the
 call retired, an email thread's other parts among them, which are those its caller's
-labels let it read. Its other fields are the list's entries and their keyed hashes, which
-every reader of the namespace is shown, so the row goes to every reader of the namespace
-and a document check keeps its verdict. For a source whose copies live in the namespace,
-`label_hmacs` names the lapsed removal entries the count was taken under, and `retired`
-is served or read as null beside `counts_withheld: true` exactly as the counts above; a
-mirrored source's row has `label_hmacs` null.
+labels let it read. For a source whose copies live in the namespace, its other fields are
+the list's entries, which every reader of the namespace is shown, and what the caller
+sent: `add` and `address_hmacs` count and key the entries the call listed, an email thread
+once at its first part's address whichever part was named, and `released_hmacs` keys
+those let back in that the list held. So the row goes to every reader of the namespace
+and a document check keeps its verdict. `label_hmacs` names the lapsed removal entries
+the count was taken under, and `retired` is served or read as null beside
+`counts_withheld: true` exactly as the counts above. A mirrored source's row holds no
+count and no hash, as list and inspect show none of its list.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, an

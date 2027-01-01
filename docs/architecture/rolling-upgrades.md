@@ -38046,33 +38046,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step, and no operator step is needed. `tests/unit/test_document_rows_labels.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1424. **A source exclusion row's `retired` goes only to a reader whose labels hide none of
-      the copies it counts** (no migration, no setting, no wire field; a stored form: the
-      subject key `label_hmacs` of the `knowledge.source.exclude` audit subject;
+1424. **A source exclusion row keys only the list's entries, holds none of a mirrored
+      source's list, and serves `retired` only to a reader whose labels hide none of the
+      copies it counts** (no migration, no setting, no wire field; a stored form: the
+      `knowledge.source.exclude` audit subject, whose `add` and `address_hmacs` count and
+      key the entries the call listed, and its key `label_hmacs`;
       `served_counts.COUNT_FIELDS`, `source_exclusions.exclude_audit_subject`,
       `failure_reason.CUT_EVENTS`). `retired` counts the copies the call retired, an email
-      thread's other parts among them, which are those the caller's label scope keeps. The
-      row's other fields are the list's entries, their counts and their keyed hashes,
-      which every reader of the namespace is shown, so both builds serve the row itself to
-      every reader of the namespace. On N, the row of a source whose copies live in the
-      namespace names the lapsed removal entries of the namespace its count was taken
-      under (`label_hmacs`), and a mirrored source's row has `label_hmacs` null; N-1
-      writes no `label_hmacs`. N's `audit.list` and `erasure.export` serve `retired` to a
-      reader whose label scope keeps every row of the namespace and of its shadow and that
-      holds every entry the row names, and to a request with no caller; any other reader
-      reads `retired` null beside `counts_withheld: true` and without `label_hmacs`, and
-      `audit.list` answers the row with `row_hash` `''`. A row whose `label_hmacs` is
-      null, or that has none because N-1 wrote it, serves its `retired` on N to such a
-      reader only in an org that may hold no labelled row. N writes a snapshot's audit
-      tail without `retired` for every caller, and its evidence pack estimate adds no
-      stored length of these rows' subjects. N-1 serves `retired` to every reader of the
-      namespace, and serves a row N wrote as stored, `label_hmacs` included, whose keyed
-      hashes tell a reader nothing it can confirm. While both serve, one listing can
-      answer `retired` or null by the replica that serves it. The `knowledge.delete` row
-      the call's retirement writes for each page of retired copies is not judged by this
-      rule. A rollback needs no step, and no operator step is needed.
-      `tests/unit/test_source_exclusions.py` and `tests/unit/test_source_audit_counts.py`
-      check N's side; the mixed-version gate does not check this rule.
+      thread's other parts among them, which are those the caller's label scope keeps. On N,
+      the row of a source whose copies live in the namespace counts in `add` and keys in
+      `address_hmacs` the entries the call listed, an email thread once at its first part's
+      address whichever of its parts were named, and names the lapsed removal entries of the
+      namespace its count was taken under (`label_hmacs`). Its other fields are what the
+      caller sent and the list's entries, which every reader of the namespace is shown, so
+      both builds serve the row itself to every reader of the namespace. N writes a mirrored
+      source's row with its name, reason, requester and `excluded` 0 alone, as list and
+      inspect show none of its list. N-1 counts and keys the addresses sent, a later part's
+      among them, writes a mirrored source's row with its counts and hashes, and writes no
+      `label_hmacs`. N's `audit.list` and `erasure.export` serve `retired` to a reader whose
+      label scope keeps every row of the namespace and of its shadow and that holds every
+      entry the row names, and to a request with no caller; any other reader reads `retired`
+      null beside `counts_withheld: true` and without `label_hmacs`, and `audit.list`
+      answers the row with `row_hash` `''`. A row whose `label_hmacs` is null, or that has
+      none because N-1 wrote it, serves its `retired` on N to such a reader only in an org
+      that may hold no labelled row. N serves a row N-1 wrote otherwise as stored, so a hash
+      of a later part's address and a mirrored source's counts stay on it. N writes a
+      snapshot's audit tail without `retired` for every caller, and its evidence pack
+      estimate adds no stored length of these rows' subjects. N-1 serves `retired` to every
+      reader of the namespace, serves a row N wrote as stored, `label_hmacs` included, whose
+      keyed hashes tell a reader nothing it can confirm, and its dashboard words a mirrored
+      source's row N wrote as excluding 0 documents. While both serve, one listing can
+      answer `retired` or null by the replica that serves it. The `knowledge.delete` row the
+      call's retirement writes for each page of retired copies is not judged by this rule. A
+      rollback needs no step, and no operator step is needed.
+      `tests/unit/test_source_exclusions.py`, `tests/unit/test_source_audit_counts.py` and
+      `tests/unit/test_email_thread_put.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 
