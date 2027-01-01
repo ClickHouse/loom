@@ -18,8 +18,8 @@ the file, so it sees such twins as one definition. It names a definition only wh
 or a chunk of the comment's own file still has its id, leaves a comment out only where
 that file is deleted or its text no longer has the name, and otherwise names the path
 alone: the comment of a deleted definition stays while the file still says its name, in a
-call, a comment, `__all__` or another definition. A name like `read#2` beside a `read` of
-the file may be the parser's number for a second `read`, so it names the path alone too.
+call, a comment, `__all__` or another definition. A name ending in `#` and a number, like
+`read#2`, may be the parser's number for a second `read`, so it names the path alone too.
 """
 
 from __future__ import annotations
@@ -167,16 +167,14 @@ async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[d
 async def at_head(
     repo: Any, org: str, ns: str, comments: list[dict[str, Any]], *, after_ingest: bool = False
 ) -> tuple[list[dict[str, Any]], bool]:
-    """`comments` as the indexed head reads them, in their order. One keeps its
-    definition's name where a symbol row or a chunk of its file has that id, unless the
-    name looks numbered and a row of the file has it without the number, and a definition
-    shows its first comment. Every comment of a deleted file is left out, and one
-    whose definition's name the file's text no longer has. Any other names its path
-    alone. The flag is False where the index could not be read for these comments: each
-    then stands on its path. With `after_ingest` the caller has just written the index, and
-    a replica behind that write still holds what it removed, so the file, symbol and chunk
-    reads ask for sequential consistency (on a self-hosted cluster that waits for quorum
-    inserts only)."""
+    """`comments` as the indexed head reads them, in their order. One keeps its definition's name
+    where a symbol row or a chunk of its file has that id, unless the name ends in `#` and a number,
+    and a definition shows its first comment. Every comment of a deleted file is left out, and one
+    whose definition's name the file's text no longer has. Any other names its path alone. The flag
+    is False where the index could not be read for these comments: each then stands on its path.
+    With `after_ingest` the caller has just written the index, and a replica behind that write still
+    holds what it removed, so the file, symbol and chunk reads ask for sequential consistency (on a
+    self-hosted cluster that waits for quorum inserts only)."""
     if not comments:
         return comments, True
     reads = own_write_reads if after_ingest else nullcontext
@@ -189,7 +187,6 @@ async def at_head(
             live = [p for p in dict.fromkeys(str(c["path"]) for c in placed) if indexed.get(p)]
             rows = await _definition_rows(repo, org, ns, live)
             held = {(str(r["path"]), str(r["symbol_id"])) for r in rows}
-            named = {(str(r["path"]), str(r["qualified_name"])) for r in rows}
             # the chunks are kept per path, which the rows are not
             missing = [
                 c
@@ -224,8 +221,9 @@ async def at_head(
         tagged, said = chunks.get(path, (set(), set()))
         if (path, sid) in held or sid in tagged:
             # a method literally called `read#2` shares its id with a numbered second `read`,
-            # which takes it over once the method is gone
-            if unnumbered(name) != name and (path, unnumbered(name)) in named:
+            # which takes it over once the method is gone. The row of the plain `read` may be
+            # another file's, so nothing read here can tell the two apart
+            if unnumbered(name) != name:
                 out.append({**c, "symbol": ""})
             elif (path, sid) not in taken:
                 taken.add((path, sid))

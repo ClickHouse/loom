@@ -295,6 +295,8 @@ async def test_a_ranged_read_matches_the_definitions_of_the_range(
 
 
 def _reviews_table(*rows: str) -> CodeRepo:
+    if clickhouse_local.CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
     tables = ("code_pr_reviews", "code_files", "code_symbols", "code_pr_history")
     return CodeRepo(
         clickhouse_local.LocalCH(
@@ -1282,6 +1284,9 @@ _TS_LITERAL_BESIDE = _TS_TWINS.replace("}\n}\n", '}\n  "read#2"() { return 4; }\
 _TS_LITERAL_ALONE = 'class C {\n  "read#2"() { return 4; }\n}\n'
 _TS_NUMBER = 'class C {\n  "#2"() { return 1; }\n}\n'
 _TS_CASES = 'class C {\n  "case #1"() { return 1; }\n  case() { return 2; }\n}\n'
+# two called `case `: the parser numbers the second `case #2`
+_TS_CASE_TWINS = 'class C {\n  "case "() { return 1; }\n  static "case "() { return 3; }\n}\n'
+_TS_CASE_BESIDE = 'class C {\n  "case "() { return 1; }\n  "case #2"() { return 2; }\n}\n'
 
 
 @pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
@@ -1290,11 +1295,11 @@ _TS_CASES = 'class C {\n  "case #1"() { return 1; }\n  case() { return 2; }\n}\n
     [
         # once the method is gone the second `read` is numbered into its id
         (_TS_LITERAL_BESIDE, 4, _TS_TWINS, [("c0", "")]),
-        # alive beside a `read`, its name cannot be told from the parser's number
+        # alive, its name cannot be told from the parser's number, beside a `read` or not
         (_TS_LITERAL_BESIDE, 4, _TS_LITERAL_BESIDE, [("c0", "")]),
-        (_TS_LITERAL_ALONE, 2, _TS_LITERAL_ALONE, [("c0", "read#2")]),
-        # not a number of `case`
-        (_TS_CASES, 2, _TS_CASES, [("c0", "case #1")]),
+        (_TS_LITERAL_ALONE, 2, _TS_LITERAL_ALONE, [("c0", "")]),
+        (_TS_CASES, 2, _TS_CASES, [("c0", "")]),
+        (_TS_CASE_BESIDE, 3, _TS_CASE_TWINS, [("c0", "")]),
         # a `2` left in the file does not hold a name whose `read` is gone
         (_TS_LITERAL_ALONE, 2, "class C {\n  other() { return 2; }\n}\n", []),
         # a name that is only a number asks the file for the number, not for its class
@@ -1304,7 +1309,8 @@ _TS_CASES = 'class C {\n  "case #1"() { return 1; }\n  case() { return 2; }\n}\n
         "deleted-beside-twins",
         "alive-beside-twins",
         "alone",
-        "not-a-number",
+        "number-after-a-space",
+        "numbered-into-a-literal-beside-blank-twins",
         "only-a-digit",
         "only-a-number",
     ],
@@ -1321,6 +1327,21 @@ async def test_the_pack_does_not_name_a_definition_by_what_may_be_a_number(
     mirror = _Mirror(tmp_path, monkeypatch)
     on = [("w/items.ts", made_on, line)]
     assert await _pack_after(mirror, on, [("w/items.ts", head)], merged) == kept
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+@pytest.mark.parametrize(
+    "second",
+    [_TS_TWINS, "class C {\n  read() { return 1; }\n}\n"],
+    ids=["twins-in-both", "a-read-in-the-second"],
+)
+async def test_the_pack_does_not_name_a_number_whose_plain_row_another_file_took(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second: str, merged: bool
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    on = [("w/items.ts", _TS_LITERAL_BESIDE, 4)]
+    steps: list[tuple[str, str | None]] = [("w/items.ts", _TS_TWINS), ("w/items.tsx", second)]
+    assert await _pack_after(mirror, on, steps, merged) == [("c0", "")]
 
 
 async def test_a_numbered_name_only_a_chunk_tags_names_its_path_beside_the_plain_one() -> None:
