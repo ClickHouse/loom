@@ -3741,14 +3741,14 @@
           "default": 67108864,
           "minimum": 1,
           "type": "integer",
-          "description": "Logged payload bytes a content shard's restore reads at once while it replays a namespace, shared by its writer buckets, and holds of the batches it decided before it inserts what the shard lacks of them; a read or a page passes this by at most one batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and the heads of the batches whose outcome no record names; a parsed batch takes several times its payload. Read at each namespace; the default is an estimate."
+          "description": "Logged payload bytes a content shard's restore reads at once while it replays a namespace, shared by its writer buckets, and holds of the batches it decided before it inserts what the shard lacks of them; a read or a page passes this by at most one batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and the heads of the batches whose outcome no record names; a parsed batch takes several times its payload. Each namespace the restore brings back at once holds its own. Read at each namespace; the default is an estimate."
         },
         "content_restore_page_rows": {
           "default": 100,
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Batch log rows a content shard's restore reads at once while it replays a namespace (docs/architecture/content-shards.md#restore), shared by its writer buckets as content_restore_page_bytes is: each bucket holds the rows it read until their batches are decided. One row is one batch, whose size no setting bounds. Read at each namespace; the default is an estimate."
+          "description": "Batch log rows a content shard's restore reads at once while it replays a namespace (docs/architecture/content-shards.md#restore), shared by its writer buckets as content_restore_page_bytes is: each bucket holds the rows it read until their batches are decided. One row is one batch, whose size no setting bounds. Each namespace the restore brings back at once (knowledge_content_recount_now_concurrency) reads its own. Read at each namespace; the default is an estimate."
         },
         "content_restore_queue_page_rows": {
           "default": 10000,
@@ -5301,6 +5301,13 @@
           "minimum": 600,
           "type": "integer",
           "description": "Seconds between passes of the recount that corrects the term counts of each content namespace marked after a retried or lost count write (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_now_concurrency": {
+          "default": 8,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Statements a content restore runs at once across its namespaces, and term ranges a split's or a cutover's recount reads at once. In a restore, a namespace's steps hold one slot, and during its term_df recount each of its term ranges holds one instead. At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. The restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones its recount takes about 5 hours and slows the shard's other writes (docs/architecture/content-shards.md#restore)."
         },
         "knowledge_content_recount_pass_seconds": {
           "default": 3600,

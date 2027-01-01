@@ -1217,6 +1217,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
+    "server.memory.store.pg_memory:_unpublished_sql": (
+        "builds the statement of `unpublished`, which binds the caller's condition as "
+        "`admitted` and keeps a parked head only where it holds, and of `own_unpublished`, "
+        "which reads the calling writer's own deliveries and markers alone (`actor`) for a "
+        "read that waits for its caller's own writes; either answers revision numbers and a "
+        "parked flag, never row content"
+    ),
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": (
         f"{_WRITER_TESTED}, and its read of the writer's memory row at the key "
