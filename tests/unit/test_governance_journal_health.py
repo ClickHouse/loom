@@ -24,6 +24,7 @@ from server.workers import governance_journal_health as health_mod
 from server.workers import status_store
 from tests.fixtures.governance import JournalPg, MemoryJournalStore, genesis_pending, journal_env
 from tests.unit import clickhouse_local
+from tests.unit.test_cli_doctor import stub_doctor_client
 
 ROOT = Path(__file__).resolve().parents[2]
 ANCHOR = re.compile(r"docs/operations/[a-z-]+\.md#[a-z0-9-]+")
@@ -412,8 +413,7 @@ def test_readiness_registers_the_check_as_not_required() -> None:
 
 
 class DoctorClient:
-    """The doctor's client as a stand-in whose close takes `close_s` and counts its ends.
-    Its connect is patched out, and `_ch.disconnect` runs as it is."""
+    """The doctor's client as a stand-in whose close takes `close_s` and counts its ends."""
 
     def __init__(self, close_s: float = 0.0) -> None:
         self.close_s, self.closes = close_s, 0
@@ -421,19 +421,6 @@ class DoctorClient:
     async def disconnect(self) -> None:
         await asyncio.sleep(self.close_s)
         self.closes += 1
-
-
-def doctor_client(monkeypatch: pytest.MonkeyPatch, close_s: float = 0.0) -> DoctorClient:
-    from server.cli import doctor
-    from server.core import ch as ch_module
-
-    async def connect(*_: Any, **__: Any) -> None:
-        return None
-
-    client = DoctorClient(close_s)
-    monkeypatch.setattr(doctor, "connect_declared", connect)
-    monkeypatch.setattr(ch_module, "get_client", lambda: client)
-    return client
 
 
 @pytest.mark.parametrize("raises", [False, True])
@@ -463,7 +450,8 @@ def test_doctor_closes_the_postgres_pool_of_its_own_loop(
     monkeypatch.setattr(health_mod, "health", health)
     monkeypatch.setattr(health_mod, "store_setup", setup)
     monkeypatch.setattr(journal_store, "configured", lambda: "postgres")
-    client = doctor_client(monkeypatch)
+    client = DoctorClient()
+    stub_doctor_client(monkeypatch, client)
     name, grade, detail = doctor._doctor_governance_journal_check()
     assert name == "governance_journal"
     assert closed == loops
@@ -482,8 +470,7 @@ def test_doctor_closes_the_pool_when_a_close_runs_past_the_bound(
 ) -> None:
     """The journal answers at once under a 0.5 s bound, then the client's close or the
     pool's takes a second: the line is the journal's, and both closes run to their end
-    once, the pool's on the read's loop. Fails with ('FAIL', 'not checked: TimeoutError')
-    and the slow close cut."""
+    once, the pool's on the read's loop. Fails with the pool closed twice."""
     from server.cli import doctor
 
     closed: list[asyncio.AbstractEventLoop] = []
@@ -504,7 +491,8 @@ def test_doctor_closes_the_pool_when_a_close_runs_past_the_bound(
     monkeypatch.setattr(health_mod, "health", health)
     monkeypatch.setattr(health_mod, "store_setup", setup)
     monkeypatch.setattr(journal_store, "configured", lambda: "postgres")
-    client = doctor_client(monkeypatch, client_s)
+    client = DoctorClient(client_s)
+    stub_doctor_client(monkeypatch, client)
     monkeypatch.setattr(doctor, "_GOVERNANCE_JOURNAL_READ_S", 0.5)
     name, grade, detail = doctor._doctor_governance_journal_check()
     assert (name, grade) == ("governance_journal", "PASS")
@@ -581,8 +569,7 @@ def test_doctor_reads_the_setup_whenever_the_store_answered(
 
     monkeypatch.setattr(health_mod, "health", health)
     monkeypatch.setattr(health_mod, "store_setup", store_setup)
-    monkeypatch.setattr(journal_store, "configured", lambda: "bucket")
-    monkeypatch.setattr(doctor, "connect_declared", nothing)
+    stub_doctor_client(monkeypatch)
     monkeypatch.setattr(doctor, "disconnect", nothing)
     _, got, detail = doctor._doctor_governance_journal_check()
     assert got == grade
