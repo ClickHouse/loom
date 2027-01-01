@@ -1113,19 +1113,32 @@ def test_an_erasure_that_fails_keeps_its_operation_and_outcome(steps, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "failure",
+    ("failure", "kept"),
     [
-        RuntimeError("the driver lost its connection"),
-        PreconditionFailedError("release the accounts first", reason="too_many_spellings"),
+        (RuntimeError("the driver lost its connection"), ("", False, 1)),
+        (
+            BackendUnavailableError(
+                "ClickHouse is unavailable; check /v1/health and the server logs, then "
+                "restart it with `loom up`.",
+                operation="insert",
+                outcome_unknown=True,
+                retry_after_s=5,
+            ),
+            ("insert", True, 5),
+        ),
+        (OverloadedError("every pooled connection was busy", retry_after_s=30), ("", False, 30)),
+        (PreconditionFailedError("release the accounts first", reason="too_many_spellings"), None),
     ],
-    ids=["driver error", "refusal"],
+    ids=["driver error", "store outage", "overloaded", "refusal"],
 )
-def test_a_user_erasure_that_fails_names_what_finished(steps, monkeypatch, failure) -> None:
+def test_a_user_erasure_that_fails_names_what_finished(steps, monkeypatch, failure, kept) -> None:
     """The `erase_rows` erasure fails before it answers, after the erasure of kim's own
     namespaces completed: nothing is released and the error names `e-own`. A driver error
-    answers 503 asking for the removal again; a refusal goes out as it is, since its words
-    name its own remedy. Fails when the driver error goes out as a 500 with no lists, or the
-    refusal's words are replaced by a resend that meets it again."""
+    or a store's 503 answers 503 asking for the removal again, with the cause's
+    `operation`, `outcome_unknown` and wait, as the namespace erasure's does; a refusal goes
+    out as it is, since its words name its own remedy. Fails when the driver error goes out
+    as a 500, the store's 503 as it is, asking to restart the server, or the refusal's words
+    are replaced by a resend that meets it again."""
 
     async def erase_user(org: str, user_id: str, *, requester: str) -> Any:
         raise failure
@@ -1133,14 +1146,16 @@ def test_a_user_erasure_that_fails_names_what_finished(steps, monkeypatch, failu
     monkeypatch.setattr(erasure, "erase_user", erase_user)
     with pytest.raises(LoomServerError) as e:
         _remove(erase_rows=True)
-    if isinstance(failure, LoomServerError):
+    if kept is None:
         assert e.value is failure
     else:
         assert e.value.message == (
             "the erasure of what was filed under 'kim' as an end user failed before it "
             "answered, so the release after it did not run: send the removal again"
         )
-        assert e.value.extra.get("reason") == "removal_unfinished"
+        detail = e.value.to_detail()
+        assert (detail["code"], detail["reason"]) == ("BACKEND_UNAVAILABLE", "removal_unfinished")
+        assert (detail["operation"], detail["outcome_unknown"], detail["retry_after_s"]) == kept
     assert (e.value.extra["erasure_ids"], e.value.extra["released"]) == (["e-own"], [])
     assert "release" not in steps.names()
 

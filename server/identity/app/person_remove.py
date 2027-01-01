@@ -263,52 +263,54 @@ def _resend(names: list[str]) -> str:
 
 async def _erase_own(org: str, own: list[str], actor: str, again: str) -> str:
     """Erase the person's own namespaces `own` in one erasure: its id, once it completed
-    (`_completed`). Any failure before the erasure answered answers 503 ending with `again`,
-    a refusal too, with the cause's wait, `operation` and `outcome_unknown`: its
-    authorization reads what `_refuse_unread` just read, so it refuses only when that read
-    changed, and a resend reads it again."""
+    (`_completed`). Any failure before the erasure answered answers the 503 of
+    `_erasure_failed`, a refusal too: its authorization reads what `_refuse_unread` just
+    read, so it refuses only when that read changed, and a resend reads it again."""
     try:
         erased = await namespace_purge.erase_namespaces(
             org, own, requester=actor, external=True, answers_its_id=True
         )
     except Exception as e:  # re-raised as 503 naming the removal that finishes it
-        cause = e.extra if isinstance(e, LoomServerError) else {}
-        log.exception(
-            "person.remove: the erasure in org %s failed, reason %s",
-            log_value(org),
-            log_value(cause.get("reason") or "none"),
-        )
-        # The dashboard shows this message as it is, so it names no wire field; the cause's
-        # own text, which can ask for some other step, and its reason stay in the log above.
-        raise BackendUnavailableError(
-            f"the erasure of {', '.join(map(quoted_name, own))} failed before it answered, "
-            f"so the release after it did not run: {again}",
-            operation=cause.get("operation") or "",
-            outcome_unknown=bool(cause.get("outcome_unknown")),
-            reason="removal_unfinished",
-            retry_after_s=cause.get("retry_after_s") or 1,
-        ) from e
+        raise _erasure_failed(org, ", ".join(map(quoted_name, own)), again, e) from e
     return _completed(erased.erasure_id, erased.status, again)
 
 
 async def _erase_rows(org: str, person: str, actor: str) -> str:
     """Erase what was filed under `person` as an end user (`erase_user`): its id, once it
-    completed (`_completed`). Its refusals go out as they are, since each names its own
-    remedy (a 409 `too_many_spellings` asks for a release first); any other failure answers
-    503 asking for the removal again."""
+    completed (`_completed`). Its refusals (4xx) go out as they are, since each names its
+    own remedy (a 409 `too_many_spellings` asks for a release first); any other failure, a
+    store's 503 too, answers the 503 of `_erasure_failed`."""
     try:
         erased = await erasure.erase_user(org, person, requester=actor)
-    except LoomServerError:
-        raise
-    except Exception as e:  # re-raised as 503 naming the removal that finishes it
-        log.exception("person.remove: the user erasure in org %s failed", log_value(org))
-        # The dashboard shows this message as it is, so it names no wire field.
-        raise BackendUnavailableError(
-            f"the erasure of what was filed under {quoted_name(person)} as an end user failed "
-            f"before it answered, so the release after it did not run: {_AGAIN}",
-            reason="removal_unfinished",
-        ) from e
+    except Exception as e:  # a refusal goes out as it is, the rest as a 503
+        if isinstance(e, LoomServerError) and e.status_code < 500:
+            raise
+        what = f"what was filed under {quoted_name(person)} as an end user"
+        raise _erasure_failed(org, what, _AGAIN, e) from e
     return _completed(erased.erasure_id, erased.status, _AGAIN)
+
+
+def _erasure_failed(org: str, what: str, again: str, cause: Exception) -> BackendUnavailableError:
+    """The 503 of the erasure of `what`, which failed before it answered: it ends with
+    `again` and keeps the cause's wait (or 1 s), `operation` and `outcome_unknown`. Called
+    while `cause` is handled, so the log keeps its words and reason."""
+    extra = cause.extra if isinstance(cause, LoomServerError) else {}
+    log.exception(
+        "person.remove: the erasure of %s in org %s failed, reason %s",
+        log_value(what),
+        log_value(org),
+        log_value(extra.get("reason") or "none"),
+    )
+    # The dashboard shows this message as it is, so it names no wire field; the cause's
+    # own text, which can ask for some other step, and its reason stay in the log above.
+    return BackendUnavailableError(
+        f"the erasure of {what} failed before it answered, so the release after it did not "
+        f"run: {again}",
+        operation=extra.get("operation") or "",
+        outcome_unknown=bool(extra.get("outcome_unknown")),
+        reason="removal_unfinished",
+        retry_after_s=extra.get("retry_after_s") or 1,
+    )
 
 
 async def _release_own(
@@ -477,7 +479,7 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str | None) -> 
                 retryable=retryable,
             ) from e
         except BACKEND_NOT_NOW as e:  # a grant map or the label state, down, busy or slow
-            # The 503 below drops the cause but its wait, so the log keeps it.
+            # The 503 below keeps only the cause's wait, so the log keeps the cause.
             log.exception(
                 "person.remove: the read check of %s/%s failed", log_value(org), log_value(ns)
             )

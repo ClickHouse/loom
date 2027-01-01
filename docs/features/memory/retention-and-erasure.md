@@ -808,10 +808,11 @@ refusal, once the steps started, carries `erasure_ids`, the erasures that comple
 refusal's words. The op is not idempotent, so its 503 is not `retryable` and the SDKs leave
 that resend to the caller, who reads the 503 first. A release that fails answers 503 naming
 the namespace, with `reason: "removal_unfinished"`, the reason also of an erasure that fails
-before it answers, of a failure of step 7's second revocation or read, and of a check that
-could not read whether the caller reads one of the person's own namespaces (below); the
-`user_id` erasure's own refusals, such as its 409 `too_many_spellings`, go out as they are,
-since each names its remedy. A release cut off after it rewrote the row has not ended the
+before it answers, a store's 503 too, whose `operation` and `outcome_unknown` it keeps, of a
+failure of step 7's second revocation or read, and of a check that could not read whether
+the caller reads one of the person's own namespaces (below); the `user_id` erasure's own
+refusals (4xx), such as its 409 `too_many_spellings`, go out as they are, since each names
+its remedy. A release cut off after it rewrote the row has not ended the
 tokens of the bots registered on the namespace, and a repeat no longer finds the namespace,
 or answers 404 once the person holds nothing. So send the removal again, for each spelling
 the 503 names, and unless its answer lists the namespace in `released`, release it with
