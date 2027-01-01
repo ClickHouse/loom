@@ -37441,7 +37441,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
-1403. **A legal hold's document target at an address a labelled write moved into the
+1404. **A legal hold's document target at an address a labelled write moved into the
       derived shadow holds nothing for an admin who does not read the moved row's set**
       (no migration, no setting, no wire field; no stored row changes shape;
       `legal_holds._Counted.judged`, `documents.deleted_heads_and`). In an org that may
