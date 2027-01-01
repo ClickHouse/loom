@@ -796,6 +796,8 @@ recorded, was deleted or is out of reach.
   reads. It counts each turn once, however many memories link it, under the namespace or
   its derived shadow; `memory.evidence` lists a memory's turn once across the two. It
   counts none of a deleted memory or of another row of the key the caller does not read.
+  With `dependents_only` it reads `dependents_total` alone, how many memories rest on the
+  key, and leaves every list empty.
 
 `memory.delete` retires a consolidated summary whose sources are all gone and downgrades
 one with surviving sources to `conflicted`.

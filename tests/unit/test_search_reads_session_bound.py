@@ -367,7 +367,9 @@ async def test_the_usage_rows_are_those_of_the_reads_user_session_and_session_se
     plain = _Statements([_USAGE_ROW])
     await _usage(monkeypatch, plain)
     sql, params = plain.calls[0]
-    assert "user_id" not in sql and "session_id" not in sql
+    # each copy read names its user (`copies`), which bounds nothing
+    bounds = sql.rpartition("WHERE ")[2]
+    assert "user_id" not in bounds and "session_id" not in bounds
     assert not {"user_id", "session_id", "session_ids"} & params.keys()
 
 
@@ -405,7 +407,10 @@ async def test_the_postgres_usage_statement_binds_the_session_set(
     everyone: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
     await pg_memory.usage_rows("o", ["n"], ["k"], **everyone)
     plain, plain_args = calls[1]
-    assert "c.user_id" not in plain and "c.session_id" not in plain and len(plain_args) < len(args)
+    # each head read names its user (`copies`), which bounds nothing
+    bounds = plain.rpartition("WHERE ")[2]
+    assert "c.user_id" not in bounds and "c.session_id" not in bounds
+    assert len(plain_args) < len(args)
     unstorable = {**everyone, "session_ids": ["bad\x00"]}
     assert await pg_memory.usage_rows("o", ["n"], ["k"], **unstorable) == []
     assert len(calls) == 2

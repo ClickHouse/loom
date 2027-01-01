@@ -408,6 +408,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.working_memory:_block_rows",
             "server.memory.store.pg_memory:heads_by_ids",
             "server.memory.store.pg_memory:heads_by_keys",
+            "server.memory.store.pg_memory:heads_of_ids",
             "server.memory.store.pg_memory:live_key_heads",
             "server.memory.store.pg_working_memory:heads",
             "server.memory.store.reads:_clickhouse_rows_by_ids",
@@ -1196,7 +1197,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
-    "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.memory.store.pg_records:kind_heads": (
+        f"{_WRITER_TESTED}, and its read of the writer's memory row at the key "
+        "(`_WRITER_LABEL`) gives the run's record the label each head is judged by"
+    ),
     "server.memory.store.pg_records:writer_heads": (
         "a redaction's and the decision purge's read of the heads one writer (agent, user, "
         "session) wrote at named keys, with the removal entries of that writer's memory row "
@@ -1463,6 +1467,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "grader is not served still holds or joins its group; the write accepts only each "
         "group's first key, carrying that row's label columns, and checks the others "
         "unchanged, and `run.grade` answers that key alone, one its graded runs used"
+    ),
+    "server.memory.store.decision_sources:_stored_rows": (
+        "the key and id of each extractor decision with a row under either name of the "
+        "namespace, read as a key pair is: the cascade counts of a caller whose scope leaves "
+        "no row out tell a decision whose rows it is not served from one with no row left, "
+        "and leave the first one's edges out, the same statement for every such caller with "
+        "its store figures held; it serves no row"
     ),
 }
 

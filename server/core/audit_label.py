@@ -440,8 +440,23 @@ async def served_labels(org: str, labels: Iterable[str]) -> frozenset[str]:
     if not judged:
         return frozenset({""})
     with private_work():
-        shown = await served(org, [f'{{"{FIELD}": {label}}}' for label in judged])
+        shown = await served(org, [_carrying(label) for label in judged])
     return frozenset(["", *(label for label, kept in zip(judged, shown, strict=True) if kept)])
+
+
+async def answered_labels(org: str, labels: Iterable[str]) -> None:
+    """`answered` for the audit rows an answer shows fields of, by their labels as
+    `LABELS_SQL` reads them, each served (`served_labels`): so an answer that shows a field
+    of a row whose label set its scope reads through items is marked as one that read a
+    mirror. Nothing for rows that carry no label."""
+    noted = sorted({label for label in labels if label})
+    if noted:
+        await answered(org, [_carrying(label) for label in noted])
+
+
+def _carrying(label: str) -> str:
+    """A stored subject that carries `label`, as `LABELS_SQL` reads it, and nothing else."""
+    return f'{{"{FIELD}": {label}}}'
 
 
 # Whether the current request is its caller's own read of the collections named under no

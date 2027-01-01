@@ -696,16 +696,19 @@ hidden value:
   spaces between words (Han ideographs, hiragana, katakana and its half-width forms, Thai,
   Lao, Khmer, Myanmar) is a word by itself, so a spelling is found beside one and anywhere
   in such text, as is the part of a value on a cut side. A combining mark, an accent or a
-  vowel sign written after its letter, belongs to the word it is written in: where such a
-  mark stands on one side of an end of a spelling, or of the part masked on a cut side,
-  and a letter, a digit, an underscore or another such mark on the other, the letters,
-  digits, underscores and marks of that word read `masked` with it, in every text. A
-  character drawn as nothing (a variation selector, a grapheme joiner), an enclosing mark
-  and a mark of a script written without spaces between words are no such mark. A whole
-  word is read in the text served, except in a text that spells cleaned headings; the
-  passage around a quote of an item that holds such a spelling is also read in the stored
-  words it was cut from, and reads `masked` whole where it does not read as those words do
-  once masked and compared, where they cannot be placed, and where they run past 16,384
+  vowel sign written after its letter, belongs to the word it is written in, and so does a
+  character drawn as nothing that is written between the letters of a word: a soft hyphen,
+  a zero width joiner or non-joiner, a grapheme joiner, a Mongolian variation selector or
+  vowel separator. Where one of these stands on one side of an end of a spelling, or of
+  the part masked on a cut side, and a letter, a digit, an underscore or another of them
+  on the other, the letters, digits, underscores, marks and such characters of that word
+  read `masked` with it, in every text. Any other format character (a zero width space, a
+  word joiner, a directional mark), any other variation selector, an enclosing mark and a
+  mark of a script written without spaces between words are none of these. A whole word is
+  read in the text served, except in a text that spells cleaned headings; the passage
+  around a quote of an item that holds such a spelling is also read in the stored words it
+  was cut from, and reads `masked` whole where it does not read as those words do once
+  masked and compared, where they cannot be placed, and where they run past 16,384
   characters. A text read by whole words that holds a spelling and, counted together, more
   than 137,468 distinct characters of those scripts and private-use characters reads
   `masked` whole, and when the item's values are more than one read takes, its texts read
