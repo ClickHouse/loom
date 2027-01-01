@@ -28,6 +28,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.auth import namespace_labels
 from server.code.app import memory_links as code
 from server.code.app.anchor_follow import baseline_source
 from server.code.app.anchor_reads import RepoReads
@@ -35,6 +36,7 @@ from server.code.domain.anchor import Definition, bare_name, code_spans, mention
 from server.code.domain.anchor_rows import Former
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.index.repos import configured_repos, derived_once, repo_for_namespace
+from server.core import label_scope
 from server.core.errors import LoomServerError
 from server.core.hashing import served_content_sha256
 from server.core.pg_lease import PublicationPending
@@ -141,7 +143,8 @@ async def revise(
     written and the failure is noted on the worker's pass. Past the commit only that
     read and the insert of the link rows can fail and leave the links to the queue.
     The write is the reviser's own in the audit log (`ACTOR`), and the model calls it
-    makes (the embedding) are for the memory's writer. A revision the write refuses
+    makes (the embedding) are for the memory's writer. It is judged beside only the rows
+    every reader of the namespace reads (`label_scope.peers_judged_as`). A revision the write refuses
     (`_REFUSED`) keeps the text, and so does one the namespace's review rule refuses,
     counted once under `review_required` in `result`. Any other failure that leaves the
     text as it was raises, so its memory stays due: a file the memory names that does not parse
@@ -174,7 +177,10 @@ async def revise(
         org, namespace=namespace, subject=writer, user_id=str(head.get("user_id") or "")
     )
     try:
-        with attribution, pipeline_actor(ACTOR):
+        # The link worker runs in no request: the revision judges its peers as no
+        # principal, and reads the memory's own row, held to its hash, as it is.
+        unattended = label_scope.peers_judged_as(namespace_labels.unattended_loader())
+        with attribution, pipeline_actor(ACTOR), unattended:
             out = await update.revise_as_pipeline(
                 org,
                 namespace,

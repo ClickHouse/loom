@@ -1,0 +1,644 @@
+# ruff: noqa: F811 — the `writer`, `wired` and `pipeline` fixtures are imported and named in signatures
+"""A write with no caller that rewrites rows it reads judges its peers as no principal.
+
+The decision extractor (the `decision_mining` and `code_pr_decisions` workers, `loom
+decisions extract` and `extract-pr`), the decision cascade, the re-derivation worker, a
+narrowing's split in the retirement worker and the code link worker's revisions run in no
+request: no token is bound, so a read that takes the request's label scope reads the plain
+filter, every row of the namespace, a row that carries a removal entry whose rule lapsed
+among them. Such a row is served only to a reader the gate admits to the removed
+namespace, while what a write's verdict leaves (the row stored or refused, its status, a
+peer's flag) is served to every reader.
+
+Each of them rewrites a row it read, held to its hash, so the scope of no principal cannot
+bind all its reads (`label_scope.judged_as`): its own row would read as missing when it
+carries such an entry. It binds that scope for its peers alone
+(`label_scope.peers_judged_as`): the conflict check's peer reads, the other rows of its
+key and a restored row's duplicate original and conflict peers answer through it, and its
+own row is read as it is read outside.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth import namespace_labels
+from server.core import label_scope, org_registry
+from server.core.hashing import served_content_sha256
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.api.models_crud import MemoryUpdateByIdOutput
+from server.memory.app import conflicts as cf
+from server.memory.app import key_supersession
+from server.memory.app import update as update_mod
+from server.memory.app import write as write_mod
+from server.memory.domain.conflicts import ConflictResult
+from server.memory.store import MemoryRow, pg_memory
+from server.memory.store import reads as memory_reads
+from server.memory.store.rows import Identity, key_in_namespace
+from server.settings import settings
+from tests.unit import clickhouse_local
+from tests.unit import test_memory_update_conflict as update_conflict
+from tests.unit import test_write_verdict_readable_peers as peers
+from tests.unit.test_memory_code_rename_plan import _revise as _rename
+from tests.unit.test_memory_code_rename_plan import listing, writer  # noqa: F401 — fixture reuse
+from tests.unit.test_memory_set_verdict import _input
+from tests.unit.test_memory_update_conflict import pipeline, wired  # noqa: F401 — fixture reuse
+from tests.unit.test_queued_write_label_scope import labels  # noqa: F401 — autouse fixture
+from tests.unit.test_write_verdict_readable_peers import _CASES, LAPSED, NS, _set
+
+ORG = "test"  # the org the memory.set and update harnesses write to
+# A row of the namespace carrying the lapsed entry, and one carrying none.
+HIDDEN = {"namespace": NS, "reach_removed": [LAPSED]}
+PLAIN = {"namespace": NS, "reach_removed": []}
+
+# The real functions, before a test wraps them.
+_HEAD = peers._head
+_REVISE = update_mod.revise_as_pipeline
+_CHECK = cf.check_on_commit
+
+
+def _unattended() -> Any:
+    """The binding each writer takes: its peers judged as no principal."""
+    return label_scope.peers_judged_as(namespace_labels.unattended_loader())
+
+
+# --- the binding ------------------------------------------------------------------------
+
+
+async def test_a_bound_writes_peers_are_read_as_no_principal_and_its_own_rows_as_outside() -> None:
+    """Fails when a write with no caller reads its peers with the plain filter, which
+    serves it a row whose removal lapsed, or when the binding hides that row from the
+    reads of its own rows too."""
+    params = {"org": ORG, "ns": NS}
+    assert label_scope.admits(HIDDEN, await cf._peer_label(params, 0))
+    with _unattended():
+        assert not label_scope.admits(HIDDEN, await cf._peer_label(params, 0))
+        assert not label_scope.admits(HIDDEN, await key_supersession.same_key_scope(ORG, NS))
+        assert label_scope.admits(PLAIN, await cf._peer_label(params, 0))
+        # Every read outside a peer read, of the write's own row among them.
+        assert label_scope.admits(HIDDEN, await label_scope.scope(ORG, [NS]))
+        assert not label_scope.scoped()
+    assert label_scope.admits(HIDDEN, await cf._peer_label(params, 0))
+
+
+async def test_with_auth_off_the_binding_binds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a server without sign-in, where every caller reads every row, hides a
+    row from a write's peers."""
+    monkeypatch.setattr(settings, "auth_required", False)
+    with _unattended():
+        assert await cf._peer_label({"org": ORG, "ns": NS}, 0) == label_scope.LabelScope(
+            targets=(NS,)
+        )
+
+
+# --- a decision beside a hidden decision, in each writer ----------------------------------
+
+
+def _decision_head(value: str, pinned: int, removed: str) -> dict[str, Any]:
+    """The peer's Postgres head as a decision's."""
+    return {**_HEAD(value, pinned, removed), "memory_type": "decision"}
+
+
+async def _decided(
+    monkeypatch: pytest.MonkeyPatch, verdict: str, removed: str | None
+) -> dict[str, Any]:
+    """What a decision's row written with `verdict`'s case's value leaves
+    (`decision.set_decision_row` writes it through memory.set), beside a decision peer
+    carrying `removed` (None: no such row): `test_write_verdict_readable_peers._set`, the
+    real conflict check."""
+    run_id = _CASES[verdict][1]
+
+    async def decide(value: str) -> Any:
+        row = _input(value=value, run_id=run_id, memory_type="decision")
+        return await write_mod.handle_memory_set(row)
+
+    monkeypatch.setattr(peers, "_head", _decision_head)
+    return await _set(monkeypatch, verdict, removed, write=decide)
+
+
+async def _in_extractor(monkeypatch: pytest.MonkeyPatch, write: Any) -> None:
+    """`decision_extract.extract_source`, the run of `loom decisions extract`, `extract-pr`
+    and both mining workers, making `write` at its first step and stopping there."""
+    from server.memory.app import decision_extract
+
+    async def read_own(*_: Any, **__: Any) -> tuple[list[Any], str]:
+        await write()
+        return [], "stopped"
+
+    monkeypatch.setattr(decision_extract, "_read_own", read_own)
+    source = SimpleNamespace(source_uri="runbook.md", windows=[])
+    await decision_extract.extract_source(
+        ORG,
+        SimpleNamespace(),  # type: ignore[arg-type]
+        source,  # type: ignore[arg-type]
+        dry_run=False,
+        max_per_section=1,
+        read_deadline=None,
+        may_write=None,
+        writes=None,
+    )
+
+
+async def _in_cascade(monkeypatch: pytest.MonkeyPatch, write: Any) -> None:
+    """A pass of the decision cascade making `write` past its cell check, then ending as at
+    a shut cell gate."""
+    from server.memory.app import decision_cascade
+
+    async def refused() -> None:
+        await write()
+
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    await decision_cascade.run(decision_cascade.WORKER)
+
+
+async def _in_rederive(monkeypatch: pytest.MonkeyPatch, write: Any) -> None:
+    """A pass of the re-derivation worker making `write` at its read of the late rows,
+    which finds none, nor any due."""
+    from server.memory.app import decision_rederive
+
+    async def refused() -> list[str]:
+        return []
+
+    async def late(*_: Any, **__: Any) -> list[Any]:
+        await write()
+        return []
+
+    async def due(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    monkeypatch.setattr(decision_rederive.store, "late", late)
+    monkeypatch.setattr(decision_rederive.store, "due", due)
+    await decision_rederive.run_pass(deadline_s=30.0)
+
+
+async def _in_retirement_split(monkeypatch: pytest.MonkeyPatch, write: Any) -> None:
+    """The split a narrowing's retirement entry runs (`source_retirements._decisions_split`),
+    making `write` and answering that another run holds it."""
+    from server.knowledge.app import source_narrowing, source_retirements
+
+    async def split(*_: Any, **__: Any) -> Any:
+        await write()
+        return SimpleNamespace(running=True)
+
+    monkeypatch.setattr(source_narrowing, "split_decisions", split)
+    item = SimpleNamespace(queued_at="q-1")
+    run = SimpleNamespace(budget=SimpleNamespace(exhausted=lambda: False))
+    found = SimpleNamespace(add_split=lambda out: None)
+    await source_retirements._decisions_split(SimpleNamespace(), item, run, found)  # type: ignore[arg-type]
+
+
+async def _in_owed_split(monkeypatch: pytest.MonkeyPatch, write: Any) -> None:
+    """The split the copy age scan runs again while a narrowing owes it
+    (`source_retirements._split_owed`), making `write` and leaving the split owed."""
+    from server.knowledge.app import source_narrowing, source_retirements
+    from server.knowledge.domain.sources import MIRRORED_ACCESS
+
+    src = SimpleNamespace(org=ORG, namespace=NS, source_id="src-1", access=MIRRORED_ACCESS)
+
+    async def get_source(*_: Any) -> Any:
+        return src
+
+    async def pending(_: Any) -> bool:
+        return False
+
+    async def split(*_: Any, **__: Any) -> Any:
+        await write()
+        return SimpleNamespace(final=False, settled=False)
+
+    monkeypatch.setattr(source_retirements.store, "get_source", get_source)
+    monkeypatch.setattr(source_retirements.source_ops, "_retirement_pending", pending)
+    monkeypatch.setattr(source_narrowing, "split_decisions", split)
+    row = SimpleNamespace(org=ORG, namespace=NS, name="wiki", source_id="src-1")
+    row.access = MIRRORED_ACCESS
+    budget = SimpleNamespace(exhausted=lambda: False)
+    found = SimpleNamespace(add_split=lambda out: None, narrowed_for_a_person=0)
+    owed = {source_narrowing.SPLIT_OWED: "q-1"}
+    await source_retirements._split_owed(row, owed, budget, found)  # type: ignore[arg-type]
+
+
+_WRITERS = {
+    "extractor": _in_extractor,
+    "cascade": _in_cascade,
+    "rederive": _in_rederive,
+    "retirement_split": _in_retirement_split,
+    "owed_split": _in_owed_split,
+}
+
+
+async def _written_in(
+    monkeypatch: pytest.MonkeyPatch, writer_name: str, verdict: str, removed: str | None
+) -> dict[str, Any]:
+    """What `_decided` leaves when the writer `writer_name` makes the write."""
+    left: list[dict[str, Any]] = []
+
+    async def write() -> None:
+        left.append(await _decided(monkeypatch, verdict, removed))
+
+    await _WRITERS[writer_name](monkeypatch, write)
+    (out,) = left
+    return out
+
+
+@pytest.mark.parametrize("verdict", ["conflict", "merge"])
+@pytest.mark.parametrize("writer_name", list(_WRITERS))
+async def test_a_decision_beside_a_decision_some_reader_is_not_served_lands_as_without_it(
+    monkeypatch: pytest.MonkeyPatch, writer_name: str, verdict: str
+) -> None:
+    """Two worlds for each decision writer, the namespace holding a decision that carries
+    an entry lapsed for some of its readers, and holding none: the decision the writer
+    writes leaves the same answer, stored row, receipt and flags in both. Fails when the
+    writer judges it with the plain filter: the decision is stored `conflicted` beside the
+    hidden one, which is flagged with it."""
+    hidden = await _written_in(monkeypatch, writer_name, verdict, LAPSED)
+    missing = await _written_in(monkeypatch, writer_name, verdict, None)
+    assert hidden == missing
+    assert missing["answer"][:2] == ("clear", "active") and missing["flagged"] == []
+
+
+async def test_a_decision_beside_one_every_reader_reads_is_still_judged_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the binding keeps a write off a peer every reader of the namespace reads:
+    a decision carrying no entry, or one whose rule holds."""
+    for removed in ("", peers.STANDING):
+        met = await _written_in(monkeypatch, "extractor", "conflict", removed)
+        assert met["answer"][:2] == ("conflict", "conflicted") and met["flagged"]
+
+
+# --- the code link worker's revision ------------------------------------------------------
+
+
+def _label_honest(row: MemoryRow) -> Any:
+    """`memory.get_by_id` over `row` alone, which the store answers only when the current
+    label scope of the row's target admits it, as `reads._row_by_id` renders it."""
+
+    async def get_by_id(memory_id: str, **kw: Any) -> MemoryRow | None:
+        if memory_id != row.memory_id:
+            return None
+        held = await label_scope.scope(kw["org"], [kw["namespace"]])
+        return row if label_scope.admits(row, held) else None
+
+    return get_by_id
+
+
+async def _revised(
+    monkeypatch: pytest.MonkeyPatch,
+    wired: Any,
+    verdict: str,
+    removed: str | None,
+    *,
+    own: str = "",
+) -> dict[str, Any]:
+    """What a pipeline's revision (`update.revise_as_pipeline`, the code link worker's
+    write) of a row, carrying `own`, to `verdict`'s case's value leaves beside a peer under
+    another key carrying `removed` (None: no such row): whether it was written, refused or
+    skipped, the rows it stores and the peers it flags. The check is the real one, over
+    the peers the Postgres arm of the peer read finds, and the row is read as the store
+    reads it (`_label_honest`)."""
+    value, _, peer_value, dist, pinned = _CASES[verdict]
+    row = update_conflict._row(
+        actor="human:alice",
+        source_class="asserted",
+        status="active",
+        conflict_with=[],
+        reach_removed=[own] if own else [],
+    )
+    ch, calls = wired(ConflictResult(verdict="clear", peers=[]), row=row)
+    peer = {**_HEAD(peer_value, pinned, removed or ""), "memory_key": "release_day"}
+    peer["memory_id"] = update_conflict._ID_P
+    heads = {} if removed is None else {"release_day": peer}
+    plain_query = ch.query_all
+
+    async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        if "FROM loom.memory_embeddings FINAL" in sql and "k" in (params or {}):
+            # Stage A proposes the peer's key whatever this world holds there.
+            return [
+                {"namespace": NS, "agent": "cursor", "user_id": "-", "session_id": "-"}
+                | {"memory_key": "release_day", "dist": dist}
+            ]
+        return await plain_query(sql, params, **kw)
+
+    async def heads_by_keys(keys: list[tuple[str, ...]], **_: Any) -> dict[Any, Any]:
+        return {k: heads[k[5]] for k in keys if k[5] in heads}
+
+    async def exact(*_: Any) -> str:
+        return "exact"
+
+    async def check(**kw: Any) -> ConflictResult:
+        rows = await cf.peer_rows(
+            org=kw["org"],
+            namespace=kw["namespace"],
+            memory_type=kw["memory_type"],
+            memory_key=kw["memory_key"],
+            embedding=kw["new_embedding"],
+            max_distance=0.3,
+            user_id=kw["new_user_id"],
+            write_scope=kw["write_scope"],
+            from_heads=True,
+            label_set_id=kw.get("label_set_id", 0),
+        )
+        return await _CHECK(
+            **{
+                **kw,
+                "candidate_rows": rows,
+                "resolved_threshold": 0.85,
+                "resolved_duplicate_threshold": 0.97,
+                "resolved_policy": "auto_reinforce",
+                "allowlisted_keys": {},
+            }
+        )
+
+    monkeypatch.setattr(ch, "query_all", query_all)
+    monkeypatch.setattr(cf, "get_client", lambda: ch)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    monkeypatch.setattr(cf, "_serving_method", exact)
+    monkeypatch.setattr(cf, "check_on_commit", check)
+    monkeypatch.setattr("server.memory.store.get_by_id", _label_honest(row))
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", False)
+    try:
+        out = await _REVISE(
+            ORG,
+            NS,
+            row.memory_id,
+            value,
+            at_key=key_in_namespace(row),
+            if_match_sha256=served_content_sha256(row.value),
+            if_match_files=row.files,
+        )
+        answer: tuple[Any, ...] = ("written" if out.updated else "skipped", out.conflict_verdict)
+    except Exception as e:  # noqa: BLE001 — a refusal is what the revision leaves
+        answer = ("refused", getattr(e, "status_code", type(e).__name__))
+    stored = [(t, [peers._kept(r) for r in rows]) for t, rows in ch.inserts]
+    return {"answer": answer, "stored": stored, "flagged": calls.marked}
+
+
+async def _revised_by_the_link_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    world: dict[str, Any],
+    wired: Any,
+    verdict: str,
+    removed: str | None,
+) -> dict[str, Any]:
+    """What `_revised` leaves when the code link worker makes the revision
+    (`code_renames.revise`, over the rename plan tests' `world`)."""
+    left: list[dict[str, Any]] = []
+
+    async def revise_as_pipeline(*_: Any, **__: Any) -> MemoryUpdateByIdOutput:
+        left.append(await _revised(monkeypatch, wired, verdict, removed))
+        return MemoryUpdateByIdOutput(updated=True, content_sha256="revised")
+
+    monkeypatch.setattr(update_mod, "revise_as_pipeline", revise_as_pipeline)
+    assert await _rename(world)
+    (out,) = left
+    return out
+
+
+@pytest.mark.parametrize("verdict", ["merge", "conflict", "rejected"])
+async def test_a_code_link_revision_beside_a_row_some_reader_is_not_served_lands_as_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+    writer: dict[str, Any],
+    wired: Any,
+    pipeline: Any,
+    verdict: str,
+) -> None:
+    """Two worlds for the code link worker's revision of a memory's text, beside a peer
+    carrying an entry lapsed for some of the namespace's readers, and beside none: the
+    revision is written the same in both. Fails when the worker judges it with the plain
+    filter: the revision, which may mark no peer, is refused 409 beside the hidden row,
+    and the memory keeps the text it had."""
+    hidden = await _revised_by_the_link_worker(monkeypatch, writer, wired, verdict, LAPSED)
+    missing = await _revised_by_the_link_worker(monkeypatch, writer, wired, verdict, None)
+    assert hidden == missing
+    assert missing["answer"] == ("written", "clear")
+
+
+# --- the writer's own row -----------------------------------------------------------------
+
+
+async def test_a_revised_row_that_carries_a_lapsed_entry_is_still_rewritten(
+    monkeypatch: pytest.MonkeyPatch, wired: Any, pipeline: Any
+) -> None:
+    """The code link worker's revision of a memory whose own row carries a lapsed entry is
+    written over it, with the row's label columns, beside no peer. Fails when the binding
+    reads the row in the scope of no principal (`label_scope.judged_as`), which answers it
+    as missing: the revision is skipped and the text stays as it was."""
+    with _unattended():
+        bound = await _revised(monkeypatch, wired, "conflict", None, own=LAPSED)
+    assert bound["answer"] == ("written", "clear")
+    ((_, rows),) = bound["stored"]
+    assert rows[0]["reach_removed"] == [LAPSED]
+    with label_scope.judged_as(namespace_labels.unattended_loader()):
+        whole = await _revised(monkeypatch, wired, "conflict", None, own=LAPSED)
+    assert whole["answer"] == ("skipped", "") and whole["stored"] == []
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_store_reads_a_writers_own_row_as_outside_the_binding() -> None:
+    """The keyed reads a writer takes of its own row (`memory.get_by_key` before a settle
+    moves a decision's row, `memory.get_by_id` before a pipeline's revision), run on
+    clickhouse-local as the server sends them, find a row carrying a lapsed entry inside
+    the binding. Fails when the binding reaches them: inside `label_scope.judged_as` they
+    answer it as missing."""
+    memory_id = "00000000-0000-0000-0000-0000000000d1"
+    insert = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, memory_type, value, status, version, reach_removed) VALUES"
+        f" ('{ORG}', '{NS}', 'extractor', '-', '-', 'decision_deploys', '{memory_id}',"
+        f" 'decision', 'Deploys go out on Tuesday', 'active', 1, ['{LAPSED}'])"
+    )
+    local = clickhouse_local.LocalCH(clickhouse_local.ddl("memory"), insert)
+    ident = Identity(org=ORG, namespace=NS, agent="extractor")
+
+    async def found() -> tuple[bool, bool]:
+        by_key = await memory_reads.get_by_key(
+            ident, "decision_deploys", scope=WHOLE_NAMESPACE, ch=local
+        )
+        by_id = await memory_reads.get_by_id(
+            memory_id, org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, ch=local
+        )
+        return by_key is not None, by_id is not None
+
+    with _unattended():
+        assert await found() == (True, True)
+    with label_scope.judged_as(namespace_labels.unattended_loader()):
+        assert await found() == (False, False)
+
+
+async def test_a_settle_moves_a_decisions_row_that_carries_a_lapsed_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A settle of the cascade or the re-derivation worker moves the decision's row to the
+    version it settled on over the row it read, held to its hash, when that row carries a
+    lapsed entry. Fails when the binding reads the row in the scope of no principal: the
+    move is skipped and the row keeps stating the retired version."""
+    from server.memory.app import decision, decision_current
+
+    row = MemoryRow(
+        memory_id="00000000-0000-0000-0000-0000000000d2",
+        org=ORG,
+        namespace=NS,
+        agent="extractor",
+        user_id="-",
+        session_id="-",
+        memory_key="decision_deploys",
+        memory_type="decision",
+        value="Deploys go out on Tuesday",
+        confidence=1.0,
+        version=3,
+        pinned=False,
+        expires_at=None,
+        created_at=update_conflict._NOW,
+        reach_removed=[LAPSED],
+    )
+    moved: list[str] = []
+
+    async def get_by_key(ident: Identity, key: str, **_: Any) -> MemoryRow | None:
+        held = await label_scope.scope(ident.org, [ident.namespace])
+        return row if key == row.memory_key and label_scope.admits(row, held) else None
+
+    async def set_decision_row(**kw: Any) -> None:
+        moved.append(kw["if_match_sha256"])
+
+    async def none(*_: Any, **__: Any) -> Any:
+        return None
+
+    async def no_edges(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(decision_current, "get_by_key", get_by_key)
+    monkeypatch.setattr(decision_current, "key_edges", no_edges)
+    monkeypatch.setattr(decision, "set_decision_row", set_decision_row)
+    monkeypatch.setattr("server.memory.app.provenance.carried_pin", none)
+    record = SimpleNamespace(valid_at=None, record_id="r-2", source_class="")
+    payload = {"category": "deploys", "scenario": "", "outcome": "Deploys go out on Friday"}
+
+    async def move() -> bool:
+        return await decision_current._move_row(
+            ORG, NS, row.memory_key, record, payload, {}  # type: ignore[arg-type]
+        )
+
+    with _unattended():
+        assert await move()
+    assert moved == [served_content_sha256(row.value)]
+    with label_scope.judged_as(namespace_labels.unattended_loader()):
+        assert not await move()
+
+
+# --- the other rows of the key and a restored row's peers --------------------------------
+
+
+async def _same_key_write(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> tuple[Any, ...]:
+    """What the same-key supersession of a bound write leaves under `newest_wins`: the rows
+    it retires, those it flags, the write's own flag and its audit rows, beside an older row
+    of the key that carries the lapsed entry and outranks the write (`hidden`), or beside
+    none (`test_same_key_label_scope`'s harness, under Postgres)."""
+    from tests.unit.claims_fake import no_erasure
+    from tests.unit.test_auto_resolution import _fake_supersede
+    from tests.unit.test_same_key_label_scope import HIDDEN as OLDER
+    from tests.unit.test_same_key_label_scope import NEW, SHOWN, _client, _row
+
+    no_erasure(monkeypatch)
+    emitted: list[dict[str, Any]] = []
+    flagged: list[tuple[str, list[str]]] = []
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        emitted.append({"event_type": event_type, **kw})
+        return "h"
+
+    async def mark(*, org: str, new_memory_id: str, peer_ids: list[str], namespace: str) -> str:
+        flagged.append((new_memory_id, list(peer_ids)))
+        return "conflict"
+
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    monkeypatch.setattr("server.memory.app.conflicts.mark_peers_conflicted", mark)
+    rows = [_row(NEW, namespace=NS), _row(SHOWN, namespace=NS)]
+    if hidden:
+        rows.append(_row(OLDER, namespace=NS, reach_removed=[LAPSED]))
+    ch = _client(monkeypatch, "postgres", rows)
+    current = {SHOWN: {"source_class": "extracted"}, OLDER: {"source_class": "asserted"}}
+    wrote = _fake_supersede(monkeypatch, {SHOWN, OLDER}, current=current)
+    landed: set[str] = set()
+    new = {**_row(NEW, namespace=NS), "source_class": "extracted"}
+    with _unattended():
+        retired = await key_supersession.supersede_same_key_rows(
+            follows=[],
+            org=ORG,
+            namespace=NS,
+            new_rows=[new],
+            ch=ch,
+            policy="newest_wins",
+            flagged=landed,
+        )
+    return retired, wrote, flagged, landed, emitted
+
+
+async def test_a_bound_same_key_write_beside_a_row_some_reader_is_not_served_leaves_what_it_leaves_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two worlds under `newest_wins`, the key holding an older row that carries an entry
+    lapsed for some of the namespace's readers and outranks the write, and holding none:
+    the write retires the same row, flags nothing and records the same in both. Fails when
+    its same-key read takes that row: the write would be flagged `conflicted` beside it
+    and its refusal record would name it."""
+    from tests.unit.test_same_key_label_scope import HIDDEN as OLDER
+    from tests.unit.test_same_key_label_scope import SHOWN
+
+    hidden = await _same_key_write(monkeypatch, hidden=True)
+    missing = await _same_key_write(monkeypatch, hidden=False)
+    assert hidden == missing
+    assert missing[:4] == (1, [SHOWN], [], set())
+    assert OLDER not in repr(hidden)
+
+
+async def test_a_bound_restore_comes_back_as_beside_no_peer_some_reader_is_not_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cascade's restore of a decision retired while in conflict comes back `active`
+    when the peer still in conflict with it carries a lapsed entry, as when no peer is, and
+    `conflicted` beside a peer every reader reads. Fails when the restore reads its peer
+    with the plain filter: it comes back `conflicted` beside the hidden row."""
+    from server.memory.app import restore
+
+    restored = MemoryRow(
+        memory_id="00000000-0000-0000-0000-0000000000d3",
+        org=ORG,
+        namespace=NS,
+        agent="extractor",
+        user_id="-",
+        session_id="-",
+        memory_key="decision_deploys",
+        memory_type="decision",
+        value="Deploys go out on Tuesday",
+        confidence=1.0,
+        version=3,
+        pinned=False,
+        expires_at=None,
+        created_at=update_conflict._NOW,
+        status="conflicted",
+        conflict_with=[update_conflict._ID_P],
+    )
+
+    def peer(removed: str) -> MemoryRow:
+        return restored.model_copy(
+            update={
+                "memory_id": update_conflict._ID_P,
+                "memory_key": "decision_release",
+                "conflict_with": [restored.memory_id],
+                "reach_removed": [removed] if removed else [],
+            }
+        )
+
+    async def standing(removed: str | None) -> str:
+        if removed is not None:
+            monkeypatch.setattr("server.memory.store.get_by_id", _label_honest(peer(removed)))
+        else:
+            monkeypatch.setattr("server.memory.store.get_by_id", _label_honest(restored))
+        with _unattended():
+            return await restore._standing(restored, "conflicted", ch=None)
+
+    assert await standing(LAPSED) == await standing(None) == "active"
+    assert await standing("") == "conflicted"

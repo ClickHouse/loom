@@ -122,12 +122,13 @@ import httpx
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from server.auth import namespace_labels
 from server.auth.authz import row_in_scope
 from server.auth.context import current_auth
 from server.code.app.prose_candidates import CodeDiscovery, discover_candidates
 from server.code.domain.extract.lang_markdown import is_markdown_path
 from server.code.domain.index.repos import derived_once
-from server.core import audit_label
+from server.core import audit_label, label_scope
 from server.core.background import TaskSet, bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc
@@ -1111,7 +1112,34 @@ async def extract_source(
     """Mine `source` into decision records at `t`, as `extract_document` describes. Its
     loader checked the model and the target and built the source; this reads the
     extractor's rows on it, the windows and the support checks, then writes, records the
-    edges and retires."""
+    edges and retires. The run has no caller: each of its writes judges its peers as no
+    principal (`label_scope.peers_judged_as`), beside only the rows every reader of the
+    namespace reads, and reads its own rows, held to their hash, as it would outside."""
+    with label_scope.peers_judged_as(namespace_labels.unattended_loader()):
+        return await _extract_source(
+            org,
+            t,
+            source,
+            dry_run=dry_run,
+            max_per_section=max_per_section,
+            read_deadline=read_deadline,
+            may_write=may_write,
+            writes=writes,
+        )
+
+
+async def _extract_source(
+    org: str,
+    t: Target,
+    source: ExtractSource,
+    *,
+    dry_run: bool,
+    max_per_section: int,
+    read_deadline: float | None,
+    may_write: Callable[[], bool] | None,
+    writes: TaskSet | None,
+) -> ExtractReport:
+    """The run `extract_source` describes, inside its binding."""
     report = ExtractReport(source.source_uri, dry_run)
     report.windows = len(source.windows)
     # One scan of the extractor's rows on this source and their records, for the prompts

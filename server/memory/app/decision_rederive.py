@@ -44,7 +44,8 @@ from typing import Any, Final
 import httpx
 from fastapi import HTTPException
 
-from server.core import org_registry
+from server.auth import namespace_labels
+from server.core import label_scope, org_registry
 from server.core import source_context as turns
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
@@ -475,12 +476,22 @@ async def run_pass(deadline_s: float) -> PassResult:
     try first (`decision_rederivations.due`), so a row that waited goes behind the rows
     whose try came before it; no try starts with less than `call_seconds()` left. Each
     kind is read apart, at most PASS_ROWS of each, so rows whose purge keeps waiting never
-    crowd out a try. The orgs the cell refuses are left as they are."""
+    crowd out a try. The orgs the cell refuses are left as they are. The pass has no
+    caller: each write of a version judges its peers as no principal
+    (`label_scope.peers_judged_as`), and reads the decision's own row, held to its hash,
+    as it would outside."""
     result = PassResult()
     deadline = time.monotonic() + deadline_s
     refused = await org_registry.work_refused()
     if refused is None:
         return result
+    with label_scope.peers_judged_as(namespace_labels.unattended_loader()):
+        await _pass(refused, result, deadline=deadline)
+    return result
+
+
+async def _pass(refused: list[str], result: PassResult, *, deadline: float) -> None:
+    """`run_pass` past its cell check, in its binding, counting into `result`."""
     now = utc_now()
     late = [
         (org, row)
@@ -507,7 +518,6 @@ async def run_pass(deadline_s: float) -> PassResult:
             result.waiting += 1
         else:
             result.failed += 1
-    return result
 
 
 async def run_one(org: str, row: Rederivation, *, deadline: float) -> str:

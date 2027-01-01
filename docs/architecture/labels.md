@@ -832,10 +832,28 @@ reader of the namespace reads.
   ([the map](../operations/consolidation.md#the-map)).
 
 So a row that carries a removal entry whose rule lapsed decides none of their verdicts.
-Other writes with no caller, such as the decision extractor's and the code link worker's,
-rewrite a row they read, held to its hash, and judge with the plain filter. In the scope
-of no principal, a read whose scope was never loaded is refused, as under an installed
-loader (`label_scope.scoped`). A serving replica reports not ready until the loader is
+These writes with no caller rewrite a row they read, held to its hash, and take that scope
+for their peers alone (`label_scope.peers_judged_as`): the conflict check's candidates
+(the rows a write may merge into, be stored as a duplicate of, be refused by, flag in
+conflict or refine), the other rows of its key, and the rows a restored row was a
+duplicate of or in conflict with (`label_scope.judging_peers`). Every other read, of the
+write's own row among them, takes the plain filter, as a read with no caller does, so a
+row of their own that carries a lapsed entry is still found and rewritten, where the
+whole scope would answer it as missing and refuse or skip the write.
+
+- The decision extractor: the `decision_mining` and `code_pr_decisions` workers,
+  `loom decisions extract` and `loom decisions extract-pr`
+  ([mined decisions](#mined-decisions)).
+- The decision cascade and the re-derivation worker
+  ([the cascade](decision-lineage.md#the-cascade),
+  [re-derivation](decision-lineage.md#re-derivation)).
+- The split of a narrowed source's decisions the retirement worker runs
+  ([narrowing a source](decision-lineage.md#narrowing-a-source)).
+- The code link worker's revision of a memory's text to a rename its links followed.
+
+So a row whose removal lapsed decides none of their verdicts either. In the scope of no
+principal, a read whose scope was never loaded is refused, as under an installed loader
+(`label_scope.scoped`). A serving replica reports not ready until the loader is
 installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
