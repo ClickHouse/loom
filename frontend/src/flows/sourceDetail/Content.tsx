@@ -32,7 +32,8 @@ export const CONTENT_EMPTY = "No file of this source waits for a regression suit
  *  (`syncCountsWithheld`): the empty list it answers is no count. */
 export const CONTENT_HELD_WITHHELD =
   "Your labels may hide a document of this namespace, or could not be read, so the files a required regression suite holds are not shown.";
-/** What it says for a mirrored assignment, whose held files the server shows no reader. */
+/** What it says for a mirrored source, a mirrored assignment included, whose held files the
+ *  server shows no reader. */
 export const CONTENT_HELD_MIRRORED =
   "This source's copies are mirrored, so the files a required regression suite holds are not shown.";
 
@@ -244,8 +245,8 @@ function Extractors({
  * What the source's copies hold back: the files a required regression suite holds, as the
  * server listed them to the place's administrator, each with the cases of its text. An
  * older server answers none. An assigned source whose counts are withheld, and a mirrored
- * assignment, answer none too, which says nothing of what is held, so the section says
- * the files are not shown.
+ * source, answer none too, which says nothing of what is held, so the section says the
+ * files are not shown.
  */
 function HeldFiles({ org, namespace, detail }: { org: string; namespace: string; detail: KnowledgeSourceDetail }) {
   const held = detail.sync.checks_held ?? [];
@@ -262,7 +263,7 @@ function HeldFiles({ org, namespace, detail }: { org: string; namespace: string;
     });
   const notShown = syncCountsWithheld(detail)
     ? CONTENT_HELD_WITHHELD
-    : isAssignedSource(detail) && detail.access === "mirrored"
+    : detail.access === "mirrored"
       ? CONTENT_HELD_MIRRORED
       : null;
   if (notShown) return <p className="text-sm text-text-muted">{notShown}</p>;

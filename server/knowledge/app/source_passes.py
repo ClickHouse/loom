@@ -99,8 +99,9 @@ class Coverage:
     whether that caller is shown what the source's turns counted (`counts_shown_to`)."""
 
     progress: KnowledgeSourceProgress
+    # Required, so no coverage shows what the decision withholds for want of one.
+    counts_shown: bool
     last_good_pass: list[KnowledgeSourcePass] = field(default_factory=list)
-    counts_shown: bool = True
 
 
 def _good(row: Mapping[str, Any], shown: bool) -> KnowledgeSourcePass:

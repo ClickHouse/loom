@@ -38393,7 +38393,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       dashboard and CLI of N show `Counts withheld` in place of N's zeros, and the
       dashboard's Content section says the held files are not shown. Those of N-1 read N's
       withheld entry as the zeros it carries: the dashboard shows `Synced` with zero
-      counts, no held file and no `Field profile changed` badge, `Copies removed` line or
+      counts, its Content section says "No file of this source waits for a regression
+      suite.", and it shows no `Field profile changed` badge, `Copies removed` line or
       `Last complete listing` row, and the CLI prints the zeros; neither shows a held line
       or offers to accept the loss of a retirement the source may hold, both show the
       listing's reasons as unknown, and both ignore the pause's `counts_withheld`. Both

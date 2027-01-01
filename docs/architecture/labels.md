@@ -1943,27 +1943,27 @@ two times go with the counts, and the list's `expired_sources_week` counts only 
 whose `copies_expired_at` it shows. These go only to a caller `counted` by the one decision
 of every count over every document of the namespace (`served_counts.counts_whole`, through
 `source_passes.counts_decided` and `source_passes.counts_shown_to`): its label scope keeps
-every row of the namespace and of its derived shadow, so it holds every removal entry a copy
-can carry. Anyone else, a namespace admin too, is answered zeros, empty lists, no held puts,
-`profile_changed` false, both times empty, no access counts, an `unread` with no count,
-line or sampled row and every reason in `uncounted`, which a client shows as not known
-rather than as nothing unread, and `progress.scope` `admitted` with no figure; every caller
-is answered so while the removals cannot be read, and while its scope cannot be read, which
-is noted `label_scope_unread` in `degraded`. The decision itself fails no op; list's and
-inspect's count of withheld copies loads the scope on its own, and a load that fails there
-fails the op. List and inspect mark such an entry `counts_withheld`, so its zeros are not
-read as counts: the dashboard shows `Counts withheld` in place of the `Synced` badge, no
-counts line and no held files for it, as for a mirrored assignment, whose turn counts, held
-puts, `profile_changed` and two times no reader is shown, and the registrant and org admins
-are still offered to accept the loss of a held retirement, which the server authorizes. A namespace admin's role holds no
-removal entry, so it is no exception. The decision is made before any read, from the label
-state, and reads no copy; a request makes it once for each namespace it answers that holds
-such a source (`knowledge.source.list_org` once for each namespace on its page), and list
-and inspect make it once with their governance counts. The catalogue's card counts every
-copy, so its progress passes no admitted figure for such a source to such a caller. A
-removal's counts go as [counts over every document](#counts-over-every-document) says, and
-a revocation purge's counts and holds only to a request with no principal whose read is not
-narrowed
+every row of the namespace and of its derived shadow, so it holds every removal entry a
+copy can carry. Anyone else, a namespace admin too, is answered zeros, empty lists, no held
+puts, `profile_changed` false, both times empty, no access counts, an `unread` with no
+count, line or sampled row and every reason in `uncounted`, which a client shows as not
+known rather than as nothing unread, and `progress.scope` `admitted` with no figure; every
+caller is answered so while the removals cannot be read, and while its scope cannot be
+read, which is noted `label_scope_unread` in `degraded`. The decision itself fails no op;
+list's and inspect's count of withheld copies loads the scope on its own, and a load that
+fails there fails the op. List and inspect mark such an entry `counts_withheld`, so its
+zeros are not read as counts: the dashboard shows `Counts withheld` in place of the
+`Synced` badge, no counts line and no held files for it, as for a mirrored assignment,
+whose turn counts, held puts, `profile_changed` and both times no reader is shown, and the
+registrant and org admins are still offered to accept the loss of a held retirement, which
+the server authorizes. A namespace admin's role holds no removal entry, so it is no
+exception. The decision is made before any read, from the label state, and reads no copy; a
+request makes it once for each namespace it answers that holds such a source
+(`knowledge.source.list_org` once for each namespace on its page), and list and inspect
+make it once with their governance counts. The catalogue's card counts every copy, so its
+progress passes no admitted figure for such a source to such a caller. A removal's counts
+go as [counts over every document](#counts-over-every-document) says, and a revocation
+purge's counts and holds only to a request with no principal whose read is not narrowed
 ([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
 
 The reports and passes that scan a namespace decide the same way, before their first

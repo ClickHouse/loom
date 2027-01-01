@@ -73,17 +73,21 @@ EVERY = LabelScope(targets=(HOME,))
 UNREAD = LabelScope(targets=(HOME,), summary_unread=True)
 VIEWER = principal("viewer", subject="sa:reader", namespaces=(HOME,))
 OP = "knowledge.source.list"
+# The time list and inspect compare with, through the `clock` fixture. The age pass retired
+# the source's copies three hours before it; the turn below, which ended an hour before it,
+# then completed a full listing, so both times are set and the expiry falls in the list's
+# week.
+NOW = datetime(2026, 3, 1, 13, 0, tzinfo=UTC)
+EXPIRED_AT = (NOW - timedelta(hours=3)).isoformat()
+TURN_ENDED_AT = (NOW - timedelta(hours=1)).isoformat()
 # A turn that listed 9 documents, uploaded 4, refused 2 for size and retired 3, held 5
 # absent ones against 40 copies, and whose put of one document a required suite holds.
-# The age pass retired the source's copies an hour ago, and the turn completed a full
-# listing after it.
 HELD_URI = "held-page"
-EXPIRED_AT = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0).isoformat()
 DETAIL: dict[str, Any] = {
     "status": "ok",
-    "turn_ended_at": "2026-03-01T12:00:00+00:00",
+    "turn_ended_at": TURN_ENDED_AT,
     "copies_expired_at": EXPIRED_AT,
-    "last_full_at": "2026-03-01T12:00:00+00:00",
+    "last_full_at": TURN_ENDED_AT,
     "turn_done": True,
     "counts": {"listed": 9, "uploaded": 4, "too_large": 2},
     "retired": 3,
@@ -91,10 +95,10 @@ DETAIL: dict[str, Any] = {
     "copies": 40,
     "failed_reasons": {"timeout": 1},
     # The field profile changed, and the share guard's hold keeps the mark set.
-    "profile_changed": {"from": "", "at": "2026-03-01T11:00:00+00:00"},
+    "profile_changed": {"from": "", "at": (NOW - timedelta(hours=2)).isoformat()},
     "listing": {
-        "started_at": "2026-03-01T11:00:00+00:00",
-        "ended_at": "2026-03-01T12:00:00+00:00",
+        "started_at": (NOW - timedelta(hours=2)).isoformat(),
+        "ended_at": TURN_ENDED_AT,
         "base_pages": 3,
         "base_done": 9,
         "total_estimate": 12,
@@ -163,6 +167,13 @@ def worlds(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _Worlds:
 ADMIN = principal("admin", subject="user:ns-admin", namespaces=(HOME,))
 
 
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    """List and inspect read the time as NOW."""
+    monkeypatch.setattr(source_ops, "utc_now", lambda: NOW)
+    return NOW
+
+
 def _shown(registry: _Registry, caller: Any = VIEWER) -> list[Any]:
     """The source's entry in `knowledge.source.list` and its `knowledge.source.inspect`,
     as `caller`, a reader of the namespace unless named, reads them."""
@@ -191,7 +202,7 @@ def _with_turn(registry: _Registry) -> str:
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
 def test_a_turns_counts_go_only_to_a_reader_whose_labels_hide_no_document(
-    registry: _Registry, worlds: _Worlds, hidden: bool
+    registry: _Registry, worlds: _Worlds, clock: datetime, hidden: bool
 ) -> None:
     source_id = _with_turn(registry)
     worlds.removed[assigned_uri(source_id, "page-3")] = (ENTRY,)
@@ -244,7 +255,7 @@ def test_a_turns_counts_go_only_to_a_reader_whose_labels_hide_no_document(
 
 
 def test_a_mirrored_assignments_turn_marks_and_times_go_to_no_reader(
-    registry: _Registry, worlds: _Worlds
+    registry: _Registry, worlds: _Worlds, clock: datetime
 ) -> None:
     """Fails when a reader of a mirrored assignment, its registrant and the namespace's
     admin included, is shown `profile_changed`, when its copies were last retired for
@@ -742,7 +753,11 @@ def test_the_catalogues_progress_names_no_figure_where_a_copy_may_be_hidden(
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
 def test_under_one_scope_a_hidden_copy_changes_no_answer(
-    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, copy: str
+    registry: _Registry,
+    worlds: _Worlds,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: datetime,
+    copy: str,
 ) -> None:
     """The property itself: a reader whose labels hide a copy (UNHELD) is answered the same
     in a world with that copy as in one without it. The turn and the purge counted the

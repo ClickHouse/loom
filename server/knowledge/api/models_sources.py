@@ -2156,8 +2156,8 @@ class KnowledgeSourceSync(BaseModel):
         default="",
         description="Only for a source assigned to a worker subject: when its copies are "
         "deleted unless its worker verifies the connection first, ISO UTC to the second; "
-        "once it has passed, `copies_expired_at` says when the retirement was queued. "
-        "Empty for every other source.",
+        "once it has passed, `copies_expired_at`, where it is shown, says when the "
+        "retirement was queued. Empty for every other source.",
     )
     copies_withheld: int | None = Field(
         default=None,

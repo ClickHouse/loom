@@ -192,7 +192,7 @@ describe("Content", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  it("says the held files are not shown where the counts are withheld, and for a mirrored assignment", async () => {
+  it("says the held files are not shown where the counts are withheld, and for a mirrored source", async () => {
     const assigned: KnowledgeSourceDetail = {
       ...DETAIL,
       kind: "mcp",
@@ -205,6 +205,8 @@ describe("Content", () => {
     const cases: [KnowledgeSourceDetail, string][] = [
       [{ ...assigned, sync: none, counts_withheld: true }, CONTENT_HELD_WITHHELD],
       [{ ...assigned, access: "mirrored", sync: none }, CONTENT_HELD_MIRRORED],
+      // A native mirrored source's are never sent either.
+      [{ ...DETAIL, access: "mirrored", sync: none }, CONTENT_HELD_MIRRORED],
       // Where its counts are shown, no held file is none.
       [{ ...assigned, sync: none }, CONTENT_EMPTY],
     ];

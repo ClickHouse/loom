@@ -6755,8 +6755,8 @@ turn's counts, no held file, no `profile_changed` and neither `copies_expired_at
 `last_full_at`, as for a mirrored assignment, and its entry says `counts_withheld`: a turn
 counts every copy once, for every reader, and the age pass writes those two times only
 where the source holds a copy ([labels](../architecture/labels.md#reading-labelled-rows)).
-The source's Content section then says its held files are not shown, as it does for a
-mirrored assignment.
+The source's Content section then says its held files are not shown, as it does for any
+mirrored source, whose held files the server shows no reader.
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on
