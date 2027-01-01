@@ -59,7 +59,7 @@ The launcher refuses an amount below $3.60, which admits no attempt. For the run
 reach its end, the amount must hold the setup spend plus the plan's attempts and blind
 judgments (`blind_judges.requests` in `plan`) at $3.60 each. A stopped run exits with
 status 3 and does not resume: `resume` refuses its unfinished live phase. The
-corrections study stops between attempts with its own repeat rule.
+corrections study stops before each attempt with its own repeat rule.
 
 A primary run writes its totals to `spending-summary.json` in the output directory
 before any paid request, at the start of the live job and after each attempt and

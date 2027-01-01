@@ -585,7 +585,7 @@ def execute(
     if study == "corrections" and attempt_budget_usd is not None:
         raise LaunchError(
             "--attempt-budget-usd does not apply to --study corrections, which stops "
-            "between attempts with --max-spend-usd"
+            "before each attempt with --max-spend-usd"
         )
     if study != "corrections" and any(
         (corrections or {}).get(key, default) != default

@@ -183,7 +183,7 @@ PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections
   pinned dataset file, which the `curl` line downloads; the plan then reads the
   reference patches, prints each convention's applicable tasks and the exact
   qualification attempts, and refuses a replacement pair they cannot test.
-- **Flags.** `--max-spend-usd` (required) is a controller stop between attempts:
+- **Flags.** `--max-spend-usd` (required) is a controller stop before each attempt:
   metered Loom spend, reservations in flight and the solver's receipts, plus one more
   attempt at $3.60, or a whole repeat (32 attempts) before a repeat's first attempt.
   `--repeats` (default 5) is the number of repeats. A relaunch adds `--repeats-from`
