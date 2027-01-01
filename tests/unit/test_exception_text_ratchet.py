@@ -124,6 +124,9 @@ BASELINE = {
     "server/embedding/routed.py": 1,
     "server/erasure/api/erasure.py": 1,
     "server/erasure/app/backends.py": 1,
+    # mask_postings' LateStep: the failed daily step's own error under the type its two
+    # passes test for; its text goes where that error's does, their log and failure note.
+    "server/erasure/app/content_masking.py": 1,
     "server/erasure/app/handlers.py": 1,
     "server/erasure/domain/scopes.py": 1,
     "server/erasure/workers/recovery.py": 1,
