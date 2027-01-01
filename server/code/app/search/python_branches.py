@@ -105,7 +105,8 @@ def _literal_branch(
             (isinstance(node.func, ast.Name) and node.func.id in visible)
             or (isinstance(node.func, ast.Attribute) and node.func.attr in visible)
         )
-        for node in ast.walk(dispatch)
+        for function in (fn, dispatch)
+        for node in ast.walk(function)
     ):
         return ()
     return start, middle, last
@@ -136,18 +137,23 @@ def _guarded_hook(ranked: list[CodeUnit], query: str, entry: int) -> tuple[int, 
     tag = tags.pop()
     if binding_counts(ast.walk(register))[tag]:
         return ()
-    calls = [
-        call
-        for stmt in fn.body
-        for call in ast.walk(stmt)
-        if isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Attribute)
-        and isinstance(call.func.value, ast.Name)
-        and call.func.value.id == "self"
-    ]
-    # Another call on the same receiver can fire the hook independently
-    # of the one that passes a flag, even if its body was not retrieved.
-    if len(calls) != 1 or not isinstance(calls[0].func, ast.Attribute):
+    # A helper, superclass or second instance method can fire the event.
+    # A typing cast only returns its second argument. Still visit both
+    # arguments so it cannot hide another call.
+    calls = []
+    for stmt in fn.body:
+        for node in ast.walk(stmt):
+            match node:
+                case ast.Call(func=ast.Attribute(value=ast.Name(id="typing"), attr="cast")):
+                    continue
+                case ast.Call():
+                    calls.append(node)
+    if (
+        len(calls) != 1
+        or not isinstance(calls[0].func, ast.Attribute)
+        or not isinstance(calls[0].func.value, ast.Name)
+        or calls[0].func.value.id != "self"
+    ):
         return ()
     method = calls[0].func.attr
     flags = [

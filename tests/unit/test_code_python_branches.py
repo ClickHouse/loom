@@ -428,12 +428,40 @@ async def test_an_explicit_name_keeps_its_slot_before_the_helper() -> None:
     assert result[4].unit_id == rows[-1].unit_id
 
 
+@pytest.mark.parametrize("nested", [False, True])
+async def test_a_visible_validator_can_reject_the_key_before_dispatch(nested: bool) -> None:
+    rows, state = _rows(_OPTION)
+    if nested:
+        rows[1].body = rows[1].body.replace(
+            "self.parts", "_validate(self.parts, options['format'])"
+        )
+    else:
+        rows[1].body = rows[1].body.replace(
+            "return", "_validate(self.parts, options['format'])\n        return"
+        )
+        rows[1].end_line += 1
+    rows[4] = _unit(
+        "_validate",
+        "def _validate(parts, name):\n    if name == 'text': raise ValueError\n    return parts\n",
+        45,
+    )
+    assert await place_related(state, rows, _OPTION, []) is rows
+    assert not state.body_group
+
+
 @pytest.mark.parametrize("rank", [3, 4, 5, 6])
-async def test_another_call_can_emit_the_hook_despite_a_disabled_flag(rank: int) -> None:
+@pytest.mark.parametrize(
+    "call", ["self._save()", "_save(self)", "super()._save()", "typing.cast(bool, _save(self))"]
+)
+async def test_another_call_can_emit_the_hook_despite_a_disabled_flag(rank: int, call: str) -> None:
     rows, state = _rows(_HOOK)
-    rows[1].body = rows[1].body.replace("return True", "return self._save()")
+    rows[1].body = rows[1].body.replace("return True", f"return {call}")
     rows[rank - 1] = _unit(
-        "Packet::_save",
+        "Packet::_save"
+        if call.startswith("self.")
+        else "Base::_save"
+        if call.startswith("super")
+        else "_save",
         "    def _save(self):\n        self.events[BEFORE_WRITE].send(self)\n",
         45,
     )
