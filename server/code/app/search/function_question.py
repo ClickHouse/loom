@@ -375,7 +375,13 @@ def _runtime_request(prefix: str, text: str) -> str:
         text,
         flags=re.I,
     )
-    if not _ASSERTION.search(text):
+    if (
+        not _ASSERTION.search(text)
+        and not re.search(r"\b(?:check\w*|verif\w*|validat\w*|expect\w*|cover\w*)\b", text, re.I)
+        and re.search(
+            r"\b(?:does|do|did|will|would|can|gets?|receives?|returns?|happens?)\b", text, re.I
+        )
+    ):
         text = re.sub(
             r"\b(?:in|for|after) (?:(?:each|either) test|both tests)\s*\?$",
             "in each run?",
