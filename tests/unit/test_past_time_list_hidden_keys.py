@@ -977,6 +977,56 @@ async def test_a_search_begins_each_names_turns_at_its_newest_version_the_reader
 
 
 @pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_search_places_a_late_version_a_hidden_one_stamped_above_it_does_not_overtake(
+    clickhouse: Any, way: str
+) -> None:
+    """A key served at the time asked from a version the reader reads under one name,
+    whose other name then holds a delete the reader reads, a hidden version stamped above
+    it, and between the two a version the reader reads that counts from an hour after that
+    time (`domain.past_time.counts_from`, as a judged retirement does): a delete the
+    reader reads under the served name two hours after that time came while the other name
+    held that version, so it ended nothing, and a read by key at that time answers `since`
+    `current`, superseded when the late version counts, as in the namespace without the
+    hidden version. The set a search then ranks holds the key in both. Fails when the
+    search overtakes a name's late versions from its newest version at the bound whatever
+    the reader may read (`store.past_time._turns`' floor): the hidden version drops the
+    late one, the other name then holds the delete, and the readable delete ends the
+    key."""
+    served = _readable(way, across=True)
+    delete = _readable(way, at=_WRITTEN + timedelta(hours=1), deleted=True)
+    late = _readable(way, at=_BETWEEN, invalid_at=_ASKED + timedelta(hours=1))
+    hidden = _hidden(way, at=_BETWEEN + timedelta(hours=1))
+    ended = _readable(way, across=True, at=_ASKED + timedelta(hours=2), deleted=True)
+    today = _readable(way, at=_LATER)
+    versions, heads = (served, delete, late, ended, today), (ended, today)
+    search = past_time_search.SearchSet(
+        query=past_time.store.ScopeQuery(ORG, NS, "*", "*", "*"),
+        served=tuple(list_served_statuses()),
+        excluded_types=(),
+    )
+    reads = []
+    for held in ((*versions, hidden), versions):
+        read = await _read_key(clickhouse, held, heads, _ASKED)
+        reads.append(read[0])
+        ch = clickhouse(_setup(*held, heads=heads))
+        as_of = past_time_search.as_of_set(
+            search,
+            record_bound_ns(_ASKED),
+            scope=WHOLE_NAMESPACE,
+            label=READER,
+            since_s=0,
+            margin_s=0,
+        )
+        rows = await ch.query_all(as_of.sql, as_of.params)
+        kept = [(r["memory_key"], r["head_version"]) for r in rows]
+        assert kept == [("m", record_bound_ns(_WRITTEN))]
+    assert reads[0] == reads[1]
+    # A version's times are read back with no zone.
+    at = (_ASKED + timedelta(hours=1)).replace(tzinfo=None)
+    assert reads[1][:4] == ("value", record_bound_ns(_WRITTEN), "current", at)
+
+
+@pytest.mark.parametrize("way", _HIDDEN)
 async def test_a_change_beside_a_hidden_version_at_the_window_end_took_effect_when_it_counts(
     clickhouse: Any, way: str
 ) -> None:

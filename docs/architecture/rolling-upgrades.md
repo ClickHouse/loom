@@ -36840,52 +36840,64 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       name's version (`changed_at`, through `took_effect`) from that name's readable
       turns, so it can date it later than N-1, which ends the stretch that version was
       picked in at a hidden version of that name. A search at a past time on N judges the
-      deletes that ended a key the same way, so it returns a key N-1 leaves out for a
-      hidden delete, or for a hidden version before a readable delete, under the other
-      name, and for a caller whose labels read label columns and no shadow, for a hidden
-      delete after the record time. `run.reliance` on N dates a revision's `superseded_at`
-      by the versions above it the caller may read, as a read by key at that version does,
-      where N-1 dates it at a hidden version above it under its name. On `memory.list`,
-      N's statement that reads the heads the history lacks also counts, as `pending` or
-      `retention_window`, a key the naming statement leaves out for a hidden version that
-      decides at the record time under a name, where no other name passes the key and a
-      namespace without the hidden versions lists it, by the head a read by key serves
-      today under any name, a deleted one too, whenever it was first written, or, where
-      the head check serves that head, once as `pending` by another name's head the
-      history lacks, whose life began by the record time. With `known_as_of` alone and a
-      tag filter that names a people tag it counts no such key that is `high` in any
-      version, as the naming statement names none. It drops such a key under a user
-      erasure when a consolidation wrote a version of it under any name, hidden or not,
-      but for another person's kept version: every version at or below the record time,
-      where a read by key judges its 256 newest under each name. A key with no readable
-      history row keeps the judgement of a namespace without the hidden versions under the
-      fence. A read by key answers the same for that key on both builds. N-1 counts no gap
-      for it, so `complete`, the gap counts and the coverage sentence of a list page can
-      differ between builds. N holds the store figures of a list page back under a scope
-      that can leave a row out, and in an org that may hold a labelled row, a page that
-      names no key too, where N-1 reports that page's `ch` part of `Server-Timing` and its
-      ledger row's store figures. The statements keep their names, and a cursor holds the
-      same key position on both builds. The bounds statement's text changes for every
-      caller, as each of its aggregates takes the label condition, and so does the change
-      statement's. The search's as-of statement's text changes for a caller that reads a
-      shadow, whose turns take the condition and which reads each name's newest readable
-      version at the record time, and for any other caller whose labels read label
-      columns, whose newest delete takes it. For a caller whose labels read label columns,
-      the heads statement of a list on N binds parameters N-1's does not (the head
-      filter's `served`, `mt`, `st` and tag parameters, the `uk_` parameters of another
-      person's kept sets, `w_s`, `w_days` and `now_s`), runs with the query condition
-      cache off, reads the history's range up to three times and the heads twice, groups
-      by name and key the keys holding a hidden version counted at the record time and
-      returns every readable head of the keys it reads for one, with more rows, bytes,
-      memory and time than on N-1, so a scope near a caller-shaped limit (rows or time;
-      memory with the spill off) that N-1 answers can get its 422 on N ([past-time
-      reads](../features/memory/past-time-reads.md)). `memory.history` on N checks a
-      version below a hidden delete alone against every refusal, as a version of the key's
-      live history, where N-1 checks it against erasures alone, so N can withhold a text a
-      writer's deletion matches that N-1 serves. The change stores nothing, so a rollback
-      needs no step. `tests/unit/test_past_time_list_hidden_keys.py` and
-      `tests/unit/test_memory_changes.py` check N's side; the mixed-version gate does not
-      check this rule.
+      deletes that ended a key the same way, so it returns a key N-1 leaves out: for a
+      caller that reads a shadow, for a hidden delete after the record time under either
+      name, for a hidden version before a readable delete under the other name, and for a
+      hidden version counted at the record time under the other name stamped above a
+      version there the caller may read that counts after it
+      (`domain.past_time.overtaken`); for any other caller whose labels read label
+      columns, for a hidden delete after the record time. `run.reliance` on N dates a
+      revision's `superseded_at` by the versions above it the caller may read, as a read
+      by key at that version does, where N-1 dates it at a hidden version above it under
+      its name, and lets a hidden version under the other name overtake a version there
+      the caller may read that counts after its stamp, as a judged retirement does, so N-1
+      can date it later. On `memory.list`, N's statement that reads the heads the history
+      lacks also counts, as `pending` or `retention_window`, a key the naming statement
+      leaves out for a hidden version that decides at the record time under a name, where
+      no other name passes the key and a namespace without the hidden versions lists it,
+      by the head a read by key serves today under any name, a deleted one too, whenever
+      it was first written, or, where the head check serves that head, once as `pending`
+      by another name's head the history lacks, whose life began by the record time. With
+      `known_as_of` alone and a tag filter that names a people tag it counts no such key
+      that is `high` in any version, as the naming statement names none. It drops such a
+      key under a user erasure when a consolidation wrote a version of it under any name,
+      hidden or not, but for another person's kept version: every version at or below the
+      record time, where a read by key judges its 256 newest under each name. A key with
+      no readable history row keeps the judgement of a namespace without the hidden
+      versions under the fence. A read by key answers the same for that key on both
+      builds. N-1 counts no gap for it, so `complete`, the gap counts and the coverage
+      sentence of a list page can differ between builds. N holds the store figures of a
+      list page back under a scope that can leave a row out, and in an org that may hold a
+      labelled row, a page that names no key too, where N-1 reports that page's `ch` part
+      of `Server-Timing` and its ledger row's store figures. The statements keep their
+      names, and a cursor holds the same key position on both builds. The bounds
+      statement's text changes for every caller, as each of its aggregates takes the label
+      condition, and so does the change statement's. The search's as-of statement's text
+      changes for a caller that reads a shadow, whose turns take the condition and which
+      reads each name's newest readable version at the record time, and for any other
+      caller whose labels read label columns, whose newest delete takes it. For a caller
+      that reads a shadow, that statement holds up to 194 MB more memory over 3,000,000
+      keys of four versions, one in ten of them holding a hidden version, and spills up to
+      66 MB more, so a search near the limit on memory with the spill off that N-1 answers
+      can get its 422 on N. For any other caller whose labels read label columns it reads
+      the columns its newest delete tests: over the same keys, for a caller that lacks a
+      removal, the same rows, up to 87 MB (7 percent) more bytes and about the same
+      memory. For a caller whose labels read label columns, the heads statement of a list
+      on N binds parameters N-1's does not (the head filter's `served`, `mt`, `st` and tag
+      parameters, the `uk_` parameters of another person's kept sets, `w_s`, `w_days` and
+      `now_s`), runs with the query condition cache off, reads the history's range up to
+      three times and the heads twice, groups by name and key the keys holding a hidden
+      version counted at the record time and returns every readable head of the keys it
+      reads for one, with more rows, bytes, memory and time than on N-1, so a scope near a
+      caller-shaped limit (rows or time; memory with the spill off) that N-1 answers can
+      get its 422 on N ([past-time reads](../features/memory/past-time-reads.md)).
+      `memory.history` on N checks a version below a hidden delete alone against every
+      refusal, as a version of the key's live history, where N-1 checks it against
+      erasures alone, so N can withhold a text a writer's deletion matches that N-1
+      serves. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_past_time_list_hidden_keys.py`, `tests/unit/test_memory_changes.py`
+      and `tests/unit/test_past_time_name_lines.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
