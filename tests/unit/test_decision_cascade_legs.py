@@ -1569,8 +1569,10 @@ async def test_a_row_of_the_same_writer_in_another_session_is_kept(terms: _Terms
     assert kw["kept"] == {other}
 
 
-# The derived purge as its module defines it, before a fixture fakes it.
+# The derived purge and its key step as their module defines them, before a fixture fakes
+# them.
 PURGE_DERIVED = decision_purge.purge_derived
+PURGE_KEY_DERIVED = decision_purge.purge_key_derived
 
 
 @pytest.mark.asyncio
@@ -1603,6 +1605,7 @@ async def test_a_key_whose_row_a_person_keeps_in_the_shadow_is_not_taken_whole(
         return None
 
     monkeypatch.setattr(decision_purge, "purge_derived", PURGE_DERIVED)
+    monkeypatch.setattr(decision_purge, "purge_key_derived", PURGE_KEY_DERIVED)
     monkeypatch.setattr(decision_purge.store, "delete_key_derived", delete_key_derived)
     monkeypatch.setattr(decision_purge, "_purge_group", purge_group)
     monkeypatch.setattr(decision_purge, "_send_mutations", send_mutations)
