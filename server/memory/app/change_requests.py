@@ -525,8 +525,9 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
 
     async def admit() -> None:
         await _head_stands(input.org, input.namespace, str(head.memory_id))
-        # A decision move carries the requests newer than a stamp it draws before its copy
-        # (`decision_moves._purge`): an ask that waited for its place past it is one.
+        # Drawn here, not as the row was built: a decision move draws its stamp once no
+        # write holding its place is left (`decision_purge.request_stamp`), so its copy
+        # reads every request versioned below the stamp.
         row["version"] = next_version()
 
     await store.put([row], admit=admit)
@@ -537,11 +538,12 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
 
 async def _head_stands(org: str, namespace: str, memory_id: str) -> None:
     """404 once the namespace holds no head of `memory_id` under either name of its key,
-    read with sequential consistency, as `_head` reads it. Run once the ask's write holds
-    its place: a decision move's purge deletes the head inside the fence whose stripe the
-    write takes under ClickHouse alone, and under Postgres before it waits for the content
-    sends whose row committed, so an ask admitted after either finds no head and lands in
-    no store the decision left, where nobody would see it."""
+    read with sequential consistency, as `_head` reads it. Run once the write of an ask or
+    a person's decision holds its place: a decision move's purge deletes the head inside
+    the fence whose stripe the write takes under ClickHouse alone, and under Postgres
+    before it waits for the content sends whose row committed, so a write admitted after
+    either finds no head and lands in no store the decision left, where nobody would see
+    it."""
     if not await reads.settling_heads_by_ids(org, namespace, [memory_id], strong=True):
         raise NotFoundError("no live memory has that id or key in the namespace")
 
@@ -827,20 +829,25 @@ async def _asked_change(input: ChangeRequestDecideInput) -> tuple[Group | None, 
 
 
 async def _record(input: ChangeRequestDecideInput, group: Group, state: State) -> None:
+    """Write the person's decision on `group`, read again and versioned as an ask is once
+    its write holds its place (`suggest`): a memory gone from the namespace meanwhile
+    answers 404 and stores nothing."""
     now = naive_utc_now()
-    await store.put(
-        [
-            store.decision_row(
-                input.org,
-                input.namespace,
-                group,
-                state,
-                decided_by=deciding_actor(),
-                # An ask of this very millisecond was read, and is decided with the rest.
-                decided_at=max(now, group.last_asked),
-            )
-        ]
+    row = store.decision_row(
+        input.org,
+        input.namespace,
+        group,
+        state,
+        decided_by=deciding_actor(),
+        # An ask of this very millisecond was read, and is decided with the rest.
+        decided_at=max(now, group.last_asked),
     )
+
+    async def admit() -> None:
+        await _head_stands(input.org, input.namespace, group.memory_id)
+        row["version"] = next_version()
+
+    await store.put([row], admit=admit)
 
 
 async def _accept(

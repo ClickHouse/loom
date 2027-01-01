@@ -271,6 +271,48 @@ async def test_an_ask_whose_memory_left_before_its_write_held_its_place_stores_n
     assert ask["version"] > held[0]
 
 
+async def test_a_reject_whose_memory_left_before_its_write_held_its_place_stores_nothing(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision move's purge took the memory's head from the namespace after a person
+    read the change and before their reject's write held its place. Fails when the reject
+    lands there all the same, in a store the decision left, told recorded while the change
+    still waits where the decision went: it answers 404 and stores nothing. A reject whose
+    memory stands is stored at a version drawn once its write held its place, which a
+    decision move's stamp then orders as it orders an ask's."""
+    _scope(monkeypatch, reads_asked=False)
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch)
+    assert (await _suggest(memory_id)).recorded
+    _accepting(monkeypatch)
+    memory_claims(monkeypatch)
+    kept = list(store.versions)
+    held: list[int] = []
+    purged = True
+
+    @asynccontextmanager
+    async def published(
+        _ch: Any, _rows: Any, *, content: bool, admit: Any = None
+    ) -> AsyncIterator[None]:
+        held.append(next_version())
+        if purged:
+            store.versions[:] = [v for v in store.versions if v["memory_id"] != memory_id]
+        if admit is not None:
+            await admit()
+        yield
+
+    monkeypatch.setattr(change_store.refusals, "publication", published)
+    with pytest.raises(NotFoundError):
+        await app.decide(_decision(memory_id, _version(store), "reject"))
+    decisions = "SELECT state, version FROM loom.memory_change_requests FINAL WHERE requester = ''"
+    assert await table.query_all(decisions) == []
+    store.versions[:], purged = kept, False
+    said = await app.decide(_decision(memory_id, _version(store), "reject"))
+    assert (said.decided, said.state) == (True, "rejected")
+    ((state, version),) = [(r["state"], r["version"]) for r in await table.query_all(decisions)]
+    assert state == "rejected" and version > held[-1]
+
+
 async def test_a_reader_the_askers_label_leaves_out_is_not_shown_the_change(
     store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

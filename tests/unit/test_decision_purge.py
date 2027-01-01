@@ -770,6 +770,38 @@ async def test_a_moves_purge_deletes_no_change_request_the_other_store_lacks(
     assert world.asks_read == []
 
 
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_moves_stamp_is_drawn_once_no_change_request_below_it_can_still_land(
+    world: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """A change request draws its version once its write holds its place: a stripe of its
+    namespace's scope under ClickHouse alone, a committed content delivery row under
+    Postgres. Fails when the stamp a decision move draws before its copy
+    (`request_stamp`) can be newer than a request whose insert still runs, which the copy
+    would miss and the purge, counting only requests newer than the stamp, would delete:
+    when it is drawn outside the forget fence of the namespace at user id '-', which takes
+    every stripe, or under Postgres after the namespace's content sends are read, or when
+    it answers a stamp while the fence is busy or a send is left at the wait's end."""
+    monkeypatch.setattr(app.pg, "enabled", lambda: postgres)
+
+    def next_version() -> int:
+        world.log.append(f"stamp{'@fence' if world.inside else ''}")
+        return 100
+
+    monkeypatch.setattr(app, "next_version", next_version)
+    assert await app.request_stamp(ORG, "team") == 100
+    fence = app.refusals.forget_fence([{"org": ORG, "namespace": "team", "user_id": "-"}])
+    (taken,) = world.fences
+    assert (taken["names"], taken["gates"]) == (sorted(fence.names), fence.gates)
+    assert world.log == (["stamp@fence", "sends@fence"] if postgres else ["stamp@fence"])
+    assert world.released == [True]
+    if postgres:
+        world.sends_left = [["row"]]
+        assert await app.request_stamp(ORG, "team") is None
+    world.fence_fails = set(fence.gates)
+    assert await app.request_stamp(ORG, "team") is None
+
+
 async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _World) -> None:
     world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m2")}
     world.incarnations = {"decision:a": {"m1"}}

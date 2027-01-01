@@ -11,7 +11,7 @@ decision move, whose `deleted` edges no count takes), then come the Postgres aut
 memory heads, then the record heads and the record jobs' copies, each step waiting out the sends it
 scrubbed), under Postgres the wait for the namespace's content sends in flight, for a decision move
 the check that the store it moves the keys to holds every change request of theirs written since
-the move's copy (`AsksLeft`), and then every other ClickHouse table of `DECISION_PURGE_TABLES`;
+the move's stamp (`AsksLeft`), and then every other ClickHouse table of `DECISION_PURGE_TABLES`;
 then a residue check, of the Postgres heads too, and only for the keys with nothing left, once
 each one's lineage links are deleted under the review lease of the row it held
 (`decision_lineage_links.erase_purged`, which also sends the set of each decision that links to it
@@ -942,6 +942,29 @@ async def _unmoved(identities: Sequence[IdentityKey], held_at: Mapping[str, int]
     ]
     if moved:
         raise HeadsMoved(sorted(moved))
+
+
+async def request_stamp(org: str, namespace: str) -> int | None:
+    """A version below which no change request of `namespace` is still on its way, for a
+    decision move to draw before its copy (`purge_keys`'s `asks_since`), so the copy reads
+    every request written below it. A request draws its version once its write holds its
+    place (`change_requests.put`'s `admit`). Under ClickHouse alone that place is a stripe
+    of the namespace's scope, and the stamp is drawn inside the forget fence of the
+    namespace at user id '-', which takes every stripe. Under Postgres it is a content
+    delivery row committed before the version, and the stamp is drawn before the
+    namespace's rows are read and waited out (`_content_sends_left`). None when the fence
+    is busy, an erasure holds the org, or a send is left at the wait's end."""
+    drawn: list[int] = []
+
+    async def draw(_: Uncertain) -> None:
+        stamp = next_version()
+        if not pg.enabled() or not await _content_sends_left(org, namespace):
+            drawn.append(stamp)
+
+    rows = [{"org": org, "namespace": namespace, "user_id": "-"}]
+    if not await _fenced(org, namespace, rows, draw, waiting="the move"):
+        return None
+    return drawn[0] if drawn else None
 
 
 async def _asks_held(
