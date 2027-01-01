@@ -843,6 +843,19 @@ memory: the readers of the inbox it posts to are not known, so it counts only th
 every reader of the namespace reads, and a turn whose removal entries could not be read
 posts and cancels nothing ([reminders](stewardship.md#reminders)).
 
+Two figures a process computes once per namespace, with no caller, and shows to every
+reader of the namespace count in the same scope, since their readers are not known either:
+the health summary `context.pack` renders (`namespace_health._compute`, stored in
+`loom.stored_advice` under `namespace_health/2` for every process) and the live-row count a
+history policy's `breadth_within` fraction divides by and names as `namespace_rows`
+(`history_policy._count_rows`). Neither counts a row that carries a removal entry whose
+rule lapsed, nor a row of the derived shadow, and while the removals cannot be read,
+neither counts a row that carries an entry. A reader who is served more rows than every
+reader is shown a summary of fewer rows. The summary's call counts come from the ledger,
+whose rows every reader of the namespace reads, and the row of a call that touched a
+labelled row keeps no key ([the request ledger of labelled
+rows](#the-request-ledger-of-labelled-rows)).
+
 The writes below run in no request too, but rewrite a row they read, held to its hash, so
 they take that scope for their peers alone (`label_scope.peers_judged_as`): the conflict
 check's candidates (the rows a write may merge into, be stored as a duplicate of, be
@@ -6966,6 +6979,45 @@ from the shadow, and one whose hits name no row. It credits, and counts in `appl
 the rows the served hits came from, while they are the namespace's own live rows the scope
 reads; a labelled row, stored in the derived shadow, takes no credit, nor does another row
 at the key.
+
+### What a coding session was served
+
+What a coding session was served is judged key by key, in the statement. In a namespace
+where the caller's label scope may hide a row (`label_scope.keeps_every_row`, through
+`session_memory.judged_in`), a receipt counts toward `memories_served` (`session.list`,
+`code.agent_sessions`) and is listed by `session.receipt` only where the scope admits every
+row of its key under the namespace's own name and its derived shadow, live or deleted
+(`receipt_reads._EVERY_ROW_SERVED`). A receipt names a key and the revision
+it served, not the row: the shared row, a person's kept version and a labelled copy of one
+key are filed alike. So a key with a row the scope leaves out counts for none of its
+receipts, and neither does a key no row holds now, since nothing tells whether the rows
+removed were hidden. The scope is taken with no requested version, over the namespaces
+the caller reads. A namespace whose every row the scope keeps counts each receipt as it is,
+a receipt of a key no row holds included, and a caller whose scope keeps every row of every
+namespace reads in the one statement each read took before.
+
+- `session.receipt` adds the judgment to its one read of the session's receipts, before the
+  cut of 5,000, so the reads, `totals`, `first_ts`, `last_ts`, `own`, `truncated` and
+  whether the session is found at all follow the receipts the caller is served.
+- The count of a page of sessions reads every receipt of the page first, as it did, and
+  counts again, as private work, only the namespaces it judges
+  (`receipt_reads.judged_served_counts`): whether that second statement runs follows the
+  receipts of the page, those of memories hidden from the caller too, so it reaches
+  neither `Server-Timing`, the request's statement count nor its ledger row. A
+  memory-only session of `code.agent_sessions` whose every receipt is judged out is not
+  listed.
+- Both reads take the receipts of memories hidden from the caller and test the rows of
+  their keys, so the request holds its store figures back where the org may hold a labelled
+  row (`request_work.withhold_store_parts_in`, or `withhold_store_parts_under` over the
+  receipt's scope).
+- Removals that could not be read leave out every row that carries an entry, and label sets
+  or items that could not be read leave out their rows, so the receipts of those keys are
+  withheld. A label state that cannot be loaded fails the read: `session.list` and
+  `session.receipt`, whose cache is keyed by the scope, answer 503, and
+  `code.agent_sessions` counts the memory half at 0 and notes
+  `code_index: memory_sessions_unread`.
+- Under the Postgres memory authority the rows are read from ClickHouse, so a label
+  written to Postgres is judged once its row is published there.
 
 ### Audit rows of labelled rows
 

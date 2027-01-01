@@ -89,9 +89,12 @@ deployment's read, not a rework, so run the audit again once the read answers.
 The dashboard's namespace audit panel shows the same audit. `context.pack` carries a
 `namespace_health` block when the namespace is unhealthy (one critical finding, or two
 warnings among `exact_key_store`, `double_encoded_values`, `unembedded_rows` and
-`coordination_as_memory`), so an agent sees it at session start. A pack whose other sections
-finish before the namespace's audit leaves the block out, and the audit goes on for the
-packs after it. The audit's answer is stored for the whole deployment in
+`coordination_as_memory`), so an agent sees it at session start. Every reader of the
+namespace is shown the same block, so its memory counts take only the rows every reader
+reads: a row that carries a removal entry whose rule lapsed, or a row of the namespace's
+derived shadow, is left out, and the block can count fewer rows than `namespace.audit`
+counts for you. A pack whose other sections finish before the namespace's audit leaves the
+block out, and the audit goes on for the packs after it. The audit's answer is stored for the whole deployment in
 `loom.stored_advice`, which every process reads. Once it is older than
 `LOOM_NAMESPACE_HEALTH_TTL_SECONDS` (an hour by default), the next pack starts the audit
 that replaces it, one process at a time. While that audit runs, the other processes serve

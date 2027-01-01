@@ -2779,6 +2779,11 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   shifts the ratio by the rows written in that window. A count of 0 with keys shown makes the fraction 1, so a count
   taken before the namespace filled cannot turn the rule off. Under `enforce`, a gated write is denied when its process
   has no count that recent and the count fails; the next gated call counts again.
+- The count is every caller's, and a denial and `policy.check` name it as `namespace_rows`, so it counts only the rows
+  every reader of the namespace reads: none that carries a removal entry whose rule lapsed, none of its derived
+  shadow, and while the removals cannot be read none that carries an entry
+  ([labels](../architecture/labels.md#reading-labelled-rows)). A namespace that holds such rows has a smaller count, and
+  the same keys shown make a larger fraction.
 - The count is per process, so each web worker (`LOOM_WEB_WORKERS`) of each replica keeps its own. A process serves its
   cached count only when it gets a gated call on that namespace at least once every two TTLs. A namespace's calls are
   spread over every process, so a namespace with fewer such calls than one per process per two TTLs waits for a count on

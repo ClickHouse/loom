@@ -2028,15 +2028,16 @@ exist:
   (its grants, its requests and its owner row), and answers a call that names it as a
   call that names a namespace with no members.
 - The platform-admin diagnostics that name a namespace, an agent or a request
-  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` grouped
-  by namespace or agent) leave the namespace's rows out in their statements for each
-  caller the gate refuses at viewer, before a group, a sum or a limit, and `events.tail`
-  naming it answers as for a namespace with no events. A number keyed by nothing inside
-  a namespace is whole: `fleet.cost` grouped by org and the counts of `audit.summary`
-  include its rows, while `audit.summary` naming it counts none of them. When the
-  restricted set of an org they read cannot be read, the reads that leave rows out, and
-  `audit.summary` naming a namespace, answer 503; `fleet.cost` grouped by org and
-  `audit.summary` naming no namespace do not ask for it.
+  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` in every
+  grouping) leave the namespace's rows out in their statements for each caller the gate
+  refuses at viewer, before a group, a sum or a limit, and `events.tail` naming it
+  answers as for a namespace with no events. `fleet.cost` grouped by org counts the
+  namespaces of each org the caller may read: a row that took the others would tell
+  their cost beside the rows grouped by namespace. The counts of `audit.summary` naming
+  no namespace include its rows, while `audit.summary` naming it counts none of them.
+  When the restricted set of an org they read cannot be read, the reads that leave rows
+  out, and `audit.summary` naming a namespace, answer 503; `audit.summary` naming no
+  namespace does not ask for it.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
   for a code read an answer that is no error), and a code read that names no namespace

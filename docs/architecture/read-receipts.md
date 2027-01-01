@@ -1174,7 +1174,7 @@ key that names none. `{memory_in}` holds the namespaces whose memory keys the ca
 served, none once the wait for Postgres failed. `{lim}` is one more than the 5,000 items
 the judgment of those keys takes, or than the 500 the answer keeps when `{memory_in}` is
 empty: the statement and that judgment are private work, and the answer's cut of 500 items
-follows the judgment ([labels](labels.md#reading-a-shadow) gives the rule).
+follows the judgment ([labels](labels.md#what-a-coding-session-was-served) gives the rule).
 
 The report is read from the run's row: `memories_used` with `used_versions`, the version
 the client named beside each key (`reported_entries` in
@@ -1285,7 +1285,7 @@ item `reported_and_served`.
   receipt that was not read. A run id on a read is client input, so the read grows with
   the receipts that carry it, but the statement reads the receipts of keys whose items
   the caller is not served too
-  ([reading a shadow](labels.md#reading-a-shadow)). So it is not caller-shaped: it runs
+  ([reading a shadow](labels.md#what-a-coding-session-was-served)). So it is not caller-shaped: it runs
   as the server's ClickHouse user under no caller-shaped row or memory ceiling, which
   counts every row and byte the statement takes, so no 422 tells of those receipts. Its
   grouping spills to disk past 256 MiB; one item's recorded pairs do not split, so they
@@ -1474,7 +1474,7 @@ history, names for a labelled row too, and what is stored at the item may be lab
 removed since: a later caller may not read it. So the item is judged first, in the
 judgment `run.reliance` gives the items its receipts name (`run._keys_served`), within what
 is left of the op's judged budget. A memory key is judged as a key a run's row stores is
-([labels](labels.md#reading-a-shadow)), after the request's one wait for Postgres: none
+([labels](labels.md#what-a-coding-session-was-served)), after the request's one wait for Postgres: none
 while the caller's labels may hide a row of the namespace, and otherwise a key only while
 a row, live or deleted, or a live shared copy the caller's read scope reads is stored at
 it, and the caller reads every row stored there. A document is judged after the same wait,
@@ -1743,6 +1743,12 @@ The handler is `server/insights/app/session_receipt.py`.
   namespace, key and request, so a memory two legs of one search noted is one serving, and
   one whose versions `memory.history` lists is one, at the newest of them. It lists the
   first 5,000 in time order.
+- **A serving the caller's labels may hide is left out.** In a namespace where the caller's
+  label scope may hide a row, the statement keeps a receipt only where the scope admits
+  every row of its key under the namespace's own name and its derived shadow, before the
+  cut; a key no row holds now is left out there too
+  ([labels](labels.md#what-a-coding-session-was-served)). Elsewhere every receipt is kept, in the one
+  statement.
 - **What became of a memory is read now.** `heads_at_keys` reads the heads of the served keys
   inside the caller's label scope, and `since_of` (`server/memory/domain/session_memory.py`)
   compares text hashes: a pin or a verification writes a version and changes no text. A
@@ -1775,7 +1781,10 @@ The handler is `server/insights/app/session_receipt.py`.
   `branch` are empty and `client` is the one the turns name. The whole receipt is cached for 30
   seconds per caller, reach, label scope, session and window; a later page checks the reach again.
 
-`session.list` counts a page's servings with `served_counts`, by the session's id alone.
+`session.list` counts a page's servings with `served_counts`, by the session's id alone, and
+counts again, as private work, each namespace where the caller's labels may hide a row, a
+receipt there only where the caller is served every row of its key
+(`judged_served_counts`).
 
 ## Cost
 
