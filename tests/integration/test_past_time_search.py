@@ -286,7 +286,7 @@ async def test_refused_text_withheld(client, me) -> None:
         if op == "memory.ask":
             # No hit has a text to answer from: an abstention, and no model is called.
             assert (out["source"], out["abstain"], out["answer"]) == ("abstained", True, "")
-            assert out["synth_model"] == "" and out["memory_keys"] == ["copy"]
+            assert out["synth_model"] == "" and out["memory_keys"] == []
 
 
 # ---------------------------------------------------------------- filters and the rule

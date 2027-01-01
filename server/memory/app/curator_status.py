@@ -34,17 +34,19 @@ reminder posted there. The `drafts` section counts the drafted answers that wait
 review and lists those whose cited document the request's label condition keeps, each
 with the question it answers and the passage it quotes (`curator_draft_status`). Under
 the Postgres memory authority the reads start once ClickHouse holds every revision the
-namespace committed (`pg_validation.published_reads`); past that wait, or with Postgres
-down, the call answers that 503. No model is called and nothing is written. A process
-computes `CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the
-calls together hold a part of its ClickHouse pool and a call past them waits its turn.
-Before its first read a call decides its store figures by its label scope of the
-namespace and the org (`request_work.scope_and_withhold`), whichever sections it asks
-for, and by the same label state whether it serves the figures of the newest pass and
-request: the worker reads every row of the namespace, so a caller whose scope may hide a
-row or leave out a set of the shadow (`codes.pass_figures_served`), and for a request's
-figures one in an org that may hold a labelled row, reads the ids, times, status, mode
-and state of the two rows and `counts_withheld`, and none of their counts.
+namespace committed that the caller's label scope admits
+(`pg_validation.published_reads`); past that wait, or with Postgres down, the call
+answers that 503. No model is called and nothing is written. A process computes
+`CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the calls
+together hold a part of its ClickHouse pool and a call past them waits its turn. Before
+its first read a call decides its store figures by its label scope of the namespace and
+the org (`request_work.scope_and_withhold`), whichever sections it asks for, and by the
+same label state whether it serves the figures of the newest pass and request: the worker
+reads every row of the namespace, so a caller whose scope may hide a row or leave out a
+set of the shadow (`codes.pass_figures_served`), and for a request's figures one in an
+org that may hold a labelled row, reads the ids, times, status, mode and state of the two
+rows and `counts_withheld`, and none of their counts. Its wait for publication follows
+that scope.
 The transport admits a namespace admin with a whole-namespace read scope before any read
 here (docs/architecture/curator.md)."""
 
@@ -209,7 +211,7 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
     served = await _figures_served(input.org, input.namespace, scope)
     # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
     # no part of the pool.
-    async with pg_validation.published_reads(input.org, [input.namespace]), _turn():
+    async with pg_validation.published_reads(input.org, [input.namespace], scope=scope), _turn():
         return await _status(input, served=served)
 
 
@@ -259,7 +261,7 @@ async def _status(input: CuratorStatusInput, *, served: _Served) -> CuratorStatu
             _pinned(org, ns, input.limit, primer="primer" in wanted, unpin="unpin" in wanted),
         ),
         # One read serves the section and the counts the queue's section shows of it.
-        _judged(org, ns, overridden="proposals" in wanted)
+        _judged(org, ns, overridden="proposals" in wanted, pass_figures=served.pass_figures)
         if wanted & {"proposals", codes.OPINIONS}
         else _not_asked(),
         _budget(org, ns) if codes.BUDGET in wanted else _not_asked(),
@@ -322,17 +324,19 @@ async def _not_asked() -> None:
 
 
 async def _judged(
-    org: str, ns: str, *, overridden: bool
+    org: str, ns: str, *, overridden: bool, pass_figures: bool
 ) -> tuple[CuratorOpinions, curator_opinions.Overridden | None]:
     """The model's opinions of the pending proposals and, with `overridden`, the count
     of the decisions people made against a stored opinion. Both read the namespace's
     stored opinions: one read of them a call serves the two. The count is read after
-    the opinions, so the two hold no more connections than the opinions alone."""
+    the opinions, so the two hold no more connections than the opinions alone. A caller
+    not served the pass's figures (`pass_figures`) is listed no `proposal_changed`
+    entry (`curator_opinions.current_opinions`)."""
     if not overridden:
-        return await curator_opinions.current_opinions(org, ns), None
+        return await curator_opinions.current_opinions(org, ns, pass_figures=pass_figures), None
     # The count reads the stored opinions in every mode: read first, they serve both.
     read = await curator_opinions.read_lookback(org, ns)
-    opinions = await curator_opinions.current_opinions(org, ns, read)
+    opinions = await curator_opinions.current_opinions(org, ns, read, pass_figures=pass_figures)
     return opinions, await curator_opinions.overridden(org, ns, read)
 
 

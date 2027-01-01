@@ -236,20 +236,21 @@ def _ended_by(
 ) -> list[int]:
     """When each version of the ladder above `row`, the version a receipt matched under the
     identity `key_id`, that ends it counts from (`LadderVersion.at`), as a read at another
-    time dates it (`past_time._dated`): under its own name any version, and under another
-    name whose head the check serves (`serving`) one a read by key takes over it
-    (`takes_over`). A version there the caller may not read, a delete, or one of an
-    unserved status above a served one does not end it. A judged retirement ends it when
-    it took effect, after its stamp, and one that a newer version of its name overtook
-    before then (`overtaken`) ends nothing: a name's list holds its newest versions, so
-    every version above one it lists."""
+    time dates it (`past_time.judge`, `past_time._dated`): under its own name any version
+    the caller may read, and under another name whose head the check serves (`serving`)
+    one a read by key takes over it (`takes_over`). A version there the caller may not
+    read, a delete, or one of an unserved status above a served one does not end it. A
+    judged retirement ends it when it took effect, after its stamp, and one that a newer
+    version of its name the caller may read overtook before then (`overtaken`) ends
+    nothing, where one it may not read overtakes nothing, as in a namespace without it: a
+    name's list holds its newest versions, so every version above one it lists."""
     of_key = [v for v in held if v.key_id == key_id]
     return [
         v.at
         for v in of_key
         if v.version > row.version
         and (
-            v.namespace == row.namespace
+            (v.namespace == row.namespace and v.readable)
             or (
                 v.namespace in serving
                 and takes_over(
@@ -258,7 +259,11 @@ def _ended_by(
                 and not overtaken(
                     v.version,
                     v.at,
-                    ((o.version, o.at) for o in of_key if o.namespace == v.namespace),
+                    (
+                        (o.version, o.at)
+                        for o in of_key
+                        if o.namespace == v.namespace and o.readable
+                    ),
                 )
             )
         )
@@ -621,15 +626,21 @@ def reliance_coverage(
     kept: bool,
     truncated: bool,
     content: Content | None,
+    unread: bool = False,
 ) -> Coverage:
     """The block of a `run.reliance` answer: receipts at `identified`, and every reason
     the list may be incomplete. `kept` is false when the namespace holds no receipt as
-    old as the run's start: its receipts may never have been kept. An answer with no
-    served item, or with reported items the record does not hold, lists `not_recorded`,
-    so it is never complete. With `content`, the kinds read and what they left out."""
+    old as the run's start: its receipts may never have been kept. `unread` when the
+    memory items and the report's keys were not judged against the caller's labels and
+    none is listed (`access_unchecked`; `degraded` names `stored_keys_unread`). An answer
+    with no served item, or with reported items the record does not hold, lists
+    `not_recorded`, so it is never complete. With `content`, the kinds read and what they
+    left out."""
     gaps: list[Gap] = []
     if not kept:
         gaps.append(Gap(kind="receipts", reason="before_retained_history"))
+    if unread:
+        gaps.append(Gap(kind="memory", reason="access_unchecked"))
     reported_alone = unrecorded(items)
     if reported_alone:
         gaps.append(Gap(kind="receipts", reason="not_recorded", count=reported_alone))
@@ -669,7 +680,11 @@ def reliance_coverage(
         gaps=gaps,
         todays=todays,
         retention_days=None if content is None else content.retention_days,
-        gap_phrases={"not_recorded": "a read left no receipt, or its revision is not retained"},
+        gap_phrases={
+            "not_recorded": "a read left no receipt, or its revision is not retained",
+            "access_unchecked": "memory items are left out, as they could not be checked "
+            "against access",
+        },
     )
 
 

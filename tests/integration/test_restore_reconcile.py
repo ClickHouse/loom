@@ -2531,7 +2531,8 @@ async def test_a_read_before_the_reconcile_leaves_the_head_a_restored_clickhouse
         guarded = api.ok("knowledge.upsert", **text, expected_revision=named)
         assert guarded["outcome"] == "conflict" and not guarded["written"], guarded
         if named == 0:  # the revision a read serves: its note says a fresh read changes nothing
-            assert guarded["note"].startswith(f"Not written: {late} has a newer version"), guarded
+            unserved = f"Not done: {late} has a newer version that a read of the document"
+            assert guarded["note"].startswith(f"{unserved} does not serve"), guarded
         assert await d.unchanged()
 
     rc = await _reconcile_clickhouse(d.point, stores, d.org)

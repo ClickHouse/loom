@@ -889,10 +889,10 @@ async def handle_code_blame_range(input: Any, *, lines_only: bool = False) -> An
         candidates = candidates[: input.limit]
     else:
         stage_leg.last_touched = _order_view(candidates)
-    # an explicit end counts its lines in that commit's file, not the indexed head's
-    past = (cfg, git_dir, w.to_sha) if input.to_sha or input.to_version else None
+    # the range counts lines of the file at the window end, named by the caller or not
+    at_end = (cfg, git_dir, w.to_sha)
     await _attach_reviews(
-        repo, org, ns, path, (start, end), candidates, input.reviews_per_pr, at=past
+        repo, org, ns, path, (start, end), candidates, input.reviews_per_pr, at=at_end
     )
     return _finish(
         input,

@@ -80,6 +80,7 @@ class ReviewsMixin(CodeRepoBase):
         humans_only: bool = True,
         before: datetime | None = None,
         newest_per_definition: bool = False,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """Inline review comments left on these paths in earlier merged PRs,
         newest first. Bots excluded by default (their comments are checks,
@@ -121,9 +122,10 @@ class ReviewsMixin(CodeRepoBase):
               {_pr_within_head()} {where_before}
             ORDER BY comment_created_at DESC, comment_id DESC
             {one_each}
-            LIMIT {{limit:UInt32}}
+            LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}}
             """,
             {
+                "offset": offset,
                 "org": org,
                 "ns": ns,
                 "paths": paths[:50],

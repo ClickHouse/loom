@@ -993,9 +993,10 @@ A hand-over stops the workers with the renewals current and is not a lapse. A sh
 the lease loop's renewals first and stops the workers only after the listeners and the
 instance row's stop write, so a lapse is judged as the renewals stood when the loop ended:
 the time the shutdown then takes does not count. The passes a hand-over cuts, or a shutdown
-whose renewals were current when the loop ended, run again at once after a restart, reruns
-included. A workers child reads no lapse either: its passes run in a process of their own
-and cannot hold the loop or the GIL its parent renews on. When a lapse cuts a pass:
+whose renewals were current when the loop ended, run again at once when the workers next
+start under the process that takes the lease, reruns included. A workers child reads no
+lapse either: its passes run in a process of their own and cannot hold the loop or the GIL
+its parent renews on. When a lapse cuts a pass:
 
 - a pass whose own hold ended within T/2 before the lapse was judged (the cut, or on a
   shutdown the end of the lease loop) is recorded `failed` with `LoopHeld` and waits at
@@ -2167,6 +2168,14 @@ admit nobody until a permissions listing that started after the gap completes, a
 resumes from the cursor that listing took; a revocation whose head row the writer did not
 acknowledge leaves the feed's cursor and drained time, and the next drain applies it
 ([permission feeds](document-sources.md#permission-feeds)).
+
+With `--faults-section FILE` a `content` run also writes its cases as the content scale
+ladder's faults section ([running](../benchmarks/running.md#content-scale-ladder)), whatever
+the run's outcome. A case is held when it recorded no problem and the run reached its end
+with its oracle's judgement. A run that stopped early, on an error or an interrupt, or whose
+oracle named a violation that names no case, leaves no case held. Beside each case stands
+the time it recorded for a restarted or added replica's searches to reach the warm figures,
+where it timed one.
 
 The full timelines run each night and on dispatch. Each phase has a budget
 (`schedule.py`), which adds up to an hour on Lite and five to six hours on the others. A

@@ -2,17 +2,31 @@
 
 A comment's line counts in the file of the commit it was made on, so at ingest the
 comment is placed on the innermost definition holding that line there, and the reads
-match that definition at the indexed head, not the line. The comment keeps the
-definition's qualified name and symbol id, and whether the file at that commit held the
-name under more than one signature (overloads). At the head it is on the definition of
-that id. Where that id is gone, it follows the name only if the name had one signature
-at that commit and has one at the head: the same definition under a new signature.
+match that definition, not the line. The comment keeps the definition's qualified name and
+symbol id, and whether the file at that commit held the name under more than one signature
+(overloads). A range takes it through that id, or through the name where the name had one
+signature at that commit and has one in the range's file: the same definition under a new
+signature.
+
+A file that holds one id more than once (the two branches of an `#ifdef` or an
+`if`/`else`, `get()` beside `get() const`) cannot say which of them a line is on: a
+comment there stays one on the file, and a range takes no comment through that id. Only a
+parsed file shows this, so a range is read in the file and never in the index.
+
+The context pack reads the index, which keeps one symbol row for a name and id whatever
+the file, so it sees such twins as one definition. It names a definition only where a row
+or a chunk of the comment's own file still has its id, leaves a comment out only where
+that file is deleted or its text no longer has the name, and otherwise names the path
+alone: the comment of a deleted definition stays while the file still says its name, in a
+call, a comment, `__all__` or another definition.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -20,7 +34,11 @@ from server.code.app.index import gitrepo, mirrors
 from server.code.app.index.pr_overlay import parse_symbols
 from server.code.app.symbol.diff import DEFINITION_KINDS
 from server.code.app.symbol.resolve import _innermost, definitions_at_lines
+from server.code.domain.extract.lane_tree import MAX_SIGNATURE
+from server.code.domain.extract.py_notebooks import is_notebook_path
+from server.code.domain.extract.treesitter import symbol_id
 from server.code.store.pr_reviews_rows import ReviewComment
+from server.embedding.embedder import served_model_label
 from server.observability import degradations
 from server.settings import settings
 
@@ -30,6 +48,8 @@ logger = logging.getLogger(__name__)
 PLACED_KINDS = (*DEFINITION_KINDS, "struct")
 # not a setting: the definition rows one read takes; a read cut there checks no comment
 _ROWS_LIMIT = 20_000
+# not a setting: more than ` #<n>` takes, however many twins a file holds
+_ORDINAL_ROOM = 12
 
 
 async def place_comments(cfg: Any, comments: Mapping[int, Sequence[ReviewComment]]) -> None:
@@ -50,6 +70,7 @@ async def place_comments(cfg: Any, comments: Mapping[int, Sequence[ReviewComment
         await _place(cfg, wanted)
     except Exception as e:  # noqa: BLE001 — placement must not fail the ingest
         logger.warning("review placement failed for %s: %s", cfg.label, e)
+        degradations.partial("code_index", "pr_reviews_unplaced", e)
 
 
 async def _place(cfg: Any, wanted: list[tuple[int, ReviewComment]]) -> None:
@@ -63,7 +84,7 @@ async def _place(cfg: Any, wanted: list[tuple[int, ReviewComment]]) -> None:
         if key not in files:
             files[key] = await _definitions_at(cfg, git_dir, *key)
         row = _innermost(files[key], c.original_line)
-        if row:
+        if row and not row["ambiguous"]:
             c.symbol, c.symbol_id = str(row["qualified_name"]), str(row["symbol_id"])
             c.symbol_overloaded = len(_ids_by_name(files[key])[c.symbol]) > 1
 
@@ -78,7 +99,7 @@ def _ids_by_name(rows: list[dict[str, Any]]) -> dict[str, set[str]]:
 
 def _tie_broken(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`rows` in the order that settles definitions on the same lines, at a comment's
-    commit and at the head alike: the longer qualified name first, so a member comes
+    commit and in a range's file alike: the longer qualified name first, so a member comes
     before the type it is written in, then name and symbol id."""
 
     def key(row: dict[str, Any]) -> tuple[int, str, str]:
@@ -86,13 +107,6 @@ def _tie_broken(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return -len(name), name, str(row["symbol_id"])
 
     return sorted(rows, key=key)
-
-
-def _by_path(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    files: dict[str, list[dict[str, Any]]] = {}
-    for r in rows:
-        files.setdefault(str(r["path"]), []).append(r)
-    return files
 
 
 async def _fetch_missing(cfg: Any, git_dir: str, wanted: list[tuple[int, ReviewComment]]) -> None:
@@ -114,7 +128,11 @@ async def _fetch_missing(cfg: Any, git_dir: str, wanted: list[tuple[int, ReviewC
 
 async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[dict[str, Any]]:
     """The definitions of `path` at `sha`, parsed as the ingest parses it; none for a
-    file or a commit the mirror cannot give."""
+    file or a commit the mirror cannot give, nor for a notebook, whose parsed lines are not
+    the file's. `ambiguous` marks a definition whose id the file holds more than once, the
+    ordinal a parser adds to tell such twins apart left out."""
+    if is_notebook_path(path):
+        return []
     try:
         source = await gitrepo.show_file(
             git_dir, sha, path, max_bytes=settings.code_ingest_max_file_bytes
@@ -128,6 +146,8 @@ async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[d
     parsed = await parse_symbols(cfg.org, cfg.namespace, path, source, deadline)
     if parsed is None or parsed.degraded:
         return []
+    held = Counter(s.id for s in parsed.symbols)
+    unnumbered = Counter(_unnumbered_id(s) for s in parsed.symbols)
     return _tie_broken(
         [
             {
@@ -135,6 +155,7 @@ async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[d
                 "symbol_id": s.id,
                 "start_line": s.start_line,
                 "end_line": s.end_line,
+                "ambiguous": held[s.id] > 1 or unnumbered[_unnumbered_id(s)] > 1,
             }
             for s in parsed.symbols
             if s.kind in PLACED_KINDS
@@ -142,74 +163,100 @@ async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[d
     )
 
 
+def _unnumbered_id(symbol: Any) -> str:
+    """The symbol id of a parsed definition without the ordinal a parser gives a repeat
+    (`read#2` in TypeScript, ` #2` on a Swift signature): the ordinals follow the source
+    order, so they do not say which twin is which. The Swift ordinal takes the place of the
+    end of a signature as long as `MAX_SIGNATURE`, so signatures compare without that end."""
+    signature = re.sub(r" #\d+$", "", symbol.signature)[: MAX_SIGNATURE - _ORDINAL_ROOM]
+    return symbol_id(re.sub(r"#\d+$", "", symbol.qualified_name), signature)
+
+
 async def at_head(
     repo: Any, org: str, ns: str, comments: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """`comments` as the indexed head reads them, in their order. One placed on a
-    definition the head no longer holds, its file deleted included, is left out, as is
-    every comment on a definition after its first. One whose file the index never held,
-    or could not be read, names its path alone."""
-    paths = list(dict.fromkeys(str(c["path"]) for c in comments if c.get("symbol")))
-    if not paths:
+    """`comments` as the indexed head reads them, in their order. One keeps its
+    definition's name where a symbol row or a chunk of its file has that id, and a
+    definition shows its first comment. Every comment of a deleted file is left out, and one
+    whose definition's name the file's text no longer has. Any other names its path
+    alone."""
+    if not comments:
         return comments
+    placed = [c for c in comments if c.get("symbol")]
     try:
-        indexed = await repo.paths_indexed(org, ns, paths)
-        rows = await _definition_rows(repo, org, ns, [p for p in paths if indexed.get(p)])
+        indexed = await repo.paths_indexed(
+            org, ns, list(dict.fromkeys(str(c["path"]) for c in comments))
+        )
+        live = [p for p in dict.fromkeys(str(c["path"]) for c in placed) if indexed.get(p)]
+        held = {
+            (str(r["path"]), str(r["symbol_id"]))
+            for r in await _definition_rows(repo, org, ns, live)
+        }
+        # the chunks are kept per path, which the rows are not
+        missing = [
+            c
+            for c in placed
+            if indexed.get(str(c["path"]))
+            and (str(c["path"]), str(c.get("symbol_id") or "")) not in held
+        ]
+        chunks = (
+            await repo.definitions_held(
+                org,
+                ns,
+                sorted({str(c["path"]) for c in missing}),
+                sorted({_word(c) for c in missing}),
+                served_model_label(settings.embedding_model),
+            )
+            if missing
+            else {}
+        )
     except Exception as e:  # noqa: BLE001 — an unread index drops no comment
         degradations.partial("code_index", "pr_reviews_unplaced", e)
         return [{**c, "symbol": ""} for c in comments]
-    held = {path: _ids_by_name(defs) for path, defs in _by_path(rows).items()}
     out: list[dict[str, Any]] = []
-    taken: set[tuple[str, str, str]] = set()
+    taken: set[tuple[str, str]] = set()
     for c in comments:
-        path, symbol = str(c["path"]), str(c.get("symbol") or "")
-        if not symbol:
+        path = str(c["path"])
+        if indexed.get(path) is False:
+            continue
+        if not c.get("symbol"):
             out.append(c)
             continue
-        ids = held.get(path, {}).get(symbol, set())
-        sid = str(c.get("symbol_id") or "")
-        if sid not in ids:
-            same = len(ids) == 1 and not c.get("symbol_overloaded")
-            sid = next(iter(ids)) if same else ""
-        if sid:
-            if (path, symbol, sid) not in taken:
-                taken.add((path, symbol, sid))
+        sid, word = str(c.get("symbol_id") or ""), _word(c)
+        tagged, said = chunks.get(path, (set(), set()))
+        if (path, sid) in held or sid in tagged:
+            if (path, sid) not in taken:
+                taken.add((path, sid))
                 out.append(c)
-        elif path not in indexed:
+        # a file with no chunk gives no text to prove the name gone from
+        elif not (path in chunks and word and word not in said):
             out.append({**c, "symbol": ""})
     return out
 
 
-async def definitions_in_range(
-    repo: Any, org: str, ns: str, paths: list[str], lines: tuple[int, int]
-) -> list[tuple[str, str, str]]:
-    """The keys of the comments on the innermost definition of each line in `lines` at
-    the indexed head: (path, qualified name, symbol id), and (path, qualified name, '')
-    where the file holds the name under one signature."""
-    return _in_range(_by_path(await _definition_rows(repo, org, ns, paths)), lines)
+def _word(comment: Mapping[str, Any]) -> str:
+    """The identifier a file's text must hold to still define the comment's symbol."""
+    words: list[str] = re.findall(r"\w+", str(comment["symbol"]))
+    return words[-1] if words else ""
 
 
 async def definitions_in_range_at(
     cfg: Any, git_dir: str, sha: str, paths: list[str], lines: tuple[int, int]
 ) -> list[tuple[str, str, str]]:
-    """`definitions_in_range` of the files as `sha` holds them; none for a file the
-    mirror cannot give."""
+    """The keys of the comments on the innermost definition of each line in `lines` of the
+    files as `sha` holds them: (path, qualified name, symbol id), and (path, qualified
+    name, '') where the file holds the name under one signature. None for a file the
+    mirror cannot give: the index keeps one row for a name and id, and cannot stand in."""
     if not git_dir:
         return []
     by_path = {path: await _definitions_at(cfg, git_dir, sha, path) for path in paths}
-    return _in_range(by_path, lines)
-
-
-def _in_range(
-    by_path: Mapping[str, list[dict[str, Any]]], lines: tuple[int, int]
-) -> list[tuple[str, str, str]]:
     found: dict[tuple[str, str, str], None] = {}
     for path, rows in by_path.items():
         ids = _ids_by_name(rows)
         last = max((int(r.get("end_line") or 0) for r in rows), default=0)
         span = list(range(max(1, lines[0]), min(lines[1], last) + 1))
         for inside in definitions_at_lines(rows, span).values():
-            if inside:
+            if inside and not inside[0]["ambiguous"]:
                 name = str(inside[0]["qualified_name"])
                 if len(ids[name]) == 1:
                     found[(path, name, "")] = None
@@ -220,9 +267,9 @@ def _in_range(
 async def _definition_rows(repo: Any, org: str, ns: str, paths: list[str]) -> list[dict[str, Any]]:
     if not paths:
         return []
-    rows = await repo.functions_for_paths(
+    rows: list[dict[str, Any]] = await repo.functions_for_paths(
         org, ns, paths, limit=_ROWS_LIMIT, kinds=PLACED_KINDS, source_only=True
     )
     if len(rows) >= _ROWS_LIMIT:
         raise RuntimeError(f"more than {_ROWS_LIMIT} definitions in {len(paths)} files")
-    return _tie_broken(rows)
+    return rows

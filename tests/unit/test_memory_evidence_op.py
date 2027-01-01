@@ -121,6 +121,8 @@ class _Row:
     value = "User's dog Max is awesome at catching frisbees mid-air."
     sensitivity = ""
     source_class = "extracted"
+    # The row's identity, where its links are judged: the fake client reads no key.
+    namespace, agent, user_id, session_id, memory_key = "ns", "a", "-", "-", "k"
 
 
 @pytest.mark.asyncio
@@ -190,7 +192,7 @@ async def test_missing_key_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None
     assert out.found is False and out.items == []
 
 
-class _DerivedRow:
+class _DerivedRow(_Row):
     memory_id = "mem-d"
     value = "User keeps two dogs, Max and Bowie."
     sensitivity = ""
@@ -294,9 +296,17 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
     `memory_id` and the links' ids alone either way."""
 
     class _Apart(_Row):
-        namespace = "ns~derived"
+        namespace, user_id = "ns~derived", "u"
 
-    head = {"mid": "mem-1", "stored_in": "ns~derived", "value": _Row.value, "source_class": ""}
+    head = {
+        "mid": "mem-1",
+        "stored_in": "ns~derived",
+        "value": _Row.value,
+        "source_class": "",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
+    }
     link = {"eid": "e1", "support_type": "extracted_from", "char_start": 0, "char_end": 3}
     turn = {"eid": "e1", "role": "user", "observed_at": datetime(2026, 1, 5), "content": "Max!"}
     ch = _FakeCH(links=[link], evidence=[turn], heads=[head])
@@ -306,13 +316,16 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
 
     monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    user = "x" if found_by == "key" else "*"
+    # A key read under any agent, or an open user: the served row names the axis left open.
+    agent, user = ("*", "u") if found_by == "key" else ("a", "*")
     out = await handle_memory_evidence(
-        MemoryEvidenceInput(org="o", namespace="ns", agent="a", user_id=user, memory_key="k")
+        MemoryEvidenceInput(org="o", namespace="ns", agent=agent, user_id=user, memory_key="k")
     )
     assert out.found and out.memory_id == "mem-1"
     (links,) = [c for c in ch.calls if "mid" in c]
-    assert (links["ns"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+    assert (links["linked"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+    # The row served, as it is stored, judges its links (`named_memories.rows_term`).
+    assert (links["rows"], links["ns"]) == ([("a", "u", "-", "k")], "ns~derived")
     (turns,) = [c for c in ch.calls if "ids" in c]
     assert (turns["ns"], turns["ids"]) == (["ns", "ns~derived"], ["e1"])
     assert [(it.evidence_id, it.content) for it in out.items] == [("e1", "Max!")]

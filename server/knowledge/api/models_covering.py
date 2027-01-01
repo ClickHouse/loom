@@ -128,8 +128,9 @@ class CheckoutLinesOut(BaseModel):
     # Names the section's text cites that no longer resolve on trunk.
     gone_names: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The lines the hook chooses among, as it prints them: the checkout changes the
-    # section; it changes it but still names a gone name (by that name); it predates the
-    # commit that marked the section.
+    # section; it changes it but still names a gone name (by that name; none for a name
+    # a mask of a field class replaces any of); it predates the commit that marked the
+    # section.
     changes: Annotated[str, CONTENT]
     still_names: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
     predates: Annotated[str, CONTENT]

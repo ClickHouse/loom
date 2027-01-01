@@ -481,8 +481,10 @@ async def _co_change_gaps(
     return render_co_change_gaps(co_changed, changed_paths)
 
 
-# not a setting: the newest comment of each commented definition of a pack's files
+# not a setting: the newest comment of each commented definition of a pack's files, a page
+# at a time while definitions since gone fill it
 _REVIEW_ROWS = 1000
+_REVIEW_PAGES = 5
 
 
 async def _reviews_for(
@@ -490,32 +492,49 @@ async def _reviews_for(
 ) -> list[dict[str, Any]]:
     if not changed_paths:
         return []
+    paths = changed_paths[:50]
+    kept: list[dict[str, Any]] = []
     try:
-        rows = await repo.review_comments_for(
-            org,
-            ns,
-            changed_paths[:50],
-            exclude_pr=exclude_pr,
-            limit=_REVIEW_ROWS,
-            newest_per_definition=True,
-        )
-        return await at_head(repo, org, ns, rows)
-    except Exception:  # noqa: BLE001 — a pack section degrades to absence
-        return []
+        for page in range(_REVIEW_PAGES):
+            rows = await repo.review_comments_for(
+                org,
+                ns,
+                paths,
+                exclude_pr=exclude_pr,
+                limit=_REVIEW_ROWS,
+                offset=page * _REVIEW_ROWS,
+                newest_per_definition=True,
+            )
+            kept += await at_head(repo, org, ns, rows)
+            # the section shows one comment a path, five at most
+            if len(rows) < _REVIEW_ROWS or len({r["path"] for r in kept}) >= min(
+                5, len(set(paths))
+            ):
+                break
+    except Exception:  # noqa: BLE001 — a pack section degrades to the pages read, or absence
+        pass
+    return kept
 
 
 def render_review_lines(
     reviews: list[dict[str, Any]], *, cap: int = 5, excerpt_chars: int = 160
 ) -> list[str]:
     """Pure: one line per comment, newest first, one comment per path so a
-    hot file does not crowd the section out, excerpt flattened to a line."""
+    hot file does not crowd the section out, excerpt flattened to a line. A path
+    keeps the place of its newest comment and shows the newest one that names its
+    definition, if any does."""
     out: list[str] = []
     seen_paths: set[str] = set()
+    named: dict[str, dict[str, Any]] = {}
     for r in reviews:
-        path = str(r.get("path") or "")
+        if r.get("symbol"):
+            named.setdefault(str(r.get("path") or ""), r)
+    for newest in reviews:
+        path = str(newest.get("path") or "")
         if path in seen_paths:
             continue
         seen_paths.add(path)
+        r = named.get(path, newest)
         body = " ".join(str(r.get("body") or "").split())
         if len(body) > excerpt_chars:
             body = body[: excerpt_chars - 1].rstrip() + "…"

@@ -187,17 +187,20 @@ settings:
 
   # --- caller-shaped read ceilings ---
   # Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or
-  # globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs,
-  # run.compare_revisions). A ceiling only lowers the statement's own value, so no
-  # request can widen it; 0 = none. The shipped loom_reader profile
-  # (nlp_user_settings.xml) caps these three at their defaults, with a floor no
+  # globs, memory.aggregate, memory.record.query, run.reliance's read of document
+  # passages, run.revision_runs, run.compare_revisions). A ceiling only lowers the
+  # statement's own value, so no request can widen it; 0 = none. The shipped loom_reader
+  # profile (nlp_user_settings.xml) caps these three at their defaults, with a floor no
   # statement can go under (time: 0.05 s, code.grep's statement floor), so none can be
   # set to 0 even in the SQL. Raising a setting above its cap needs the profile raised
   # too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is
   # then clamped to ch_timeout_read_s, which the profile's cap matches).
 
   # Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so
-  # the loom_reader profile's cap applies. [restart]
+  # a read run as the reader user takes the loom_reader profile's cap. It also bounds
+  # run.reliance's receipt read, which runs as ch_user under no other ceiling of this
+  # group and no profile cap: at 0 that read has only ch_timeout_read_s, and no bound
+  # when that is 0 too. [restart]
   # ch_caller_shaped_max_execution_s: 30.0
 
   # Bytes of memory one caller-shaped read may use; 0 = no ceiling, so the loom_reader
@@ -4725,10 +4728,10 @@ settings:
   # default is an estimate. [live]
   # content_move_range_seconds: 86400
 
-  # The `postings` rows of a content namespace a move copies in one statement, a range
-  # in the order of their key that ends at the key the source reads that many rows on:
-  # the copy holds the hash of each target row of its range in memory, about 16 bytes a
-  # row. Read at each range; the default is an estimate. [live]
+  # The `postings` or `pair_postings` rows of a content namespace a move copies in one
+  # statement, a range in the order of their key that ends at the key the source reads
+  # that many rows on: the copy holds the hash of each target row of its range in
+  # memory, about 16 bytes a row. Read at each range; the default is an estimate. [live]
   # content_move_postings_rows: 20000000
 
   # The `term_df` rows, one a (term, level), a split reads at once from its target at
@@ -5901,11 +5904,6 @@ settings:
   # a mirror's copies; past it that mirror's counts, or each binding's, answer null and
   # the dry run's hash still confirms. [live]
   # knowledge_source_reads_as_count_max_rows_to_read: 5000000
-
-  # Rows a held list's page or held_now's count may read where the caller's labels hide
-  # documents of the namespace; past it the list answers 422 held_list_too_large,
-  # held_now null. [live]
-  # knowledge_source_held_max_rows_to_read: 5000000
 
   # Phrases a source or item description on a source card may not contain,
   # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an

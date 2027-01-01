@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import subprocess
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,10 +15,14 @@ import pytest
 
 from server.clients.github import ReviewComment, parse_review_comment
 from server.code.app.index import gitrepo, mirrors, packs, review_placement
+from server.code.app.index.ingest_parse import parse_with_outcome
 from server.code.app.index.pr_overlay import parse_symbols
 from server.code.app.index.pr_reviews import reviews_for
+from server.code.domain.extract.chunker import chunk_file
 from server.code.store.index import CodeRepo
 from server.code.store.pr_reviews_rows import review_rows
+from server.embedding.embedder import served_model_label
+from server.settings import settings
 from tests.unit import clickhouse_local
 
 AT = datetime(2020, 1, 2, 3, 4, 5)
@@ -102,6 +107,13 @@ class _Mirror:
         _git(self.upstream, "update-ref", f"refs/pull/{number}/head", sha)
         _git(self.upstream, "checkout", "-q", "main")
         return sha
+
+
+def _merged_head(mirror: _Mirror, number: int, source: str, path: str = "svc/a.py") -> str:
+    """`mirror.pull`, and the commit in the mirror as the indexed head's is."""
+    sha = mirror.pull(number, source, path)
+    _git(Path(mirror.git_dir), "fetch", "-q", str(mirror.upstream), f"refs/pull/{number}/head")
+    return sha
 
 
 def _comment(cid: int, sha: str, line: int) -> ReviewComment:
@@ -189,12 +201,18 @@ class _Index:
     ) -> list[dict[str, Any]]:
         return list(self.comments)
 
+    async def definitions_held(
+        self, org: str, ns: str, paths: list[str], *_: Any
+    ) -> dict[str, tuple[set[str], set[str]]]:
+        return {p: (set(), set()) for p in paths}
+
 
 def _row(pr: int, path: str, symbol: str) -> dict[str, Any]:
     return {
         "pr_number": pr,
         "path": path,
         "symbol": symbol,
+        "symbol_id": symbol,  # the fake index ids a definition by its name
         "line": 40,
         "author": "ana",
         "body": BODY,
@@ -229,7 +247,7 @@ async def test_a_deleted_file_drops_and_a_file_never_indexed_names_its_path() ->
     index = _Index(
         {"deleted.py": False},
         [],
-        [_row(2, "deleted.py", "f"), _row(1, "never.py", "f")],
+        [_row(3, "deleted.py", ""), _row(2, "deleted.py", "f"), _row(1, "never.py", "f")],
     )
     assert await _lines(index) == ["- never.py #1, @ana)"]
 
@@ -240,8 +258,25 @@ async def test_an_unread_index_drops_no_comment() -> None:
     assert await _lines(index) == ["- a.py #2, @ana)", "- b.py #1, @ana)"]
 
 
-async def test_a_ranged_read_matches_the_definitions_of_the_range() -> None:
-    index = _Index({"a.py": True}, [("a.py", "a::A", 1, 30), ("a.py", "a::A::f", 10, 20)])
+def _file_holds(monkeypatch: pytest.MonkeyPatch, *defs: tuple[str, int, int]) -> tuple[Any, ...]:
+    """`at` for a ranged read of a file holding `defs`: (qualified name, start, end)."""
+    rows = [
+        {"qualified_name": q, "symbol_id": q, "start_line": a, "end_line": b, "ambiguous": False}
+        for q, a, b in defs
+    ]
+
+    async def _definitions_at(*_: Any) -> list[dict[str, Any]]:
+        return rows
+
+    monkeypatch.setattr(review_placement, "_definitions_at", _definitions_at)
+    return (None, "git", "head")
+
+
+async def test_a_ranged_read_matches_the_definitions_of_the_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = _Index({"a.py": True}, [])
+    at = _file_holds(monkeypatch, ("a::A", 1, 30), ("a::A::f", 10, 20))
     seen: list[Any] = []
 
     async def review_comments_on_prs(*_: Any, **kw: Any) -> list[dict[str, Any]]:
@@ -249,9 +284,8 @@ async def test_a_ranged_read_matches_the_definitions_of_the_range() -> None:
         return []
 
     index.review_comments_on_prs = review_comments_on_prs  # type: ignore[attr-defined]
-    await reviews_for(index, "o", "n", [1], ["a.py"], per_pr=3, lines=(12, 14))
+    await reviews_for(index, "o", "n", [1], ["a.py"], per_pr=3, lines=(12, 14), at=at)
     await reviews_for(index, "o", "n", [1], ["a.py"], per_pr=3)
-    index.broken = True
     await reviews_for(index, "o", "n", [1], ["a.py"], per_pr=3, lines=(12, 14))
     assert seen == [[("a.py", "a::A::f", ""), ("a.py", "a::A::f", "a::A::f")], None, []]
 
@@ -263,16 +297,19 @@ def _reviews_table(*rows: str) -> CodeRepo:
     tables = ("code_pr_reviews", "code_files", "code_symbols", "code_pr_history")
     return CodeRepo(
         clickhouse_local.LocalCH(
-            *(clickhouse_local.ddl(t) for t in (*tables, "code_index_state")), *rows
+            *(clickhouse_local.ddl(t) for t in (*tables, "code_index_state")),
+            clickhouse_local.ddl_less_vector_codec("code_chunks"),
+            *rows,
         )
     )
 
 
-def _stored(cid: int, path: str, symbol: str) -> str:
+def _stored(cid: int, path: str, symbol: str, symbol_id: str | None = None) -> str:
+    sid = symbol if symbol_id is None else symbol_id
     return (
         "INSERT INTO loom.code_pr_reviews (org, namespace, pr_number, comment_id, path, line, "
-        f"symbol, author, body, comment_created_at) VALUES ('o', 'n', {cid}, {cid}, '{path}', 40, "
-        f"'{symbol}', 'ana', '{BODY}', toDateTime('2020-01-01 00:00:00') + {cid})"
+        "symbol, symbol_id, author, body, comment_created_at) "
+        f"VALUES ('o', 'n', {cid}, {cid}, '{path}', 40, '{symbol}', '{sid}', 'ana', '{BODY}', toDateTime('2020-01-01 00:00:00') + {cid})"
     )
 
 
@@ -281,6 +318,14 @@ def _file(path: str, deleted: bool = False, error: str = "") -> str:
     return (
         "INSERT INTO loom.code_files (org, namespace, path, tombstoned_at, index_error) "
         f"VALUES ('o', 'n', '{path}', {gone}, '{error}')"
+    )
+
+
+def _chunk(path: str, text: str) -> str:
+    return (
+        "INSERT INTO loom.code_chunks (org, namespace, embedding_model, path, chunk_id, content) "
+        f"VALUES ('o', 'n', '{served_model_label(settings.embedding_model)}', '{path}', "
+        f"generateUUIDv4(), {_quoted(text)})"
     )
 
 
@@ -299,6 +344,7 @@ async def test_the_pack_reads_past_any_number_of_comments_on_deleted_definitions
     repo = _reviews_table(
         _file("a.py"),
         _file("gone.py", deleted=True),
+        _chunk("a.py", "def kept(): ..."),
         _symbol("a.py", "a::kept", 1, 9),
         _stored(1, "a.py", "a::kept"),
         *(_stored(100 + i, "a.py", "a::deleted") for i in range(40)),
@@ -315,6 +361,21 @@ async def test_the_pack_reads_past_any_number_of_comments_on_deleted_definitions
     ]
 
 
+async def test_the_pack_reads_further_pages_past_many_deleted_definitions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(packs, "_REVIEW_ROWS", 5)  # twelve newer names fill two pages
+    repo = _reviews_table(
+        _file("a.py"),
+        _chunk("a.py", "def kept(): ..."),
+        _symbol("a.py", "a::kept", 1, 9),
+        _stored(1, "a.py", "a::kept"),
+        *(_stored(100 + i, "a.py", f"a::deleted{i}") for i in range(12)),
+    )
+    rows = await packs._reviews_for(repo, "o", "n", ["a.py"], exclude_pr=0)
+    assert [line.split(" — ")[0] for line in packs.render_review_lines(rows)] == ["- a.py:a::kept"]
+
+
 async def test_a_file_the_index_could_not_read_keeps_its_comment_and_a_deleted_one_drops() -> None:
     oversized = "skipped: 9 bytes > code_ingest_max_file_bytes (1)"
     repo = _reviews_table(
@@ -327,7 +388,10 @@ async def test_a_file_the_index_could_not_read_keeps_its_comment_and_a_deleted_o
     assert [line.split(" — ")[0] for line in packs.render_review_lines(rows)] == ["- big.py"]
 
 
-async def test_a_ranged_read_counts_the_file_and_shows_the_range() -> None:
+async def test_a_ranged_read_counts_the_file_and_shows_the_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    at = _file_holds(monkeypatch, ("a::f", 1, 9), ("a::g", 20, 30))
     repo = _reviews_table(
         _symbol("a.py", "a::f", 1, 9),
         _symbol("a.py", "a::g", 20, 30),
@@ -335,7 +399,7 @@ async def test_a_ranged_read_counts_the_file_and_shows_the_range() -> None:
         _stored(2, "a.py", "a::g"),
         _stored(3, "a.py", ""),
     )
-    got = await reviews_for(repo, "o", "n", [1, 2, 3], ["a.py"], per_pr=3, lines=(22, 24))
+    got = await reviews_for(repo, "o", "n", [1, 2, 3], ["a.py"], per_pr=3, lines=(22, 24), at=at)
     assert got is not None
     assert {n: (len(shown), count) for n, (shown, count) in got.items()} == {
         1: (0, 1),
@@ -374,7 +438,7 @@ def _inserted(row: dict[str, Any]) -> str:
     return f"INSERT INTO loom.code_pr_reviews ({', '.join(kept)}) VALUES ({values})"
 
 
-async def test_a_deleted_overload_takes_its_comment_with_it(
+async def test_a_deleted_overload_takes_its_comment_out_of_the_range(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mirror = _Mirror(tmp_path, monkeypatch)
@@ -384,12 +448,14 @@ async def test_a_deleted_overload_takes_its_comment_with_it(
     on_int.author, on_double.author = "on_int", "on_double"
     await review_placement.place_comments(mirror.cfg, {7: [on_int, on_double]})
     repo = _reviews_table(
-        *await _head_of(_F_INT, _CPP),
+        *await _written((_CPP, _F_INT)),
         *(_inserted(row) for row in review_rows("o", "n", 7, [on_int, on_double])),
     )
     pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
-    assert [r["author"] for r in pack] == ["on_int"]
-    ranged = await reviews_for(repo, "o", "n", [7], [_CPP], per_pr=3, lines=(1, 4))
+    # the file still says f, so the other comment stays on the file, under no name
+    assert _names(pack) == [("on_double", ""), ("on_int", "f")]
+    head = _at_head(mirror, _F_INT, _CPP)
+    ranged = await reviews_for(repo, "o", "n", [7], [_CPP], per_pr=3, lines=(1, 4), at=head)
     assert ranged is not None
     shown, count = ranged[7]
     assert ([r["reviewer"] for r in shown], count) == (["on_int"], 2)
@@ -421,11 +487,16 @@ async def test_a_signature_counts_only_where_it_tells_definitions_apart(
         c.path = _CPP
     await review_placement.place_comments(mirror.cfg, {7: comments})
     repo = _reviews_table(
-        *await _head_of(head, _CPP),
+        *await _written((_CPP, head)),
         *(_inserted(row) for row in review_rows("o", "n", 7, comments)),
     )
     pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
     assert [r["author"] for r in pack] == shown
+
+
+def _names(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """(author, definition) of each comment of a pack's rows."""
+    return sorted((r["author"], r["symbol"].rsplit("::", 1)[-1]) for r in rows)
 
 
 async def _placed(
@@ -438,9 +509,16 @@ async def _placed(
     return c
 
 
-async def _shown(repo: CodeRepo, path: str, lines: tuple[int, int]) -> tuple[list[str], int]:
-    """(the reviewers shown, the count on the file) of pull 7 for a ranged read."""
-    got = await reviews_for(repo, "o", "n", [7], [path], per_pr=3, lines=lines)
+def _at_head(mirror: _Mirror, source: str, path: str) -> tuple[Any, str, str]:
+    """`at` for a ranged read at an indexed head holding `source`."""
+    return mirror.cfg, mirror.git_dir, _merged_head(mirror, 99, source, path)
+
+
+async def _shown(
+    repo: CodeRepo, at: tuple[Any, str, str], path: str, lines: tuple[int, int]
+) -> tuple[list[str], int]:
+    """(the reviewers shown, the count on the file) of pull 7 for a ranged read at `at`."""
+    got = await reviews_for(repo, "o", "n", [7], [path], per_pr=3, lines=lines, at=at)
     assert got is not None
     shown, count = got[7]
     return [r["reviewer"] for r in shown], count
@@ -464,10 +542,11 @@ async def test_a_new_overload_does_not_inherit_a_comment(
     mirror = _Mirror(tmp_path, monkeypatch)
     c = await _placed(mirror, 7, _F_INT, _CPP, 3, "on_int")
     repo = _reviews_table(
-        *await _head_of(head, _CPP), *map(_inserted, review_rows("o", "n", 7, [c]))
+        *await _written((_CPP, head)), *map(_inserted, review_rows("o", "n", 7, [c]))
     )
-    assert await _shown(repo, _CPP, on_int_lines) == (["on_int"], 1)
-    assert await _shown(repo, _CPP, on_double_lines) == ([], 1)
+    at = _at_head(mirror, head, _CPP)
+    assert await _shown(repo, at, _CPP, on_int_lines) == (["on_int"], 1)
+    assert await _shown(repo, at, _CPP, on_double_lines) == ([], 1)
     pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
     assert [r["author"] for r in pack] == ["on_int"]
 
@@ -481,10 +560,11 @@ async def test_a_new_overload_in_java_does_not_inherit_a_comment(
     mirror = _Mirror(tmp_path, monkeypatch)
     c = await _placed(mirror, 7, one, path, 3, "on_int")
     repo = _reviews_table(
-        *await _head_of(two, path), *map(_inserted, review_rows("o", "n", 7, [c]))
+        *await _written((path, two)), *map(_inserted, review_rows("o", "n", 7, [c]))
     )
-    assert await _shown(repo, path, (2, 4)) == (["on_int"], 1)
-    assert await _shown(repo, path, (6, 8)) == ([], 1)
+    at = _at_head(mirror, two, path)
+    assert await _shown(repo, at, path, (2, 4)) == (["on_int"], 1)
+    assert await _shown(repo, at, path, (6, 8)) == ([], 1)
 
 
 async def test_a_new_signature_beside_a_new_overload_leaves_the_comment_on_neither(
@@ -494,14 +574,16 @@ async def test_a_new_signature_beside_a_new_overload_leaves_the_comment_on_neith
     c = await _placed(mirror, 7, _F_INT, _CPP, 3, "on_int")
     head = f"{_F_INT.replace('int a', 'long a')}\n{_F_DOUBLE}"
     repo = _reviews_table(
-        *await _head_of(head, _CPP), *map(_inserted, review_rows("o", "n", 7, [c]))
+        *await _written((_CPP, head)), *map(_inserted, review_rows("o", "n", 7, [c]))
     )
-    assert await _shown(repo, _CPP, (1, 4)) == ([], 1)
-    assert await _shown(repo, _CPP, (6, 9)) == ([], 1)
-    assert await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0) == []
+    at = _at_head(mirror, head, _CPP)
+    assert await _shown(repo, at, _CPP, (1, 4)) == ([], 1)
+    assert await _shown(repo, at, _CPP, (6, 9)) == ([], 1)
+    pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
+    assert _names(pack) == [("on_int", "")]
 
 
-async def test_the_pack_keeps_the_newest_comment_of_a_definition_across_signatures(
+async def test_the_pack_names_only_the_comment_made_on_the_signature_the_file_has(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mirror = _Mirror(tmp_path, monkeypatch)
@@ -510,13 +592,14 @@ async def test_the_pack_keeps_the_newest_comment_of_a_definition_across_signatur
     new = await _placed(mirror, 8, changed, _CPP, 3, "new")
     new.created_at = AT.replace(year=2021)
     repo = _reviews_table(
-        *await _head_of(changed, _CPP),
+        *await _written((_CPP, changed)),
         *map(_inserted, review_rows("o", "n", 7, [old])),
         *map(_inserted, review_rows("o", "n", 8, [new])),
     )
     pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
-    assert [r["author"] for r in pack] == ["new"]
-    assert await _shown(repo, _CPP, (1, 4)) == (["old"], 1)
+    assert _names(pack) == [("new", "f"), ("old", "")]
+    at = _at_head(mirror, changed, _CPP)
+    assert await _shown(repo, at, _CPP, (1, 4)) == (["old"], 1)
 
 
 @pytest.mark.parametrize(
@@ -525,15 +608,17 @@ async def test_the_pack_keeps_the_newest_comment_of_a_definition_across_signatur
     ids=["one-definition", "overloads"],
 )
 async def test_a_comment_stored_without_an_id_is_on_no_overload(
-    head: str, shown: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, head: str, shown: list[str]
 ) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
     parsed = await parse_symbols("o", "n", _CPP, head.encode(), time.monotonic() + 30)
     assert parsed is not None
     name = parsed.symbols[0].qualified_name
-    repo = _reviews_table(*await _head_of(head, _CPP), _stored(7, _CPP, name))
-    assert await _shown(repo, _CPP, (1, 4)) == (shown, 1)
+    repo = _reviews_table(*await _written((_CPP, head)), _stored(7, _CPP, name, symbol_id=""))
+    at = _at_head(mirror, head, _CPP)
+    assert await _shown(repo, at, _CPP, (1, 4)) == (shown, 1)
     pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
-    assert [r["author"] for r in pack] == shown
+    assert _names(pack) == [("ana", "")]
 
 
 async def test_a_body_less_overload_counts_as_another_signature(
@@ -544,11 +629,13 @@ async def test_a_body_less_overload_counts_as_another_signature(
     mirror = _Mirror(tmp_path, monkeypatch)
     c = await _placed(mirror, 7, both, _CPP, 3, "on_double")
     repo = _reviews_table(
-        *await _head_of(declared + "};\n", _CPP),
+        *await _written((_CPP, declared + "};\n")),
         *map(_inserted, review_rows("o", "n", 7, [c])),
     )
-    assert await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0) == []
-    assert await _shown(repo, _CPP, (2, 2)) == ([], 1)
+    pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
+    assert _names(pack) == [("on_double", "")]
+    at = _at_head(mirror, declared + "};\n", _CPP)
+    assert await _shown(repo, at, _CPP, (2, 2)) == ([], 1)
 
 
 @pytest.mark.parametrize(
@@ -566,14 +653,10 @@ async def test_a_comment_on_a_body_less_declaration_is_read_on_its_line(
     c = await _placed(mirror, 7, source, path, 2, "on_f")
     assert c.symbol.endswith(name)
     repo = _reviews_table(
-        *await _head_of(source, path), *map(_inserted, review_rows("o", "n", 7, [c]))
+        *await _written((path, source)), *map(_inserted, review_rows("o", "n", 7, [c]))
     )
-    assert await _shown(repo, path, (2, 2)) == (["on_f"], 1)
-    at_commit = await review_placement.definitions_in_range_at(
-        mirror.cfg, mirror.git_dir, c.original_commit_id, [path], (2, 2)
-    )
-    at_index = await review_placement.definitions_in_range(repo, "o", "n", [path], (2, 2))
-    assert at_commit == at_index
+    at = _at_head(mirror, source, path)
+    assert await _shown(repo, at, path, (2, 2)) == (["on_f"], 1)
 
 
 async def test_of_comments_left_in_one_second_the_newer_id_comes_first() -> None:
@@ -602,10 +685,610 @@ async def test_definitions_on_the_same_lines_are_read_alike_at_the_commit_and_th
     c = await _placed(mirror, 7, source, _CPP, 1, "on_f")
     assert c.symbol == name
     repo = _reviews_table(
-        *await _head_of(source, _CPP), *map(_inserted, review_rows("o", "n", 7, [c]))
+        *await _written((_CPP, source)), *map(_inserted, review_rows("o", "n", 7, [c]))
     )
-    assert await _shown(repo, _CPP, (1, 1)) == (["on_f"], 1)
+    at = _at_head(mirror, source, _CPP)
+    assert await _shown(repo, at, _CPP, (1, 1)) == (["on_f"], 1)
     at = (mirror.cfg, mirror.git_dir, c.original_commit_id)
     got = await reviews_for(repo, "o", "n", [7], [_CPP], per_pr=3, lines=(1, 1), at=at)
     assert got is not None
     assert [r["reviewer"] for r in got[7][0]] == ["on_f"]
+
+
+# ---- one id twice in a file: nothing says which of the two a line is on ----------
+
+_TWINS = "if flag:\n    def f():\n        return 1\nelse:\n    def f():\n        return 2\n"
+# one id, as an id leaves defaults out, for two signatures that differ in their first characters
+_LONG_TWINS = "".join(
+    f"{branch}:\n    def f(x={x}, {', '.join(f'a{i}=0' for i in range(80))}):\n        return {x}\n"
+    for branch, x in (("if flag", 1), ("else", 100000000))
+)
+_IFDEF = (
+    "#ifdef A\nint f(int a)\n{\n    return 1;\n}\n#else\n"
+    "int f(int a)\n{\n    return 2;\n}\n#endif\n"
+)
+_CONST = "struct S {\n    int get() { return 1; }\n    int get() const { return 2; }\n};\n"
+
+
+async def _read(
+    repo: CodeRepo, mirror: _Mirror, sha: str, path: str, line: int
+) -> tuple[list[str], int]:
+    """`_shown` for one line of the file at `sha`."""
+    return await _shown(repo, (mirror.cfg, mirror.git_dir, sha), path, (line, line))
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "lines"),
+    [
+        ("svc/a.py", _TWINS, (3, 6)),
+        ("svc/a.py", _LONG_TWINS, (3, 6)),
+        (_CPP, _IFDEF, (4, 9)),
+        (_CPP, _CONST, (2, 3)),
+    ],
+    ids=["if-else", "if-else-long-signature", "ifdef", "const-overload"],
+)
+async def test_a_comment_on_one_of_two_definitions_with_one_id_is_on_the_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    source: str,
+    lines: tuple[int, int],
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    sha = mirror.pull(7, source, path)
+    comments = [_comment(i, sha, line) for i, line in enumerate(lines, 1)]
+    for c in comments:
+        c.path = path
+    await review_placement.place_comments(mirror.cfg, {7: comments})
+    assert [(c.symbol, c.symbol_id) for c in comments] == [("", ""), ("", "")]
+    repo = _reviews_table(
+        *await _written((path, source)), *map(_inserted, review_rows("o", "n", 7, comments))
+    )
+    for line in lines:
+        assert await _read(repo, mirror, sha, path, line) == ([], 2)
+
+
+async def test_in_a_class_defined_twice_only_a_method_of_one_branch_takes_a_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "svc/a.py"
+    source = (
+        "if flag:\n    class C:\n        def m(self):\n            return 1\n"
+        "        def only(self):\n            return 0\n"
+        "else:\n    class C:\n        def m(self):\n            return 2\n"
+    )
+    mirror = _Mirror(tmp_path, monkeypatch)
+    sha = mirror.pull(7, source, path)
+    on = {line: _comment(line, sha, line) for line in (2, 4, 6)}
+    for line, c in on.items():
+        c.author = f"line{line}"
+    await review_placement.place_comments(mirror.cfg, {7: list(on.values())})
+    assert [c.symbol.endswith("C::only") for c in on.values()] == [False, False, True]
+    assert [on[2].symbol, on[4].symbol] == ["", ""]
+    repo = _reviews_table(
+        *await _written((path, source)), *map(_inserted, review_rows("o", "n", 7, on.values()))
+    )
+    assert await _read(repo, mirror, sha, path, 4) == ([], 3)
+    assert await _read(repo, mirror, sha, path, 6) == (["line6"], 3)
+
+
+async def test_a_twin_inside_a_function_does_not_move_a_comment_out_to_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = "def outer():\n" + "".join(f"    {x}\n" for x in _TWINS.splitlines())
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, source, "svc/a.py", 4, "ana")
+    assert (c.symbol, c.symbol_id) == ("", "")
+
+
+async def test_a_definition_that_gains_a_twin_takes_its_comment_to_neither(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, "def f():\n    return 1\n", "svc/a.py", 2, "ana")
+    assert c.symbol
+    head = _merged_head(mirror, 8, _TWINS)
+    repo = _reviews_table(
+        *await _head_of(_TWINS, "svc/a.py"), *map(_inserted, review_rows("o", "n", 7, [c]))
+    )
+    for line in (3, 6):
+        assert await _read(repo, mirror, head, "svc/a.py", line) == ([], 1)
+    # the pack names the definition and no line, so the comment stays under its name
+    pack = await packs._reviews_for(repo, "o", "n", ["svc/a.py"], exclude_pr=0)
+    assert [(r["author"], r["symbol"]) for r in pack] == [("ana", c.symbol)]
+
+
+async def test_a_comment_made_on_a_twin_stays_on_the_file_once_the_other_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, _TWINS, "svc/a.py", 3, "ana")
+    lone = "def f():\n    return 1\n"
+    head = _merged_head(mirror, 8, lone)
+    repo = _reviews_table(
+        *await _head_of(lone, "svc/a.py"), *map(_inserted, review_rows("o", "n", 7, [c]))
+    )
+    assert await _read(repo, mirror, head, "svc/a.py", 2) == ([], 1)
+    pack = await packs._reviews_for(repo, "o", "n", ["svc/a.py"], exclude_pr=0)
+    assert [(r["author"], r["symbol"]) for r in pack] == [("ana", "")]
+
+
+@pytest.mark.parametrize("line", [2, 3, 6])
+async def test_a_file_the_mirror_cannot_give_takes_no_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: int
+) -> None:
+    """The index keeps one of two definitions with one id, so it cannot stand in."""
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, "def f():\n    return 1\n", "svc/a.py", 2, "ana")
+    repo = _reviews_table(
+        *await _head_of(_TWINS, "svc/a.py"), *map(_inserted, review_rows("o", "n", 7, [c]))
+    )
+    assert await _read(repo, mirror, "f" * 40, "svc/a.py", line) == ([], 1)
+
+
+# ---- two files, one name and id: one symbol row stands for both ------------------
+
+_HELPER = "static void helper()\n{\n    work();\n}\n"
+_A, _B = "src/a.cpp", "src/b.cpp"
+
+
+def _quoted(text: str) -> str:
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'"
+
+
+async def _written(*steps: tuple[str, str | None]) -> list[str]:
+    """The statements that index `steps` in order, each a path with the source it now has
+    (None: the file is deleted). As ingest does, a definition a file no longer holds is
+    tombstoned only where the symbol row is that file's, and the file's chunks are."""
+    model = served_model_label(settings.embedding_model)
+    owner: dict[tuple[str, str], str] = {}
+    chunks: dict[str, int] = {}
+    out: list[str] = []
+    for path, source in steps:
+        parsed = None
+        if source is not None:
+            parsed = await parse_symbols("o", "n", path, source.encode(), time.monotonic() + 30)
+        symbols = parsed.symbols if parsed else ()
+        keys = {(s.qualified_name, s.id) for s in symbols}
+        for name, sid in [k for k, at in owner.items() if at == path and k not in keys]:
+            del owner[name, sid]
+            out.append(
+                "INSERT INTO loom.code_symbols (org, namespace, path, symbol_id, "
+                "qualified_name, tier, tombstoned_at) VALUES ('o', 'n', "
+                f"'{path}', '{sid}', '{name}', 'treesitter', now())"
+            )
+        owner.update(dict.fromkeys(keys, path))
+        out += [_file(path, deleted=source is None)]
+        out += (await _head_of(source, path))[1:] if source is not None else []
+        pieces: list[tuple[str, list[str], str, str]] = [
+            ("other", [], "now()", "") for _ in range(chunks.get(path, 0))
+        ]
+        if source is not None:
+            pf = parse_with_outcome(path, source.encode())[0]
+            pieces = [(c.kind, c.symbol_ids, "NULL", c.content) for c in chunk_file(pf)]
+            pieces += [("other", [], "now()", "")] * max(0, chunks.get(path, 0) - len(pieces))
+        chunks[path] = len(pieces)
+        out += [
+            "INSERT INTO loom.code_chunks (org, namespace, embedding_model, path, chunk_id, "
+            f"kind, symbol_ids, tombstoned_at, content) VALUES ('o', 'n', '{model}', '{path}', "
+            f"'{uuid.uuid5(uuid.NAMESPACE_URL, f'{path}:{i}')}', '{kind}', {ids!r}, {gone}, "
+            f"{_quoted(text)})"
+            for i, (kind, ids, gone, text) in enumerate(pieces)
+        ]
+    return out
+
+
+_MERGED = [f"OPTIMIZE TABLE loom.{t} FINAL" for t in ("code_symbols", "code_chunks", "code_files")]
+
+
+async def _pack_after(
+    mirror: _Mirror,
+    on: list[tuple[str, str, int]],
+    steps: list[tuple[str, str | None]],
+    merged: bool,
+) -> list[tuple[str, str]]:
+    """(author, definition) of each comment the pack keeps once `steps` are indexed, the
+    comments made on `on`: (path, source, line), the later one newer."""
+    stored: list[str] = []
+    for n, (path, source, line) in enumerate(on, 7):
+        c = await _placed(mirror, n, source, path, line, f"c{n - 7}")
+        c.created_at = AT.replace(year=2020 + n - 7)
+        assert c.symbol
+        stored += map(_inserted, review_rows("o", "n", n, [c]))
+    repo = _reviews_table(*await _written(*steps), *stored, *(_MERGED if merged else []))
+    paths = list(dict.fromkeys(path for path, _, _ in on))
+    rows = await packs._reviews_for(repo, "o", "n", paths, exclude_pr=0)
+    return _names(rows)
+
+
+_KEPT_A, _KEPT_B = ("c0", "helper"), ("c1", "helper")
+_OTHER_X, _OTHER_Y = "int x()\n{\n    return 1;\n}\n", "int y()\n{\n    return 2;\n}\n"
+_BOTH = [(_A, _HELPER), (_B, _HELPER)]
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+@pytest.mark.parametrize(
+    ("steps", "kept"),
+    [
+        (_BOTH, [_KEPT_A, _KEPT_B]),
+        (_BOTH[::-1], [_KEPT_A, _KEPT_B]),
+        ([*_BOTH, (_A, _OTHER_X)], [_KEPT_B]),
+        ([*_BOTH[::-1], (_A, _OTHER_X)], [_KEPT_B]),
+        ([*_BOTH[::-1], (_A, None)], [_KEPT_B]),
+        ([*_BOTH, (_A, _OTHER_X), (_B, _OTHER_Y)], []),
+    ],
+    ids=[
+        "b-written-last",
+        "a-written-last",
+        "gone-from-a-row-of-b",
+        "gone-from-a-row-of-a",
+        "a-deleted",
+        "gone-from-both",
+    ],
+)
+async def test_the_pack_asks_the_file_for_a_definition_two_files_hold_alike(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    steps: list[tuple[str, str | None]],
+    kept: list[tuple[str, str]],
+    merged: bool,
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    on = [(_A, _HELPER, 3), (_B, _HELPER, 3)]
+    assert await _pack_after(mirror, on, steps, merged) == kept
+
+
+_H, _VIRTUAL = "src/A.h", "struct A {\n    virtual void f() = 0;\n};\n"
+_BODY = "void A::f()\n{\n}\n"
+
+
+@pytest.mark.parametrize(
+    ("steps", "kept"),
+    [
+        ([(_H, _VIRTUAL), (_CPP, _BODY)], ["c0", "c1"]),
+        ([(_CPP, _BODY), (_H, _VIRTUAL)], ["c0", "c1"]),
+        ([(_CPP, _BODY), (_H, _VIRTUAL), (_H, "struct A {\n};\n")], ["c1"]),
+    ],
+    ids=["body-written-last", "header-written-last", "declaration-removed"],
+)
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+async def test_the_pack_keeps_the_comments_of_a_declaration_and_of_its_body(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    steps: list[tuple[str, str | None]],
+    kept: list[str],
+    merged: bool,
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    on = [(_H, _VIRTUAL, 2), (_CPP, _BODY, 2)]
+    assert await _pack_after(mirror, on, steps, merged) == [(author, "f") for author in kept]
+
+
+async def test_a_definition_whose_row_went_elsewhere_keeps_its_comment_off_an_overload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    # f(int) written while it was alone, f(double) added later, f(int) copied to b
+    on = [(_A, _F_INT, 3), (_A, f"{_F_INT}\n{_F_DOUBLE}", 8)]
+    steps = [(_A, f"{_F_INT}\n{_F_DOUBLE}"), (_B, _F_INT)]
+    assert await _pack_after(mirror, on, steps, False) == [("c0", "f"), ("c1", "f")]
+    # and an unread file is matched to no comment
+    c = await _placed(mirror, 9, _F_INT, _A, 3, "on_int")
+    repo = _reviews_table(*await _written(*steps), *map(_inserted, review_rows("o", "n", 9, [c])))
+    got = await reviews_for(
+        repo,
+        "o",
+        "n",
+        [9],
+        [_A],
+        per_pr=3,
+        lines=(8, 8),
+        at=(mirror.cfg, mirror.git_dir, "f" * 40),
+    )
+    assert got == {9: ([], 1)}
+
+
+@pytest.mark.parametrize("order", [(_A, _B), (_B, _A)], ids=["a-then-b", "b-then-a"])
+async def test_a_range_of_a_file_takes_no_comment_of_a_like_definition_elsewhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    on = {
+        _A: await _placed(mirror, 7, _HELPER, _A, 3, "on_a"),
+        _B: await _placed(mirror, 8, _HELPER, _B, 3, "on_b"),
+    }
+    repo = _reviews_table(
+        *await _written(*((path, _HELPER) for path in order)),
+        *map(_inserted, review_rows("o", "n", 7, [on[_A]])),
+        *map(_inserted, review_rows("o", "n", 8, [on[_B]])),
+    )
+    for pull, path in ((7, _A), (8, _B)):
+        # read from the file, and with the file unread matched to nothing
+        for sha, hit in ((on[path].original_commit_id, True), ("f" * 40, False)):
+            got = await reviews_for(
+                repo,
+                "o",
+                "n",
+                [7, 8],
+                [path],
+                per_pr=3,
+                lines=(3, 3),
+                at=(mirror.cfg, mirror.git_dir, sha),
+            )
+            assert got is not None
+            taken = {n: len(shown) for n, (shown, _) in got.items() if shown}
+            assert taken == ({pull: 1} if hit else {})
+
+
+_LONG = _F_INT.replace("int a", "long a")
+_SAME_LINE = "static void x() {} static void helper() {}\n"
+_ONE = "static void helper() {}\n"
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+@pytest.mark.parametrize(
+    ("steps", "kept"),
+    [
+        ([(_A, f"{_LONG}\n{_F_DOUBLE}"), (_B, _LONG)], [("c0", "")]),
+        ([(_B, _LONG), (_A, f"{_LONG}\n{_F_DOUBLE}")], [("c0", "")]),
+        ([(_A, _LONG)], [("c0", "")]),
+        # the row went to b, the chunks of a still tag the id
+        ([(_A, _F_INT), (_B, _F_INT)], [("c0", "f")]),
+        ([(_A, _OTHER_X)], []),
+    ],
+    ids=[
+        "overload-row-elsewhere",
+        "overload-row-here",
+        "lone-signature-changed",
+        "tagged-here",
+        "name-gone",
+    ],
+)
+async def test_the_pack_names_a_comment_only_by_the_id_its_file_still_has(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    steps: list[tuple[str, str | None]],
+    kept: list[tuple[str, str]],
+    merged: bool,
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    assert await _pack_after(mirror, [(_A, _F_INT, 3)], steps, merged) == kept
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+@pytest.mark.parametrize(
+    ("made_on", "steps", "kept"),
+    [
+        # the second definition of a line has no tag: it is not known to be gone
+        (_SAME_LINE, [(_A, _SAME_LINE), (_B, _ONE)], [("c0", "")]),
+        (_SAME_LINE, [(_B, _ONE), (_A, _SAME_LINE)], [("c0", "helper")]),
+        (_ONE, [(_A, _ONE), (_A, _OTHER_X)], []),
+        # the text still says the name: not known
+        (_ONE, [(_A, _ONE), (_A, "int x()\n{\n    return 1; /* helper */\n}\n")], [("c0", "")]),
+        (
+            _ONE,
+            [(_A, _ONE), (_B, _ONE), (_A, "int x()\n{\n    return helper();\n}\n")],
+            [("c0", "")],
+        ),
+        (_ONE, [(_A, _ONE), (_B, _ONE), (_A, "int helper_2()\n{\n    return 1;\n}\n")], []),
+        # a file with no chunk gives no text to tell by
+        (_ONE, [(_A, _ONE), (_A, "int x;\n")], [("c0", "")]),
+    ],
+    ids=[
+        "untagged",
+        "untagged-row-here",
+        "deleted",
+        "mentioned",
+        "moved-and-called",
+        "moved",
+        "no-text",
+    ],
+)
+async def test_the_pack_drops_a_comment_only_when_its_definition_is_known_gone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    made_on: str,
+    steps: list[tuple[str, str | None]],
+    kept: list[tuple[str, str]],
+    merged: bool,
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    assert await _pack_after(mirror, [(_A, made_on, 1)], steps, merged) == kept
+
+
+async def test_a_header_the_mirror_cannot_give_does_not_give_a_members_line_to_its_class(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    on_a = await _placed(mirror, 7, _VIRTUAL, _H, 1, "on_a")
+    on_f = await _placed(mirror, 8, _VIRTUAL, _H, 2, "on_f")
+    repo = _reviews_table(
+        *await _written((_H, _VIRTUAL), (_CPP, _BODY)),
+        *map(_inserted, review_rows("o", "n", 7, [on_a])),
+        *map(_inserted, review_rows("o", "n", 8, [on_f])),
+    )
+    got = await reviews_for(
+        repo,
+        "o",
+        "n",
+        [7, 8],
+        [_H],
+        per_pr=3,
+        lines=(2, 2),
+        at=(mirror.cfg, mirror.git_dir, "f" * 40),
+    )
+    assert got is not None and [shown for shown, _ in got.values()] == [[], []]
+
+
+_DOUBLE_AND_LONG = "int f(double a) { return 2; } int f(long a) { return 3; }\n"
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+@pytest.mark.parametrize("order", [(_A, _B), (_B, _A)], ids=["a-then-b", "b-then-a"])
+async def test_a_deleted_overload_takes_no_name_beside_a_hidden_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str], merged: bool
+) -> None:
+    source = {_A: _DOUBLE_AND_LONG, _B: _LONG}
+    kept = await _pack_after(
+        _Mirror(tmp_path, monkeypatch),
+        [(_A, _F_INT, 3)],
+        [(p, source[p]) for p in order],
+        merged,
+    )
+    assert kept == [("c0", "")]  # the file may still say f: on the file, under no name
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+@pytest.mark.parametrize(
+    ("steps", "name"),
+    [
+        ([(_A, _SAME_LINE), (_B, _ONE), (_B, None)], ""),
+        ([(_B, _ONE), (_A, _SAME_LINE), (_B, None)], "helper"),
+    ],
+    ids=["copy-took-the-row", "file-kept-the-row"],
+)
+async def test_deleting_a_copy_elsewhere_keeps_the_comment_of_a_living_definition(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    steps: list[tuple[str, str | None]],
+    name: str,
+    merged: bool,
+) -> None:
+    kept = await _pack_after(_Mirror(tmp_path, monkeypatch), [(_A, _SAME_LINE, 1)], steps, merged)
+    assert kept == [("c0", name)]
+
+
+@pytest.mark.parametrize(
+    ("after", "kept"),
+    [
+        ("def other():\n    return 1\n", []),
+        ("def other():\n    return helper()\n", [("c0", "")]),
+        ("def other():\n    return 1  # was helper\n", [("c0", "")]),
+        ('__all__ = ["other", "helper", "a_name_long_enough_for_a_chunk"]\n', [("c0", "")]),
+        ("class B:\n    def helper(self):\n        return 2\n", [("c0", "")]),
+    ],
+    ids=["name-gone", "only-called", "only-in-a-comment", "only-in-all", "another-of-the-name"],
+)
+async def test_a_deleted_function_leaves_the_pack_once_its_file_no_longer_says_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: str, kept: list[tuple[str, str]]
+) -> None:
+    before = "def helper():\n    return 1\n"
+    mirror = _Mirror(tmp_path, monkeypatch)
+    on = [("svc/a.py", before, 2)]
+    assert await _pack_after(mirror, on, [("svc/a.py", after)], False) == kept
+
+
+_NOTEBOOK = (
+    '{"cells":[{"cell_type":"code","source":[\n'
+    "\n"
+    '"def f(): return 1\\n",\n'
+    '"def g(): return 2\\n"\n'
+    "]}]}\n"
+)
+
+
+async def test_a_comment_in_a_notebook_is_on_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, _NOTEBOOK, "nb/a.ipynb", 3, "ana")
+    assert (c.symbol, c.symbol_id) == ("", "")
+    repo = _reviews_table(*map(_inserted, review_rows("o", "n", 7, [c])))
+    for line in (2, 3, 4):
+        assert await _read(repo, mirror, c.original_commit_id, "nb/a.ipynb", line) == ([], 1)
+
+
+_TS_ONE = "class C {\n  read() { return 1; }\n}\n"
+_TS_TWINS = "class C {\n  read() { return 1; }\n  static read() { return 3; }\n}\n"
+_TS_SWAPPED = "class C {\n  static read() { return 3; }\n  read() { return 1; }\n}\n"
+_TS_SPACED = "class C {\n  read() { return 1; }\n  static read( ) { return 3; }\n}\n"
+_TS_SPACED_SWAPPED = "class C {\n  static read( ) { return 3; }\n  read() { return 1; }\n}\n"
+_SWIFT = "extension C {\n  func read() {}\n}\nextension C {\n  func read() {}\n}\n"
+# past the length a signature is cut to
+_SWIFT_LONG = _SWIFT.replace("read()", "read(" + ", ".join(f"a{i}: Int" for i in range(60)) + ")")
+
+
+@pytest.mark.parametrize(
+    ("path", "made_on", "head", "lines"),
+    [
+        ("w/items.ts", _TS_TWINS, _TS_SWAPPED, (2, 3)),
+        ("w/items.ts", _TS_ONE, _TS_SWAPPED, (2, 3)),
+        ("w/items.ts", _TS_SPACED, _TS_SPACED_SWAPPED, (2, 3)),
+        ("w/C.swift", _SWIFT, _SWIFT, (2, 5)),
+        ("w/C.swift", _SWIFT_LONG, _SWIFT_LONG, (2, 5)),
+    ],
+    ids=[
+        "typescript-swapped",
+        "typescript-gains-a-twin",
+        "typescript-spaced",
+        "swift",
+        "swift-long-signature",
+    ],
+)
+async def test_a_numbered_twin_takes_no_comment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    made_on: str,
+    head: str,
+    lines: tuple[int, int],
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, made_on, path, 2, "ana")
+    repo = _reviews_table(*map(_inserted, review_rows("o", "n", 7, [c])))
+    at = _at_head(mirror, head, path)
+    for line in lines:
+        assert await _shown(repo, at, path, (line, line)) == ([], 1)
+
+
+async def test_a_name_that_only_looks_numbered_keeps_its_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = 'class C {\n  "read#2"() { return 1; }\n}\n'
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, source, "w/items.ts", 2, "ana")
+    repo = _reviews_table(*map(_inserted, review_rows("o", "n", 7, [c])))
+    at = _at_head(mirror, source, "w/items.ts")
+    assert await _shown(repo, at, "w/items.ts", (2, 2)) == (["ana"], 1)
+
+
+def test_a_named_comment_keeps_the_place_of_its_files_newest_one() -> None:
+    others = [_row(8 - i, f"{name}.py", "") for i, name in enumerate("bcdef")]
+    rows = [_row(9, "a.py", ""), *others, _row(1, "a.py", "a::kept")]
+    assert [line.split(" — ")[0] for line in packs.render_review_lines(rows)] == [
+        "- a.py:a::kept",
+        "- b.py",
+        "- c.py",
+        "- d.py",
+        "- e.py",
+    ]
+
+
+async def test_a_deleted_file_with_only_comments_on_the_file_drops() -> None:
+    assert await _lines(_Index({"a.py": False}, [], [_row(3, "a.py", "")])) == []
+
+
+def test_a_named_comment_takes_its_files_line_before_a_newer_unnamed_one() -> None:
+    rows = [
+        _row(3, "a.py", ""),
+        _row(2, "a.py", "a::kept"),
+        _row(1, "b.py", ""),
+    ]
+    lines = packs.render_review_lines(rows)
+    assert [x.split(" — ")[0] for x in lines] == ["- a.py:a::kept", "- b.py"]
+
+
+async def test_a_later_page_that_fails_keeps_the_pages_already_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(packs, "_REVIEW_ROWS", 2)
+    index = _Index({"a.py": True}, [("a.py", "a::f", 1, 9), ("a.py", "a::g", 10, 19)])
+
+    async def review_comments_for(*_: Any, offset: int = 0, **__: Any) -> list[dict[str, Any]]:
+        if offset:
+            raise RuntimeError("the second page is not read")
+        return [_row(2, "a.py", "a::f"), _row(1, "a.py", "a::g")]
+
+    index.review_comments_for = review_comments_for  # type: ignore[method-assign]
+    rows = await packs._reviews_for(index, "o", "n", ["a.py", "b.py"], exclude_pr=0)
+    assert [r["symbol"] for r in rows] == ["a::f", "a::g"]

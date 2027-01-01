@@ -89,8 +89,8 @@ async def reviews_for(
     """The one batched read plus `fold`; `{}` when nothing was asked
     (`per_pr = 0`, no PR, no path), None when the read failed (the rows are
     returned without reviews rather than the answer failing).
-    `lines` count in the indexed head's files, or with `at` (the repository, its
-    mirror, a commit) in the files of that commit."""
+    `lines` count in the files of `at` (the repository, its mirror, a commit); a ranged
+    read with no `at` shows no comment and only counts."""
     from server.code.app.index import review_placement
     from server.code.domain.index.owners import _BOT_NAMES, _BOT_SUFFIXES
 
@@ -101,10 +101,7 @@ async def reviews_for(
     within: list[tuple[str, str, str]] | None = None
     if lines != (0, 0):
         try:
-            if at is None:
-                within = await review_placement.definitions_in_range(repo, org, ns, paths, lines)
-            else:
-                within = await review_placement.definitions_in_range_at(*at, paths, lines)
+            within = await review_placement.definitions_in_range_at(*at, paths, lines) if at else []
         except Exception as e:  # noqa: BLE001 — the counts stand without the definitions
             degradations.partial("code_index", "pr_reviews_unplaced", e)
             within = []

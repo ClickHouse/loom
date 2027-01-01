@@ -183,8 +183,8 @@ async def whoami(
     ceiling, never the subject it acts for.
     `private_notes`: whether the caller can keep a note private (`memory.set` or
     `memory.pin` with `private: true`): `available`, and when it is false `why`
-    (`no_person`, `no_reach`, `no_sign_in` or `rollout`) and in `fix` what is missing and
-    the step; null when a read it needs fails.
+    (`no_person`, `no_reach`, `no_sign_in`, `rollout` or `absorb`) and in `fix` what is
+    missing and the step; null when a read it needs fails.
     `delegation`: for a bot's own token (`agents.root_bot`) that sends
     `?delegation=true`, its registration for consented delegation as
     `delegation.consent_link` checks it (`_delegation_registration`); any other caller

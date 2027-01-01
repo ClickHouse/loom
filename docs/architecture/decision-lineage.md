@@ -133,6 +133,16 @@ The extractor's check for rows in another namespace (`_rows_elsewhere`) counts a
 row there that carries its own edge on the document, or that has no edge yet and would
 get one from the backfill; an edge alone, or an earlier one, is no row.
 
+The extractor (the decision mining and pull request workers, `loom decisions extract` and
+`loom decisions extract-pr`), the cascade, the re-derivation worker and the split of a
+narrowed source's decisions write in no request. Each judges the peers of a row it writes
+or revises in the label scope of no principal, only the rows every reader of the namespace
+reads, and reads its own rows as any read with no caller reads them ([reading labelled
+rows](labels.md#reading-labelled-rows)). So a decision that carries a removal entry whose
+rule lapsed flags none of their rows `conflicted` and keeps no candidate of the extractor
+unwritten as a frozen restatement of it, while a row of their own that carries one is
+still revised, moved or retired.
+
 ## The frozen rule
 
 A decision whose row a person or a process stands behind is frozen: the extractor does
@@ -596,10 +606,16 @@ restorable removal record of that `doc_id` (`source_retired`, `store_retired`,
 `copy_expired`: a sync's retirement records one, which names its cause before its delete
 row does); the sync's own delete row (`store_retired`); any other tombstone (`deleted`);
 no row: `ttl` where documents expire, else `unknown`. The audit rows come before the
-record because a restored document keeps its `doc_id`: a person's delete after a restore
-answers `deleted`, never the cause of the retirement the restore undid. A `deferred`
-privacy record is never a privacy cause: a held document stays restorable, and its
-decisions retire like any deleted document's.
+record because a restored document keeps its `doc_id`: a person's delete whose row the
+cascade is served answers `deleted` after a restore, never the cause of the retirement the
+restore undid. A delete's row is filed under the namespace, so it counts for a document
+cited under the namespace or its derived shadow; a move's own row counts only for the
+name it left. The cascade runs with no caller, so it is served no audit row that carries
+a label, and it reads no event of a tombstone whose candidate rows carry more than eight
+distinct label lists (`deletions.LABEL_LISTS_MAX`): such a tombstone takes the rules
+after the audit rows, so a person's labelled delete after a restore answers the cause of
+the retirement the restore undid. A `deferred` privacy record is never a privacy cause:
+a held document stays restorable, and its decisions retire like any deleted document's.
 `excluded` is a cause only the deleted list reads (`knowledge.list` `deleted_only`).
 
 ### Acting
@@ -1401,6 +1417,9 @@ decision keeps the digests of its last record. The record history
 (`records.decision_record_history`) reads each record's latest row and answers the newest
 record: the active one, else the one said latest (its `valid_at`, else when it was
 written), then the one first written latest, with the version it was first written at.
+It answers one row a key across the namespace and its derived shadow, and the caller's
+label scope judges that newest record, so a hidden newest record hides the key and never
+brings back an older record stored under the other name.
 A rewrite in place keeps that version, and keeps the ordinal unless it changes the
 record's stored `revision`. Liveness and departures follow the
 upstream rule (`server/memory/domain/upstream.py`), the one memory notes use: a row that
@@ -1413,6 +1432,33 @@ A caller is served a decision's text (`reader_view`) only when it holds the view
 the namespace, a decision row at the key lies in its read scope, and the identity that
 wrote the record served lies in that scope too: a key's one active record may be another
 identity's than the row the reader holds, and no older text is served in its place.
+
+Each decision a caller may read goes to the run's record beside the reply's own rows
+(`request_work.note_served_aside`): the rows in its read scope that make the key readable
+and name its last writer, and the record whose text is served, each under the name it is
+stored in and with its label columns. The read of the active records also takes the
+label columns of each record's writer's memory row at the key, whatever that row's type,
+when the caller's label scope admits the row (`active_decision_records` with
+`writer_labels`), and the view notes that row beside the record: a `memory.set` can
+rewrite the row under another type, and the decision rows the view reads then do not
+hold it. On ClickHouse a scope that leaves rows out by a removal, by a summary it cannot
+read or by reading shadows alone (`LabelScope.narrows`) judges the record by that row
+too (`record_writers.writer_hidden`), so the row noted is the row judged; under any
+other scope the record is judged by its own label, and a writer's row the caller cannot
+read, such as one in a shadow set it does not read, is not noted. Under the Postgres
+authority an active record's label columns are those of its writer's memory row at the
+key, which the head is judged by (`pg_records.kind_heads`). So a `knowledge.get` whose
+Rests on list or decision marks name a decision of another namespace records that
+namespace, and a decision stored in a derived shadow records its label set, whatever
+rows of its own the get notes. A decision the caller cannot read notes nothing of its
+own, and the successor of a get's departed Rests on key is read only once that key reads
+readable, the one case its entry serves it; a write's `not_live` key, which the write
+found a row of its writer's at, reads its successor whatever its view. A readable view
+its caller reads is noted whether or not the reply serves it, which over-records the
+run's record and never under-records it: a page reads a decision part's successor in the
+same round as the part, a get whose answer cuts its frontmatter reads every entry of its
+parse record, a write's warnings read every part of the open mark, and a confirm reads
+the views it is judged by and serves none of them.
 
 How a decision left and which decision superseded it come from the rows the caller reads.
 A document's Rests on list and a write's `decisions` warnings read them with
@@ -1559,13 +1605,20 @@ address) and, for a team, its group's entity address. A basis says how the field
 (sent with no support), `reviewed` (sent by a person signed in) or `self` (the writing
 agent, for the decision maker only). A read (`decision_people.read_people`) serves a
 decision maker equal to the extractor (`loom-decisions`) as no one, one equal to the
-writing agent with no stored basis as `self`, and a ref it cannot parse as the name alone.
-The record reads (`memory.record.query`, at any time, and `memory.record.history`) serve
-such a decision's record with an empty maker and no maker basis or ref, each of those
-fields `absent` (`decision_people.served_record`). `memory.record.conflicts` leaves out
-the maker, maker basis and maker ref rows of a fold whose prior or incoming record names
-the extractor (`decision_people.served_conflicts`): as served, that record holds no maker,
-and an empty field disagrees with nothing.
+writing agent with no stored basis as `self`, and a ref it does not read as the stored
+name alone, with no person key and no group. A read takes a person's name, keys and group
+from a ref only when its text is of a form the read and the stored people-field match
+(`record_rewrites.ref_holds`), which reads a ref's `keys` in ClickHouse, cannot read
+apart: a JSON object that names no member twice, whose members are each a text or a list
+of texts, with no unpaired surrogate in a member name or a text and no character around it
+but the spaces JSON allows. Every ref a decision write stores is such a text; a record
+write can store another text as a ref, which a read does not read. The record reads
+(`memory.record.query`, at any time, and `memory.record.history`) serve the record of a
+decision whose maker is the extractor with an empty maker and no maker basis or ref, each
+of those fields `absent` (`decision_people.served_record`). `memory.record.conflicts`
+leaves out the maker, maker basis and maker ref rows of a fold whose prior or incoming
+record names the extractor (`decision_people.served_conflicts`): as served, that record
+holds no maker, and an empty field disagrees with nothing.
 
 An older build stored the extractor as the decision maker of every decision it mined. Once
 every live server runs the build that never stores the extractor as a maker
@@ -1726,35 +1779,42 @@ of each new row is kept in the record-time history at the version its record was
 written at, so the record keeps the stamp by which a redaction pairs it with a memory
 version, and the records' other rows below the new version in the three record tables and
 the conflict rows naming them are then deleted, one lightweight `DELETE` per table for the
-call, and an emptied required field is written `absent`. A change that would leave the key
-two active records is refused, and a call that sets a status lands whole or leaves every
-record: its insert lands only while every record still stands at the version read, judged
-in that one statement, so a swap of the active record never lands half over a write that
-landed before it. ClickHouse holds no lock of the key and the rewrite takes none, so
-another write of the key can still land inside the statement unless the caller holds that
-write's lock; a caller that sets a status serialises its writes of the key. Under the
-Postgres memory authority the key's held head and the pending `record.publish` rows of the
-records are rewritten first, under the key's record lock, and a record the authority holds
-at another version than the one read, or one made active while the head is a record the
-call leaves, is left for its caller to read again; a record made active on a key that
-holds no head becomes its head. In either form a value a change brings is judged as a
-write's, and one the stored record already holds that its field refuses is carried, not
-refused: a field row that holds it is written again as stored, and with no field row the
-value is written `absent` and null in the record's JSON, so one such value never leaves a
-key's records unwritten. A field the record stores `unknown` or `rejected` is written
-again in that state, with its evidence id, while its value is empty or the stored one; a
-value the change brings to it is written as a value. A field the record stores `absent` is
-written `absent` again, with its evidence id, while its value is empty. Beside a value in
-the written JSON it is written as that value, with no evidence id: a rewrite whose record
-row is written and whose field rows are not leaves an `absent` row beside the value it
-brought, and the next rewrite repairs it. The same failure over a field stored `unknown`
-or `rejected` is not repaired: the next rewrite finds the value in the stored record and
-keeps the field's state. The JSON a record write or a rewrite stores holds an infinity or
-a NaN as its text, which keeps it text ClickHouse's JSON functions read.
+call, and an emptied required field is written `absent`. Without `scrub`, a change that
+empties a required field beside a `value` row of the field is refused, with nothing of the
+call written, while the record's stored JSON holds a value of it or reads as no object
+with a member, and in the second case the row is the value's only copy. A change that
+would leave the key two active records is refused, and a call that sets a status lands
+whole or leaves every record: its insert lands only while every record still stands at the
+version read, judged in that one statement, so a swap of the active record never lands
+half over a write that landed before it. ClickHouse holds no lock of the key and the
+rewrite takes none, so another write of the key can still land inside the statement unless
+the caller holds that write's lock; a caller that sets a status serialises its writes of
+the key. Under the Postgres memory authority the key's held head and the pending
+`record.publish` rows of the records are rewritten first, under the key's record lock, and
+a record the authority holds at another version than the one read, or one made active
+while the head is a record the call leaves, is left for its caller to read again; a record
+made active on a key that holds no head becomes its head. In either form a value a change
+brings is judged as a write's, and one the stored record already holds that its field
+refuses is carried, not refused: a field row that holds it is written again as stored, and
+with no field row the value is written `absent` and null in the record's JSON, so one such
+value never leaves a key's records unwritten. A field the record stores `unknown` or
+`rejected` is written again in that state, with its evidence id, while its value is empty
+or the stored one; a value the change brings to it is written as a value. A field the
+record stores `absent` is written `absent` again, with its evidence id, while its value is
+empty. Beside a value in the written JSON it is written as that value, with no evidence
+id: a rewrite whose record row is written and whose field rows are not leaves an `absent`
+row beside the value it brought, and the next rewrite repairs it. The same failure over a
+field stored `unknown` or `rejected` is not repaired: the next rewrite finds the value in
+the stored record and keeps the field's state. The same failure of a rewrite that empties
+a field leaves a `value` row beside no value in the record's JSON, and the next rewrite
+that brings it no value writes the field `absent`, a required one included. A record write
+that sends an empty text as a value stores the same, and a rewrite writes that field
+`absent` the same way. The JSON a record write or a rewrite stores holds an infinity or a
+NaN as its text, which keeps it text ClickHouse's JSON functions read.
 `decision_sources.stamp_versions` empties the quotes that support only some versions (a
-quote naming no version supports its edge's versions, or the key's active record on an edge
-that names none) and, on an edge left with no quote or supporting no other version, the
-speaker and its person keys; an edge the stamp would not change is not rewritten.
+quote naming no version supports its edge's versions, or the key's active record on an
+edge that names none) and, on an edge left with no quote or supporting no other version,
+the speaker and its person keys; an edge the stamp would not change is not rewritten.
 
 A writer settles a key's pending proposal with `decision.review`
 (`server/memory/app/decision_review.py`), under the decision's review lease, and only

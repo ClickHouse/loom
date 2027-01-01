@@ -6132,6 +6132,8 @@ pub enum GapKind {
     Code,
     #[serde(rename = "tracker")]
     Tracker,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6153,6 +6155,10 @@ pub enum GapReason {
     BelowPrecision,
     #[serde(rename = "todays")]
     Todays,
+    #[serde(rename = "access_unchecked")]
+    AccessUnchecked,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62827,6 +62833,8 @@ pub struct KnowledgeBulkEntryOutcome {
     pub conflict: bool,
     #[serde(default = "default_knowledge_bulk_entry_outcome_current")]
     pub current: Option<DocumentCurrent>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_note")]
+    pub note: String,
     #[serde(default = "default_knowledge_bulk_entry_outcome_refused")]
     pub refused: Option<KnowledgeEntryRefusal>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_draft_id")]
@@ -68043,6 +68051,8 @@ pub struct KnowledgeDeleteOutput {
     pub marks_open: Vec<MarkRef>,
     pub deleted: bool,
     pub chunks_tombstoned: Integer,
+    #[serde(default = "default_knowledge_delete_output_note")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83881,6 +83891,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub cascade: CascadeCounts,
     #[serde(default = "default_knowledge_source_inspect_output_decisions")]
     pub decisions: SourceDecisions,
+    #[serde(default = "default_knowledge_source_inspect_output_counts_withheld")]
+    pub counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_inspect_output_card")]
     pub card: Option<SourceCardSummary>,
     #[serde(default = "default_knowledge_source_inspect_output_contract")]
@@ -84326,6 +84338,8 @@ pub struct KnowledgeSourceEntry {
     pub rules: Option<Vec<RuleOut>>,
     #[serde(default = "default_knowledge_source_entry_cascade")]
     pub cascade: Option<CascadeCounts>,
+    #[serde(default = "default_knowledge_source_entry_counts_withheld")]
+    pub counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_entry_card")]
     pub card: Option<SourceCardSummary>,
     #[serde(default = "default_knowledge_source_entry_contract")]
@@ -106895,6 +106909,12 @@ pub struct MemoryBacklinksInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependents_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -106915,6 +106935,7 @@ impl MemoryBacklinksInput {
             run_id: None,
             memory_key: memory_key.into(),
             limit: None,
+            dependents_only: None,
             include_per_item: None,
         }
     }
@@ -106984,6 +107005,10 @@ impl MemoryBacklinksInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn dependents_only(mut self, dependents_only: bool) -> Self {
+        self.dependents_only = Some(dependents_only);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

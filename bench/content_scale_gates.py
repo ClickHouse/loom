@@ -1,4 +1,5 @@
-"""The content scale ladder's rungs and gates (`bench/content_scale.py`). Pure: no I/O.
+"""The content scale ladder's rungs and gates (`bench/content_scale.py`). No I/O but reading
+a JSON file (`read_json`), such as the model file (`Model.read`).
 
 Four rungs measure the content shards' search path at growing sizes: L, 10^6 documents in
 local containers, and H1, H2 and H3, 10^8, 10^9 and 10^10 documents on services of their
@@ -12,12 +13,14 @@ gate, and gives its verdict: `pass`, `fail` with what follows the fail, or `reco
 a figure the rung measures and does not judge. A gate measured otherwise on a hosted rung
 has its line there (`RUNG_LINES`), and a hosted rung's spend, summed over its runs, is
 recorded beside its line. A figure a line needs and no section holds fails as not measured.
-Rung L's corpus is the generator's, which is load, not evidence: a gate whose figures read
-a recall, the rows scanned for one, scan work or term statistics is load there
-(`Gate.load`), and those figures' checks are recorded, never judged. Its checks that read
-no neighbourhood (`Gate.judged`) judge as written, and so do the other gates; a figure no
-section holds fails as not measured there too. A gate that judges a recall at rung L,
-`transitions`, reads a section measured on real vectors.
+Rung L's corpus is the generator's, which is load, not evidence: a gate whose figures read a
+recall, the rows scanned for one, scan work or term statistics is load there (`Gate.load`),
+and those figures' checks are recorded, never judged, measured or not. Its checks that read
+no neighbourhood (`Gate.judged`) judge as written, and a figure no section holds fails them
+as not measured, as it fails the other gates. The load gates' figures are judged on the
+hosted rungs, on real vectors, where a missing section fails: exhaustive at H1, latency at
+H1 and H2, lexical and cost at H2. A gate that judges a recall at rung L, `transitions`,
+reads a section measured on real vectors.
 The lines that rest on figures measured or priced before this harness, the lexical leg's
 cost fit, the statement counts per op, the vector leg's scoped p99, the scanned bytes a
 chunk, the planning line, the cost model's other lines, the reference ingest rate, the
@@ -28,9 +31,11 @@ rungs' other lines, come from a model file (`Model`), not from here.
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
@@ -229,6 +234,15 @@ LISTS_PROBED = "the one-namespace class probes its lists"
 COLD_ORG = "cold org"  # the whole org's cold answers: complete or marked incomplete
 
 
+def read_json(path: str) -> Any:
+    """The JSON a file holds. ValueError naming the file when it holds none, since a decode
+    or parse error's own message names no file."""
+    try:
+        return json.loads(Path(path).read_text())
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from e
+
+
 @dataclass(frozen=True)
 class Model:
     """The lines measured or priced before this harness, read from the model file: none has
@@ -273,6 +287,11 @@ class Model:
     org_cpu_s_a_shard: float | None = None
     # Rung H3's: the CPU ms a statement of each of `CONTROL_CELL` the model estimates.
     control_cell_ms: Mapping[str, float] = field(default_factory=dict)
+
+    @classmethod
+    def read(cls, path: str | None) -> Model:
+        """The model file's lines, none without one."""
+        return cls.from_json(read_json(path) if path else {})
 
     @classmethod
     def from_json(cls, d: Mapping[str, Any]) -> Model:
@@ -663,17 +682,16 @@ def get(results: Results, model: Model) -> GateResult:
 
 # --- the vector leg -----------------------------------------------------------------------
 def vector_growth(results: Results, model: Model) -> GateResult:
-    """The rows the IVF path scans for recall 0.95 grow no faster than the planning line
-    on partitions of `PARTS` parts; recall across a namespace's shards equals a lone
-    slice's within noise; recall after 30 simulated days of inserts stays within
-    `DRIFT_MAX` of fresh centres. Every rung prices the model again from its rows."""
+    """The rows the IVF path scans for recall 0.95 grow no faster than the planning line;
+    recall across a namespace's shards equals a lone slice's within noise; recall after 30
+    simulated days of inserts stays within `DRIFT_MAX` of fresh centres. Every rung prices
+    the model again from its rows. The rig writes the section. The stack's most parts a
+    partition after the load, from the run's `vector_layout` section, are recorded beside
+    it, as a hosted rung records its own (`hosted_vector_growth`)."""
     section = results.get("vector_growth") or {}
-    parts = section.get("parts_per_partition")
-    layout = (
-        _missing("parts a partition")
-        if parts is None
-        else _check("parts a partition", parts == PARTS, f"{parts} against {PARTS}")
-    )
+    parts = (results.get("vector_layout") or {}).get("parts_per_partition")
+    name = "parts a partition"
+    layout = _missing(name) if parts is None else Check(name, "recorded", f"{parts} after the load")
     checks, then = _growth(section, model, layout)
     return outcome("vector_growth", checks, then)
 
@@ -979,12 +997,41 @@ def clickhouse_only(results: Results, model: Model) -> GateResult:
     return outcome("clickhouse_only", checks, ["fix the change that moved them"])
 
 
+# The leakage suite's cases the ladder's stack cannot serve, by test function within
+# tests/integration/test_cross_principal_leakage.py (a parametrized one with every
+# parameter), each with the reason. A run may leave these out; any other case left out fails
+# the gate. The ladder runs under the Postgres authority, where these skip
+# (`_skip_under_postgres` in test_label_lapse_reads.py, which the worlds of
+# test_label_lapse.py call). The ladder's server runs with delegation on (running.md), so
+# test_a_delegated_read_labels_an_item_as_its_person_reads_it runs and is not listed.
+LEAKAGE_LEFT_OUT: dict[str, str] = dict.fromkeys(
+    (
+        "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
+        "test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary",
+        "test_finding_link_lapsed_removal_answers_as_missing",
+        "test_finding_confirm_hidden_record_answers_as_missing",
+        "test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source",
+    ),
+    "its seed writes the label columns to ClickHouse alone",
+)
+
+
 def leakage(results: Results, model: Model) -> GateResult:
+    """No case of the leakage suite read another tenant's rows, and every case ran but those
+    LEAKAGE_LEFT_OUT names."""
     found = results.get("leakage")
-    if found is None:
+    if not found or not {"cross_org_reads", "ran", "left_out"} <= found.keys() or not found["ran"]:
         return outcome("leakage", [_missing("cross-org reads")])
-    n = int(found.get("cross_org_reads", -1))
-    return outcome("leakage", [_check("cross-org reads", n == 0, str(n))], ["the rung fails"])
+    n = found["cross_org_reads"]
+    left_out = found["left_out"]
+    named = [f"{case} ({LEAKAGE_LEFT_OUT.get(case, 'not listed')})" for case in left_out]
+    checks = [
+        _check("cross-org reads", n == 0, f"{n} over {found['ran']} cases"),
+        _check(
+            "cases left out", set(left_out) <= set(LEAKAGE_LEFT_OUT), ", ".join(named) or "none"
+        ),
+    ]
+    return outcome("leakage", checks, ["the rung fails"])
 
 
 def faults(results: Results, model: Model) -> GateResult:
@@ -2079,8 +2126,8 @@ def line_of(gate: str, rung: str) -> Line:
 # --- the rungs ----------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Need:
-    """A capability a rung or a gate needs from the build, and the module that holds it;
-    None for one no build has yet."""
+    """A capability a rung or a gate needs from the build, and the module whose presence
+    marks it; None for one no build has yet."""
 
     label: str
     module: str | None
@@ -2098,11 +2145,14 @@ SHARD_SEARCH = Need("one candidate statement a shard", "server.knowledge.app.con
 TRAINING = Need("IVF lists trained on the shards", "server.knowledge.app.vector_training")
 MASKING = Need("the masking and compaction passes", "server.erasure.app.content_masking")
 BACKUPS = Need("content shards' backup and restore", "server.knowledge.app.content_restore")
-PERMISSION_FEEDS = Need("permission feeds with evidence", None)
-ERASURE_AT_SCALE = Need("erasure at petabyte scale", None)
-CUTOVER_COPY = Need("the content tier's migration copy", None)
+PERMISSION_FEEDS = Need("permission feeds with evidence", "server.knowledge.app.permission_feeds")
+# The compaction pass belongs to MASKING, so org deletion on content shards marks this one.
+ERASURE_AT_SCALE = Need("erasure at petabyte scale", "server.erasure.app.org_delete_content")
+CUTOVER_COPY = Need("the content tier's migration copy", "server.knowledge.app.content_cutover")
+# No op routes a search to the content shards yet; the change that routes them names its
+# module here.
 CUTOVER = Need("the content tier serving searches", None)
-MOVES = Need("dedicated shards and namespace moves", None)
+MOVES = Need("dedicated shards and namespace moves", "server.knowledge.app.content_move")
 
 
 @dataclass(frozen=True)
@@ -2248,16 +2298,16 @@ def judge(rung: Rung, results: Results, model: Model) -> list[GateResult]:
 
 def as_load(found: GateResult, judged: Collection[str] = ()) -> GateResult:
     """A load gate's line. Every check is recorded with the verdict its line gave, after
-    `LOAD`, so its figures never fail the rung; the checks `judged` names, which read no
-    neighbourhood, and checks not measured keep their verdict. The line's remedies follow
-    its figures' fails, so none follows here."""
-    checks = [
-        c if c.name in judged or c == _missing(c.name) else _load_check(c) for c in found.checks
-    ]
+    `LOAD`, so its figures never fail the rung, measured or not; the checks `judged` names,
+    which read no neighbourhood, keep their verdict. The line's remedies follow its figures'
+    fails, so none follows here."""
+    checks = [c if c.name in judged else _load_check(c) for c in found.checks]
     return outcome(found.gate, checks)
 
 
 def _load_check(c: Check) -> Check:
+    if c == _missing(c.name):
+        return Check(c.name, "recorded", f"{LOAD}; not measured")
     detail = f"{LOAD}; {c.verdict}" + (f": {c.detail}" if c.detail else "")
     return Check(c.name, "recorded", detail)
 

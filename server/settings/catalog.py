@@ -1351,9 +1351,9 @@ class ClickHouseSettings(BaseModel):
     # reconnect can land on the replica that just failed, so a single retry is not enough.
     ch_replica_bound_retries: int = Field(default=2, ge=1, le=5)
     # Ceilings for the reads a caller shapes (code.grep, code.search with a
-    # pattern or globs, memory.aggregate, memory.record.query, run.reliance,
-    # run.revision_runs, run.compare_revisions). A ceiling only lowers the statement's
-    # own value, so no request can widen it; 0 = none.
+    # pattern or globs, memory.aggregate, memory.record.query, run.reliance's read of
+    # document passages, run.revision_runs, run.compare_revisions). A ceiling only lowers
+    # the statement's own value, so no request can widen it; 0 = none.
     # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at
     # their defaults, with a floor no statement can go under (time: 0.05 s,
     # code.grep's statement floor), so none can be set to 0 even in the SQL.
@@ -1362,7 +1362,10 @@ class ClickHouseSettings(BaseModel):
     # clamped to ch_timeout_read_s, which the profile's cap matches).
     # --- caller-shaped read ceilings ---
     # Seconds one caller-shaped read may run (the read class default); 0 = no
-    # ceiling, so the loom_reader profile's cap applies.
+    # ceiling, so a read run as the reader user takes the loom_reader profile's cap. It
+    # also bounds run.reliance's receipt read, which runs as ch_user under no other
+    # ceiling of this group and no profile cap: at 0 that read has only
+    # ch_timeout_read_s, and no bound when that is 0 too.
     ch_caller_shaped_max_execution_s: float = 30.0
     # Bytes of memory one caller-shaped read may use; 0 = no ceiling, so the
     # loom_reader profile's cap applies.
@@ -4194,10 +4197,10 @@ class KnowledgeSettings(BaseModel):
     # (docs/architecture/content-shards.md#moving-a-namespace). Read at each range; the
     # default is an estimate.
     content_move_range_seconds: Annotated[int, LIVE] = Field(default=86_400, ge=60)
-    # The `postings` rows of a content namespace a move copies in one statement, a range in
-    # the order of their key that ends at the key the source reads that many rows on: the
-    # copy holds the hash of each target row of its range in memory, about 16 bytes a row.
-    # Read at each range; the default is an estimate.
+    # The `postings` or `pair_postings` rows of a content namespace a move copies in one
+    # statement, a range in the order of their key that ends at the key the source reads
+    # that many rows on: the copy holds the hash of each target row of its range in memory,
+    # about 16 bytes a row. Read at each range; the default is an estimate.
     content_move_postings_rows: Annotated[int, LIVE] = Field(default=20_000_000, ge=1)
     # The `term_df` rows, one a (term, level), a split reads at once from its target at the
     # flip and inserts negated on its source, so the source's counts leave out the buckets
@@ -5152,11 +5155,6 @@ class KnowledgeSettings(BaseModel):
     # dry run's hash still confirms.
     knowledge_source_reads_as_count_max_rows_to_read: Annotated[int, LIVE] = Field(
         default=5_000_000, ge=1
-    )
-    # Rows a held list's page or held_now's count may read where the caller's labels hide
-    # documents of the namespace; past it the list answers 422 held_list_too_large, held_now null.
-    knowledge_source_held_max_rows_to_read: Annotated[int, LIVE] = Field(
-        default=5_000_000, ge=100_000
     )
 
     # Phrases a source or item description on a source card may not contain,
@@ -12327,7 +12325,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.progress": 400,
     # Without `include_content`: one point read, one keyed read of whether receipts were
     # kept when the run began, and one grouped read by the run_id index over the run's
-    # namespace and the others the call names (up to 101). A call with `include_content`
+    # namespace and the others the call names (up to 101). The label judgment of the
+    # memory items and report keys it lists runs within what is left of it, at least
+    # 100 ms (`_judged_left`): a label scope a namespace, under the Postgres authority one
+    # wait for every namespace read, and a key read, a read of the shadow's live label
+    # sets and a read of its rows of other sets in each namespace with keys to judge, side
+    # by side; what does not end in time answers unread. A call with `include_content`
     # also reads the served text: this budget does not price it, and it can emit
     # `budget.violated`.
     "run.reliance": 300,
@@ -12763,11 +12766,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # threads six unmerged parts take 1,550 ms, past the budget. "held_labels": a namespace
     # admin's list whose request holds its store figures back, which includes every list
     # whose held_now count reads the labels of the documents at every listed source's held
-    # addresses (`held_items.held_counts`), under `knowledge_source_held_max_rows_to_read`;
-    # no other caller's list sends the count. On clickhouse-local with 8 threads that count
-    # measured 180-310 ms at 1 million documents, 310-840 ms at 10 million when it answers
-    # and 400-540 ms when the rows budget refuses it; at the 5 million-row default,
-    # interpolated between the measured counts, about 1.2 s, beside the list's own 300 ms.
+    # addresses (`held_items.held_counts`), one row a document in
+    # `loom.document_label_heads`; no other caller's list sends the count. On
+    # clickhouse-local with 8 threads, in a namespace of 10 million documents, that count
+    # measured 215 ms at 60,000 held values, 548 ms at 1 million and 2.1 s at 10 million,
+    # beside the list's own 300 ms: the budget holds to about 4 million held values,
+    # interpolated between the measured counts, and a larger hold answers late.
     "knowledge.source.list": {"unresolved": 1500, "held_labels": 1500},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in

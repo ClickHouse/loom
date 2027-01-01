@@ -127,6 +127,9 @@ class MemoryBacklinksInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     memory_key: str
     # At most this many entries in each returned list.
     limit: int = Field(default=20, ge=1, le=200)
+    # Read only `dependents_total`, every list left empty and every other count 0;
+    # default false.
+    dependents_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class _BacklinkVersion(BaseModel):
@@ -159,7 +162,8 @@ class MemoryBacklinksOutput(AudienceEcho):
     # Echo of the requested key.
     memory_key: str
     # True when the key has at least one stored version; a key whose rows you do not read
-    # answers as one nothing names, false with nothing listed or counted.
+    # answers as one nothing names, false with nothing listed or counted. False under
+    # `dependents_only`, which reads no version.
     found: bool = False
     # The key's versions, newest first, with status and write time.
     versions: list[_BacklinkVersion] = Field(default_factory=list)

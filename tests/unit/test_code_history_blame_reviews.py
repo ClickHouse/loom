@@ -225,7 +225,9 @@ async def test_history_paths_are_repo_relative_and_in_a_stable_order(
 
 
 @pytest.mark.asyncio
-async def test_blame_candidates_get_reviews_overlapping_the_range() -> None:
+async def test_blame_candidates_get_reviews_overlapping_the_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls: list[dict[str, Any]] = []
 
     class _Repo:
@@ -248,7 +250,15 @@ async def test_blame_candidates_get_reviews_overlapping_the_range() -> None:
         br.Candidate(pr_number=100, lines_blamed=5),
         br.Candidate(pr_number=200, lines_blamed=1),
     ]
-    await h._attach_reviews(_Repo(), ORG, NS, PATH, (170, 190), cands, 3)  # type: ignore[arg-type]
+    from server.code.app.index import review_placement
+
+    async def _definitions_at(*_: Any) -> list[dict[str, Any]]:
+        row = {"qualified_name": "a::f", "symbol_id": "f1", "start_line": 150, "end_line": 200}
+        return [{**row, "ambiguous": False}]
+
+    monkeypatch.setattr(review_placement, "_definitions_at", _definitions_at)
+    at = (None, "git", "head")
+    await h._attach_reviews(_Repo(), ORG, NS, PATH, (170, 190), cands, 3, at=at)  # type: ignore[arg-type]
     assert len(calls) == 1 and calls[0]["nums"] == [100, 200]
     assert calls[0]["within"] == [(PATH, "a::f", ""), (PATH, "a::f", "f1")]
     d100, d200 = cands[0].as_dict(), cands[1].as_dict()

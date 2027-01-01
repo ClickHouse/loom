@@ -1158,6 +1158,7 @@ FROM loom.read_receipts
 WHERE org = {org:String} AND namespace IN {nss:Array(String)}
   AND (namespace = {ns:String}
        OR (ts >= toStartOfSecond({opened:DateTime64(3)}) AND ts <= {closed:DateTime64(3)}))
+  AND (kind != 'memory' OR namespace IN {memory_in:Array(String)})
   AND run_id = {rid:String}
 GROUP BY namespace, kind, item_key
 ORDER BY (kind = 'memory' AND namespace = {ns:String}
@@ -1168,7 +1169,11 @@ LIMIT {lim:UInt32}
 
 `{ns}` is the run's namespace and `{nss}` holds it and the others the call named.
 `{reported}` holds the report's keys and `{named}` the version each one names, 0 for a
-key that names none.
+key that names none. `{memory_in}` holds the namespaces whose memory keys the caller may be
+served, none once the wait for Postgres failed. `{lim}` is one more than the 5,000 items
+the judgment of those keys takes, or than the 500 the answer keeps when `{memory_in}` is
+empty: the statement and that judgment are private work, and the answer's cut of 500 items
+follows the judgment ([labels](labels.md#reading-a-shadow) gives the rule).
 
 The report is read from the run's row: `memories_used` with `used_versions`, the version
 the client named beside each key (`reported_entries` in
@@ -1276,15 +1281,26 @@ item `reported_and_served`.
   answered with no version.
 - **No reader in the answer.** The statement selects no reader column.
 - **A failed read fails the op.** A partial list would print "not recorded" for a
-  receipt that was not read. A run id on a read is client input, so the receipt read is
-  the caller's to shape and runs under the caller-shaped ceilings
-  (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. The
-  refusal names what narrows the read: one run id for each run, or, for a run that names
-  a session's run, the run's close and a new MCP session; and fewer namespaces first,
-  when the call named others. A read past the read deadline
+  receipt that was not read. A run id on a read is client input, so the read grows with
+  the receipts that carry it, but the statement reads the receipts of keys whose items
+  the caller is not served too
+  ([reading a shadow](labels.md#reading-a-shadow)). So it is not caller-shaped: it runs
+  as the server's ClickHouse user under no caller-shaped row or memory ceiling, which
+  counts every row and byte the statement takes, so no 422 tells of those receipts. Its
+  grouping spills to disk past 256 MiB; one item's recorded pairs do not split, so they
+  can take memory past it. Time is the bound it keeps: the caller-shaped time ceiling
+  (`LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`), or the read deadline
   (`LOOM_CH_TIMEOUT_READ_S`,
   [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
-  fails the op.
+  where that is shorter, and none when both are 0. A read stopped at the bound answers
+  504, as one past the read deadline does. The read's time still grows with the receipts
+  of hidden keys, and so do whether it ends inside that bound, whether the spill runs out
+  of temporary disk, the memory one item's pairs take, and the call's latency: no 422
+  follows them, but a failure past the bound can. With `include_content`, the read of
+  the passages of the documents the answer lists takes their receipts alone and stays
+  under the caller-shaped ceilings: past one it answers 422 and names what narrows it,
+  one run id for each run, or, for a run that names a session's run, the run's close and
+  a new MCP session, or, for a request id, one request id for each request.
 
 ### What the run was served, as it was then
 

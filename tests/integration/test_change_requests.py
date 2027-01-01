@@ -25,6 +25,7 @@ from server.core.hashing import hash_text, sha256_text, sha256_value
 from server.erasure.app import saga_steps
 from server.erasure.store import census
 from server.memory.domain import change_requests as domain
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.protection import RefusedChange
 from server.memory.store import change_requests as store
 from tests.integration import _in_process
@@ -342,7 +343,8 @@ def test_two_calls_without_a_session_are_two_asks(team: _Asked) -> None:
 
 
 def _row(org: str, memory_id: str, n: int, **over: Any) -> dict[str, Any]:
-    """Ask `n` of a new text on the memory, each a change of its own."""
+    """Ask `n` of a new text on the memory, each a change of its own, by an asker that read
+    nothing labelled."""
     text = over.pop("value", OTHER)
     change = RefusedChange(org, over.pop("namespace", NS), memory_id, KEY, 1, "text", text)
     made = store.ask_row(
@@ -356,6 +358,7 @@ def _row(org: str, memory_id: str, n: int, **over: Any) -> dict[str, Any]:
         asked_agent="bot",
         asked_session="",
         now=naive_utc_now().replace(microsecond=0) - timedelta(minutes=1),
+        label=LabelSet((), (), "bot", "agent"),
     )
     return made | over
 

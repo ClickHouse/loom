@@ -106,7 +106,9 @@ def test_pr_pack_gets_a_reviews_section_that_the_filter_can_keep() -> None:
         async def query_all(self, *_a, **_k):
             return []
 
-    async def review_comments_for(org, ns, paths, *, exclude_pr, limit, newest_per_definition):
+    async def review_comments_for(
+        org, ns, paths, *, exclude_pr, limit, newest_per_definition, offset
+    ):
         assert exclude_pr == 7 and "src/a.cpp" in paths
         return [
             {

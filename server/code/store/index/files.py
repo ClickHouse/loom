@@ -937,6 +937,35 @@ class FilesMixin(CodeRepoBase):
                 out[(str(r["path"]), str(r["sid"]))] = str(r["fp"])
         return out
 
+    async def definitions_held(
+        self, org: str, ns: str, paths: list[str], words: list[str], embedding_model: str
+    ) -> dict[str, tuple[set[str], set[str]]]:
+        """Per path of `paths` with a live chunk under `embedding_model`: the ids its chunks
+        name in any place of their tags, so a body-less declaration its container's skeleton
+        lists is found too, and those of `words` their text holds. The chunks are kept per
+        path, which the symbol rows are not: their key has none. One read per 500 paths."""
+        held: dict[str, tuple[set[str], set[str]]] = {}
+        table = _chunk_table(embedding_model)
+        for batch in _batched(sorted(set(paths)), 500):
+            rows = await self._ch.query_all(
+                f"""
+                SELECT path, groupUniqArrayArray(symbol_ids) AS ids,
+                       groupUniqArrayArray(arrayIntersect(
+                           splitByRegexp('[^\\\\p{{L}}\\\\p{{N}}_]+', content),
+                           {{words:Array(String)}}
+                       )) AS said
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
+                  AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
+                GROUP BY path
+                """,
+                {"org": org, "ns": ns, "model": embedding_model, "paths": batch, "words": words},
+            )
+            for r in rows:
+                held[str(r["path"])] = ({str(i) for i in r["ids"]}, {str(w) for w in r["said"]})
+        return held
+
     async def definition_capture(
         self, org: str, ns: str, paths: list[str], embedding_model: str, tier: str
     ) -> tuple[dict[str, str], dict[str, set[str]]]:
