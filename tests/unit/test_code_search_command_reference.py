@@ -1,0 +1,172 @@
+"""A command reference can explain a default missing from the leading functions."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+
+import pytest
+
+from server.code.app import risk
+from server.code.app.search import CodeSearchResult, search
+from server.code.app.search.command_reference import place_command_reference
+from server.code.app.search.state import _SearchState
+from server.code.domain.units import estimate_unit_tokens
+from tests.unit.code_search_world import ChunkRepo, Embedder, chunk_row
+
+_ARCHIVE = (
+    "In a clean workspace I run ship -p data /input/batch.pack.zip. "
+    "With a successful export, which items are created and where are they written?"
+)
+_SWITCH = "When I run `ship export --compact`, what does it print by default?"
+_RULE = "For a .pack.zip input the report is written beside the archive."
+_REFERENCE = (
+    "Command reference\n=================\n\n"
+    f"{_RULE}\n\nUsage: ship -p data INPUT\n\n"
+    "ship export --compact prints one summary line by default.\n\n"
+    + ("Other options are described below.\n" * 90)
+)
+
+
+class _Commands(ChunkRepo):
+    def __init__(self, text: str = _REFERENCE, path: str = "docs/reference/commands.rst") -> None:
+        self.guide = {
+            **chunk_row("guide", path, "", 1),
+            "kind": "other",
+            "content": text,
+            "end_line": len(text.splitlines()),
+        }
+        self.functions = [
+            {
+                **chunk_row(name, f"src/{name}.py", f"app::{name}", 1),
+                "content": f"def {name}(items):\n" + "    items = convert(items)\n" * 36,
+                "end_line": 37,
+            }
+            for name in ("export", "parse", "collect", "prepare", "format", "commit")
+        ]
+        self.vector = [*self.functions[:2], self.guide, *self.functions[2:]]
+
+    async def lexical_search_chunks(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        rows = [self.guide, *self.functions]
+        return [dict(row, lex_score=10 - i) for i, row in enumerate(rows)]
+
+    async def vector_search_chunks(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [dict(row, distance=0.1 + i / 100) for i, row in enumerate(self.vector)]
+
+    async def pr_corpus_stats(self, org: str, ns: str, tokens: list[str], **kw: Any) -> Any:
+        return [0] * len(tokens), 0
+
+    async def symbols_named(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def definition_chunks(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_paths_named(self, *a: Any, **kw: Any) -> list[str]:
+        return []
+
+
+async def _find(repo: _Commands, query: str, **options: Any) -> CodeSearchResult:
+    return await search(
+        cast(Any, repo),
+        "acme",
+        "code-ship",
+        query=query,
+        embedding_model="commands",
+        embedder=Embedder(),
+        rerank_endpoint="none",
+        **options,
+    )
+
+
+@pytest.mark.parametrize("query", [_ARCHIVE, _SWITCH])
+async def test_the_first_page_includes_the_rule_and_keeps_the_leading_function(query: str) -> None:
+    repo = _Commands()
+    budget = 2400 - risk.reserve_for(5)
+    result = await _find(repo, query, token_budget=budget)
+    assert result.units[0].unit_id == "export" and result.units[0].body
+    guide = result.units[1]
+    assert guide.unit_id == "guide" and guide.body == _REFERENCE
+    assert (guide.lexical_rank, guide.vector_rank) == (1, 3)
+    assert len(result.units) == 5
+    assert result.tokens_returned == sum(map(estimate_unit_tokens, result.units)) <= budget
+    assert "command_reference" in result.score_explanation
+    assert len({u.unit_id for u in result.pool}) == 7
+    retry = await _find(repo, query, top_k=7, page_offset=5)
+    assert retry.pool == result.pool and retry.units == result.pool[5:]
+    cards = await _find(repo, query, bodies="none")
+    assert cards.pool == result.pool and all(u.elided for u in cards.units)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which test verifies the output when I run ship export --compact?",
+        "Which callers print the output when I run ship export --compact?",
+        "Where is the output defined when I run ship export --compact?",
+        "I run ship export --compact. What does convert(items) print?",
+        "I run ship export --compact. What does src/parse.py return?",
+        "I run ship export --compact --verbose. What does it print?",
+        "I run ship export --compact and run ship export --json. What does each print?",
+        "I run ship -p data /input/batch.zip. Which output is created?",
+        "I run ship -p data /input/batch.pack. Which output is created?",
+        "I run ship export --compactly. What does it print?",
+        "I run airship export --compact. What does it print?",
+        "I run ship export --compact. What calls the parser before it prints the output?",
+    ],
+)
+async def test_a_lookup_or_a_different_invocation_keeps_the_order(query: str) -> None:
+    result = await _find(_Commands(), query)
+    assert "command_reference" not in result.score_explanation
+    assert "guide" not in {u.unit_id for u in result.units}
+
+
+async def test_a_command_example_alone_or_a_single_strong_leg_is_insufficient() -> None:
+    example = _Commands(text="ship export --compact\n\nOther modes change the output.")
+    other = _Commands(text="Usage: ship export\n\nship report --compact prints a table.")
+    history = _Commands(path="docs/changes.md")
+    weak = _Commands()
+    weak.vector = [*weak.functions, weak.guide]
+    for repo in (example, other, history, weak):
+        result = await _find(repo, _SWITCH)
+        assert "guide" not in {u.unit_id for u in result.units}
+
+
+async def test_an_ambiguous_reference_or_a_previous_selection_keeps_the_pool() -> None:
+    source = await _find(_Commands(), _SWITCH, kind_prior="flat")
+    ranked = source.pool
+    state = _SearchState(
+        result=CodeSearchResult(),
+        work={},
+        model="commands",
+        scope=None,
+        constrained=False,
+        shape="issue",
+        legs_mode="hybrid",
+        run_lexical=True,
+        run_vector=True,
+        fusion_signals=True,
+    )
+    guide = next(u for u in ranked if u.unit_id == "guide")
+    other = guide.model_copy(
+        update={"unit_id": "other", "path": "README.md", "lexical_rank": 4, "vector_rank": 4}
+    )
+    both = [*ranked, other]
+    assert place_command_reference(state, both, _SWITCH) is both
+    state.definition_rows = [{"chunk_id": ranked[1].unit_id, "symbol_ids": ["item"]}]
+    assert place_command_reference(state, ranked, _SWITCH) is ranked
+    state.definition_rows = []
+    state.body_group = ("export", "parse")
+    assert place_command_reference(state, ranked, _SWITCH) is ranked
+    state.body_group = ()
+    state.result.score_explanation_extra = "related_methods=2"
+    assert place_command_reference(state, ranked, _SWITCH) is ranked
+    state.result.score_explanation_extra = ""
+    state.reranked = frozenset({"export", "parse"})
+    assert place_command_reference(state, ranked, _SWITCH) is ranked
+    state.reranked = frozenset()
+    moved = place_command_reference(state, ranked, _SWITCH)
+    assert moved[1].unit_id == "guide" and moved[0] is ranked[0]
+    assert [u.score for u in moved] == [u.score for u in ranked]
+    assert [u.unit_id for u in moved if u.unit_id != "guide"] == [
+        u.unit_id for u in ranked if u.unit_id != "guide"
+    ]

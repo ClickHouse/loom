@@ -361,6 +361,8 @@ def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch)
         "My class calls pop() twice. What happens on the second call?",
         "What does pop() do? In my test a worker retries. Which error reaches it?",
         "Which class does the factory return?",
+        "I run ship -p data /input/batch.pack.zip. Which items are created and where are they written?",
+        "When I run `ship export --compact`, what does it print by default?",
     ],
 )
 def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: str) -> None:
@@ -439,6 +441,9 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         "What happens after a retry and which functions call the worker?",
         "What happens if a worker fails, which files should I check?",
         "Where are the outputs written?",
+        "When I run ship --compact which tests check the output?",
+        "I run ship --compact. Which function writes the output?",
+        "I run ship --compact. Where is the output format defined?",
         "What does save() return? Which file is it in?",
         "What does save() return and which path contains the implementation?",
         "What does parse() do? Which class is responsible for the output?",
