@@ -30,6 +30,7 @@ from server.insights.app import audit_pages
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import mirrors, served_counts, sources
 from server.knowledge.app.removal_audit import PURGED, address_sha256, sha256_hmac
+from server.knowledge.domain.removals import DELETE_EVENT
 from server.knowledge.domain.served_counts import AUDIT_EVENTS as SOURCE_COUNT_EVENTS
 from server.knowledge.domain.served_counts import NO_COUNTS
 from server.knowledge.domain.source_links import (
@@ -295,14 +296,19 @@ async def _listed_deletes_matched(org: str, checked: str | None) -> bool:
     for a caller served the counts over the namespace's documents
     (`served_counts.audit_counts_shown`), as `caller_audit_subject` answers such a row
     whole. The row of a retirement page or of a released hold's delete may count and name
-    a document the caller is not served: one an earlier build wrote, before the upgrade or
-    beside it, one this build wrote where the org held no labelled row then, and a native
-    source's release delete. Decided from the label state before any row is read; True,
-    reading none, without a document check."""
+    a document the caller is not served, a copy stored under a removal entry the caller
+    does not hold. Decided from the label state alone, never from a row; True, reading
+    none, without a document check."""
     if checked is None:
         return True
     shown = await served_counts.audit_counts_shown(org, [checked], op="audit.list")
     return shown.get(checked, NO_COUNTS).documents
+
+
+def _admits_deletes(input: AuditListInput) -> bool:
+    """Whether the filters of `input` admit a `knowledge.delete` row: no other event type
+    and no memory ids, which a delete row names none of."""
+    return input.event_type in (None, DELETE_EVENT) and input.resolver_memory_ids is None
 
 
 def _matched(document: audit_repo.DocumentMatch) -> dict[str, Any]:
@@ -607,6 +613,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         if document.empty():
             # No document the day names; after the scope gate, which notes the read.
             return AuditListOutput(rows=[], next_cursor=None, **matched)
+    listed_deletes = await _listed_deletes_matched(input.org, checked)
     read = partial(
         audit_repo.list_page,
         input.org,
@@ -618,10 +625,14 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         since=input.since,
         until=input.until,
         document=document,
-        listed_deletes=await _listed_deletes_matched(input.org, checked),
+        listed_deletes=listed_deletes,
         term=ontology_term,
         ch=ch,
     )
+    # Said where the listed deletes were left out and the filters admit one, so no client
+    # reads the rows left as the whole record of the document.
+    if not listed_deletes and _admits_deletes(input):
+        matched["documents_withheld"] = True
     listing = list_scope(input, "audit.list")
     before = audit_pages.opened(listing, input.cursor) if input.cursor else None
     # Filled past the rows the caller is not served, so neither the page nor its cursor

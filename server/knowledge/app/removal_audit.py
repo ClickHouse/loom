@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.auth import namespace_labels
 from server.core.errors import BadConfigError
 from server.knowledge.domain.removal_request import names_an_address, requester_of
 from server.knowledge.domain.removals import Removal, decision_subject
@@ -51,31 +50,6 @@ def address_hmac(org: str, namespace: str, source_uri: str) -> str:
     binds the org and the namespace the row is filed under: a guess hashed in one
     namespace matches no row of another."""
     return sha256_hmac(org, namespace, address_sha256(source_uri))
-
-
-async def copies_audited(org: str, namespace: str, uris: Sequence[str]) -> dict[str, Any]:
-    """What a `knowledge.delete` row of retired copies of a source assigned to a worker
-    subject in `namespace`, at `uris`, says of them: how many (`documents`) and the keyed
-    hash of each address (`address_hmacs`), which a document check matches. Such a copy is
-    stored under its upload's label, which can carry a removal entry, and every reader of
-    the namespace reads the row, whose scopes its writer does not hold: wherever the org
-    may hold a labelled row the count is null and no hash is named. A row that holds them
-    is served whole only to a reader served the counts over the namespace's documents
-    (`failure_reason.caller_audit_subject`). Decided by the org's label state as
-    `namespace_labels` reads it in any process, the workers child among them, which
-    installs no label scope loader, and never by the copies `uris` names."""
-    if await namespace_labels.may_hold_labelled_rows(org):
-        return {"documents": None}
-    return documents_counted(org, namespace, uris)
-
-
-def documents_counted(org: str, namespace: str, uris: Sequence[str]) -> dict[str, Any]:
-    """How many documents a `knowledge.delete` row of `uris` in `namespace` retired, and
-    the keyed hash of each address (`address_hmacs`)."""
-    return {
-        "documents": len(uris),
-        "address_hmacs": [address_hmac(org, namespace, uri) for uri in uris],
-    }
 
 
 def sha256_hmac(org: str, namespace: str, sha256: str) -> str:

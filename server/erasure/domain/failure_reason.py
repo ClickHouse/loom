@@ -215,10 +215,10 @@ def caller_audit_subject(
     the row names; otherwise each reads null beside `counts_withheld`, without those
     entries (`served_counts.audit_subject`). A delete's `knowledge.delete` subject that
     lists its addresses, a retirement page's or a released hold's, keeps its count and
-    keyed hashes where `hold_counts` serves the counts over the namespace's documents: one
-    an earlier build wrote, or one written where the org held no labelled row, may count
-    and name a copy the caller is not served. Otherwise it reads `documents` null with
-    neither list (`removals.uncounted_delete`). Each default withholds."""
+    keyed hashes where `hold_counts` serves the counts over the namespace's documents: it
+    counts and names every copy retired, one stored under a removal entry the caller does
+    not hold included. Otherwise it reads `documents` null with neither list
+    (`removals.uncounted_delete`). Each default withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
@@ -291,16 +291,16 @@ def _label_counted_subject(
 def _delete_subject(subject: str, shown: AuditCounts) -> str:
     """`caller_audit_subject` of a delete's row: as stored to a reader `shown` the counts
     over the namespace's documents, else without the count and hashes of a row that lists
-    its addresses (`removals.uncounted_delete`). A subject that is no JSON object holds no
-    such list and is answered as stored."""
+    its addresses (`removals.uncounted_delete`). One that is no JSON object, which no
+    builder writes, is withheld whole, as `_label_counted_subject` withholds one."""
     if shown.documents:
         return subject
     try:
         parsed = json.loads(subject)
     except ValueError:
-        return subject
+        parsed = None
     if not isinstance(parsed, dict):
-        return subject
+        return json.dumps({"documents": None})
     cut = removals.uncounted_delete(parsed)
     return subject if cut == parsed else json.dumps(cut, sort_keys=True)
 

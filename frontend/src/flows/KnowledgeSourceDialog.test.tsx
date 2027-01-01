@@ -2393,6 +2393,34 @@ describe("RetireSourceDialog and legal holds", () => {
     );
   });
 
+  // Fails when a removal that keeps every document, whose answer withholds its counts as
+  // it does for any caller not served them, speaks of documents a hold preserves.
+  it("says nothing of held documents when the retirement keeps its documents", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: null,
+      documents_on_hold: null,
+      documents_withheld: true,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        documentsOnHold={3}
+        onRetired={onRetired}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs; its documents stay");
+  });
+
   it("says one held document in the singular", async () => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({
       name: "design-docs",

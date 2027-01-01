@@ -3,15 +3,15 @@ worker subject with namespace access follows the readers' labels. Such a copy is
 the namespace under its upload's label, which can carry a removal entry: a reader of the
 namespace who does not hold it is not served the copy.
 
-The audit rows a retirement files, and those a released legal hold files for the copies it
-retires, go to every reader of the namespace, whose scopes the writer does not hold, so
-neither counts the copies nor names their keyed hashes wherever the org may hold a labelled
-row. Such a row an earlier build wrote, or one written while the org held no labelled row,
-still counts and names them, so `audit.list` and an erasure export answer it with neither,
-and the document check matches none of them, to a reader not served the counts over the
-namespace's documents, and a snapshot's audit tail answers every caller so. The source's
-retirements go only to an admin served those counts, and a switch preview's decisions only
-to a caller whose scope of the namespace leaves no row out, decided before any read.
+The audit row a retirement files for each page, and the one a released legal hold files for
+the copies it retires, count and name every copy, whatever the org's label state, and go to
+every reader of the namespace. So `audit.list` and an erasure export answer such a row
+without the count or the keyed hashes, and the document check matches none of them and says
+so, to a reader not served the counts over the namespace's documents, and a snapshot's audit
+tail answers every caller so; an admin served every row reads and matches them whole. The
+source's retirements go only to an admin served those counts, and a switch preview's
+decisions only to a caller whose scope of the namespace leaves no row out, decided before
+any read.
 
 Each case runs two worlds that differ only in a copy, or a decision, carrying a removal
 entry the reader does not hold. A defect these fail on: a count, a keyed hash, a record, a
@@ -21,6 +21,7 @@ it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from types import MappingProxyType
@@ -31,7 +32,8 @@ import pytest
 from server.auth import namespace_labels
 from server.core import label_scope
 from server.core.label_scope import LabelScope
-from server.insights.api.models_audit import AuditListInput
+from server.erasure.domain import failure_reason
+from server.insights.api.models_audit import AuditListInput, AuditListOutput
 from server.insights.app import audit as audit_list
 from server.insights.store import audit as audit_store
 from server.knowledge.app import removal_audit
@@ -65,96 +67,76 @@ from tests.unit.test_source_turn_counts_labels import worlds as worlds  # the fi
 AT = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 
 
-def _labelled(monkeypatch: pytest.MonkeyPatch, labelled: bool) -> None:
-    """The org may hold a labelled row (`labelled`), as its label state says in any
-    process, the workers child among them."""
+def _labelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org may hold a labelled row, as its label state says in any process, the
+    workers child among them."""
 
     async def may_hold(org: str) -> bool:
-        return labelled
+        return True
 
     monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows", may_hold)
+    monkeypatch.setattr(label_scope, "may_hold_labelled_rows", may_hold)
 
 
 def _retired(registry: _Registry, worlds: _Worlds, copy: str) -> list[dict[str, Any]]:
     """The subjects of the `knowledge.delete` rows a restorable removal of `notes` files
     for the copies it retires, `page-1` and, in the world with it, `page-2`, which carries
-    ENTRY; without their pass, a new one each call."""
+    ENTRY."""
     source_id = _assign().source_id
     registry.put(source_id, "page-1", *(["page-2"] if copy == "hidden" else []))
     worlds.removed[assigned_uri(source_id, "page-2")] = (ENTRY,)
     _remove()
-    return [
-        {k: v for k, v in row["subject"].items() if k != "pass_id"}
-        for row in registry.audited
-        if row["event"] == "knowledge.delete"
-    ]
+    return [row["subject"] for row in registry.audited if row["event"] == "knowledge.delete"]
 
 
-@pytest.mark.parametrize("copy", ["absent", "hidden"])
-def test_a_retirements_audit_row_counts_and_names_no_copy_where_the_org_may_hold_a_label(
-    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, copy: str
+def _unpassed(subject: dict[str, Any]) -> dict[str, Any]:
+    """`subject` without its pass, a new one each call."""
+    return {k: v for k, v in subject.items() if k != "pass_id"}
+
+
+def test_a_retirements_audit_row_counts_and_names_its_copies_where_the_org_may_hold_a_label(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the row, which every reader of the namespace reads, counts the copies it
-    retired (2 in the world with the hidden copy, 1 without) or names their keyed hashes,
-    which a document check matches a guessed address of a hidden copy by."""
+    """Fails when the row counts or names fewer copies than it retired where the org may
+    hold a labelled row: the reads cut it for a reader not served them, and an admin served
+    every row reads it, and matches a copy's address by it, whole."""
     worlds.scope = UNHELD
-    _labelled(monkeypatch, True)
-    [subject] = _retired(registry, worlds, copy)
-    assert subject == {
-        "source_id": registry.rows["notes"].source_id,
+    _labelled(monkeypatch)
+    [subject] = _retired(registry, worlds, "hidden")
+    source_id = registry.rows["notes"].source_id
+    copies = [assigned_uri(source_id, page) for page in ("page-1", "page-2")]
+    assert _unpassed(subject) == {
+        "source_id": source_id,
         "source_name": "notes",
         "reason": "removed",
         "mechanism": "source_removed",
         "profile_digest": "ab" * 32,
-        "documents": None,
+        "documents": 2,
+        "address_hmacs": [removal_audit.address_hmac(ORG, HOME, c) for c in copies],
     }
 
 
-def test_a_retirements_audit_row_counts_where_no_row_is_labelled(
-    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _labelled(monkeypatch, False)
-    [subject] = _retired(registry, worlds, "absent")
-    copy = assigned_uri(registry.rows["notes"].source_id, "page-1")
-    assert subject["documents"] == 1
-    assert subject["address_hmacs"] == [removal_audit.address_hmac(ORG, HOME, copy)]
-
-
-@pytest.mark.parametrize("copy", ["absent", "hidden"])
-def test_a_released_holds_audit_row_counts_and_names_no_copy_where_the_org_may_hold_a_label(
-    leg: Leg, monkeypatch: pytest.MonkeyPatch, copy: str
+def test_a_released_holds_audit_row_counts_and_names_its_copies_where_the_org_may_hold_a_label(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A copy a retirement deferred under a legal hold is retired once the hold is
-    released. Fails when that row counts the copies (2 with the hidden one, 1 without) or
-    names their keyed hashes."""
-    _labelled(monkeypatch, True)
-    pages = ["page-1", *(["page-2"] if copy == "hidden" else [])]
-    for page in pages:
-        uri = assigned_uri("11111111-2222-4333-8444-555555555555", page)
+    released. Fails when that row counts or names fewer copies than it retired where the
+    org may hold a labelled row."""
+    _labelled(monkeypatch)
+    copies = [assigned_uri(SOURCE, page) for page in ("page-1", "page-2")]
+    for uri in copies:
         leg.add(record(uri, source="notes"))
         leg.head(uri, source="notes")
     _more, result = run_ns(leg)
-    assert result.released == len(pages)
+    assert result.released == 2
     [row] = leg.audits
-    assert {k: v for k, v in row["subject"].items() if k != "pass_id"} == {
+    assert _unpassed(row["subject"]) == {
         "source_name": "notes",
         "reason": "legal_hold_released",
         "mechanism": "lookup",
-        "documents": None,
+        "documents": 2,
+        "address_hmacs": [removal_audit.address_hmac(ORG, "eng", c) for c in copies],
     }
-
-
-def test_a_released_holds_audit_row_counts_a_document_that_is_no_copy(
-    leg: Leg, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A native source's document carries no upload label: its row counts as it did."""
-    _labelled(monkeypatch, True)
-    leg.add(record("u1"))
-    leg.head("u1")
-    run_ns(leg)
-    [row] = leg.audits
-    keyed = removal_audit.address_hmac(ORG, "eng", "u1")
-    assert (row["subject"]["documents"], row["subject"]["address_hmacs"]) == (1, [keyed])
 
 
 def _counted(monkeypatch: pytest.MonkeyPatch, n: int) -> list[str]:
@@ -234,12 +216,16 @@ DELETED = "file:///notes/old.md"
 
 def _page_subjects(copy: str) -> list[dict[str, Any]]:
     """The `knowledge.delete` rows of one retirement page of page-1 and, in its world,
-    page-2: as this build writes it where the org holds no labelled row, and as an earlier
-    build wrote it, by sha256; and a person's delete of DELETED."""
+    page-2: as this build writes it, by keyed hash, and as an earlier build wrote it, by
+    sha256; and a person's delete of DELETED."""
     uris = [SERVED, *([GUESS] if copy == "hidden" else [])]
     page = {"source_name": "notes", "reason": "removed"}
     return [
-        {**page, **removal_audit.documents_counted(ORG, HOME, uris)},
+        {
+            **page,
+            "documents": len(uris),
+            "address_hmacs": [removal_audit.address_hmac(ORG, HOME, u) for u in uris],
+        },
         {
             **page,
             "documents": len(uris),
@@ -284,6 +270,9 @@ class _AuditLog:
         self.rows = [{**r.model_dump(mode="json"), "ts": "2026-03-01 12:00:00.000"} for r in rows]
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        return self.run(sql, params)
+
+    def run(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         setup = [
             ddl("audit_log"),
             "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject, "
@@ -334,7 +323,9 @@ async def test_a_document_check_leaves_out_listed_deletes_for_a_reader_whose_sco
 ) -> None:
     """Fails when `audit.list` matches the page rows for a reader whose scope of the
     namespace leaves a row out, or leaves them out for one served every row: decided from
-    the scope, in the one statement of the page."""
+    the scope, in the one statement of the page. Or when the answer does not say it left
+    them out (`documents_withheld`), so a client reads no deletion where a retirement's row
+    was not served."""
     _scoped(monkeypatch, hides=hides)
     ch = (
         RecordingCH()
@@ -342,19 +333,64 @@ async def test_a_document_check_leaves_out_listed_deletes_for_a_reader_whose_sco
         .install(monkeypatch, "server.insights.app.audit")
     )
     with acting_as(READER):
-        await audit_list.handle_audit_list(AuditListInput(org=ORG, namespace=HOME, document=GUESS))
+        out = await audit_list.handle_audit_list(
+            AuditListInput(org=ORG, namespace=HOME, document=GUESS)
+        )
     [page] = ch.statements("FROM loom.audit_log")
     assert ("JSONHas(subject, 'address_hmacs')" in page.sql) is hides
+    assert out.documents_withheld is (True if hides else None)
+
+
+async def test_a_document_check_of_another_event_says_no_delete_row_was_left_out(
+    admin: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check filtered to another event admits no delete row, so it left none out."""
+    _scoped(monkeypatch, hides=True)
+    RecordingCH().on("FROM loom.audit_log", []).install(monkeypatch, "server.insights.app.audit")
+    with acting_as(READER):
+        out = await audit_list.handle_audit_list(
+            AuditListInput(
+                org=ORG, namespace=HOME, document=GUESS, event_type="knowledge.document.removed"
+            )
+        )
+    assert out.documents_withheld is None
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_an_admin_served_every_row_finds_a_retired_copy_in_an_org_that_may_hold_a_label(
+    registry: _Registry, worlds: _Worlds, admin: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace admin whose labels hide no row of the namespace, in an org
+    that may hold a labelled row, checks the address of a copy a retirement retired and is
+    answered no deletion: the row the retirement wrote is matched, and answered whole."""
+    _labelled(monkeypatch)
+    [subject] = _retired(registry, worlds, "absent")
+    copy = assigned_uri(registry.rows["notes"].source_id, "page-1")
+    _scoped(monkeypatch, hides=False)
+    log = _AuditLog(_stored([subject]))
+    RecordingCH(strict=False).on("FROM loom.audit_log", log.run).install(
+        monkeypatch, "server.insights.app.audit"
+    )
+
+    async def check() -> AuditListOutput:
+        with acting_as(READER):
+            return await audit_list.handle_audit_list(
+                AuditListInput(org=ORG, namespace=HOME, document=copy)
+            )
+
+    out = asyncio.run(check())
+    answered = [(r.event_type, json.loads(r.subject)) for r in out.rows]
+    assert (answered, out.documents_withheld) == ([("knowledge.delete", subject)], None)
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
 async def test_a_page_row_answers_no_count_or_hash_to_a_reader_whose_scope_hides_a_row(
     monkeypatch: pytest.MonkeyPatch, copy: str
 ) -> None:
-    """A row an earlier build, or this build in an org with no labelled row, wrote counts
-    and names every copy of the page: 2 in the world with the hidden copy, 1 without.
-    Fails when `audit.list` answers a reader whose scope of the namespace leaves a row out
-    the count, a hash or the stored row's hash; a person's delete is answered as stored."""
+    """A page's row counts and names every copy of the page: 2 in the world with the hidden
+    copy, 1 without. Fails when `audit.list` answers a reader whose scope of the namespace
+    leaves a row out the count, a hash or the stored row's hash; a person's delete is
+    answered as stored."""
     _scoped(monkeypatch, hides=True)
     rows = _stored(_page_subjects(copy))
     with acting_as(READER):
@@ -377,12 +413,8 @@ async def test_a_page_row_is_answered_as_stored_to_a_reader_served_every_row(
     assert [(r.subject, r.row_hash) for r in served] == [(r.subject, r.row_hash) for r in rows]
 
 
-def _older(copy: str) -> list[audit_store.AuditRow]:
-    """The rows of `_page_subjects` as an earlier build stored them."""
-    return _stored(_page_subjects(copy))
-
-
-# What a reader not served every row of the namespace reads of `_older`, in either world.
+# What a reader not served every row of the namespace reads of `_page_subjects`, in either
+# world.
 WITHHELD = [
     {"source_name": "notes", "reason": "removed", "documents": None},
     {"source_name": "notes", "reason": "removed", "documents": None},
@@ -395,26 +427,33 @@ def test_a_listed_delete_given_as_any_mapping_is_cut() -> None:
     assert removals.uncounted_delete(listed) == {"documents": None}
 
 
+def test_a_delete_row_that_is_no_json_object_is_withheld_whole() -> None:
+    """No builder writes one, so its count cannot be told from the rest: fails when it is
+    answered as stored to a reader not served the counts."""
+    answered = failure_reason.caller_audit_subject("knowledge.delete", "[2]", org=ORG)
+    assert answered == '{"documents": null}'
+
+
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
-async def test_a_namespace_export_answers_no_count_or_hash_of_an_older_row_to_a_hidden_reader(
+async def test_a_namespace_export_answers_no_count_or_hash_of_a_page_row_to_a_hidden_reader(
     monkeypatch: pytest.MonkeyPatch, copy: str
 ) -> None:
     """Fails when an erasure export of the namespace answers a reader whose scope of it
-    leaves a row out a count or an address hash an earlier build's page row holds; a
+    leaves a row out a count or an address hash a page row holds, in either form; a
     person's delete is answered as stored."""
     from server.erasure.app import handlers
 
     _scoped(monkeypatch, hides=True)
     rows: list[dict[str, object]] = [
         {"event_type": r.event_type, "namespace": r.namespace, "subject": r.subject}
-        for r in _older(copy)
+        for r in _stored(_page_subjects(copy))
     ]
     with acting_as(READER):
         _, audited = await handlers._as_answered(ORG, [], rows)
     assert [json.loads(str(r["subject"])) for r in audited] == WITHHELD
 
 
-async def test_a_namespace_export_answers_an_older_row_as_stored_to_a_reader_served_every_row(
+async def test_a_namespace_export_answers_a_page_row_as_stored_to_a_reader_served_every_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.erasure.app import handlers
@@ -422,7 +461,7 @@ async def test_a_namespace_export_answers_an_older_row_as_stored_to_a_reader_ser
     _scoped(monkeypatch, hides=False)
     rows: list[dict[str, object]] = [
         {"event_type": r.event_type, "namespace": r.namespace, "subject": r.subject}
-        for r in _older("hidden")
+        for r in _stored(_page_subjects("hidden"))
     ]
     with acting_as(READER):
         _, audited = await handlers._as_answered(ORG, [], rows)
@@ -431,18 +470,18 @@ async def test_a_namespace_export_answers_an_older_row_as_stored_to_a_reader_ser
 
 @pytest.mark.parametrize("hides", [True, False], ids=["unheld", "every"])
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
-async def test_a_snapshot_tail_answers_no_count_or_hash_of_an_older_row_to_any_caller(
+async def test_a_snapshot_tail_answers_no_count_or_hash_of_a_page_row_to_any_caller(
     monkeypatch: pytest.MonkeyPatch, copy: str, hides: bool
 ) -> None:
-    """Fails when a snapshot's audit tail holds a count or an address hash an earlier
-    build's page row holds, for any caller: the file leaves the server, and its readers'
-    scopes are checked by nobody."""
+    """Fails when a snapshot's audit tail holds a count or an address hash a page row
+    holds, for any caller: the file leaves the server, and its readers' scopes are checked
+    by nobody."""
     import server.identity.app.namespace as registry
     import server.identity.app.namespace_snapshot as ns_handlers
     import server.memory.app.namespace_types as types
     from server.identity.api.models import NamespaceSnapshotInput
 
-    stored = [r.model_dump() for r in _older(copy)]
+    stored = [r.model_dump() for r in _stored(_page_subjects(copy))]
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:

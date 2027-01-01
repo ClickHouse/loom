@@ -368,8 +368,7 @@ LISTED_ADDRESSES: Final = ("address_hmacs", "address_sha256s")
 def uncounted_delete(subject: Mapping[str, Any]) -> dict[str, Any]:
     """A `DELETE_EVENT` subject as a reader not served its counts gets it
     (`failure_reason.caller_audit_subject`): one that lists its addresses with `documents`
-    null and neither list, as a retirement writes one wherever the org may hold a labelled
-    row; any other as given."""
+    null and neither list; any other as given."""
     if not any(f in subject for f in LISTED_ADDRESSES):
         return dict(subject)
     kept = {k: v for k, v in subject.items() if k not in LISTED_ADDRESSES}

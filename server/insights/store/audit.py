@@ -134,7 +134,7 @@ _DOCUMENT_MATCH = (
 # delete a released hold lets run, which name their addresses in a list (`address_hmacs`,
 # an earlier build's `address_sha256s`) where a person's delete and a sync's retirement of
 # one document name one `source_uri`. Such a row may name a copy the reader is not
-# served; a row this build writes where the org may hold a labelled row names none.
+# served.
 _LISTED_DELETES_CUT = (
     " AND NOT (event_type = 'knowledge.delete'"
     " AND (JSONHas(subject, 'address_hmacs') OR JSONHas(subject, 'address_sha256s')))"

@@ -73,7 +73,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import copies_audited
+from server.knowledge.app.removal_audit import address_hmac
 from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.domain import email_thread
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -1133,10 +1133,9 @@ async def retire_listed(
 ) -> bool:
     """Retire the copies at `uris`, each a live copy of the source `item` names where its
     copies live (`item.home`), ASSIGNED_PAGE at most: one commit and one audit row, which
-    names the source, `item.reason`, how it was decided, the pass and, where no reader of
-    the namespace can be hidden a copy, the count and the keyed hash (`address_hmac`) of
-    each address retired (`copies_audited`), never an address or an unkeyed hash of one,
-    none for a mirror, whose counts are withheld; and a restorable record
+    names the source, the count, `item.reason`, how it was decided, the pass and the
+    keyed hash (`address_hmac`) of each address retired, never an address or an unkeyed
+    hash of one, none for a mirror, whose counts are withheld; and a restorable record
     each, of the reason's cause (`RECORDED`) and naming `decided`, in one insert before
     the delete and one after it, `removed`, or `cancelled` for the page when the delete
     does not commit (a hold placed since refuses it, or it fails). The caller holds the
@@ -1193,10 +1192,11 @@ async def retire_listed(
                 subject={
                     "source_id": item.source_id,
                     "source_name": item.name,
+                    "documents": len(uris),
                     "reason": item.reason,
                     "pass_id": pass_id,
                     **decided.subject(),
-                    **await copies_audited(item.org, item.namespace, uris),
+                    "address_hmacs": [address_hmac(item.org, item.namespace, uri) for uri in uris],
                 },
             )
     except (LegalHoldError, HoldsUnreadableError) as e:  # a hold placed since the read

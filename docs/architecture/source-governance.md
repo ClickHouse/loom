@@ -1289,14 +1289,12 @@ leg's `knowledge.delete` row names its documents by their keyed hashes in
 `released_hmacs` for those let back in), a `knowledge.document.rewritten` row and an
 `erasure.hold_wait.finished` row (`address_hmac`). A sync's retirement of one document
 outside a mirror (`source_sync.retire`) writes a `knowledge.delete` row that names the
-address in `source_uri`, as a person's delete does. The `knowledge.delete` row of a
-retirement, or of a release, of the copies of a source assigned to a worker subject holds
-a null `documents` and no `address_hmacs` wherever the org may hold a labelled row
-(`removal_audit.copies_audited`): each copy is stored under its upload's label, and every
-reader of the namespace reads the row. To a reader not served the counts over the
-namespace's documents, `audit.list` and an erasure export answer any `knowledge.delete`
-row that lists its documents with neither, an earlier build's and a native source's too, a
-snapshot's audit tail answers every caller so, and the document check matches none of them
+address in `source_uri`, as a person's delete does. A copy of a source assigned to a
+worker subject is stored under its upload's label, and every reader of the namespace reads
+the row that retires it. So to a reader not served the counts over the namespace's
+documents, `audit.list` and an erasure export answer a `knowledge.delete` row that lists
+its documents without the count or the hashes, a snapshot's audit tail answers every
+caller so, and the document check matches none of them and answers `documents_withheld`
 ([labels](labels.md#counts-over-every-document)).
 
 The keyed hash is `removal_audit.address_hmac`: the hex HMAC-SHA-256 of the compact JSON

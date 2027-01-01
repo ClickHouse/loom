@@ -1552,8 +1552,10 @@ export function RetireSourceDialog({
           : said
             ? `Retired ${name}. ${said}`
             : retiredMessage(name, out.documents_pending, enabled, access, inNamespace);
+      // A removal that keeps every document has none a hold preserves to leave uncounted.
+      const heldWithheld = out.documents_withheld === true && retireDocuments;
       toast(
-        withKept(retired, out.documents_on_hold ?? 0, documentsOnHold != null, out.documents_withheld === true),
+        withKept(retired, out.documents_on_hold ?? 0, documentsOnHold != null, heldWithheld),
         behind ? "error" : "ok",
       );
       onRetired();

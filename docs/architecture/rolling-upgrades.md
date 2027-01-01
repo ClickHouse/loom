@@ -38906,33 +38906,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1447. **A namespace assignment's retirement rows and retirement records, and a narrowing
       preview's decisions, name nothing a reader's labels may hide** (no migration, no
-      setting, no wire field; `removal_audit.copies_audited`,
-      `failure_reason.caller_audit_subject`, `decision_narrowing.preview`). Wherever the org
-      may hold a labelled row, N writes the `knowledge.delete` row of a retirement page of
-      an assigned source's copies, and the one a released legal hold files for such copies,
-      with `documents` null and no `address_hmacs`. To a reader not served the counts over
-      the documents of the row's namespace (`served_counts.audit_counts_shown`), N's
-      `audit.list` and erasure export answer every `knowledge.delete` row that lists its
-      addresses (`address_hmacs`, `address_sha256s`) with `documents` null and neither list,
-      `audit.list` with `row_hash` `''`, and the document check matches none of the listed
-      rows, whichever build wrote the row and whatever source it names, a native one's
-      included. A snapshot's audit tail from N answers every caller so. To an admin whose
-      labels may hide a document of the namespace, or could not be read
-      (`served_counts.counts_whole`), N answers no `retirements` of such a source in
-      `knowledge.source.inspect`, and to a caller whose label scope leaves a row of the
-      namespace out, a narrowing preview's `decisions` null. N-1 writes both rows with the
-      count and the keyed hashes, answers every row as stored in `audit.list`, an erasure
-      export and a snapshot's tail, matches it in a document check, answers `retirements` to
-      every namespace admin and answers every preview's counts and keys. While both builds
-      serve, a page or a release N-1 retires leaves a row that counts and names its copies:
-      N-1's `audit.list`, export and snapshot tail serve it and its document check matches
-      it, while N's withhold it and leave it out for such a reader. The same caller can be
-      answered the rows, the records and a preview's keys from N-1 and none from N, and two
-      snapshots or exports of one namespace, one from each build, can differ in those rows;
-      the dashboard and the CLI show whichever build answered, and a null `decisions` shows
-      the narrowing with no decision line, as a server that sends none. Both builds retire,
-      hold and record the same copies. A rollback needs no step; the rows N wrote stay
-      without counts. `tests/unit/test_source_retirement_labels.py` and
+      setting; one optional output field, `audit.list`'s `documents_withheld`;
+      `failure_reason.caller_audit_subject`, `audit_repo.list_page`,
+      `decision_narrowing.preview`). Both builds write the `knowledge.delete` row of a
+      retirement page, and the one a released legal hold files, with the count and the
+      keyed hash of each document. To a reader not served the counts over the documents of
+      the row's namespace (`served_counts.audit_counts_shown`), N's `audit.list` and
+      erasure export answer every `knowledge.delete` row that lists its addresses
+      (`address_hmacs`, `address_sha256s`) with `documents` null and neither list,
+      `audit.list` with `row_hash` `''`, and N's document check matches none of the listed
+      rows and answers `documents_withheld: true`, whichever build wrote the row and
+      whatever source it names, a native one's included. A snapshot's audit tail from N
+      answers every caller so. To an admin whose labels may hide a document of the
+      namespace, or could not be read (`served_counts.counts_whole`), N answers no
+      `retirements` of such a source in `knowledge.source.inspect`, and to a caller whose
+      label scope leaves a row of the namespace out, a narrowing preview's `decisions` null.
+      N-1 answers every row as stored in `audit.list`, an erasure export and a snapshot's
+      tail, matches it in a document check and never sends `documents_withheld`, answers
+      `retirements` to every namespace admin and answers every preview's counts and keys.
+      While both builds serve, the same caller can be answered the rows, the records and a
+      preview's keys from N-1 and none from N, and two snapshots or exports of one
+      namespace, one from each build, can differ in those rows. N's dashboard and CLI read
+      a missing `documents_withheld` as rows not left out, which holds for N-1's answers;
+      an N-1 dashboard or CLI ignores the field and says no deletion was recorded where N
+      left the rows out. A null `decisions` shows the narrowing with no decision line, as a
+      server that sends none. Both builds write the same rows and retire, hold and record
+      the same copies, so a rollback needs no step.
+      `tests/unit/test_source_retirement_labels.py` and
       `tests/unit/test_decision_narrowing.py` check N's side; the mixed-version gate does
       not check this rule.
 
