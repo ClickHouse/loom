@@ -76,6 +76,18 @@ def _ids_by_name(rows: list[dict[str, Any]]) -> dict[str, set[str]]:
     return ids
 
 
+def _tie_broken(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` in the order that settles definitions on the same lines, at a comment's
+    commit and at the head alike: the longer qualified name first, so a member comes
+    before the type it is written in, then name and symbol id."""
+
+    def key(row: dict[str, Any]) -> tuple[int, str, str]:
+        name = str(row["qualified_name"])
+        return -len(name), name, str(row["symbol_id"])
+
+    return sorted(rows, key=key)
+
+
 def _by_path(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     files: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
@@ -116,16 +128,18 @@ async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[d
     parsed = await parse_symbols(cfg.org, cfg.namespace, path, source, deadline)
     if parsed is None or parsed.degraded:
         return []
-    return [
-        {
-            "qualified_name": s.qualified_name,
-            "symbol_id": s.id,
-            "start_line": s.start_line,
-            "end_line": s.end_line,
-        }
-        for s in parsed.symbols
-        if s.kind in PLACED_KINDS
-    ]
+    return _tie_broken(
+        [
+            {
+                "qualified_name": s.qualified_name,
+                "symbol_id": s.id,
+                "start_line": s.start_line,
+                "end_line": s.end_line,
+            }
+            for s in parsed.symbols
+            if s.kind in PLACED_KINDS
+        ]
+    )
 
 
 async def at_head(
@@ -211,4 +225,4 @@ async def _definition_rows(repo: Any, org: str, ns: str, paths: list[str]) -> li
     )
     if len(rows) >= _ROWS_LIMIT:
         raise RuntimeError(f"more than {_ROWS_LIMIT} definitions in {len(paths)} files")
-    return list(rows)
+    return _tie_broken(rows)

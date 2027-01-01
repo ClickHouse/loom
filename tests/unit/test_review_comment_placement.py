@@ -276,11 +276,11 @@ def _stored(cid: int, path: str, symbol: str) -> str:
     )
 
 
-def _file(path: str, deleted: bool = False) -> str:
+def _file(path: str, deleted: bool = False, error: str = "") -> str:
     gone = "now()" if deleted else "NULL"
     return (
-        "INSERT INTO loom.code_files (org, namespace, path, tombstoned_at) "
-        f"VALUES ('o', 'n', '{path}', {gone})"
+        "INSERT INTO loom.code_files (org, namespace, path, tombstoned_at, index_error) "
+        f"VALUES ('o', 'n', '{path}', {gone}, '{error}')"
     )
 
 
@@ -313,6 +313,18 @@ async def test_the_pack_reads_past_any_number_of_comments_on_deleted_definitions
         "- never.py",
         "- a.py:a::kept",
     ]
+
+
+async def test_a_file_the_index_could_not_read_keeps_its_comment_and_a_deleted_one_drops() -> None:
+    oversized = "skipped: 9 bytes > code_ingest_max_file_bytes (1)"
+    repo = _reviews_table(
+        _file("big.py", error=oversized),
+        _file("gone.py", deleted=True, error=oversized),
+        _stored(1, "big.py", "big::kept"),
+        _stored(2, "gone.py", "gone::f"),
+    )
+    rows = await packs._reviews_for(repo, "o", "n", ["big.py", "gone.py"], exclude_pr=0)
+    assert [line.split(" — ")[0] for line in packs.render_review_lines(rows)] == ["- big.py"]
 
 
 async def test_a_ranged_read_counts_the_file_and_shows_the_range() -> None:
@@ -571,3 +583,29 @@ async def test_of_comments_left_in_one_second_the_newer_id_comes_first() -> None
     repo = _reviews_table(*map(_inserted, review_rows("o", "n", 7, [second, first])))
     rows = await repo.review_comments_for("o", "n", ["svc/a.py"], newest_per_definition=True)
     assert [r["author"] for r in rows] == ["second"]
+
+
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        ("struct S { void f() {} };\n", "S::f"),
+        ("struct A { struct B { void f() {} }; };\n", "A::B::f"),
+        ("struct S { void f(int) {} void f(double) {} };\n", "S::f"),
+        ("struct S { void f(double) {} void f(int) {} };\n", "S::f"),
+    ],
+    ids=["member", "nested-member", "overloads", "overloads-reversed"],
+)
+async def test_definitions_on_the_same_lines_are_read_alike_at_the_commit_and_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, name: str
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, source, _CPP, 1, "on_f")
+    assert c.symbol == name
+    repo = _reviews_table(
+        *await _head_of(source, _CPP), *map(_inserted, review_rows("o", "n", 7, [c]))
+    )
+    assert await _shown(repo, _CPP, (1, 1)) == (["on_f"], 1)
+    at = (mirror.cfg, mirror.git_dir, c.original_commit_id)
+    got = await reviews_for(repo, "o", "n", [7], [_CPP], per_pr=3, lines=(1, 1), at=at)
+    assert got is not None
+    assert [r["reviewer"] for r in got[7][0]] == ["on_f"]

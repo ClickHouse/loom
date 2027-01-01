@@ -1536,8 +1536,8 @@ class FilesMixin(CodeRepoBase):
 
     async def paths_indexed(self, org: str, ns: str, paths: list[str]) -> dict[str, bool]:
         """path -> whether it is live, for each of `paths` the file table holds a row of:
-        False for a deleted file, absent for a path the index never held. At most 500
-        paths."""
+        False for a deleted file, absent for a path the index never held and for a live
+        row with an `index_error`, a file it could not read. At most 500 paths."""
         wanted = sorted({str(p) for p in paths if p})[:500]
         if not wanted:
             return {}
@@ -1546,6 +1546,7 @@ class FilesMixin(CodeRepoBase):
             SELECT path, tombstoned_at IS NULL AS live FROM loom.code_files FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND path IN {paths:Array(String)}
+              AND (tombstoned_at IS NOT NULL OR index_error = '')
             """,
             {"org": org, "ns": ns, "paths": wanted},
         )
