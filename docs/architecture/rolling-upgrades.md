@@ -39112,6 +39112,172 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1451. **A read of memory at a past time counts only the versions its caller may read
+      toward the 256 versions of a key it walks under each name** (no migration, no
+      setting, no wire field; `past_time.versions_at`, `past_time.versions_naming`,
+      `past_time.judge`, `past_time.read_versions`). Under each name a key is held under,
+      N reads the key's versions at or below the record time newest first until 256 the
+      caller's labels admit or 512 rows are taken, every hidden version among them with
+      its value and the other columns drawn from its content empty, and judges a name's
+      answer `cut` when its list holds 256 readable versions or 512 rows, none of which
+      decides. N-1 reads each name's newest 256 versions whatever their labels; both leave
+      another person's kept versions out first. Where a name holds hidden versions among
+      its newest 256, the builds answer differently on a read by key, on `memory.list` and
+      `memory.search` with a time field, and on the reads of a run's served versions:
+      about a world time N can serve a readable version that N-1 leaves unread, where N-1
+      answers with no version and a `cut` gap, N answers `cut` only where N-1 does too,
+      and N dates a status N-1 leaves undated, but for the one case below. `complete`, the
+      gap counts and the coverage sentence can differ between builds with them. N's 512
+      rows hold N-1's 256, so N reads every version N-1 finds deciding, and finds it
+      deciding too but where a readable bounded correction below N-1's 256 rows, whose
+      span lies after the world time, lifts the start of the version above it past that
+      time, as the rule gives: N reads the correction and N-1 does not. Where that version
+      is readable N can answer `cut` where N-1 serves it with an undated status, and where
+      it is hidden N can serve a version below it where N-1 answers as for a key that
+      never existed. A read of named versions on N returns each version of a key once,
+      however many of the versions asked it lies under, where N-1's statement returns it
+      once for each; both send one statement for each slice of the versions asked. Under a
+      scope whose labels read label columns, N's statements count the readable versions
+      above each version with a window function and return up to 512 rows of a key under a
+      name where N-1 returns 256: a read of a page of 4,096 keys reads the same rows and
+      bytes as on N-1 and took a fifth to a quarter more time. N's erasure fence under a
+      user erasure, and the guards of N's search where they test a key for a version a
+      consolidation wrote, judge a key's hidden versions among each name's newest 256, as
+      N-1 does, and the readable ones it reads below them, so under the fence N can drop a
+      key for a consolidated version the caller reads that N-1 never reads; the set each
+      build's search ranks leaves such a key out at any depth. The change stores nothing,
+      so a rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks
+      N's side; the mixed-version gate does not check this rule.
+1452. **The decision purge deletes the conflict rows that name a record it deletes** (no
+      migration, no setting, no stored form, no wire field; `decision_purge.delete_rows`).
+      N's decision purge, of extractor decisions and of derived rows alike, sends one more
+      lightweight `DELETE` for each part of a group that holds a record: the rows of
+      `loom.memory_record_conflicts` at the part's keys that name one of its records as
+      their prior or incoming record, by the record ids the purge read. N sends it after
+      the delete of the part's rows of `loom.memory_records` and before that of
+      `loom.memory_record_versions`, which N-1 sends first of the two. A row that pairs
+      such a record with another writer's record goes too, and one between two other
+      writers' records at the key stays. Then N sends the statement both builds send,
+      which deletes the conflict rows that name one of the keys' memory ids. N-1's purge
+      deletes a decision's conflict rows by memory id only. N's purge reads its record ids
+      from `loom.memory_record_versions`, so it does not reach a conflict row whose record
+      a purge of N-1 already deleted; such a row goes with its namespace's erasure. N
+      stores nothing N-1 does not and both builds send the same statements otherwise, so
+      an upgrade and a rollback need no step.
+      `tests/unit/test_decision_purge_record_conflicts.py` and
+      `tests/integration/test_decision_purge.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1453. **Under the Postgres memory authority the memory heads that a code link, an
+      out-of-date mark and a code answer's path hint are judged by are the authority's, and
+      the code link reports of `namespace.validate` and `curator.status` list a memory only
+      while the authority serves it at the version read** (no migration, no setting, no
+      stored form, no wire field; `code_links.heads_by_identity` reads the heads at the
+      identities its links and marks are stored at that hold the id named there with
+      `pg_memory.heads_holding_at`, under the request's label scope and the read scope, and
+      `code_links.path_hint_heads` the served heads a file listing shows at the identities
+      its candidates are stored at that hold the id named there with
+      `pg_memory.listed_heads_holding_at`, under that label scope, each in place of a FINAL
+      read of `loom.memory` in ClickHouse; `code_links.stale_of_served` and
+      `linkable_of_namespace` send ClickHouse the statement N-1 sends and keep a row only
+      while `pg_memory.served_versions_at` answers the version ClickHouse read for its
+      key). Both builds read N's schema and write the same rows. N-1 reads the heads from
+      ClickHouse's copy, which follows the authority's, so the two builds can answer a
+      lesson, an out-of-date mark or a path hint differently until ClickHouse has applied
+      the memory's last write. N-1 lists every row the reports' statements answer. On both
+      builds the two ops wait for publication before they read, so in `namespace.validate`
+      N leaves out a stale link, a rename edit or an unlinked memory N-1 lists for a write
+      made while the request runs or for an earlier one its wait does not cover: a parked
+      delivery among them, and any write not yet published when its wait runs out.
+      `curator.status` lists a fact only with its live revision on both builds: a stale
+      link of such a memory takes one of the section's places under `limit` on N-1 and none
+      on N. The stale links' `total` is ClickHouse's count on both builds. Where every row
+      ClickHouse listed for one of the reports has left, N names the checks that report
+      feeds (`code_links_stale`, `code_rename_edits` or the unlinked-memory checks) in
+      `skipped` of `namespace.validate`, where N-1 counts and lists ClickHouse's. N reads
+      the text of a memory the authority holds redacted as the redaction leaves it, where
+      N-1 judges an unlinked memory by the text ClickHouse holds until its scrub lands.
+      While the authority does not answer, N names `code_links_stale`, `code_rename_edits`
+      and the unlinked-memory checks of `namespace.validate` in `skipped` once ClickHouse
+      answered their read a row, where N-1 lists ClickHouse's rows unless a Postgres read
+      of its own fails. The statements and bytes N reports for ClickHouse in
+      `Server-Timing`, and the ledger row's ClickHouse figures (`out_ch_statements`,
+      `out_ch_read_rows`, `out_ch_read_bytes`), hold neither heads read, where N-1's hold
+      both; N's Postgres figures (`out_pg_statements`) hold one statement for each heads
+      read and one for each report whose ClickHouse statement answered a row. Under
+      ClickHouse alone both builds send the same statements. A rollback needs no step.
+      `tests/unit/test_code_link_reads_by_key.py`, `tests/unit/test_namespace_validate.py`,
+      `tests/unit/test_pg_memory_reads.py`,
+      `tests/unit/test_code_link_heads_store_figures.py` and
+      `tests/unit/test_for_file_store_figures.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1454. **The audit row of a `decision.review` of a per-item decision names the decision's
+      key and carries the entry of the item it governs from, and N serves such a row
+      with no entry to nobody** (no migration, no setting, no wire field;
+      `decision_review._note_per_item_audit`, `review_audit_subject`,
+      `audit_label.PER_ITEM_REVIEW`). N's row, filed under the collection, holds
+      `memory_key` and, in `row_labels`, the item's entry by the keyed hash of its address
+      (`audit_label.item_entry`). The audit readers of either build judge that entry by
+      the key, as they judge the `memory.sensitive_read` row of a read of such a decision,
+      so they list N's row only to a caller the decision's own check admits through that
+      item. A review N-1 serves writes its row with neither, as every earlier build did;
+      such a row names the rule that let the caller review it (`review_rule`), which only
+      a per-item decision's review row sets. N's readers serve a row that names
+      `review_rule` and carries no item entry to no caller, since it cannot be judged
+      against the item's list: `audit.list`, the evidence pack's audit file,
+      `erasure.export`, a namespace snapshot's audit tail and the audit chain of
+      `memory.lineage` leave it out (`audit_label.served`), the counts that judge audit
+      rows by their labels count none (`audit_label.LABELS_SQL` reads them as `null`), and
+      the evidence pack's estimate leaves out every row whose subject names
+      `review_rule`. N-1's readers list such a row to every viewer of the collection while
+      they serve, a writer the item's list leaves out included. An earlier row of a
+      confirm by a person who took part only in an item a later version quotes names no
+      rule, so N lists it as before. A rollback needs no step: N-1 lists the rows without
+      an entry again.
+      `tests/unit/test_decision_review_op.py` and `tests/unit/test_audit_label.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1455. **The versions of a key a run's receipts are matched on count only those the caller
+      may read toward the 512 they list of a writer under a name** (no migration, no
+      setting, no wire field; `past_time.ladder`, `run_as_served`, `reliance.resolve`,
+      `domain.past_time.decide`). Under a label scope whose condition reads label columns,
+      N's ladder lists each identity's versions of a key under each name down to its 512th
+      readable one, with every hidden one above it (all of them for a list with fewer), up
+      to 1,026 rows a list, each hidden one with an empty content hash, and reports a list
+      whose newest version the caller may read as cut past 512 readable versions or at
+      1,026 rows. N-1 lists each list's newest 512 versions whatever their labels, with
+      their hashes; both leave another person's kept versions out first. Where a key holds
+      hidden versions, `run.reliance` with `include_content` answers differently on the two
+      builds. N serves a revision that N-1 answers `match: "none"` below a list that hidden
+      versions filled, and lists no `cut` gap under memory for it. N matches a receipt's
+      hash to a readable version where N-1 can take a newer hidden version with the same
+      hash and answer `none`. A revision a hidden version may stand for answers `none` on
+      both builds, and N never reads that version. N-1 shows no `now` for its item where
+      the hidden version is another identity's, which N-1 counts as a second identity that
+      holds the key, or lies under the name of the identity's readable versions, where N-1
+      judges `now` at it; where it lies under the other name both builds show the same
+      `now`. For an item no revision matched, N judges `now` at the one readable identity's
+      newest readable version, where N-1 counts hidden identities and versions too and can
+      show no `now`. Under every scope, a receipt of a version an identity holds under both
+      names answers `version` on N, with the readable row where the other is hidden and
+      either where both are readable, where N-1 answers `none`. Each build reads the shared
+      copies for the revisions it answers `none` or by the nearest version, so the
+      statements differ: N-1 for a revision below a list that hidden versions filled, and
+      N for one that names a hidden version exactly, which N-1 answers by `version`
+      without that read. On a read by key about a world time, a key whose only versions
+      counted at the record time are hidden ones the walk passes over for their start
+      answers on N as one with no version there, `pending` while a write may still land at
+      or below that time, `cut` or `not_retained`, where N-1 answers
+      `no_recorded_assertion`. N's ladder statement under such a scope counts the readable
+      versions above each version with a window function: it reads the same rows and
+      about the same bytes as N-1's, with a few percent more memory, and returns up to
+      1,026 rows of a list where N-1 returns 513 (measured in the change). Under a scope
+      with nothing to leave out both builds send the same statement. The change stores
+      nothing, so a rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py`
+      and `tests/unit/test_run_reliance.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -7,8 +7,8 @@
         "type": "String"
       },
       {
-        "name": "quarter",
-        "type": "Date"
+        "name": "month",
+        "type": "Nullable(Date)"
       },
       {
         "name": "n",
@@ -19,37 +19,37 @@
       [
         "crash",
         "2026-01-01",
-        21
+        12
       ],
       [
         "slow",
         "2026-01-01",
-        34
+        16
       ],
       [
         "timeout",
         "2026-01-01",
-        50
+        22
       ],
       [
         "crash",
-        "2026-04-01",
-        18
+        "2026-02-01",
+        10
       ],
       [
         "slow",
-        "2026-04-01",
-        29
+        "2026-02-01",
+        14
       ],
       [
         "timeout",
-        "2026-04-01",
-        50
+        "2026-02-01",
+        26
       ]
     ],
     "row_count": 6,
     "truncated": false,
-    "sql_digest": "sha256:d957dd3e7df3bdd4e712d6eaa90df7b95b0cb230907d8dd96a224714d4a33b6b/439",
+    "sql_digest": "sha256:b5ff7167ffd47113/460",
     "doc_sets": [
       {
         "name": "crash",
@@ -70,28 +70,41 @@
         "resolve_ms": 15
       },
       {
-        "name": "timeout",
+        "name": "tickets",
         "documents": 100,
-        "from_mirrors": 0,
+        "from_mirrors": 4,
         "form": "external",
         "truncated": true,
         "cut": {
           "reason": "cap"
         },
+        "resolve_ms": 22
+      },
+      {
+        "name": "timeout",
+        "documents": 74,
+        "from_mirrors": 0,
+        "form": "external",
+        "truncated": false,
+        "cut": null,
         "resolve_ms": 40
       }
     ],
-    "statement": "-- docs_crash: documents matching crash\n-- docs_slow: documents matching slow\n-- docs_timeout: documents matching timeout\nSELECT 'timeout' AS symptom, toStartOfQuarter(dated_at) AS quarter, count() AS n FROM docs_timeout GROUP BY quarter UNION ALL SELECT 'crash', toStartOfQuarter(dated_at), count() FROM docs_crash GROUP BY 2 UNION ALL SELECT 'slow', toStartOfQuarter(dated_at), count() FROM docs_slow GROUP BY 2 ORDER BY quarter, symptom",
+    "statement": "-- doc_set crash: {\"query\":\"crash\",\"tags\":[\"ticket\"]}\n-- doc_set slow: {\"query\":\"slow\",\"tags\":[\"ticket\"]}\n-- doc_set tickets: {\"tags\":[\"ticket\"]}\n-- doc_set timeout: {\"query\":\"timeout\",\"tags\":[\"ticket\"]}\nSELECT multiIf(source_uri IN docs_timeout, 'timeout', source_uri IN docs_crash, 'crash', source_uri IN docs_slow, 'slow', 'other') AS symptom, toStartOfMonth(dated_at) AS month, count() AS n FROM docs_tickets GROUP BY symptom, month ORDER BY month, symptom",
     "coverage": {
       "complete": false,
       "legs": [
         {
           "leg": "knowledge",
           "state": "partial",
-          "reason": "cap"
+          "reason": "hits",
+          "hits": 160
         }
       ],
-      "summary": "The documents read were cut: a count is at least the one shown."
+      "sources": [],
+      "withheld": {},
+      "trimmed": {},
+      "summary": "Partly searched: documents (result cap reached). An empty result is not evidence of absence."
     }
   }
 }

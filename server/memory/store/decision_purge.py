@@ -14,7 +14,8 @@ rows only for the keys no other identity holds live, the cached answers and prec
 citing a key, and in the derived purge the learning candidates and suggestions of a key
 it takes whole (no row it keeps is there). Such a key also loses every procedure run, as
 a procedure's own delete takes its key's ledger. So the extractor's purge takes no row of
-another writer, and the derived purge none outside the rows it was given and their keys.
+another writer except a conflict row naming one of its records, which holds that record's
+value of a field, and the derived purge none outside the rows it was given and their keys.
 `loom.memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so
 they take a mutation (`ALTER TABLE ... DELETE`, `send_mutations`): sent only for what the
 table still holds of the rows and while it has no unfinished mutation, one statement a
@@ -137,7 +138,11 @@ DECISION_PURGE_TABLES: Final = {
     "loom.memory_records": "the extractor identity's records of the keys",
     "loom.memory_record_versions": "the same, every version",
     "loom.memory_record_fields": "by the record ids read first",
-    "loom.memory_record_conflicts": "conflicts naming the ids",
+    "loom.memory_record_conflicts": (
+        "conflicts of the keys naming one of those record ids as the prior or incoming"
+        " record, after the records and before their history, then those naming the"
+        " memory ids"
+    ),
     "loom.memory_chunks": (
         "a long value's chunks: its memory.set session and parent key, by agent and user"
     ),
@@ -338,7 +343,14 @@ _RECORD_FIELDS: Final = (
     "loom.memory_record_fields",
     _NS + " AND record_id IN {record_ids:Array(UUID)}",
 )
-_RECORD_TABLES: Final = ("loom.memory_record_versions", "loom.memory_records")
+# The conflict rows of the keys that name one of those records as the prior or the
+# incoming one, each of which holds that record's value of a field: a kind's record names
+# no memory id, so its conflict rows go by record id.
+_RECORD_CONFLICTS: Final = (
+    "loom.memory_record_conflicts",
+    _NS + _KEYS + " AND (prior_record_id IN {record_ids:Array(UUID)}"
+    " OR incoming_record_id IN {record_ids:Array(UUID)})",
+)
 # The group's agent and user at the keys no kept row holds under both (`_partial_keys`):
 # the rows of a table that names no session serve every session of that writer.
 _BY_USER: Final = (
@@ -863,7 +875,18 @@ async def delete_rows(
     }
     of_records = _RECORDS if derived else _DECISION_RECORDS
     sent = 0
-    for table, where in (_RECORD_FIELDS, *((t, of_records) for t in _RECORD_TABLES), *_DELETES):
+    # The records go before their conflict rows: once `loom.memory_records` holds no row
+    # of a purged record, a later record write at the key finds no prior of it to pair
+    # with, so such a write does not undo the conflict delete that follows. The record
+    # history goes after both: `record_ids` reads the record ids from it, so a call
+    # repeated after a failed statement reads the same ids.
+    for table, where in (
+        _RECORD_FIELDS,
+        ("loom.memory_records", of_records),
+        _RECORD_CONFLICTS,
+        ("loom.memory_record_versions", of_records),
+        *_DELETES,
+    ):
         if _reaches_none(where, params):
             continue
         await mutate_org([org], f"DELETE FROM {table} WHERE {where}{_SYNC}", params, client=client)
