@@ -103,7 +103,13 @@ def _slice_read(
     ranked: list[CodeUnit], methods: dict[str, int], query: str, name: str
 ) -> tuple[int, ...]:
     # A slice and next() on the same object may both advance its iterator.
-    binding = re.search(rf"(?<![\w.])(\w+)\s*=\s*(?:\w+\.)*{name}\(", query)
+    # A projection or another call after the constructor changes the value
+    # bound to the local. Require the complete expression to end here.
+    binding = re.search(
+        rf"(?<![\w.])(\w+)\s*=\s*(?:\w+\.)*{name}\([^()]*\)"
+        r"(?=[.,;] | (?:and|then|before) )",
+        query,
+    )
     if not binding or "__getitem__" not in methods or "__next__" not in methods:
         return ()
     alias = binding[1]
