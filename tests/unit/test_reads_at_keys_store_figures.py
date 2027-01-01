@@ -1,22 +1,27 @@
-"""The keyed reads beside the point reads of `test_keyed_read_store_figures.py`: reads at
-keys, ids or a block's identity that prune by the names alone and judge the rows after, over
-memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`, `actors_by_key` and the others
-below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`), the
-links of a key's memories (`evidence_support.key_support_count`) and at a past time
-(`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
-`_authority_heads`), the upstream rule's ladder and change reads (`upstream_reads._ladder`,
-`pg_head_versions`, `changed_upstreams`), decision rows, records and run records
-(`records._in_scope`, `active_decision_records`, `decision_record_versions`,
-`_run_records`), working memory (`working_memory._block_rows`, `_render_rows`, `_pg_write`)
-and a knowledge write's pair (`source_claims.document_pair`). The rows and bytes such a read
-takes grow with a row at the key its caller is not served, so a request whose label scope
-reads a label column holds its store figures back
-(`request_work.withhold_store_parts_under`). Under the plain filter the request holds them
-back in an org that may hold a labelled row (`request_work.withhold_store_parts_in`): a
-table sorts by namespace name, so once the parts merge, a granule at the edge of a
-namespace's rows can hold rows of a derived shadow sorted beside it, which a read at any key
-there reads too. A read or a write that takes the rows whatever its caller reads, both names
-among them, holds them back in such an org as well.
+"""The reads of memory beside the point reads of `test_keyed_read_store_figures.py`: reads
+at keys, ids or a block's identity, and scans of a namespace, that prune by the names alone
+and judge the rows after, over memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`,
+`actors_by_key` and the others below), its history (`history.list_history`,
+`versions_by_hashes`, `key_versions`), the links of a key's memories
+(`evidence_support.key_support_count`) and at a past time (`past_time.scope_filled`,
+`heads_filled`, `ladder`, `holders_at`, `key_of_id`, `_authority_heads`), the upstream
+rule's ladder and change reads (`upstream_reads._ladder`, `pg_head_versions`,
+`changed_upstreams`), decision rows, records and run records (`records._in_scope`,
+`active_decision_records`, `decision_record_versions`, `_run_records`), working memory
+(`working_memory._block_rows`, `_render_rows`, `_pg_write`), a knowledge write's pair
+(`source_claims.document_pair`), and the curator's reads of memory (`curator.rows_by_key`,
+`rows_by_identity`, `unpinned_ids`, `shown_chars`, `cited_evidence`, the capped
+`failed_keys`, `served_days` and `receipt_reads.broad_readers`, and the scans
+`rows_tagged`, `pinned_rows` and `citing_rows`) and of the served-read log and the usage
+labels by id (`curator.served_days_of`, `used_since`), each before an empty list too. The
+rows and bytes such a read takes grow with a row under the names it reads (at its keys, for
+a keyed read) that its caller is not served, so a request whose label scope reads a label
+column holds its store figures back (`request_work.withhold_store_parts_under`). Under the
+plain filter the request holds them back in an org that may hold a labelled row
+(`request_work.withhold_store_parts_in`): a table sorts by namespace name, so once the parts
+merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow sorted
+beside it, which a read at any key there reads too. A read or a write that takes the rows
+whatever its caller reads, both names among them, holds them back in such an org as well.
 
 A defect these fail on: any of these reads whose request keeps its `ch` or `pg` figures
 under a scope that reads a label set of the shadow or leaves rows of the namespace out by
@@ -24,8 +29,10 @@ their removals, or, under the plain filter and for a read or write whatever its 
 reads, in an org that may hold a labelled row; one that holds them back under the plain
 filter in an org that holds none; a `working_memory.get` whose `Server-Timing` tells a
 hidden block from no block; a `memory.history` whose `Server-Timing` tells a key whose
-every version is hidden from a key never written; and a `decision.pr_block` whose
-`Server-Timing` tells runs whose every decision is hidden from runs that recorded none.
+every version is hidden from a key never written; a `decision.pr_block` whose
+`Server-Timing` tells runs whose every decision is hidden from runs that recorded none; and
+a `curator.status` `pin` section whose `Server-Timing` tells a hidden row at what it reads
+from none.
 """
 
 from __future__ import annotations
@@ -47,12 +54,15 @@ from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import decision_mark_reads, source_claims
 from server.memory import store as memory_repo
+from server.memory.api.models_curator import CuratorStatusInput
 from server.memory.api.models_working_memory import WorkingMemoryGetInput
 from server.memory.app import (
     copy_rules,
+    curator_status,
     decision,
     move,
     pr_block,
+    receipt_reads,
     working_memory,
 )
 from server.memory.app.search import evidence_support
@@ -60,6 +70,7 @@ from server.memory.domain.copy_rules import CopyRuleConditions
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_identity import KEY_HEX
 from server.memory.store import copy_rules as copy_rule_store
+from server.memory.store import curator as curator_store
 from server.memory.store import (
     history,
     operator_edges,
@@ -71,7 +82,9 @@ from server.memory.store import (
     records,
     upstream_reads,
 )
+from server.memory.store import receipt_reads as receipt_store
 from server.memory.store.reads import WriterKey
+from server.settings import settings
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
@@ -83,6 +96,16 @@ KEY = ("a", "-", "-", "k")
 DECISION_KEY = f"{SCHEMA_NAME}:" + "0" * KEY_HEX
 IDENTITY = memory_repo.Identity(org=ORG, namespace=NS, agent="a")
 HEAD_KEYS = [(ORG, NS, *KEY), (ORG, SHADOW, *KEY)]
+# A pinned fact's stored revision, as the curator's reads of pins and citing rows name it.
+REVISION = {
+    "id": MID,
+    "version": 1,
+    "namespace": NS,
+    "agent": "a",
+    "user_id": "-",
+    "session_id": "-",
+    "memory_key": "k",
+}
 BLOCK = SimpleNamespace(
     org=ORG,
     namespace=NS,
@@ -122,7 +145,8 @@ async def _departed_states(ch: RecordingCH) -> Any:
 
 
 # Each read at keys under the request's label scope of NS, whose condition is tested after
-# the rows at the keys are read.
+# the rows at the keys are read, and the curator's scans of NS, which test it after reading
+# the rows under its names.
 SERVED: dict[str, Read] = {
     "kind_heads": lambda ch: reads.kind_heads(ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch),
     "heads_at_keys": lambda ch: reads.heads_at_keys(ORG, [NS], ["k"], ch=ch),
@@ -206,6 +230,35 @@ SERVED: dict[str, Read] = {
     "backlinks key_support_count": lambda ch: evidence_support.key_support_count(
         ORG, NS, "k", ch=ch
     ),
+    "curator rows_by_key": lambda ch: curator_store.rows_by_key(
+        ORG, NS, ["k"], statuses=["active"], limit=5, ch=ch
+    ),
+    "curator rows_by_identity": lambda ch: curator_store.rows_by_identity(
+        ORG, NS, [KEY], statuses=["active"], ch=ch
+    ),
+    "curator unpinned_ids": lambda ch: curator_store.unpinned_ids(
+        ORG, NS, [MID], statuses=["active"], ch=ch
+    ),
+    "curator shown_chars": lambda ch: curator_store.shown_chars(ORG, NS, [REVISION], ch=ch),
+    "curator cited_evidence": lambda ch: curator_store.cited_evidence(ORG, NS, [REVISION], ch=ch),
+    "curator failed_keys": lambda ch: curator_store.failed_keys(
+        ORG, NS, statuses=["active"], limit=5, ch=ch
+    ),
+    "curator served_days": lambda ch: curator_store.served_days(
+        ORG, NS, window_days=7, min_days=3, statuses=["active"], limit=5, ch=ch
+    ),
+    "curator broad_readers": lambda ch: receipt_reads.broad_readers(
+        ORG, NS, window_days=7, min_readers=3, min_days=3, limit=5, statuses=["active"]
+    ),
+    "curator rows_tagged": lambda ch: curator_store.rows_tagged(
+        ORG, NS, "source-changed", statuses=["active"], limit=5, ch=ch
+    ),
+    "curator pinned_rows": lambda ch: curator_store.pinned_rows(
+        ORG, NS, statuses=["active"], limit=5, ch=ch
+    ),
+    "curator citing_rows": lambda ch: curator_store.citing_rows(
+        ORG, NS, statuses=["active"], limit=5, ch=ch
+    ),
 }
 
 # Each read under the request's label scope that only the Postgres authority sends.
@@ -248,6 +301,10 @@ WHATEVER: dict[str, Read] = {
     "procedure_fields": lambda ch: reads.procedure_fields({HEAD_KEYS[1]: 1}),
     "working memory block": lambda ch: working_memory._block_rows(BLOCK),
     "knowledge document_pair": lambda ch: source_claims.document_pair(ORG, NS, "doc://a"),
+    "curator served_days_of": lambda ch: curator_store.served_days_of(
+        ORG, [(NS, MID)], window_days=7, ch=ch
+    ),
+    "curator used_since": lambda ch: curator_store.used_since(ORG, [(NS, MID)], days=30, ch=ch),
 }
 
 
@@ -297,6 +354,7 @@ def clickhouse(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(records, "_default_client", client)
     monkeypatch.setattr(upstream_reads, "_default_client", client)
     monkeypatch.setattr(decision, "get_client", client)
+    monkeypatch.setattr(receipt_store, "_default_client", client)
     yield
 
 
@@ -433,6 +491,46 @@ async def test_a_read_whatever_the_caller_reads_holds_its_figures_back_where_lab
     scope_of(PLAIN)
     asked = org_labels(possible)
     assert await _withheld(WHATEVER[name]) is possible
+    assert set(asked) == {ORG}
+
+
+# Each of the curator's reads at keys, ids or revisions, asked for none. What a section
+# asks for can follow rows its caller is not served: the keys failed runs and the read
+# record name, the ids the served-read log holds. So each read holds the figures back
+# before it looks at what it was asked for, and a section that asks for nothing because
+# every fact the log names is hidden reads the same as one with nothing to ask.
+ASKED_FOR_NONE: dict[str, Read] = {
+    "rows_by_key": lambda ch: curator_store.rows_by_key(
+        ORG, NS, [], statuses=["active"], limit=5, ch=ch
+    ),
+    "rows_by_identity": lambda ch: curator_store.rows_by_identity(
+        ORG, NS, [], statuses=["active"], ch=ch
+    ),
+    "unpinned_ids": lambda ch: curator_store.unpinned_ids(ORG, NS, [], statuses=["active"], ch=ch),
+    "shown_chars": lambda ch: curator_store.shown_chars(ORG, NS, [], ch=ch),
+    "cited_evidence": lambda ch: curator_store.cited_evidence(ORG, NS, [], ch=ch),
+    "served_days_of": lambda ch: curator_store.served_days_of(ORG, [], window_days=7, ch=ch),
+    "used_since": lambda ch: curator_store.used_since(ORG, [], days=30, ch=ch),
+}
+
+
+@pytest.mark.parametrize("name", sorted(ASKED_FOR_NONE))
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_curator_read_asked_for_nothing_holds_its_figures_back_where_labels_may_be(
+    name: str,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """No statement is sent, and the org decides as for a read that sends one."""
+    scope_of(PLAIN)
+    asked = org_labels(possible)
+    ch = RecordingCH(strict=False)
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        assert not await ASKED_FOR_NONE[name](ch)
+    assert not ch.calls
+    assert work.store_parts_withheld is possible
     assert set(asked) == {ORG}
 
 
@@ -680,6 +778,129 @@ async def test_a_working_memory_get_beside_a_hidden_block_tells_none(
         assert "ch;" in timing["alone"]
 
 
+HIDDEN_ID = "00000000-0000-0000-0000-000000000003"
+
+
+HIDDEN_KEY = "h"
+
+
+@dataclasses.dataclass(frozen=True)
+class _PinWorld:
+    """What a `pin` section reads in one namespace: the ids the served-read log holds,
+    each on 5 of the last days, the keys the read record holds, each read by 5 readers, and
+    the rows of the memory hidden from the request at the ids and keys a read of it asks
+    for. `HIDDEN_ID` and `HIDDEN_KEY` are a fact and a key only such rows hold."""
+
+    served: tuple[str, ...] = ()
+    read: tuple[str, ...] = ()
+    hidden: int = 0
+
+
+class _PinCH:
+    """A ClickHouse client over a `_PinWorld` whose fact `MID` at key `k` is pinned, so no
+    fact is a pin candidate: the day rule, which keeps its candidates alone (`pinned = 0`),
+    and the read of the unpinned rows leave it out. A read of the memory takes the hidden
+    rows at what it asks for and its condition drops them; a read of the log or the record
+    keeps a hidden fact or key unless it is judged against the memory rows the request is
+    served. A statement reads 4 kB a row it reads, folded into the request as the client
+    folds a statement's summary."""
+
+    def __init__(self, world: _PinWorld) -> None:
+        self.world = world
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        judged = "loom.memory FINAL" in sql
+        if "memory_served_daily" in sql:
+            ids = [
+                i
+                for i in self.world.served
+                if not (judged and i == HIDDEN_ID) and not ("pinned = 0" in sql and i == MID)
+            ]
+            rows = [{"id": i, "days": 5} for i in ids]
+            read = len(self.world.served) + 1 + (self.world.hidden if judged else 0)
+        elif "read_receipts" in sql:
+            keys = [k for k in self.world.read if not (judged and k == HIDDEN_KEY)]
+            rows = [{"item_key": k, "readers": 5, "sessions": 5, "days": 5} for k in keys]
+            read = len(self.world.read) + 1 + (self.world.hidden if judged else 0)
+        else:
+            pinned = {"id": MID, "memory_key": "k", "agent": "a", "user_id": "-", "session_id": "-"}
+            rows = [] if "pinned = 0" in sql else [pinned]
+            read = 1 + self.world.hidden
+        request_work.note_ch_summary(
+            {"read_rows": read, "read_bytes": 4096 * read, "elapsed_ns": 1_000_000}
+        )
+        return rows
+
+
+# Each pair of namespaces a `pin` section reads, with the section's scan cap: alone, and
+# beside rows hidden from the request.
+PIN_WORLDS: dict[str, tuple[int | None, _PinWorld, _PinWorld]] = {
+    "a kept version at a pinned fact's key and id": (
+        None,
+        _PinWorld(served=(MID,), read=("k",)),
+        _PinWorld(served=(MID,), read=("k",), hidden=1),
+    ),
+    "a hidden fact served often": (
+        None,
+        _PinWorld(),
+        _PinWorld(served=(HIDDEN_ID,), hidden=1),
+    ),
+    "a hidden fact past the served-days cap": (
+        1,
+        _PinWorld(served=(MID,)),
+        _PinWorld(served=(MID, HIDDEN_ID), hidden=1),
+    ),
+    "a hidden key past the breadth cap": (
+        1,
+        _PinWorld(read=("k",)),
+        _PinWorld(read=("k", HIDDEN_KEY), hidden=1),
+    ),
+}
+
+
+@pytest.mark.parametrize("world", sorted(PIN_WORLDS))
+@pytest.mark.parametrize(
+    "scope", [READS_A_SET, LEAVES_REMOVED_OUT], ids=["reads a set", "leaves removed rows out"]
+)
+async def test_a_pin_section_beside_a_hidden_row_tells_none(
+    world: str,
+    scope: LabelScope,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `curator.status` call that asks for `pin` reads the served-read log, the read
+    record, the rows under the keys its readers read and the facts of the ids they and the
+    log name, hidden ones too, and lists no fact in either world: the answer and
+    `Server-Timing` are the same with and without the hidden rows, whether the section
+    asks for the same ids, for one id more where the log names only a hidden fact, or
+    where a hidden fact or key would take the day rule or the breadth read past its cap."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    scope_of(scope)
+    cap, *worlds = PIN_WORLDS[world]
+    if cap is not None:
+        monkeypatch.setattr(curator_store, "SCAN_CAP", cap)
+
+    async def running(org: str, ns: str) -> Any:
+        return curator_status._Running("off", "off", None, None, [], False)
+
+    monkeypatch.setattr(curator_status, "_running", running)
+    asked = CuratorStatusInput(org=ORG, namespace=NS, sections=["pin"])
+    answers, timing = [], []
+    for each in worlds:
+        ch = _PinCH(each)
+        monkeypatch.setattr(curator_store, "_default_client", lambda ch=ch: ch)
+        monkeypatch.setattr(receipt_store, "_default_client", lambda ch=ch: ch)
+        with _request():
+            served = await curator_status._figures_served(ORG, NS, scope)
+            answers.append((await curator_status._status(asked, served=served)).pin)
+            timing.append(server_timing_header(1, narrowed=False))
+    alone, beside = answers
+    assert alone == beside
+    assert alone is not None and not alone.items and not alone.unavailable
+    assert timing == ["app;dur=1", "app;dur=1"]
+
+
 def _memory(
     table: str,
     namespace: str,
@@ -780,8 +1001,46 @@ async def test_a_hidden_row_at_the_key_grows_the_rows_the_read_reads(
     assert read_rows["beside a hidden row"] > read_rows["alone"], read_rows
 
 
+def _served_day(namespace: str, memory_id: str) -> str:
+    return (
+        "INSERT INTO loom.memory_served_daily (org, namespace, memory_id, agent, day, served, "
+        f"last_at) VALUES ('{ORG}', '{namespace}', '{memory_id}', 'a', today(), 1, now())"
+    )
+
+
+_MEMORY_MERGED = (
+    "memory",
+    _memory("memory", NS, 0, "shared", 1),
+    _memory("memory", SHADOW, 2, HIDDEN, 2, key="zz"),
+)
+# Each read under the plain filter, its table, the row its caller is served and the
+# shadow's row at another key or id, which sorts right after the target's rows.
+MERGED: dict[str, tuple[Read, tuple[str, str, str]]] = {
+    "kind_heads": (SERVED["kind_heads"], _MEMORY_MERGED),
+    "rows_at_keys": (SERVED["rows_at_keys"], _MEMORY_MERGED),
+    **{
+        name: (SERVED[name], _MEMORY_MERGED)
+        for name in (
+            "curator rows_by_key",
+            "curator rows_by_identity",
+            "curator unpinned_ids",
+            "curator shown_chars",
+            "curator cited_evidence",
+        )
+    },
+    "curator served_days_of": (
+        WHATEVER["curator served_days_of"],
+        (
+            "memory_served_daily",
+            _served_day(NS, MID),
+            _served_day(SHADOW, "00000000-0000-0000-0000-000000000002"),
+        ),
+    ),
+}
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("name", ["kind_heads", "rows_at_keys"])
+@pytest.mark.parametrize("name", sorted(MERGED))
 async def test_a_plain_read_reads_a_shadow_row_merged_beside_the_target(
     name: str,
     scope_of: Callable[[LabelScope], None],
@@ -791,19 +1050,19 @@ async def test_a_plain_read_reads_a_shadow_row_merged_beside_the_target(
     """Why a read under the plain filter holds its figures back in an org that may hold a
     labelled row: the table sorts by namespace name, and here the shadow sorts right after
     the target, so once every row is in one merged part, the shadow's first row shares a
-    granule with the target's last, and a read at the target's key reads it too, though
-    the row sits at another key and the filter names no shadow. The answer is the same."""
+    granule with the target's last, and a read at the target's key or id reads it too,
+    though the row sits at another key and the filter names no shadow. The answer is the
+    same."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     scope_of(PLAIN)
     org_labels(True)
+    read, (table, served, hidden) = MERGED[name]
     ch = RecordingCH(strict=False)
     work = request_work.RequestWork()
     with request_work.bind(work):
-        await SERVED[name](ch)
+        await read(ch)
     assert work.store_parts_withheld
     (call,) = ch.calls
-    served = _memory("memory", NS, 0, "shared", 1)
-    hidden = _memory("memory", SHADOW, 2, HIDDEN, 2, key="zz")
     answers, read_rows = {}, {}
     for case, rows in {"alone": [served], "beside a hidden row": [served, hidden]}.items():
         with tempfile.TemporaryDirectory() as path:
@@ -811,7 +1070,7 @@ async def test_a_plain_read_reads_a_shadow_row_merged_beside_the_target(
                 call.sql,
                 call.params,
                 path=Path(path),
-                setup=[ddl("memory"), *rows, "OPTIMIZE TABLE loom.memory FINAL"],
+                setup=[ddl(table), *rows, f"OPTIMIZE TABLE loom.{table} FINAL"],
             )
         # each world inserts at its own clock time
         answers[case] = [{k: v for k, v in r.items() if k != "created_at"} for r in answer]

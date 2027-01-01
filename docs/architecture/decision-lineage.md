@@ -1401,10 +1401,11 @@ tracker's `skip`, the `memory.auto_supersede` record of what retired, with reaso
 (`refuse_outranked`). Two things differ: the caller names the keys, and the caller's
 authority bounds what retires.
 
-- **The read**: the live decision rows of the keys inside the caller's read scope
-  (`key_supersession.live_rows`), and the rows there already superseded behind the new
-  decision's row. A key outside it, with no live row, or not shaped as a decision key
-  answers `unknown`, worded as one, so the answer never says that a decision the caller
+- **The read**: the live decision rows of the keys inside the caller's read scope and
+  label scope (`key_supersession.live_rows`), and the rows there already superseded behind
+  the new decision's row. A row the caller's labels hide is left out and stays live. A key
+  outside the read scope, whose live rows the labels all hide, with no live row, or not
+  shaped as a decision key answers `unknown`, worded as one, so the answer never says that a decision the caller
   cannot read exists. A key whose rows already left behind the new decision answers as
   superseded, so the same call sent again after it failed partway still closes the key's
   record and names its resting documents. A retirement the re-read could not confirm
@@ -1421,8 +1422,10 @@ authority bounds what retires.
   [link suggestions](memory-architecture.md#link-suggestions)). The rows that may retire
   do even when another writer's row keeps the key live; the key is then answered
   `not_permitted`. An accepted suggestion retires only the rows its acceptor was shown,
-  and nothing at a key that holds any other live decision; the suggestion pass suggests
-  no decision at such a key (`shared_keys`). A new decision the namespace's review rule
+  and nothing at a key that holds any other live decision the acceptor reads; a decision
+  the acceptor's labels hide does not hold the key back. The suggestion pass suggests no
+  decision at a key that holds another live decision (`shared_keys`): it runs with no
+  caller bound, so it reads every row of the key, a hidden one included. A new decision the namespace's review rule
   stored as a proposal reads and retires nothing and answers every decision key it names
   other than its own `not_permitted`: no read serves it until a person accepts it, and a
   decision it named would otherwise stop being served with no successor served in its
@@ -1678,9 +1681,13 @@ refused: a field row that holds it is written again as stored, and with no field
 value is written `absent` and null in the record's JSON, so one such value never leaves a
 key's records unwritten. A field the record stores `unknown` or `rejected` is written
 again in that state, with its evidence id, while its value is empty or the stored one; a
-value the change brings to it is written as a value. The JSON a record write or a rewrite
-stores holds an infinity or a NaN as its text, which keeps it text ClickHouse's JSON
-functions read.
+value the change brings to it is written as a value. A field the record stores `absent`
+beside a value in the record's JSON is written as that value: a rewrite whose record row
+is written and whose field rows are not leaves an `absent` row beside the value it
+brought, and the next rewrite repairs it. The same failure over a field stored `unknown`
+or `rejected` is not repaired: the next rewrite finds the value in the stored record and
+keeps the field's state. The JSON a record write or a rewrite stores holds an infinity or
+a NaN as its text, which keeps it text ClickHouse's JSON functions read.
 `decision_sources.stamp_versions` empties the quotes that support only some versions (a
 quote naming no version supports its edge's versions, or the key's active record on an edge
 that names none) and, on an edge left with no quote or supporting no other version, the

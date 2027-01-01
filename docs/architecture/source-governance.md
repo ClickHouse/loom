@@ -780,6 +780,22 @@ one that matches, so a confirm a few minutes after the preview is answered as th
 saw it; one an hour later, or after documents changed, is refused with the new counts.
 The hash is never stored.
 
+A caller whose labels may hide a document of the namespace is answered no count: the dry
+run, the `CONFIRM_REQUIRED` refusal and a `preview_stale` one carry a `would_delete` with
+every count null and `counts_withheld: true`, and the hash covers the change's values
+alone, so it goes stale only when its bucket leaves the hour or the source's state moves
+under the lease. Whether such a caller's retention change may delete is told by its
+values alone (`source_controls.may_delete`): one that clears, lengthens or narrows
+retention is in force at once with no preview. One that may delete, and every rule such a
+caller adds but a `document` rule, takes the confirm, which is checked before any stored
+item is scanned or planned, and always opens a pending change, whatever it matches; the
+plan, read after the confirm, gives the change row its candidates. The answers and the
+`change_pending` refusal carry the pending changes, the rules' tallies and the store
+check without their counts, and a rule removal's preview with `returns_now` null. A
+confirm whose plan passes 200,000 rows still answers `SCOPE_TOO_LARGE`, the one refusal
+that depends on documents such a caller is not served. The rule is in
+[labels](labels.md#counts-over-every-document).
+
 While a retention change is pending, another change of that source answers
 `PRECONDITION_FAILED` (`change_pending`, with the change). A cancel of a change that
 already applied answers `change_applied`; an id the source does not hold answers
@@ -1903,7 +1919,11 @@ change left by an earlier request that failed before it retired the source never
 a later removal that keeps the copies restorable into one for good, even within the
 same second. After the lease it removes copies
 through `document_removals.privacy_remove` for up to the request's bound and answers
-what is left, then emails the source's admins (a mirrored source's count withheld). The
+what is left, then emails the source's admins (a mirrored source's count withheld, and
+every count in an org that may hold labelled rows). It answers the counts null with
+`documents_withheld: true` to a caller whose labels may hide a copy of the namespace,
+and its audit row records them only in an org that may hold no labelled row
+([labels](labels.md#counts-over-every-document)). The
 sync worker's retirement of the removed source and the retirement queue's entry read the
 change first: with it, they remove the rest the same way, page by page, skip what is
 already deferred under the change, and clear the request once only held copies are left;
@@ -2144,11 +2164,15 @@ of the sync block is (an assigned source's to every reader of the namespace, any
 a caller shown the source's details) and to a namespace admin, who manages the source. Its
 counts and deferring holds follow the receipt's rule: a caller with no principal whose read
 is not narrowed to an audience reads them, and every other caller, a namespace admin
-included, is answered no `removed`, `purged` or `deferred` key and `hold_ids` `null`. A
+included, is answered no `removed`, `purged` or `deferred` key and `hold_ids` `null`. The
+holds name legal holds, so they also go only to a namespace admin, as every hold field does
+([who sees a hold](legal-holds.md#who-sees-a-hold)): a caller with no principal whose admin
+grant is refused or could not be verified reads the counts with `hold_ids` `null`. A
 source the list no longer shows, such as a connected source whose account was disconnected,
-has its pending entry in the list's `revoked_sources` (its name and `revocation`, the first
-100 by name): an assigned source's to every reader of the namespace, any other's to a
-namespace admin alone, as a stopped source's details are shown to no one. Once such a
+has its pending entry in the list's `revoked_sources` (its name and `revocation`, answered
+as a listed source's, the first 100 by name): an assigned source's to every reader of the
+namespace, any other's to a namespace admin alone, as a stopped source's details are shown
+to no one. Once such a
 source's purge is done it leaves the list, and its receipt is in the audit log, with its
 counts for a caller with no principal. The gauge `loom.knowledge.revocation_purge_overdue`
 counts the pending entries past their `due_by` once the leg has run
