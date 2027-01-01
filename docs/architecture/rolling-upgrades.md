@@ -38833,6 +38833,46 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       one. A rollback needs no step. `tests/unit/test_consolidate_counts_served.py` checks
       N's side; the mixed-version gate does not check this rule.
 
+1445. **A namespace assignment's turn counts are withheld from a caller whose labels may
+      hide a document of the namespace, or could not be read, its copy counts count the
+      copies the caller reads, and a mirrored assignment's turn marks and times go to no
+      reader** (no migration, no setting, no stored form; one wire field, the pause
+      answer's `counts_withheld`; `source_passes.counts_decided`,
+      `source_passes.counts_shown_to`, `sources.served_copies`). Of a source assigned to a
+      worker subject whose copies live in the namespace, N withholds from a caller whose
+      label scope may hide a row of the namespace or of its derived shadow
+      (`served_counts.counts_whole`), or could not be read, which it notes
+      `label_scope_unread`, a namespace admin included, the last turn's counts, held
+      files, `profile_changed`, `copies_expired_at` and `last_full_at` in `sync` (and
+      `knowledge.source.list_org`'s `last_full_at`), the turn's access counts, a listing's
+      unread counts (every reason in `uncounted`), the progress counts and rate (and the
+      catalogue's admitted figure) and the last good passes, and marks the source's entry
+      `counts_withheld`; the list's `expired_sources_week` counts only the sources whose
+      `copies_expired_at` it shows. Of a mirrored assignment, N shows no reader, its
+      registrant and admins included, `profile_changed`, `copies_expired_at` or
+      `last_full_at` (nor `list_org`'s `last_full_at`), which N-1 shows every reader, and
+      counts none of them in `expired_sources_week`. To a caller whose counts are withheld
+      a pause answers `expiring` with its two times and `counts_withheld`, decided before
+      the pause is stored. For any other caller it judges the `copies` of a pause, and for
+      every caller it counts a switch preview's `copies` and an acknowledgement's
+      `counted` and `other`, over the copies the caller's labels let it read. N-1 shows
+      every count to every reader, and the turn's access counts and unread counts to every
+      namespace admin, marks no such entry and counts every live copy. While both builds
+      serve, the same source can show a caller its counts, marks and times from N-1 and
+      withhold them from N, a pause can answer `none` from N-1 where N answers `expiring`,
+      and an acknowledgement stored by N-1 keeps every copy's count in its summary. The
+      dashboard and CLI of N show `Counts withheld` in place of N's zeros, and the
+      dashboard's Content section says the held files are not shown. Those of N-1 read N's
+      withheld entry as the zeros it carries: the dashboard shows `Synced` with zero
+      counts, its Content section says "No file of this source waits for a regression
+      suite.", and it shows no `Field profile changed` badge, `Copies removed` line or
+      `Last complete listing` row, and the CLI prints the zeros; neither shows a held line
+      or offers to accept the loss of a retirement the source may hold, both show the
+      listing's reasons as unknown, and both ignore the pause's `counts_withheld`. Both
+      builds hash an acknowledgement the same way and do the same to the copies. A
+      rollback needs no step. `tests/unit/test_source_turn_counts_labels.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

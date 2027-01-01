@@ -456,7 +456,11 @@ _COUNTS_WITHHELD = (
     "read 0, excluded_items and an inspect's time_precision_counts {}, the store check's "
     "error '', and each pending change's documents and by_type, each rule's removed, "
     "excluded and unchecked, the store check's counts and times and "
-    "sync.store_deleted_held are null; absent otherwise."
+    "sync.store_deleted_held are null. Of a source assigned to a worker subject whose copies "
+    "live in the namespace, it is true on the same terms: its sync block's turn counts and "
+    "held files read 0 or empty, its expiry and last full listing times empty, its access "
+    "counts and unread counts are left out and its progress names no figure. Absent "
+    "otherwise."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -478,16 +482,21 @@ _DISCLOSURE = (
 ACCESS_COUNT_FIELDS = ("access_missing", "access_stale", "withheld_n1")
 _ACCESS_MISSING = (
     "Documents the source's last turn could not store for want of a usable access list "
-    "(mirrored sources); namespace admins only."
+    "(mirrored sources); namespace admins only, and none of a source assigned with "
+    "namespace access where your labels may hide a document of the namespace, or could not "
+    "be read."
 )
 _ACCESS_STALE = (
     "Copies whose access list is past the source's bound now, so no reader is shown them "
-    "(mirrored sources; 0 for a namespace source); namespace admins only, and left out when "
-    "the count could not be read."
+    "(mirrored sources; 0 for a namespace source); namespace admins only, left out when "
+    "the count could not be read and for a source assigned with namespace access where "
+    "your labels may hide a document of the namespace, or could not be read."
 )
 _WITHHELD_N1 = (
     "Documents the worker kept back in its last turn because the server stored no access "
-    "lists or took no files; namespace admins only."
+    "lists or took no files; namespace admins only, and none of a source assigned with "
+    "namespace access where your labels may hide a document of the namespace, or could not "
+    "be read."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
 _ADMIN_FIELDS = (
@@ -2035,7 +2044,11 @@ class KnowledgeSourceRevalidation(BaseModel):
 
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
-    pass over the source did."""
+    pass over the source did. Of a source assigned to a worker subject whose copies live
+    in the namespace, a caller whose labels may hide a document of the namespace, or could
+    not be read, is shown none of the last turn's counts, no held file and neither when its
+    copies were last retired for their age nor when its last full listing completed, as for
+    a source whose copies are in a mirror."""
 
     # When `knowledge.source.sync_now` or an update asked for a sync pass that has not
     # finished yet, ISO UTC; '' = none waiting. The request worker starts the sync pass of
@@ -2075,13 +2088,17 @@ class KnowledgeSourceSync(BaseModel):
     copies_expired_at: str = Field(
         default="",
         description="When the source's copies were last retired because its connection had "
-        "not been verified within the bound, ISO UTC; empty when never.",
+        "not been verified within the bound, ISO UTC; empty when never, and where the last "
+        "turn's counts are withheld (a mirrored assignment, and one whose entry says "
+        "counts_withheld), since the retirement runs only where the source holds a copy.",
     )
     last_full_at: str = Field(
         default="",
         description="When a sync pass that lists every document last completed its listing, "
-        "ISO UTC; empty when none has, and for a source assigned to a worker subject while "
-        "such a listing has started and not completed.",
+        "ISO UTC; empty when none has, for a source assigned to a worker subject while such a "
+        "listing has started and not completed or its copies were since retired for their "
+        "age, and where the last turn's counts are withheld (a mirrored assignment, and one "
+        "whose entry says counts_withheld).",
     )
     first_full_at: str = Field(
         default="",
@@ -2139,8 +2156,8 @@ class KnowledgeSourceSync(BaseModel):
         default="",
         description="Only for a source assigned to a worker subject: when its copies are "
         "deleted unless its worker verifies the connection first, ISO UTC to the second; "
-        "once it has passed, `copies_expired_at` says when the retirement was queued. "
-        "Empty for every other source.",
+        "once it has passed, `copies_expired_at`, where it is shown, says when the "
+        "retirement was queued. Empty for every other source.",
     )
     copies_withheld: int | None = Field(
         default=None,
@@ -2194,8 +2211,9 @@ class KnowledgeSourceSync(BaseModel):
         "worker's reader reads through changed after copies were made, so some may hold what "
         "the earlier one let leave. False once a full listing that reads through the new one "
         "completes with every document it listed sent again or already current, an absence "
-        "check that ran to its end and every copy it found absent retired, and for every "
-        "other source.",
+        "check that ran to its end and every copy it found absent retired, for every other "
+        "source, and where the last turn's counts are withheld (a mirrored assignment, and "
+        "one whose entry says counts_withheld).",
     )
     api_version_held: KnowledgeSourceApiVersionHeld | None = Field(
         default=None,
@@ -2997,8 +3015,12 @@ class KnowledgeSourceTableContract(BaseModel):
 # call (a namespace source's pause, a resume of a native source).
 _COPIES = (
     "What the call does to the source's stored copies: a worker source's `kept`, "
-    "`retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a "
-    "mirrored source Loom syncs itself (shared, connected or crawl), whose copies are "
+    "`retiring`, `expiring` or `none`, of an assigned source's copies in the namespace "
+    "judged by those the caller's labels let it read (a removal answers `retiring` and a "
+    "pause `expiring`, with no count read, where they may hide a document of the namespace "
+    "or could not be read); "
+    "`withheld_after_acl_bound` for the pause of a mirrored source "
+    "Loom syncs itself (shared, connected or crawl), whose copies are "
     "withheld once its last listing is older than knowledge_source_acl_stale_seconds; "
     "`purging` for the removal of a rolling source, whose copies the removal queued for "
     "deletion for good; '' for any other call."
@@ -3845,8 +3867,8 @@ class KnowledgeSourceCopyCounts(BaseModel):
 
     expired_sources_week: int = Field(
         default=0,
-        description="Assigned sources whose copies were retired for their age "
-        "(`sync.copies_expired_at`) within the last seven days.",
+        description="Assigned sources whose copies were retired for their age within the "
+        "last seven days, counted over those whose `sync.copies_expired_at` you are shown.",
     )
     silent_sources: int = Field(
         default=0, description="Assigned sources for which `sync.silent` holds."
@@ -5167,6 +5189,13 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         default="",
         description="With `copies` `expiring`: when the paused source's copies are deleted "
         "unless it is resumed and verified first, ISO UTC; '' otherwise.",
+    )
+    counts_withheld: bool = Field(
+        default=False,
+        description="With `copies` `expiring`: true where your labels may hide a document of "
+        "the namespace, or could not be read, so whether the paused source holds a copy you "
+        "can read was not counted; any copy it holds is withheld and deleted at the two "
+        "times. False otherwise.",
     )
     # Slack only: each channel as now stored, as the caller may see it
     # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
@@ -6621,7 +6650,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
         "reader of the namespace then reads the copies); '' for no switch.",
     )
     copies: int = Field(
-        0, description="With a switch: the source's live copies now, where they live now."
+        0,
+        description="With a switch: the source's live copies now, where they live now; in the "
+        "namespace, those the caller's labels let it read.",
     )
     access_stale: int = Field(
         0,
