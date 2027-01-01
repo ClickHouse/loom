@@ -36268,7 +36268,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the two-world cases of each reader's own tests check N's side; the mixed-version
       gate does not check this rule.
 
-1366. **The curator's model step asks about each text the copies of an id hold, a
+1369. **The curator's model step asks about each text the copies of an id hold, a
       request's step about the copy whose content it was filed on, and `curator.status`
       judges an id once, by its newest row the caller reads under the namespace's own
       name** (no migration, no setting, no stored form, no wire field;
