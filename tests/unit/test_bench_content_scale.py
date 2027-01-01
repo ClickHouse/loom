@@ -212,16 +212,15 @@ PAST_IT = "rung H3's legs are not in this harness yet"  # past the generator's r
         (
             ON_THE_RIG,
             {"vector_growth": {}},
-            "the generator failed bytes a row (no checkpoint both measured):",
+            "lighter load: the generator fails bytes a row: no checkpoint both measured",
         ),
         (
             ON_THE_RIG,
             _lighter("postings"),
-            "the generator failed postings: bytes a chunk at 1e+05 chunks "
-            "(98.0 against 99.0, 1% under the real corpus's 100.0): H3's lines would pass "
-            "on a lighter load",
+            "H3's lines would pass on a lighter load: the generator fails postings: bytes a "
+            "chunk at 1e+05 chunks: 98.0 against 99.0, 1% under the real corpus's 100.0",
         ),
-        (ON_THE_RIG, _without("tables"), "the generator failed bytes a row"),
+        (ON_THE_RIG, _without("tables"), "the generator fails bytes a row"),
         # The rig's checks and H1's slope are recorded beside the gate, not required.
         (ON_THE_RIG, _failed("generator_check", 1), PAST_IT),
         (ON_THE_RIG, _failed("filtered_check", 1), PAST_IT),
@@ -502,7 +501,7 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     rung_l = _written(tmp_path, "l.json", passing_results())
 
     async def rung(args: Any, save: Any, keep: Any) -> dict[str, Any]:
-        assert hosted.read_model(args.model).narrowest_draws == 40
+        assert gates.Model.read(args.model).narrowest_draws == 40
         save({"rung": "H1", "loaded": {"documents": 10}})
         assert json.loads(out.read_text())["loaded"] == {"documents": 10}
         keep([(fits.Point(fits.SELF_HOSTED, 1e5, records), {"rows": 99})])
@@ -817,6 +816,22 @@ def test_h1_starts_only_on_rung_l_results_that_pass(tmp_path, monkeypatch) -> No
     found = cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra))
     assert found == f"{tmp_path / 'l.json'} and {extra[1]} hold different transitions sections"
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra, *section)) is None
+
+
+@pytest.mark.parametrize("model", [None, "{"])
+def test_h1_is_refused_on_a_model_file_missing_or_malformed(tmp_path, capsys, model) -> None:
+    path = tmp_path / "model.json"
+    if model is not None:
+        path.write_text(model)
+    rung_l = _written(tmp_path, "l.json", _rung_l_as_run())
+    argv = ["run", "--rung", "H1", "--out", str(tmp_path / "h1.json")]
+    argv += ["--writer", "w:1", "--search", "s:1", "--approve-spend"]
+
+    assert cli.main([*argv, "--rung-l", rung_l, "--model", str(path)]) == 2
+
+    err = capsys.readouterr().err
+    assert err.startswith("refused: ")
+    assert ("model.json" if model is None else "Expecting property name") in err
 
 
 def test_rung_ls_results_are_judged_before_h1_starts_and_never_before_h2(

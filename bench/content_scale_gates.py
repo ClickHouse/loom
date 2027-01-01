@@ -30,9 +30,11 @@ rungs' other lines, come from a model file (`Model`), not from here.
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
@@ -275,6 +277,11 @@ class Model:
     org_cpu_s_a_shard: float | None = None
     # Rung H3's: the CPU ms a statement of each of `CONTROL_CELL` the model estimates.
     control_cell_ms: Mapping[str, float] = field(default_factory=dict)
+
+    @classmethod
+    def read(cls, path: str | None) -> Model:
+        """The model file's lines, none without one."""
+        return cls.from_json(json.loads(Path(path).read_text()) if path else {})
 
     @classmethod
     def from_json(cls, d: Mapping[str, Any]) -> Model:

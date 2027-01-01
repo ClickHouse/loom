@@ -619,11 +619,6 @@ def rig_generator(path: str) -> tuple[corpus.Spec, Results]:
     return spec, section
 
 
-def read_model(path: str | None) -> gates.Model:
-    """The model file's lines, none without one."""
-    return gates.Model.from_json(json.loads(Path(path).read_text()) if path else {})
-
-
 def drawn(args: argparse.Namespace) -> dict[str, Any]:
     """What sets a run's documents, readers, queries, truth and writer beside the generator,
     and the lexical weight the build searches at: a resumed run must be given the same. No

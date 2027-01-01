@@ -519,10 +519,8 @@ def read_results(paths: Sequence[str], sections: Sequence[str] = ()) -> dict[str
 
 
 def judge(args: argparse.Namespace) -> int:
-    from bench.content_scale_run import read_model
-
     rung = gates.RUNGS[args.rung]
-    model = read_model(args.model)
+    model = gates.Model.read(args.model)
     try:
         results = read_results(args.results, args.section or ())
     except ValueError as e:
@@ -567,10 +565,9 @@ def generator_refusal(args: argparse.Namespace) -> str | None:
     if not args.growth:
         return "rung H3's gates rest on the generator's bytes a row: --growth, H1's growth file"
     found = json.loads(Path(args.growth).read_text())
-    failed = [c for c in gates.generator_bytes(found, gates.Model()).checks if c.verdict == "fail"]
-    if failed:
-        named = "; ".join(f"{c.name} ({c.detail})" if c.detail else c.name for c in failed)
-        return f"the generator failed {named}: H3's lines would pass on a lighter load"
+    failing = _failing(gates.generator_bytes(found, gates.Model()).checks)
+    if failing:
+        return f"H3's lines would pass on a lighter load: the generator fails {failing}"
     spec = (found.get("generator") or {}).get("spec")
     if spec != json.loads(Path(args.rig).read_text()).get("spec"):
         return "the generator section in --growth is of another spec than --rig's"
@@ -586,22 +583,24 @@ def rung_l_refusal(args: argparse.Namespace) -> str | None:
         return "rung H1 starts once rung L passes: --rung-l names rung L's results files"
     if not args.model:
         return "rung H1 starts once rung L passes, judged on the model file's lines: --model"
-    from bench.content_scale_run import read_model
-
     try:
+        model = gates.Model.read(args.model)
         results = read_results(args.rung_l, args.rung_l_section or ())
     except (OSError, ValueError) as e:
         return str(e)
     failed = [
-        f"{r.gate} ({'; '.join(_failed(r.checks))})"
-        for r in gates.judge(gates.RUNGS["L"], results, read_model(args.model))
+        f"{r.gate} ({_failing(r.checks)})"
+        for r in gates.judge(gates.RUNGS["L"], results, model)
         if r.verdict == "fail"
     ]
     return f"rung H1 starts once rung L passes: it fails {', '.join(failed)}" if failed else None
 
 
-def _failed(checks: Sequence[gates.Check]) -> list[str]:
-    return [f"{c.name}: {c.detail}" if c.detail else c.name for c in checks if c.verdict == "fail"]
+def _failing(checks: Sequence[gates.Check]) -> str:
+    """The failing checks, each with its detail as the judge prints it."""
+    return "; ".join(
+        f"{c.name}: {c.detail}" if c.detail else c.name for c in checks if c.verdict == "fail"
+    )
 
 
 def _refused(args: argparse.Namespace) -> str | None:
@@ -798,7 +797,11 @@ def parser() -> argparse.ArgumentParser:
         help="every leg of the rung by default",
     )
     h.add_argument("--checkpoints", type=_checkpoints, help="the growth slice's rows, a,b,...")
-    h.add_argument("--model", help="the model file: rung L's draw count at f = 0.001, H2's peak")
+    h.add_argument(
+        "--model",
+        help="the model file: H1 needs it, as rung L is judged on its lines before H1 starts; "
+        "rung L's draw count at f = 0.001, H2's peak",
+    )
     h.add_argument("--training-wait", type=float, default=6 * 3600.0, help="seconds")
     h.add_argument(
         "--embed-concurrency", type=int, default=8, help="embedding calls at once a batch"
@@ -838,7 +841,11 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--rung", choices=sorted(gates.RUNGS), default="L")
     s.add_argument("--results", action="append", required=True)
     s.add_argument("--model")
-    s.add_argument("--section", action="append", help="NAME=FILE: a section read whole")
+    s.add_argument(
+        "--section",
+        action="append",
+        help="NAME=FILE: a section read whole, in place of the files' own NAME, not merged",
+    )
     s.add_argument("--verbose", action="store_true")
     return p
 

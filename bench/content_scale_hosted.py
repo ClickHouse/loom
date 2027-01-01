@@ -124,7 +124,7 @@ from bench import content_scale_gates as gates
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
 from bench import content_scale_slices as slices
-from bench.content_scale_run import SCOPES, read_model, rig_generator
+from bench.content_scale_run import SCOPES, rig_generator
 from server.core import ch, content_directory, pg
 from server.embedding import content as content_embedding
 from server.knowledge.app import content_search, vector_training, window_settings
@@ -223,7 +223,7 @@ def refusal(args: argparse.Namespace) -> str | None:
         # latency cells would be merged with the real corpus's.
         if set(legs(args)) != {"growth"}:
             return "the generator is load: at H1 it runs the growth leg alone (--leg growth)"
-    if "filtered" in legs(args) and read_model(args.model).narrowest_draws is None:
+    if "filtered" in legs(args) and gates.Model.read(args.model).narrowest_draws is None:
         return "the filtered leg draws rung L's count at f = 0.001 from the model file: --model"
     # Last, as it reads the whole corpus. The load deals the directory namespace for every
     # leg, by each document's path: a line it cannot read refuses the run here rather than
@@ -240,7 +240,7 @@ def refusal(args: argparse.Namespace) -> str | None:
 def peak_refusal(args: argparse.Namespace) -> str | None:
     """Why H2's latency leg may not start: no rate, a rate below the model's 3x peak, which
     its gate line holds it to, or fewer queries than neighbours to share them."""
-    line, neighbours = read_model(args.model).peak_rate, max(gates.NEIGHBOUR_COUNTS)
+    line, neighbours = gates.Model.read(args.model).peak_rate, max(gates.NEIGHBOUR_COUNTS)
     if line is None:
         return "rung H2's latency leg runs at the model's 3x peak: --model with peak_rate"
     if not args.peak_rate or args.peak_rate < line:
@@ -627,7 +627,7 @@ async def _on_stack(
         entries,
         layouts(total),
         source,
-        model=read_model(args.model),
+        model=gates.Model.read(args.model),
         results=results,
         save=save,
         keep=keep,
