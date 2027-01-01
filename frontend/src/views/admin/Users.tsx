@@ -92,9 +92,8 @@ export function Users() {
   const identity = useStore((s) => s.identity);
   const whoami = useStore((s) => s.whoami);
   const phone = useMedia(PHONE_QUERY);
-  // admin.users needs an org admin of the org the page shows (`authz.org_admin_of`: a token
-  // of that org), which a platform admin in an org it opened is not, whatever it
-  // administers in its own. Without it the page says so and reads nothing.
+  // admin.users takes ORG_ADMIN on a token of this org (`authz.org_admin_of`); without it
+  // the page says so and reads nothing.
   const operator = administersOrgOf(whoami, identity?.org ?? "");
   const platformOnly = !operator && hasPlatformAdminClaim(whoami);
   const signInOff = whoami?.authenticated === false;

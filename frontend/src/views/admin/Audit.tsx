@@ -524,10 +524,7 @@ export function Audit() {
   // Reads is an admin's, of any namespace of the org: the server answers each admin the
   // receipts of what it administers.
   const seesReads = canSeeReads(whoami, mine);
-  // The evidence pack is an org admin's of the org the page shows: `compliance.export` and
-  // the pack route want ORG_ADMIN on a token of that org. A namespace admin's claim, the
-  // operations role and an org admin of another org, a platform admin in an org it opened
-  // included, are none of these.
+  // compliance.export and the pack route take ORG_ADMIN on a token of this org.
   const seesEvidence = administersOrgOf(whoami, identity.org);
   const shownTab: ActivityTab =
     (tab === "reads" && !seesReads) || (tab === "evidence" && !seesEvidence) ? "events" : tab;

@@ -644,8 +644,7 @@ describe("Audit evidence pack tab", () => {
     expect(tabNames()).not.toContain("Evidence pack");
   });
 
-  // compliance.export and the pack route take an org admin of the org the page shows, on a
-  // token of that org (`authz.org_admin_of`, `admit_org`); a token of `*` administers none.
+  // compliance.export and the pack route take ORG_ADMIN on a token of the page's org.
   it.each([
     [
       "a platform admin who administers its own org and opened another",
@@ -657,11 +656,13 @@ describe("Audit evidence pack tab", () => {
         reads_org: true,
         org_reach: true,
       },
+      "dev",
     ],
-    ["an org admin of another org", { authenticated: true, subject: "ana", org: "other", roles: ["org_admin"] }],
-    ["an org admin token of org *", { authenticated: true, subject: "ana", org: "*", roles: ["org_admin"] }],
-  ])("is hidden from %s, and ?tab=evidence opens Events", async (_, whoami) => {
-    useStore.setState({ whoami: whoami as api.WhoAmI });
+    ["an org admin of another org", { authenticated: true, subject: "ana", org: "other", roles: ["org_admin"] }, "dev"],
+    // The page acts in org `*` for such a token.
+    ["an org admin token of org *", { authenticated: true, subject: "ana", org: "*", roles: ["org_admin"] }, "*"],
+  ])("is hidden from %s, and ?tab=evidence opens Events", async (_, whoami, org) => {
+    useStore.setState({ whoami: whoami as api.WhoAmI, identity: { org, namespace: "ns1", agent: "loom-ui" } });
     const { unmount } = render(<Audit />);
     expect(tabNames()).not.toContain("Evidence pack");
     unmount();

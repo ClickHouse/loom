@@ -153,9 +153,7 @@ describe("Users gate", () => {
     expect(adminListUsers).not.toHaveBeenCalled();
   });
 
-  // admin.users takes an org admin of the org it names (`authz.org_admin_of`): a token of
-  // that org, which a platform admin in an org it opened is not, whatever it administers
-  // in its own.
+  // admin.users and the org's credentials.list refuse a token of another org.
   describe("a platform admin who administers its own org", () => {
     const P: WhoAmI = {
       authenticated: true,
@@ -166,13 +164,18 @@ describe("Users gate", () => {
       org_reach: true,
     };
     beforeEach(() => {
-      listCredentials.mockResolvedValue({
-        credentials: [],
-        next_cursor: null,
-        max_age_days: 0,
-        uses_note: "",
-        as_of: "2026-01-03T00:00:00Z",
-      });
+      // As the server answers: credentials.list refuses a token of another org.
+      listCredentials.mockImplementation((org: string, query: { scope?: string }) =>
+        query.scope === "deployment" || org === "ops"
+          ? Promise.resolve({
+              credentials: [],
+              next_cursor: null,
+              max_age_days: 0,
+              uses_note: "",
+              as_of: "2026-01-03T00:00:00Z",
+            })
+          : Promise.reject(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "another org" })),
+      );
       getOrgOwner.mockReset().mockResolvedValue({ org: "ops", owner_email: "ann@x.com" });
       listPlatformGrants.mockReset().mockResolvedValue({ org: "ops", grants: [], truncated: false });
     });
@@ -184,6 +187,7 @@ describe("Users gate", () => {
       expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Credentials", "Bots"]);
       expect(screen.getByRole("tab", { name: "Credentials" })).toHaveAttribute("aria-selected", "true");
       expect(await screen.findByText("No stored credentials")).toBeInTheDocument();
+      expect(listCredentials.mock.calls.map((c) => c[1].scope)).toEqual(["deployment"]);
       unmount();
       window.history.replaceState(null, "", "/?tab=operators");
       render(<Users />);
@@ -209,8 +213,7 @@ describe("Users gate", () => {
     });
   });
 
-  // A token of another org administers that org alone. Only a platform admin opens another
-  // org, so an org admin meets this while whoami and the page's org disagree.
+  // Only a platform admin opens another org, so this token's org and the page's disagree.
   it("reads nothing for an org admin token of another org, and names the org it administers", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"], org_reach: true },
