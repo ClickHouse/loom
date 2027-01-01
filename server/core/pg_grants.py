@@ -152,6 +152,15 @@ async def exists(where: str, *args: Any) -> bool:
     return bool(await pg.fetchval(sql, *args))
 
 
+async def subjects(where: str, *args: Any) -> list[str]:
+    """The subjects of the head rows that match `where`, each once, its arguments read as
+    `pg.fetch_rows` reads them."""
+    if pg.unstorable(args):
+        return []
+    sql = f"SELECT DISTINCT subject FROM loom.namespace_grants WHERE {where}"
+    return [str(r["subject"]) for r in await pg.fetch_rows(sql, *args)]
+
+
 async def count(where: str, *args: Any) -> int:
     """How many head rows match `where`, its arguments read as `pg.fetch_rows` reads them."""
     if pg.unstorable(args):

@@ -27,13 +27,14 @@ def kept_aliases(existing: dict[str, Any]) -> list[str]:
 
 def cleared_addresses(existing: dict[str, Any]) -> list[str]:
     """The addresses a release takes off `existing`: its contact email. The retry of a
-    release cut off after its rewrite reads a row with no owner and no contact, whose
-    cleared addresses are in `released_aliases`; a row registered again under an owner
-    after a release keeps them too, but they were never its own."""
+    release cut off after its rewrite reads the inactive row that rewrite left, with no
+    owner and no contact, whose cleared addresses are in `released_aliases`; a row
+    registered again after a release, active or under an owner, keeps them too, but they
+    were never its own."""
     contact = str(existing.get("contact_email") or "")
     if contact:
         return [contact]
-    if existing.get("owner_email"):
+    if existing.get("owner_email") or existing.get("active"):
         return []
     return [a for a in existing.get("released_aliases") or [] if "@" in a]
 
