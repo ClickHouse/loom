@@ -379,6 +379,46 @@ def test_a_different_subject_or_source_request_preserves_the_order(query: str) -
     assert place_java_context(_state(2, 3), rows, query, []) is rows
 
 
+@pytest.mark.parametrize("overload", [False, True])
+async def test_a_compatible_overload_cannot_validate_a_different_pin(overload: bool) -> None:
+    rows = _typed()
+    query = _TYPED.replace("getText()", "getText(1)")
+    if overload:
+        other = _function(8, "getText", "String getText(int i) { return text[i]; }", "Page")
+        assert place_java_context(_state(2, 3), rows, query, [other]) is rows
+        rows.append(other)
+    st = _state(2, 3)
+    ordered = await _order(st, rows, query)
+    assert not st.body_group
+    assert [u.unit_id for u in ordered[:5]] == list("12345")
+
+
+@pytest.mark.parametrize(
+    ("called", "allowed"),
+    [
+        ("render(style) and getText()", True),
+        ("render() and getText()", False),
+        ("render(style) and getText(1)", False),
+        ("getText() and getText(1)", False),
+        ("getText(1) and getText()", False),
+    ],
+)
+def test_each_requested_call_must_accept_its_arguments(called: str, allowed: bool) -> None:
+    st = _state(2, 3)
+    place_java_context(st, _typed(), _TYPED.replace("getText()", called), [])
+    assert bool(st.body_group) is allowed
+
+
+def test_wrong_literal_type_keeps_the_outline_with_the_requested_signature() -> None:
+    rows = _typed()
+    rows[2] = _function(3, "getText", "String getText(char id) { return text[id]; }", "Page")
+    rows[4] = _unit(5, "Page")
+    rows[4].body = "class Page {\n    String getText(String id) {\n}\n"
+    other = _function(8, "getText", "String getText(String id) { return lookup(id); }", "Page")
+    query = _TYPED.replace("getText()", 'getText("title")')
+    assert place_java_context(_state(2, 3), rows, query, [other]) is rows
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -393,6 +433,12 @@ def test_cross_class_references_must_match_each_receiver(query: str) -> None:
     assert place_java_context(_state(2, 3), rows, query, []) is rows
 
 
+def test_a_matching_constructor_can_confirm_the_receiver() -> None:
+    st = _state(2, 3)
+    place_java_context(st, _links(), "var batch = new TicketBatch(). " + _LINKS, [])
+    assert st.body_group == ("2", "5")
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -400,6 +446,10 @@ def test_cross_class_references_must_match_each_receiver(query: str) -> None:
         "OtherQueue<Ticket> batch = source. " + _LINKS,
         "OtherQueue<List<Ticket>> batch = source. " + _LINKS,
         "OtherQueue record = source. " + _LINKS,
+        "var batch = new OtherQueue(). " + _LINKS,
+        "var batch = new pkg.OtherQueue<Ticket>(). " + _LINKS,
+        "batch = new OtherQueue<>(); " + _LINKS,
+        "var record = new OtherQueue(). " + _LINKS,
         "TicketBatch[] batch = source. " + _LINKS,
         "int batch = 1. " + _LINKS,
         _LINKS.replace("readKey(batch)", "readKey()"),

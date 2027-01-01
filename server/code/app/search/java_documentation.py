@@ -9,6 +9,7 @@ from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.java_context import (
     _CONSTANT,
     _LOCAL,
+    _accepts,
     _Method,
     _method,
     _production,
@@ -219,6 +220,10 @@ def _variable_type(text: str, variable: str) -> str:
         text,
     )
     matches.update(kind + dimensions for kind, dimensions in declared)
+    # A var declaration can give the receiver's type only on the right.
+    matches.update(
+        name.rpartition(".")[2] for name in re.findall(rf"\b{variable} *= *new +([\w.]+)", text)
+    )
     return matches.pop() if len(matches) == 1 else ""
 
 
@@ -309,6 +314,13 @@ def _group(
     direct = [i for i in reserved if page[i].kind == "function"]
     names = {page[i].symbol.rpartition(".")[2] for i in direct}
     if calls <= names and not re.search(r"\.\w+ *\(", request):
+        # A name can pin a different overload. Check the declaration that
+        # would receive the body budget, even when a duplicate accepts the call.
+        requested = [i for i in direct if page[i].symbol.rpartition(".")[2] in calls]
+        if len(requested) != len(calls) or not all(
+            (target := _method(i, page[i])) and _accepts(target, request, "") for i in requested
+        ):
+            return ()
         for i in direct:
             u = page[i]
             if (
@@ -318,10 +330,7 @@ def _group(
                 and re.search(rf"\b{m.owner}\.{m.name}\b(?! *\()", text)
                 and (extra := _forwarded(ranked, duplicates, m, types))
             ):
-                return (
-                    *extra,
-                    *(j for j in direct if j != i and page[j].symbol.rpartition(".")[2] in calls),
-                )
+                return (*extra, *(j for j in requested if j != i))
 
     # A fluent setup can name a different type than the queried getters.
     configured = set(re.findall(r"\b([A-Z]\w*\.\w+) *\([^()]*\)\.\w+ *\(", text))
