@@ -2491,7 +2491,7 @@ while a process that stores operands with no content hash could still write
 of such a process plus the margin it may still write in and the 60-second clock margin
 between servers. A redaction stamped later deletes its operands itself and holds no walk,
 and a row of a later version is not counted, whatever stamp it stores: a version is a
-writer's clock at a write, or two above a head that ran ahead of it. A parked delivery
+writer's clock at a write, or just above a head that ran ahead of it. A parked delivery
 counts too, and holds the start until it is retried or deleted; one parked with nothing to
 send does not count, and neither does a row an `anonymize` expiry stamped or a folded
 profile version, which names no operand. A delivery no claim takes, such as one of a

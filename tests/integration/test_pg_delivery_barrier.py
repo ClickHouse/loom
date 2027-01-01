@@ -1323,7 +1323,7 @@ async def test_a_redacted_revision_counts_while_its_delivery_can_still_send_its_
     # The redacted operand sweep starts its walk once this answers no revision. Fails when a
     # settled delivery, one owing no memory row, one parked with its payload cleared, one
     # whose row carries no stamp or the stamp of an `anonymize` expiry, a folded profile
-    # version, a row of a version later than the seconds asked with, one stamped later or a
+    # version, a row of a version drawn later than the time asked about, one stamped later or a
     # delivery that points at no journal row holds the walk back, or when a stamped one that
     # is leased, parked out of attempts (an operator's retry sends it), of another org,
     # stored with no reason or of an org no claim takes does not, when the answer names

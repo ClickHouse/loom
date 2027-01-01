@@ -7342,7 +7342,7 @@ async def redacted_owed(ago_s: float) -> tuple[str, str] | None:
     delivery owes MEMORY_ROW and points at a journal row that carries `redacted_at`, a
     time that long before Postgres's now, with a reason that does not start with the
     marker of an `anonymize` expiry (`_REDACTION_STAMPED`), so its send publishes the row
-    stamped. The row's version, a writer's clock at a write or two above a head that ran
+    stamped. The row's version, a writer's clock at a write or just above a head that ran
     ahead of it (`rows.version_over`), is no later than that time either: a row of a later
     version is not counted, whatever stamp it stores. Nor is a folded profile version
     (`_folded_profile`), which names no operand at its key.
@@ -7351,9 +7351,10 @@ async def redacted_owed(ago_s: float) -> tuple[str, str] | None:
     redaction stamped later deletes its operands itself. A parked delivery counts, since
     an operator's retry sends it; one parked with PAYLOAD_CLEARED never sends and does
     not. A delivery of an org no claim takes (`org_registry.work_refused`) counts too: a
-    claim takes it once the org is active again. So does one stored under a namespace's
-    derived shadow. One statement over the deliveries of every org that still owe the
-    memory row, each followed to the journal row it points at (`_journal_probe`)."""
+    claim takes it once a suspended org is active again, and an org's deletion removes it.
+    So does one stored under a namespace's derived shadow. One statement over the
+    deliveries of every org that still owe the memory row, each followed to the journal
+    row it points at (`_journal_probe`)."""
     row = await pg.fetchrow(
         "SELECT d.org, d.namespace FROM loom.memory_deliveries d "
         f"{_journal_probe(_POINTED)} "

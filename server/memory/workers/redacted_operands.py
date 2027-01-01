@@ -22,16 +22,16 @@ and leaves no cursor, and the next pass asks again. Such a process stamps no row
 the margin past its newest beat, and a redaction's time is read on its process's clock,
 which may run ahead of the store's by the tolerance between two servers
 (`past_time.CLOCK_MARGIN_S`): a row whose version and stamp are no later counts,
-whichever process stamped it. A version is a writer's clock at a write, or two above a
+whichever process stamped it. A version is a writer's clock at a write, or just above a
 head that ran ahead of it (`rows.version_over`), so a row of a later version is not
-counted, whatever stamp it stores. A row stamped later is one of a
-process at or above the migration, which deletes the operands its redaction names before
-it stamps (`curation.purge_operands`), so a redaction made after that time holds no
-walk. The read counts a delivery until its memory row is cleared, with or without an
-unconfirmed marker: ClickHouse has then acknowledged the stamped row, and the walk's
-pages read with sequential consistency, which sees every acknowledged insert on one
-server and on SharedMergeTree. On self-managed replicas a page reads what the replica
-that answers it holds. A walk dropped for a later beat asks again before it starts.
+counted, whatever stamp it stores. A row stamped later is one of a process at or above
+the migration, which deletes the operands its redaction names before it stamps
+(`curation.purge_operands`), so a redaction made after that time holds no walk. The read
+counts a delivery until its memory row is cleared, with or without an unconfirmed
+marker: ClickHouse has then acknowledged the stamped row, and the walk's pages read with
+sequential consistency, which sees every acknowledged insert on one server and on
+SharedMergeTree. On self-managed replicas a page reads what the replica that answers it
+holds. A walk dropped for a later beat asks again before it starts.
 
 The walk reads the namespaces that hold operands in order, and in each, pages of
 `redaction.OPERAND_PAGE` keys that hold both a redacted version and an operand such a
