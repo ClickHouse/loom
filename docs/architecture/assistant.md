@@ -1931,6 +1931,16 @@ counted under a later label, so give each tested set the filters of the set afte
 parameter and tests a set through a subquery on that set's generated table (`_field`
 in `server/insights/store/report.py`).
 
+A report's rows are stored rows of every class, and its result names no class of
+them. Over MCP, in the text block and in the `structuredContent` sent to a client
+whose model reads it, and in the tool result the assistant's model reads, each
+column's name and every non-blank string of `rows` are fenced as data, whatever the
+column is named. A column's other fields, numbers, booleans and nulls are served as
+written, and an HTTP reply holds no fence
+([copied text](../features/provenance.md#copied-text-reaching-a-model)). A date, a
+time, an id and a decimal, which the result writes as text, are string cells, fenced
+as any other.
+
 Turning SQL off leaves existing ClickHouse users, profiles, policies and views in
 place. Wait until every replica has stopped serving SQL before removing analyst
 objects. Drop the analyst user first so it retains its row restrictions for as long
