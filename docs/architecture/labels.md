@@ -6993,10 +6993,10 @@ without a time field, `memory.history`) and the `decision.review` row of its rev
 filed under the collection. So are the `namespace.restricted_access` and
 `namespace.platform_access` rows of a read or review of it by id, whose call reaches the
 collection only through the decision (`decision_mirror.note_admitted_item`). So each such
-row names the decision's key, and its
-`row_labels` carries, beside the decision's own label, the entry of that item
-(`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
-item's mirror and `address_hmac`, a keyed hash of its address there: the hex HMAC-SHA-256
+row names the decision's key, and its `row_labels` carries, beside the decision's own
+label where the call read its head, the entry of that item (`audit_label.item_entry`): the
+collection's shadow, no label set, and under `items` the item's mirror and `address_hmac`,
+a keyed hash of its address there: the hex HMAC-SHA-256
 of the compact JSON `[mirror, address]` under a key that is the HMAC-SHA-256 of the label
 `per-item-read-audit` under the root secret (`LOOM_JWT_SECRET`;
 `decision_mirror.item_hmac`). The row stores no address: an address can end in an upstream
