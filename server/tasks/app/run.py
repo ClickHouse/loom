@@ -1217,8 +1217,9 @@ async def handle_run_begin(input: RunBeginInput) -> RunBeginOutput:
         # A server-made id cannot collide: nothing to claim or check.
         run_id, existing = uuid.uuid4().hex, None
     elif is_reserved_run_id(supplied):
-        # The MCP transport's session runs open only through begin_session_run, and the
-        # row of a curator pass or of a request for opinions is the server's alone.
+        # The MCP transport's session runs open only through begin_session_run, the
+        # row of a curator pass or of a request for opinions is the server's alone, and a
+        # pipeline's run takes no caller's run, which would hold the pipeline's memories.
         run_id, existing = await _own_run(ch, input, supplied)
     else:
         claim = await runs_store.claim_run(
@@ -1657,7 +1658,8 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     existing: RunLedgerRow | None = None
     # An id the server reserves, named or taken from the connection's claim, is not read,
     # so it answers the same whether or not a row holds it: the server alone closes an MCP
-    # session's run, which reports nothing, and a row of the curator's worker.
+    # session's run, which reports nothing, and a row of the curator's worker, and no one
+    # closes a pipeline's run.
     if not is_reserved_run_id(input.run_id):
         # Complete follows begin by a few hundred milliseconds, and the point read may
         # land on a replica that has not seen the begin's part yet (observed: NOT_FOUND
@@ -2443,12 +2445,12 @@ async def fill_summary_from_brief(
     item masked as a close's summary is) to the run's summary when the run has none or
     briefs wrote the one it has (`brief_summary`); True when it wrote one. A summary
     `run.complete` sent is kept. Another user's run is left as a missing one is, and a
-    run under an id the server reserves (an MCP session's or a curator's row) is not
-    read. The row is written one version above the one read, never at the clock, so a
-    close that landed meanwhile stands with the summary it wrote or kept. The filled
-    summary is stored with the save's line joined to the row's (`labels.line_label`), as
-    a close's is: a line that cannot be settled raises its refusal before anything is
-    written."""
+    run under an id the server reserves (an MCP session's or a curator's row, or a
+    pipeline's run) is not read. The row is written one version above the one read, never
+    at the clock, so a close that landed meanwhile stands with the summary it wrote or
+    kept. The filled summary is stored with the save's line joined to the row's
+    (`labels.line_label`), as a close's is: a line that cannot be settled raises its
+    refusal before anything is written."""
     if not (any(done) or any(dropped)) or is_reserved_run_id(run_id):
         return False
     ch = get_client()
