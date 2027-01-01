@@ -1363,10 +1363,11 @@ shadow records its label set, whatever rows of its own the get notes. A decision
 caller cannot read notes nothing of its own, and the successor of a get's departed Rests
 on key is read only once that key reads readable, the one case its entry serves it; a
 write's `not_live` key, which the write found a row of its writer's at, reads its
-successor whatever its view. A decision part's successor is read in the same round as the
-part, so a readable successor is noted even where the part's own decision is unreadable
-and the reply serves neither, which over-records the run's record and never under-records
-it.
+successor whatever its view. A readable view its caller reads is noted whether or not the
+reply serves it, which over-records the run's record and never under-records it: a page
+reads a decision part's successor in the same round as the part, a get whose answer cuts
+its frontmatter reads every entry of its parse record, a write's warnings read every part
+of the open mark, and a confirm reads the views it is judged by and serves none of them.
 
 How a decision left and which decision superseded it come from the rows the caller reads.
 A document's Rests on list and a write's `decisions` warnings read them with

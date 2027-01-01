@@ -8,8 +8,10 @@ that make the decision readable and the record whose text it serves, each under 
 it is stored in and with its label columns, so the record takes the decision's namespace,
 the set of a row or record in its derived shadow and each removal they carry, with no
 fallback. Under the Postgres authority an active record's label columns are those of its
-writer's memory row (`pg_records.kind_heads`). A decision the reader cannot read notes
-nothing, and the successor of a departed Rests on key it cannot read is not read.
+writer's memory row (`pg_records.kind_heads`). A record whose text the view does not
+serve, as an active record its writer's row hides, is not noted. A decision the reader
+cannot read notes nothing, and the successor of a departed Rests on key it cannot read is
+not read.
 
 The rows and records are read on clickhouse-local against the tables as schema.sql has
 them; a departed key's state is given.
@@ -60,6 +62,13 @@ def _rid(key: str) -> str:
     return f"00000000-0000-0000-0000-00000000000{1 if key == D else 2}"
 
 
+def _status(*, deleted: bool, superseded: bool) -> tuple[str, str]:
+    """A row's or record's status and its `tombstoned_at` literal."""
+    if deleted:
+        return "tombstoned", "'2026-03-02 12:00:00'"
+    return ("superseded" if superseded else "active"), "NULL"
+
+
 def _memory(
     namespace: str,
     user: str,
@@ -70,9 +79,10 @@ def _memory(
     set_id: int = 0,
     removed: bool = False,
     deleted: bool = False,
+    superseded: bool = False,
 ) -> str:
     removals = [REMOVAL] if removed else []
-    status, at = ("tombstoned", "'2026-03-02 12:00:00'") if deleted else ("active", "NULL")
+    status, at = _status(deleted=deleted, superseded=superseded)
     return (
         f"('{ORG}', '{namespace}', 'a', '{user}', '-', '{key}', 'decision', {version}, "
         f"'{status}', {at}, '{actor}', {set_id}, {removals!r})"
@@ -87,9 +97,10 @@ def _record_row(
     set_id: int = 0,
     removed: bool = False,
     deleted: bool = False,
+    superseded: bool = False,
 ) -> str:
     removals = [REMOVAL] if removed else []
-    status, at = ("tombstoned", "'2026-03-02 12:00:00'") if deleted else ("active", "NULL")
+    status, at = _status(deleted=deleted, superseded=superseded)
     return (
         f"('{ORG}', '{namespace}', 'decision', '{key}', '{_rid(key)}', 'a', '{user}', '-', "
         f"'{RECORD}', '{status}', {at}, 1, '2026-03-01 12:00:00', {set_id}, {removals!r})"
@@ -130,13 +141,17 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
     yield from recording_store(monkeypatch)
 
 
-def _reading(monkeypatch: pytest.MonkeyPatch, local: LocalCH, *, shadow: bool) -> None:
+def _reading(
+    monkeypatch: pytest.MonkeyPatch, local: LocalCH, *, shadow: bool, unheld: bool = False
+) -> None:
     """Every record and row read goes to `local`, under a label scope that reads PEER's
-    sets 41 and 42 in its shadow when `shadow` is set, and no label column otherwise."""
+    sets 41 and 42 in its shadow when `shadow` is set, and no label column otherwise; with
+    `unheld`, it leaves out every row and record that carries REMOVAL."""
     shadows = {SHADOW: (41, 42)} if shadow else {}
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows=shadows)
+        left_out = {t: (REMOVAL,) for t in targets or ()} if unheld else {}
+        return LabelScope(targets=targets, shadows=shadows, unheld=left_out)
 
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(records, "_default_client", lambda: local)
@@ -211,21 +226,48 @@ async def test_a_view_the_reader_is_not_served_notes_nothing(
 
 
 @needs_clickhouse
+async def test_an_active_record_its_writers_row_hides_is_neither_served_nor_noted(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PEER's decision has ann's row in PEER and bob's row in its shadow under set 41,
+    which carries a removal the reader does not hold; bob's active record is stored there
+    under set 42, whose label the reader reads. The record is judged by bob's row too
+    (`record_writers.writer_hidden`), so the read of the active records leaves it out,
+    and the history's newest record is that same active one. The view is readable, names
+    ann as the last writer and serves no text, and the record takes ann's row alone:
+    nothing of the record's set (`ops`) or of bob's row."""
+    SETS[SHADOW] = ((41, ("hr#0",)), (42, ("ops#0",)))
+    rows = [
+        _memory(PEER, "ann", 1, "human:ann"),
+        _memory(SHADOW, "bob", 2, "human:bob", set_id=41, removed=True),
+    ]
+    recs = [_record_row(SHADOW, "bob", set_id=42)]
+    _reading(monkeypatch, _local(rows, recs), shadow=True, unheld=True)
+    page = await _get()
+    view = page.views[(PEER, D)]
+    assert _recorded(store) == [(PEER, 0), (NS, 0)]
+    assert FALLBACKS == []
+    assert (view.readable, view.scenario, view.writer) == (True, "", "human:ann")
+
+
+@needs_clickhouse
 async def test_an_unreadable_departed_key_reads_no_successor(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The list names D, which left superseded by LATER. D's only row is bob's, outside
-    ann's scope, so its entry is withheld; LATER is ann's, in the shadow under set 41. The
-    entry serves no successor of a key ann cannot read, so the record takes the document
-    alone and no view of LATER is read, even where D's state names LATER. The state is
-    faked: `reader_states` reads ann's own rows, and a reader who holds a row at a key
-    still reads it unreadable when its record's writer is outside her scope."""
+    """The list names D, which left superseded by LATER. ann holds a row at D, so the state
+    read over her rows names LATER (faked here, as `reader_states` would read it); D's
+    record is bob's, outside her scope, so D reads unreadable and its entry is withheld.
+    LATER is ann's, in the shadow under set 41. The entry serves no successor of a key ann
+    cannot read, so the record takes the document alone and no view of LATER is read."""
     SETS[SHADOW] = ((41, ("hr#0",)),)
     rows = [
-        _memory(PEER, "bob", 1, "human:bob"),
+        _memory(PEER, "ann", 1, "human:ann", superseded=True),
         _memory(SHADOW, "ann", 2, "human:ann", key=LATER, set_id=41),
     ]
-    recs = [_record_row(SHADOW, "ann", key=LATER, set_id=41)]
+    recs = [
+        _record_row(PEER, "bob", superseded=True),
+        _record_row(SHADOW, "ann", key=LATER, set_id=41),
+    ]
     _reading(monkeypatch, _local(rows, recs), shadow=True)
     monkeypatch.setattr(decision_targets, "request_scope", lambda: OWN_ANN)
 
@@ -250,7 +292,7 @@ def _superseded(key: str, successor: str) -> KeyState:
         outcome="",
         success=None,
         team_live=False,
-        last_user_id="bob",
+        last_user_id="ann",
         departure="superseded",
         changed_at=None,
         successor_key=successor,
@@ -299,7 +341,7 @@ async def test_a_postgres_head_records_its_writer_rows_removals_with_no_fallback
         request_work.note_served_row(NS, label_set_id=0, reach_removed=())
         with monkeypatch.context() as authority:
             authority.setattr(pg, "enabled", lambda: True)
-            authority.setattr(pg_records.pg, "fetch", fetch)
+            authority.setattr(pg, "fetch", fetch)
             views = await decision_targets.reader_view(ORG, [(PEER, D)])
     await _record(_bot(), served, namespace=NS, op=GET)
     assert views[(PEER, D)].scenario == SCENARIO

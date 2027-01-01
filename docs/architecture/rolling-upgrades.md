@@ -35680,13 +35680,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and N reads the successor of a get's departed Rests on key only once that key reads
       readable, and no state of a kept edge the list does not declare, where N-1 reads both
       and so sends more statements for such a get; a write's `not_live` key reads its
-      successor in both builds. The readable successor of a decision part, read in the same
-      round as the part, is noted whether or not the part's decision is readable, which
-      over-records and never under-records. For a reply that notes a row of its own, as a
-      `knowledge.get` notes its document, N-1 records no decision of another namespace its
-      marks or Rests on list name, no label set of a decision stored in a derived shadow and
-      no removal its rows or record carry, so a write of a run N-1 recorded may lack labels
-      that one N recorded carries. N's history read selects the newest record's label
+      successor in both builds. A readable view its caller reads is noted whether or not the
+      reply serves it, as a decision part's successor read in the same round as the part,
+      which over-records and never under-records. For a reply that notes a row of its own,
+      as a `knowledge.get` notes its document, N-1 records no decision of another namespace
+      its marks or Rests on list name, no label set of a decision stored in a derived shadow
+      and no removal its rows or record carry, so a write of a run N-1 recorded may lack
+      labels that one N recorded carries. N's history read selects the newest record's label
       columns under every label scope, where N-1's selected them only while the condition
       read them, and N's Postgres head read joins each head's writer row, which N-1's did
       not. Both builds answer the same. A rollback needs no step.
