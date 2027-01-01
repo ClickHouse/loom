@@ -426,9 +426,9 @@ async def copy_rows(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The rows of the key no writer's own path copies, again in `to_namespace` at
-    `to_key`: its review records, lexical statistics, reinforcement row, pending
-    re-derivations and the reference rows of every id in `memory_ids`. The tables whose
-    copy wrote fewer rows than the source holds."""
+    `to_key`: its review records, lexical statistics, folded rows, pending re-derivations
+    and the reference rows of every id in `memory_ids`. The tables whose copy wrote fewer
+    rows than the source holds."""
     client = ch or _default_client()
     params = _params(org, from_namespace, memory_key) | {"to": to_namespace, "to_key": to_key}
     ids = sorted(set(memory_ids))

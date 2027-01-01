@@ -549,15 +549,3 @@ async def held_document_keys(
             "keys",
         )
     return {document_key(r): str(r["embedding_model"]) for r in rows}
-
-
-async def commit_and_publish(
-    rows: Sequence[Mapping[str, Any]],
-    *,
-    admission: Admission | None = None,
-    refuse_values: bool = False,
-) -> Committed:
-    """`insert_memory_versions` under the Postgres authority, held to its admission."""
-    committed = await commit(rows, admission=admission, refuse_values=refuse_values)
-    await publish(committed)
-    return committed

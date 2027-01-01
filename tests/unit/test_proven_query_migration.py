@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from server.core.ch_params import folded_names
 from server.erasure.store.predicates import ACTOR_SUBJECT, PROVEN_QUERY_ACTOR
 from server.erasure.store.steps_proven import _ROWS, PROVEN_TABLES
 from server.live.domain.proven import PROVEN_QUERY_MIGRATION
@@ -28,8 +29,9 @@ def test_each_table_indexes_the_expression_the_reads_match() -> None:
         ), table
 
 
-def test_the_reads_match_the_writer_with_in() -> None:
-    """A bloom filter serves `IN` over a set: the predicate and the key read keep it."""
-    assert f"{ACTOR_SUBJECT} IN {{spellings:Array(String)}}" in PROVEN_QUERY_ACTOR
+def test_the_reads_match_the_writer_with_has() -> None:
+    """A bloom filter serves `has` of a constant list: the predicate and the key read keep
+    it, with the indexed expression as written."""
+    assert f"has({folded_names('spellings')}, {ACTOR_SUBJECT})" in PROVEN_QUERY_ACTOR
     for table in PROVEN_TABLES:
         assert f"FROM {table} WHERE org = {{org:String}} AND {PROVEN_QUERY_ACTOR}" in _ROWS[table]

@@ -187,7 +187,7 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # what each presenter's account listed for those sources, and the presenter sets of
     # the namespace's mirrors
     assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
-    assert len(out) == 212 and sum(out.values()) == 0
+    assert len(out) == 213 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -365,7 +365,7 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.knowledge_source_presenters" in out
     # what the user's account listed for them, and the presenter sets that name the user
     assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
-    assert len(out) == 148
+    assert len(out) == 149
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
