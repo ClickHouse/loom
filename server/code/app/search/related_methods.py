@@ -6,7 +6,7 @@ import re
 
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.priors import query_names_file
-from server.code.app.search.state import _FIRST_PAGE, _POOL, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.units import CodeUnit
 
@@ -67,9 +67,9 @@ def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed:
     # A two-result page must protect the caller just as a full page does.
     # Keep the decision independent of how deep a cursor retry searches.
     for position, previous in enumerate(order):
-        if previous >= _FIRST_PAGE or position <= previous:
+        if previous >= _POOL_KEEP or position <= previous:
             continue
-        names = mentioned if position >= _FIRST_PAGE else requested
+        names = mentioned if previous < _FIRST_PAGE <= position else requested
         if bare_name(unnumbered(ranked[previous].symbol)) in names:
             return []
     return order
