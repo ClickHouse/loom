@@ -595,7 +595,7 @@ def _absorb_checked(
     if landed and landed["state"] == "moved":
         return _already_landed(request, named, cc.recorded_orgs(done), landed, fence, say)
     # Before the pass deletes or waits for anything; a landed absorb deletes nothing here.
-    _refuse_auth_off_org(checked, [request.as_org] if request.as_org else named, absorb_id)
+    _refuse_default_org(checked, [request.as_org] if request.as_org else named, absorb_id)
     # An org named that the source let go since an earlier pass keeps the record's key and
     # leaves the pass, which deletes what was copied of it here (`_Landing._track_orgs`).
     orgs = [o for o in named if o in held_there]
@@ -1415,24 +1415,31 @@ def _preflight(
     return side.plan(orgs, request.live, copied) if side is not None else {}
 
 
-def _refuse_auth_off_org(checked: _Checked, orgs: Sequence[str], absorb_id: str) -> None:
-    """Refuse, on every pass until the absorb `absorb_id` lands, the org that every call
-    without a token writes in while auth is off here (`self_signup_org`): that org is never
-    new here, and each pass deletes the rows of its orgs here as its own copies. Once the
-    absorb is begun here, another under a new name would be refused beside it, so the
-    refusal names its abandon instead of `--as-org`."""
+def _refuse_default_org(checked: _Checked, orgs: Sequence[str], absorb_id: str) -> None:
+    """Refuse, on every pass until the absorb `absorb_id` lands, the org a call that names
+    no org acts in here (`self_signup_org`): with auth off every call without a token, and
+    with auth on a `*` token's call off an org host (`context.caller_org`, which MCP fills
+    and the `/v1/me` routes serve). Each pass deletes the rows of its orgs here as its own
+    copies, so those calls' rows would go with them. A first pass may land the org under
+    another name (`--as-org`, ClickHouse alone); a begun absorb is let go by its abandon,
+    since a new `--as-org` absorb of the org would be refused beside it; one whose orgs are
+    served here (its Postgres copy committed) waits for the setting alone."""
     from server.settings import settings
 
     org = settings.self_signup_org
-    if org not in orgs or settings.auth_actually_required():
+    if org not in orgs:
         return
-    way = _abandon_hint(checked, absorb_id) or (
-        ", or on ClickHouse alone land the org under another name with --as-org"
-    )
+    way = ""
+    if not _begun_here(checked, absorb_id):
+        if checked.pg_side is None:  # --as-org is ClickHouse's alone
+            way = ", or land the org under another name with --as-org"
+    elif _served_here(checked, absorb_id) is None:
+        way = _abandon_line(absorb_id)
     raise AbsorbRefused(
-        f"with auth off here, every call without a token writes in {_orgs_named([org])} "
-        "(self_signup_org), and an absorb lands orgs that are new here: turn auth on here "
-        f"and keep it on until the absorb lands{way}"
+        f"every call that names no org acts in {_orgs_named([org])} here (self_signup_org: with "
+        "auth off each call without a token, with auth on a `*` token's), and an absorb lands "
+        "orgs that are new here: set self_signup_org on every process here to a name no org "
+        f"uses and keep it until the absorb lands{way}"
     )
 
 
