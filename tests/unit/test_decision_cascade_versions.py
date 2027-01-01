@@ -12,8 +12,10 @@ protection rule, a decision that goes whole notes the versions its remaining sou
 have stated again purged once its delete took it out of every read, a busy lease or a head
 moved since the read leaves the key,
 an edge the whole decision's release turns live unmarks its versions under the lease, or
-under the one a privacy keep holds through its act, and before the version gate the whole
-decision is judged as before."""
+under the one a privacy keep holds through its act, before the version gate the whole
+decision is judged as before, a decision a person keeps by its row in the derived shadow
+takes the plan's steps that leave the row, and a plan that takes the version the row
+beside the head states takes that row."""
 
 from __future__ import annotations
 
@@ -30,6 +32,8 @@ import pytest
 from fastapi import HTTPException
 
 from server.core.errors import OverloadedError
+from server.core.hashing import sha256_value
+from server.core.naming import shadow_of
 from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_cascade_acts as acts
 from server.memory.app import decision_rederive
@@ -959,3 +963,160 @@ async def test_before_the_version_gate_the_whole_decision_is_judged(
     assert deletes == [(KEY, Verdict("delete", "retention"))]
     assert world.named("holding") == [] and world.named("settle_versions") == []
     assert world.named("purge_versions") == []
+
+
+SHADOW = shadow_of(NS)
+EXTRACTOR_WRITER = "worker:knowledge-source-sync"
+# The versions, each with the statement its row states.
+STATED = [dataclasses.replace(v, statement=f"Decided {v.version_id}.") for v in VERSIONS]
+
+
+def _row(namespace: str, *, pinned: bool = False, states: str = "v2", **over: Any) -> Any:
+    """The decision's row under `namespace`, stating the version `states`."""
+    base: dict[str, Any] = dict(
+        namespace=namespace,
+        pinned=pinned,
+        pinned_by="user:u-1" if pinned else "",
+        verified_by="",
+        verified_sha256="",
+        content_sha256=sha256_value(f"Decided {states}."),
+        value=f"Decided {states}.",
+        tags=["decision"],
+    )
+    return _head(**(base | over))
+
+
+async def _open_gates(monkeypatch: pytest.MonkeyPatch, *, behind: bool = False) -> None:
+    async def ready() -> bool:
+        return True
+
+    async def mutations_behind() -> bool:
+        return behind
+
+    monkeypatch.setattr(dc.decision_gates, "versions_ready", ready)
+    monkeypatch.setattr(dc.decision_purge, "mutations_behind", mutations_behind)
+
+
+async def test_a_decision_kept_by_its_row_stored_apart_loses_what_a_removal_gave_its_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled write stored the decision in the derived shadow, where it is pinned, and
+    a privacy removal took a.md, the one source of v1. The pin keeps the key
+    (`judged_whole`), and its records and memory versions, which stay under the
+    namespace's name where `memory.history` serves them, take the plan's steps that leave
+    the row, under the lease the keep holds: the settle, which moves no row, then v1's
+    purge, after the kept edge. Fails when the keep writes its edges alone, which leaves
+    v1's record and words served."""
+    head = _row(SHADOW, pinned=True)
+    world = _World(monkeypatch, head, STATED)
+    plans: list[Any] = []
+
+    async def settle(org: str, key: Any, plan: Any, *, row: Any = None) -> None:
+        world.calls.append(("settle_versions", (plan.purged, plan.current)))
+        plans.append((key, plan.move_row, plan.stale_tags, row))
+
+    await _open_gates(monkeypatch)
+    monkeypatch.setattr(acts.decision_purge, "settle_versions", settle)
+    batch = _batch(head, EDGES, gone={"a.md": "retention"})
+    row = dc.Candidate(memory_key=KEY, memory_id=MID, edges=(), fresh=False)
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {KEY: EXTRACTOR_WRITER}, set(), res)
+    assert [call for call, _ in world.calls] == [
+        "holding",
+        "links",
+        "set_edge_state",
+        "edge_write",
+        "settle_versions",
+        "purge_versions",
+        "links",
+    ]
+    ((written, kw),) = world.named("edge_write")
+    assert written == ["a.md"] and (kw["state"], kw["kept_by"]) == ("kept", "pinned")
+    # Under the namespace's name, the row left as it is, and no tag taken off it.
+    assert plans == [(MKEY, False, (), head)]
+    assert world.named("settle_versions") == [(("v1",), "v2")]
+    assert world.named("purge_versions") == [("v1",)]
+    assert world.named("lease") == [] and res.left == 0
+    assert batch.counts["versions_purged"] == 1
+    assert [s["action"] for s in batch.subjects] == ["kept", "versions"]
+
+    # While the mutation tables are behind, the settle runs and the purge waits.
+    world = _World(monkeypatch, head, STATED)
+    await _open_gates(monkeypatch, behind=True)
+    batch = _batch(head, EDGES, gone={"a.md": "retention"})
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {KEY: EXTRACTOR_WRITER}, set(), res)
+    assert world.named("settle_versions") == [(("v1",), "v2")]
+    assert world.named("purge_versions") == [] and res.left == 1
+
+
+# The row beside the namespace's: no one behind it, stating the version the plan takes;
+# stating the one it keeps; pinned; with its purge waiting for the mutation tables, or
+# not confirmed. Each with whether it is tombstoned, whether its purge is sent, and
+# whether it is confirmed.
+BESIDE: dict[str, tuple[Any, bool, bool, bool]] = {
+    "taken": (_row(SHADOW), False, True, True),
+    "kept version": (_row(SHADOW, states="v1"), False, False, False),
+    "pinned": (_row(SHADOW, pinned=True), False, False, False),
+    "behind": (_row(SHADOW), True, True, False),
+    "unconfirmed": (_row(SHADOW), False, True, False),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BESIDE))
+async def test_a_plan_that_takes_the_version_the_row_beside_states_takes_that_row(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Both names serve the decision (a supersede that failed), no one stands behind the
+    namespace's row, and a privacy removal took m.md, the one source of v2, which the
+    plan purges. The shadow's row stating v2 leaves every read by the cascade's tombstone
+    before the plan's settle and is purged under the shadow's name alone, before the
+    plan's purge; while its purge waits, the plan's purge and edges wait too, so the key
+    is selected again. A row beside stating the kept v1, or pinned, stays. A delete of
+    the key after a take tombstones the head alone. Fails when the plan leaves the
+    shadow's row serving the version it purged."""
+    beside, behind, tombstoned, confirmed = BESIDE[case]
+    head = _row(NS)
+    world = _World(monkeypatch, head, STATED)
+
+    async def tombstone(row: Any, trace: str, *, keep_runs: bool = False) -> int:
+        world.calls.append(("tombstone", (row.namespace, trace)))
+        return int(row.version) + 1
+
+    async def purge_other_name(org: str, keys: Any, **kw: Any) -> list[Any]:
+        world.calls.append(("purge_other_name", (list(keys), kw["vectors"])))
+        return list(keys) if confirmed else []
+
+    monkeypatch.setattr(acts, "_tombstone", tombstone)
+    monkeypatch.setattr(acts.decision_purge, "purge_other_name", purge_other_name)
+    batch = _batch(head, EDGES, gone={"m.md": "retention"})
+    batch.beside, batch.beside_authors = {KEY: beside}, {KEY: EXTRACTOR_WRITER}
+    whole = Verdict("delete", "retention")
+    removed = dc._privately_removed(batch, KEY, whole)
+    got = await acts.act_versions(batch, KEY, whole, "", T0, behind=behind, removed=removed)
+    calls = [call for call, _ in world.calls]
+    assert world.named("settle_versions") == [(("v2",), "v1")]
+    if not tombstoned:
+        assert got == Verdict("none") and batch.taken == set()
+        assert "tombstone" not in calls and "purge_other_name" not in calls
+        assert world.named("purge_versions") == [("v2",)]
+        return
+    assert world.named("tombstone") == [(SHADOW, "decision_cascade:privacy:retention")]
+    assert calls.index("tombstone") < calls.index("settle_versions")
+    assert batch.taken == {KEY}
+    if behind:
+        assert world.named("purge_other_name") == []
+    else:
+        assert world.named("purge_other_name") == [([MKEY], "window")]
+        assert calls.index("purge_other_name") < calls.index("settle_versions")
+    if confirmed:
+        assert got == Verdict("none") and batch.purge_waits == set()
+        assert world.named("purge_versions") == [("v2",)]
+    else:
+        assert got is None and batch.purge_waits == {KEY}
+        assert world.named("purge_versions") == [] and world.named("drop_edges") == []
+    # A delete of the key, which the row's refusal of the version left would hand it,
+    # tombstones the head alone: the row beside is out of every read already.
+    world.calls.clear()
+    assert await acts.retire_for_privacy(batch, [(KEY, whole)]) == {KEY}
+    assert world.named("tombstone") == [(NS, "decision_cascade:privacy:retention")]
