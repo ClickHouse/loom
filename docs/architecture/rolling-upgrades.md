@@ -39432,7 +39432,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_audience_count.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1455. **`ops.health`'s `embedding_stubs` and `procedure_plane` checks count only the rows
+1460. **`ops.health`'s `embedding_stubs` and `procedure_plane` checks count only the rows
       their caller's label scope admits** (no migration, no setting, no stored form, no
       wire field; `ops._label_scope`, `ops_store.embedding_stub_count`,
       `procedure_plane_health.procedure_plane`). N counts a stub and a procedure only
