@@ -2793,8 +2793,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
     stops it there), what its mutations take, the ids it skips that a row at another key
     holds, its residue check, by id too, the keys' rows under their other name, the
-    versions there that state a text a version plan purges or scrubs, and the page of the
-    shadow's keys whose rows a purge of the namespace's name alone left there."""
+    versions there that state a text a version plan purges or scrubs, the page of the
+    shadow's keys whose rows a purge of the namespace's name alone left there, and the
+    keys and edges of an erasure's keep the lineage worker's residue pass deletes."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2865,6 +2866,15 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # residue a purge of the namespace's name alone left there.
     await decision_sources.shadow_keys("acme", "team", 10, after="k", ch=c)
     await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
+    # The keys of the page's range whose edges an erasure's keep marked, which the pass
+    # deletes once no row of the key is left under either name, and the edges it deletes,
+    # read at sequential consistency.
+    await decision_sources.erasure_marks("acme", "team", 10, after="k", ch=c)
+    await decision_sources.erasure_marks("acme", "team", 10, after="k", upto="m", ch=c)
+    before = len(client.sent)
+    await decision_purge.erase_edges("acme", [("team", "agent-x", "u1", "s1", "k")], pass_id="p")
+    erased = client.sent[before:]
+    assert erased and all(sent.get("select_sequential_consistency") == 1 for _, sent in erased)
     # The rows under the namespace's name of the keys whose head in the shadow is a move's
     # tombstone: whether the memory lives on there, and after a purge, whether it went.
     await decision_residue._heads_here("acme", "team", ["k1"])

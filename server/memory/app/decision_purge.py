@@ -6,24 +6,25 @@ Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are r
 names only the group's rows hold are pruned from the entity alias map (again once its rows are
 gone); then, inside the rule-256 fence a forget takes (`refusals.forget_fence`), the heads are read
 again and each one's label (under the key's other name where the namespace holds none) is joined
-into the label its key's edges record (not for an erasure, whose confirm deletes them, nor for a
-decision move, whose `deleted` edges no count takes), then come the Postgres authority's rows (the
-memory heads, then the record heads and the record jobs' copies, each step waiting out the sends it
-scrubbed), under Postgres the wait for the namespace's content sends in flight, and then every
-other ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too;
-then, for the keys with nothing left here that a residue check under the key's other name (the
-derived shadow, where a labelled write stored a decision) finds rows of, the same steps there but
-the label's record, and a residue check again (`_purge_other_name`); and only for the keys with
-nothing left under either name, but a row under the other name a person or a process stands behind
-that the caller keeps (`purge_keys`' `kept_there`), once each one's lineage links are deleted under
-the review lease of the row it held (`decision_lineage_links.erase_purged`, which also sends the
-set of each decision that links to it without that link, or with the link naming the namespace that
-holds it once its rows here are gone), are the lineage edges written `deleted`, each keeping the
-label it recorded and, for a key whose row under the other name stays, why it stays (`kept_by`). A
-key whose rows are still readable (a running mutation, a fence that was busy, a delivery that
-landed during the deletes) or whose links were not deleted keeps its edges and is answered
-unconfirmed, for the caller's next call, as is the group while a content send of its namespace may
-still land.
+into the label its key's edges record (not for a decision move, whose `deleted` edges no count
+takes, nor for an erasure that takes both names, whose confirm deletes them, but for a group
+holding a key whose row under the other name the caller keeps, whose edges it writes `deleted`),
+then come the Postgres authority's rows (the memory heads, then the record heads and the record
+jobs' copies, each step waiting out the sends it scrubbed), under Postgres the wait for the
+namespace's content sends in flight, and then every other ClickHouse table of
+`DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too; then, for the keys with
+nothing left here that a residue check under the key's other name (the derived shadow, where a
+labelled write stored a decision) finds rows of, the same steps there but the label's record, and a
+residue check again (`_purge_other_name`); and only for the keys with nothing left under either
+name, but a row under the other name a person or a process stands behind that the caller keeps
+(`purge_keys`' `kept_there`), once each one's lineage links are deleted under the review lease of
+the row it held (`decision_lineage_links.erase_purged`, which also sends the set of each decision
+that links to it without that link, or with the link naming the namespace that holds it once its
+rows here are gone), are the lineage edges written `deleted`, each keeping the label it recorded
+and, for a key whose row under the other name stays, why it stays (`kept_by`). A key whose rows are
+still readable (a running mutation, a fence that was busy, a delivery that landed during the
+deletes) or whose links were not deleted keeps its edges and is answered unconfirmed, for the
+caller's next call, as is the group while a content send of its namespace may still land.
 No content refusal is recorded: a purged decision is not refused. Under Postgres the keys' content
 keys go with their rows and mark the org owed a retirement: they are unreadable after its next
 one, which no edge waits for.
@@ -48,7 +49,13 @@ with no lineage: what a privacy removal's version plan takes there beside a deci
 stays, once the org's cached answers and precedents citing a key with rows there are
 deleted (`_drop_cited`). Where that name holds a row the plan does not purge whole,
 `redact_other_name` redacts there only the memory versions that state a text such a plan
-purges, strips or scrubs (`stating_under_other_name`).
+purges, strips or scrubs (`stating_under_other_name`). `stating_under_own_name` and
+`redact_own_name` find and redact, under the key's own name, the memory versions that state
+a text an extractor actor wrote under either name, for the lineage worker's residue pass
+where it keeps a row living on under the namespace's name. `erase_edges` deletes every edge
+of keys whose rows a purge under their other name took after an erasure's purge of the
+namespace's name had written their edges `deleted` with a mark, as the confirm of an erasure
+that took both names does.
 
 `settle_versions` and `purge_versions` apply a removal's plan for one decision that keeps
 some of its versions (`decision_removal.decide_versions`): the first settles the versions
@@ -79,7 +86,7 @@ from server.core import (
     pg,
     rmt_carry,
 )
-from server.core.ch import decision_reads, write_limit_s
+from server.core.ch import decision_reads, sequential_reads, write_limit_s
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.errors import PreconditionFailedError
 from server.core.hashing import sha256_value
@@ -541,9 +548,12 @@ async def erase_edges(org: str, keys: Sequence[MemoryKey], *, pass_id: str) -> l
     """Every edge of the extractor's decisions `keys` deleted, as the confirm of a purge
     under an erasure cause that took both names deletes them (`_confirm`), for keys whose
     rows a purge took under their other name after one of the namespace's name had written
-    their edges `deleted` (the lineage worker's residue pass, `decision_residue`). Answers
-    the keys none of whose edges is left."""
-    done = set(await _confirm(org, list(keys), cause=ERASURE_CAUSE, pass_id=pass_id))
+    their edges `deleted` (the lineage worker's residue pass, `decision_residue`). The
+    edges it reads decide what it deletes, so it reads them as decision reads, at
+    sequential consistency: an edge a replica that trails does not show would be left.
+    Answers the keys none of whose edges is left."""
+    with decision_reads(), sequential_reads():
+        done = set(await _confirm(org, list(keys), cause=ERASURE_CAUSE, pass_id=pass_id))
     return [k for k in keys if k[4] in done]
 
 

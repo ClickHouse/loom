@@ -1861,6 +1861,48 @@ async def shadow_edges(
     }
 
 
+async def erasure_marks(
+    org: str,
+    namespace: str,
+    limit: int,
+    *,
+    after: str = "",
+    upto: str | None = None,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The extractor's keys under `namespace` after `after` and up to `upto` (None for no
+    bound), at most `limit` in key order, every edge of which reads `deleted` and one of
+    which an erasure's purge wrote with a mark (`kept_by`): that purge kept the key's row
+    in the namespace's derived shadow, and the lineage worker's residue pass deletes those
+    edges once no row of the key is left under either name (`decision_residue`). The inner
+    read takes the marked edges' keys by the sort key's prefix from the state, cause and
+    mark columns, with no merge, and the outer one merges only those keys' rows. What it
+    answers decides which edges the pass deletes, so it is a decision read."""
+    bound = " AND memory_key <= {upto:String}" if upto is not None else ""
+    marked = "state = 'deleted' AND cause = {erasure:String} AND kept_by != ''"
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"""SELECT memory_key FROM loom.decision_sources FINAL
+            WHERE {_PREFIX} AND memory_key IN (
+                SELECT memory_key FROM loom.decision_sources
+                WHERE {_PREFIX} AND memory_key > {{after:String}}{bound} AND {marked}
+            )
+            GROUP BY memory_key
+            HAVING countIf(state != 'deleted') = 0 AND countIf({marked}) > 0
+            ORDER BY memory_key
+            LIMIT {{limit:UInt32}}""",
+            {
+                "org": org,
+                "ns": namespace,
+                "after": after,
+                "upto": upto or "",
+                "erasure": ERASURE_CAUSE,
+                "limit": limit,
+            },
+        )
+    return [str(r["memory_key"]) for r in rows]
+
+
 async def content_authors(
     org: str,
     namespace: str,
