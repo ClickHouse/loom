@@ -1651,15 +1651,108 @@ async def _re_verify_speaker(row: Mapping[str, Any], *, resume: bool) -> int:
     return 0 if out.status == "completed" else 1
 
 
-async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
+async def _re_verify_failed(
+    ch: Any, row: Mapping[str, Any], *, resume: bool, skip_external: bool
+) -> int:
+    """Re-verify one failed saga: print its fresh census and, with `resume`, run the saga
+    again from it. 1 while a replay is pending, when its scope or census cannot be read,
+    when residue or an unread store is left, or when the resumed saga did not complete."""
     from server.erasure.app import label_reach
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import census as erasure_census
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store.rows import RequestRow
+
+    if row.get("failure_reason") == REPLAY_PENDING_REASON:
+        # A `loom reconcile` replay that did not finish: a census of its scope counts
+        # the user's writes made after the erasure, and a resume would delete them.
+        # Or an erasure the reconcile holds back for a legal hold, which its run
+        # after the hold is placed again replays or requeues, or a later erasure of
+        # the same scope ends when it completes.
+        print(f"  {row['id']} {row['org']}/{row['scope_type']}: {REPLAY_PENDING_REASON}")
+        return 1
+    if row["scope_type"] == "speaker":
+        return await _re_verify_speaker(row, resume=resume)
+    scope_type, scope_value, _external = _re_verify_scope(row)
+    values = await _census_values_or_none(row, scope_type, scope_value)
+    if values is None:
+        return 1
+    spellings, contact_keys = values
+    with erasure_mutations.recorded_scope(row["requested_at"]):
+        async with erased_scope(str(row["org"]), scope_type, scope_value, ch=ch) as scope:
+            census, unread = await erasure_census.evidence_census(
+                str(row["org"]),
+                scope_type,
+                scope,
+                ch=ch,
+                spellings=spellings,
+                contact_keys=contact_keys,
+            )
+            if scope_type == "namespace":
+                # The rows of other namespaces its names reach that its plan admits, as
+                # its census counts them, so a resume runs their step again.
+                request = cast(RequestRow, dict(row))
+                try:
+                    census |= await label_reach.residue(str(row["org"]), scope, request)
+                except Exception as e:  # noqa: BLE001 — reported as unread; later sagas are still listed
+                    unread["label_reached"] = e
+            scope_names = len(erasure_mutations.namespaces_of(scope))
+    residue = {t.removeprefix("loom."): n for t, n in census.items() if n}
+    done = list(row.get("steps_completed") or [])
+    print(
+        f"  {row['id']} {row['org']}/{row['scope_type']} attempts={row['attempts']} "
+        f"steps_done={len(done)} scope={scope_names} name(s)"
+    )
+    print(f"    last: {str(row.get('failure_reason') or '')[:160]}")
+    print(f"    residue now: {sum(residue.values())} {json.dumps(residue, sort_keys=True)}")
+    for store, error in unread.items():
+        print(f"    {store}: could not be read ({error_summary(error)})")
+    if resume:
+        from server.erasure.app.saga import request_row_template, run_saga
+
+        try:
+            input_obj = _re_verify_input(row, skip_external=skip_external)
+        except ValueError as e:
+            print(f"    not resumed: {e}", file=sys.stderr)
+            return 1
+        # The owners of every table the fresh census, or the ledger's for a store it
+        # could not read, found rows in run again, checkpointed or not (`run_saga`).
+        last = erasure_census.parse_residue(row.get("residue"))
+        abandoned = str(row.get("failure_reason") or "").startswith(ABANDONED_REASON_PREFIX)
+        out = await run_saga(
+            input=input_obj,
+            row=request_row_template(
+                erasure_id=str(row["id"]),
+                input=input_obj,
+                actor=row["actor"],
+                requested_at=row["requested_at"],
+                attempts=int(row["attempts"]) + 1,
+                mirror_marked=bool(row.get("mirror_marked")),
+                reference=str(row.get("reference") or ""),
+                detail=str(row.get("detail") or ""),
+            ),
+            erasure_id=str(row["id"]),
+            requested_at=row["requested_at"],
+            previously_completed=set(done),
+            residue={**last, **census},
+            resumes_abandoned=abandoned,
+        )
+        touched = {s.step: s.rows_affected for s in out.steps if s.rows_affected}
+        skipped = sum(1 for s in out.steps if "skipped" in (s.notes or ""))
+        print(
+            f"    resumed → {out.status}: residue={out.residue_count} "
+            f"{json.dumps(out.residue, sort_keys=True)} rows per step={json.dumps(touched)} "
+            f"skipped={skipped} ran={len(out.steps) - skipped}"
+            + (f" reason={out.failure_reason[:160]}" if out.failure_reason else "")
+        )
+        return 0 if out.status == "completed" else 1
+    return 1 if residue or unread else 0
+
+
+async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
-    from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import stamped
-    from server.erasure.store.rows import RequestRow
 
     rc = 0
     # --completed-since and --purge take the completed sagas instead of the failed ones.
@@ -1697,96 +1790,12 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
         if completed:
             rc = max(rc, await _re_verify_completed(ch, row, resume=bool(args.resume)))
             continue
-        if row.get("failure_reason") == REPLAY_PENDING_REASON:
-            # A `loom reconcile` replay that did not finish: a census of its scope counts
-            # the user's writes made after the erasure, and a resume would delete them.
-            # Or an erasure the reconcile holds back for a legal hold, which its run
-            # after the hold is placed again replays or requeues, or a later erasure of
-            # the same scope ends when it completes.
-            print(f"  {row['id']} {row['org']}/{row['scope_type']}: {REPLAY_PENDING_REASON}")
-            rc = 1
-            continue
-        if row["scope_type"] == "speaker":
-            rc = max(rc, await _re_verify_speaker(row, resume=bool(args.resume)))
-            continue
-        scope_type, scope_value, _external = _re_verify_scope(row)
-        values = await _census_values_or_none(row, scope_type, scope_value)
-        if values is None:
-            rc = 1
-            continue
-        spellings, contact_keys = values
-        with erasure_mutations.recorded_scope(row["requested_at"]):
-            async with erased_scope(str(row["org"]), scope_type, scope_value, ch=ch) as scope:
-                census, unread = await erasure_census.evidence_census(
-                    str(row["org"]),
-                    scope_type,
-                    scope,
-                    ch=ch,
-                    spellings=spellings,
-                    contact_keys=contact_keys,
-                )
-                if scope_type == "namespace":
-                    # The rows of other namespaces its names reach that its plan admits, as
-                    # its census counts them, so a resume runs their step again.
-                    request = cast(RequestRow, dict(row))
-                    try:
-                        census |= await label_reach.residue(str(row["org"]), scope, request)
-                    except Exception as e:  # noqa: BLE001 — reported as unread; later sagas are still listed
-                        unread["label_reached"] = e
-                scope_names = len(erasure_mutations.namespaces_of(scope))
-        residue = {t.removeprefix("loom."): n for t, n in census.items() if n}
-        done = list(row.get("steps_completed") or [])
-        print(
-            f"  {row['id']} {row['org']}/{row['scope_type']} attempts={row['attempts']} "
-            f"steps_done={len(done)} scope={scope_names} name(s)"
+        rc = max(
+            rc,
+            await _re_verify_failed(
+                ch, row, resume=bool(args.resume), skip_external=bool(args.skip_external)
+            ),
         )
-        print(f"    last: {str(row.get('failure_reason') or '')[:160]}")
-        print(f"    residue now: {sum(residue.values())} {json.dumps(residue, sort_keys=True)}")
-        for store, error in unread.items():
-            print(f"    {store}: could not be read ({error_summary(error)})")
-        if args.resume:
-            from server.erasure.app.saga import request_row_template, run_saga
-
-            try:
-                input_obj = _re_verify_input(row, skip_external=bool(args.skip_external))
-            except ValueError as e:
-                print(f"    not resumed: {e}", file=sys.stderr)
-                rc = 1
-                continue
-            # The owners of every table the fresh census, or the ledger's for a store it
-            # could not read, found rows in run again, checkpointed or not (`run_saga`).
-            last = erasure_census.parse_residue(row.get("residue"))
-            abandoned = str(row.get("failure_reason") or "").startswith(ABANDONED_REASON_PREFIX)
-            out = await run_saga(
-                input=input_obj,
-                row=request_row_template(
-                    erasure_id=str(row["id"]),
-                    input=input_obj,
-                    actor=row["actor"],
-                    requested_at=row["requested_at"],
-                    attempts=int(row["attempts"]) + 1,
-                    mirror_marked=bool(row.get("mirror_marked")),
-                    reference=str(row.get("reference") or ""),
-                    detail=str(row.get("detail") or ""),
-                ),
-                erasure_id=str(row["id"]),
-                requested_at=row["requested_at"],
-                previously_completed=set(done),
-                residue={**last, **census},
-                resumes_abandoned=abandoned,
-            )
-            touched = {s.step: s.rows_affected for s in out.steps if s.rows_affected}
-            skipped = sum(1 for s in out.steps if "skipped" in (s.notes or ""))
-            print(
-                f"    resumed → {out.status}: residue={out.residue_count} "
-                f"{json.dumps(out.residue, sort_keys=True)} rows per step={json.dumps(touched)} "
-                f"skipped={skipped} ran={len(out.steps) - skipped}"
-                + (f" reason={out.failure_reason[:160]}" if out.failure_reason else "")
-            )
-            if out.status != "completed":
-                rc = 1
-        elif residue or unread:
-            rc = 1
     if completed and not args.purge:
         # The heads a release of held documents left, by the wait rows, which outlive the
         # ledger rows of their sagas.
