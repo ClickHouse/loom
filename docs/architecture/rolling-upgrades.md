@@ -38372,7 +38372,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       of a move whose namespace has a fresh id (`content_move.move` and `_claim_drop`,
       `content_restore.set_back`, `content_moves.retarget`), so a move an N-1 erasure leaves
       open, before the upgrade or while both builds serve, ends as on N-1; a run that finds
-      a move N's erasure ended answers MoveEnded. A release that serves beside no build
+      a move N's erasure ended answers MoveEnded. An N-1 restore whose set-back an N erasure
+      races, after the set-back placed the namespace back on its source and before it ends
+      the move `reverted`, fails with MoveEnded; running the restore again finishes it, as
+      the ended move is no longer one to set back. A release that serves beside no build
       older than N ends such a move in a migration and drops those ends. ClickHouse-only and
       Loom Lite have no content moves. A rollback needs no step: N-1 reads a move N ended as
       one its run ended. `tests/unit/test_content_move.py`,

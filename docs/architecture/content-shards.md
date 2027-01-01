@@ -3341,7 +3341,7 @@ marked. After the flip, until the drop, the erasure marks both copies `dropping`
 key step's transaction ends the move `dropped`; a run started after it starts a new move. An
 older build's erasure leaves the move open: its next run, a set-back or a whole restore of
 its target ends it `dropped`, as that build's do ([rolling upgrades](rolling-upgrades.md),
-rule 1429). A target that still drops a copy refuses a move to it until its masking pass.
+rule 1434). A target that still drops a copy refuses a move to it until its masking pass.
 
 **An org deletion during a move.** The deletion's content key step aborts an unflipped move
 and drops what its target holds, as a namespace erasure does, and marks a flipped move's

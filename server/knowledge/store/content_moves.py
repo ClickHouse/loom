@@ -405,7 +405,7 @@ async def flipped_onto(shard: int) -> list[Move]:
 
 # The namespace of move `m` still has the id the move started with. A namespace erasure
 # gives it a fresh one, drops both copies of the old one and ends the move; an older
-# build's erasure leaves the move open (docs/architecture/rolling-upgrades.md, rule 1429).
+# build's erasure leaves the move open (docs/architecture/rolling-upgrades.md, rule 1434).
 _SAME_ID = (
     "EXISTS (SELECT 1 FROM loom.content_namespaces n WHERE n.org = m.org "
     "AND n.namespace = m.namespace AND n.ns_id = m.ns_id)"

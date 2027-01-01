@@ -92,6 +92,7 @@ from tests.integration._resources import unique_org
 from tests.integration.test_content_holds_pg import _finish, _place, _release
 from tests.integration.test_content_restore_pg import _backed_up as _backed_up_shard
 from tests.integration.test_content_restore_pg import _drop as _drop_shard
+from tests.integration.test_content_restore_pg import _erased_on_an_older_build
 from tests.integration.test_vector_leg_pg import _query, _values
 from tests.unit.test_content_search import LEXICAL
 
@@ -694,7 +695,7 @@ async def test_a_move_an_older_builds_erasure_left_open_ends_at_its_next_run_or_
     shards: Shards, monkeypatch: pytest.MonkeyPatch, ends: str
 ) -> None:
     """An older build's erasure gives the namespace a fresh id after the flip and leaves the
-    move open (docs/architecture/rolling-upgrades.md, rule 1429). The move's next run ends
+    move open (docs/architecture/rolling-upgrades.md, rule 1434). The move's next run ends
     it `dropped`, and so does a set-back of its target, which sets nothing back; the fresh
     namespace then takes a change of its writer buckets."""
     org = unique_org("cm-erase-older")
@@ -719,18 +720,6 @@ async def test_a_move_an_older_builds_erasure_left_open_ends_at_its_next_run_or_
     for shard in (target, source):
         found = await _placed(shard, entry)
         assert found is not None and found.state == "dropping", shard
-
-
-async def _erased_on_an_older_build(org: str, namespace: str) -> None:
-    """A namespace erasure as a build without `content_moves.end_renumbered` runs it: the
-    fresh id, with the old id's flipped move left open."""
-
-    async def leaves_open(*_args: Any) -> None:
-        return None
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(content_moves, "end_renumbered", leaves_open)
-        assert await content_erasure.drop_namespaces(org, [namespace], mark=_mark) == 1
 
 
 async def _held_keys(shard: int, entry: content_directory.Entry, uri: str) -> list[int]:

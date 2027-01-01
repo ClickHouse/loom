@@ -77,7 +77,7 @@ finds a move aborted finishes that first; after the flip the erasure drops both 
 ends the move `dropped` in the transaction that gives the namespace a fresh id
 (`content_erasure`), so a run started after it starts a new move. A run, a set-back or a
 whole restore of the target ends `dropped` such a move an older build's erasure left open,
-as that build does (docs/architecture/rolling-upgrades.md, rule 1429). No move flips onto a
+as that build does (docs/architecture/rolling-upgrades.md, rule 1434). No move flips onto a
 target that is not `active` or that a restore of the namespace's org, or of the whole shard,
 runs on (`content_directory.flip_move`); a run aborts an unflipped move whose target a
 restore replaced, and starts a new one. A restore of the target before the drop's claim sets
@@ -271,7 +271,7 @@ async def move(
     if run.entry.ns_id != found.ns_id:
         # An erasure gave the name a fresh id after the flip, and drops both copies. It
         # ended the move too, and `finish` raises MoveEnded, unless an older build's
-        # erasure left the move open (docs/architecture/rolling-upgrades.md, rule 1429).
+        # erasure left the move open (docs/architecture/rolling-upgrades.md, rule 1434).
         run.move = await moves.finish(found, "dropped")
     else:
         if not run.move.past("copied"):
@@ -872,10 +872,10 @@ async def _claim_drop(run: _Run) -> str:
     A set-back reads the move under the directory row lock (`content_restore.set_back`), and
     a restore's run row written after the claim refuses a backup older than the flip
     (`content_moves.check_backup`), so the source copy has one owner and no restore loses
-    what the move copied. '' once claimed, or once an erasure gave the namespace a fresh id
-    meanwhile, which ends the move `dropped`; MoveEnded where the erasure ended it, as every
-    erasure but an older build's does (docs/architecture/rolling-upgrades.md, rule 1429);
-    else what the run waits for: a restore, or the drop of the namespace."""
+    what the move copied. '' once claimed, or once it ended `dropped` a move an older
+    build's erasure had left open over a fresh id (docs/architecture/rolling-upgrades.md,
+    rule 1434); MoveEnded where the erasure ended the move; else what the run waits for: a
+    restore, or the drop of the namespace."""
     e = run.entry
     async with pg.transaction() as conn:
         found = await content_directory.lock_entry(conn, e.org, e.namespace)

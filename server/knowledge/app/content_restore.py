@@ -956,8 +956,9 @@ async def _set_back(move: content_moves.Move) -> bool:
     found = await content_directory.org_entries(move.org, [move.namespace])
     if not found or found[0].ns_id != move.ns_id:
         # An erasure gave the name a fresh id after the flip, and dropped both copies. It
-        # ended the move too, unless it ran on an older build (rule 1429); or an org
-        # deletion deleted the move, then the row.
+        # ended the move too, unless it ran on an older build
+        # (docs/architecture/rolling-upgrades.md, rule 1434); or an org deletion deleted the
+        # move, then the row.
         await _end(move, "dropped")
         return False
     entry = found[0]

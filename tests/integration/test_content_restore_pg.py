@@ -1275,16 +1275,10 @@ async def test_a_claimed_move_an_erasure_renumbered_ends_by_a_whole_restore(
     # The backup the claim waited for, taken since the flip.
     await _backed_up(monkeypatch, lost)
 
-    async def mark(_conn: Any) -> None:
-        return None
-
-    async def leaves_open(*_args: Any) -> None:
-        return None
-
-    with pytest.MonkeyPatch.context() as mp:
-        if older:
-            mp.setattr(content_moves, "end_renumbered", leaves_open)
-        assert await content_erasure.drop_namespaces(org, ["moved"], mark=mark) == 1
+    if older:
+        await _erased_on_an_older_build(org, "moved")
+    else:
+        assert await content_erasure.drop_namespaces(org, ["moved"], mark=_no_mark) == 1
     assert (await content_directory.read_for_write(org, "moved")).ns_id != entry.ns_id
     assert await _moves(org) == {"moved": ("dropping", False) if older else ("dropped", True)}
     assert (await content_restore.plan(lost))["moves_to_finish"] == []
@@ -1299,6 +1293,22 @@ async def test_a_claimed_move_an_erasure_renumbered_ends_by_a_whole_restore(
     finally:
         await cw.shut_down()
         await _drop(report.target)
+
+
+async def _no_mark(_conn: Any) -> None:
+    return None
+
+
+async def _erased_on_an_older_build(org: str, namespace: str) -> None:
+    """A namespace erasure as a build without `content_moves.end_renumbered` runs it: the
+    fresh id, with the old id's flipped move left open."""
+
+    async def leaves_open(*_args: Any) -> None:
+        return None
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_moves, "end_renumbered", leaves_open)
+        assert await content_erasure.drop_namespaces(org, [namespace], mark=_no_mark) == 1
 
 
 @dataclasses.dataclass(frozen=True)
