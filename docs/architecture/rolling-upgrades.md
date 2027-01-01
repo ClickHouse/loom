@@ -38833,7 +38833,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       one. A rollback needs no step. `tests/unit/test_consolidate_counts_served.py` checks
       N's side; the mixed-version gate does not check this rule.
 
-1434. **A namespace assignment's turn counts are withheld from a caller whose labels may
+1445. **A namespace assignment's turn counts are withheld from a caller whose labels may
       hide a document of the namespace, or could not be read, its copy counts count the
       copies the caller reads, and a mirrored assignment's turn marks and times go to no
       reader** (no migration, no setting, no stored form; one wire field, the pause
