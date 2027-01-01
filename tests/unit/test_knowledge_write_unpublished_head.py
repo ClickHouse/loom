@@ -1,8 +1,9 @@
-"""A text write or a delete of an address whose head ClickHouse does not hold, under the
-Postgres authority: a read of the document leaves such a head out, so the write is
-answered before it stores, embeds or inserts anything (409 `reason: "head_unpublished"`,
-or a `conflict` for a write with `expected_revision`), and a delete carries the reason
-only where the head is one that read leaves out."""
+"""A text write, a metadata edit or a delete of an address whose head ClickHouse does not
+hold, under the Postgres authority: a read of the document leaves such a head out, so the
+write is answered before it stores, embeds or inserts anything (409 `reason:
+"head_unpublished"`, or a `conflict` with its note for a write with `expected_revision`),
+and a metadata edit or a delete carries the reason only where the head is one that read
+leaves out."""
 
 from __future__ import annotations
 
@@ -160,6 +161,14 @@ async def _delete(**more: Any) -> Any:
     return await kh.handle_knowledge_delete(body)
 
 
+async def _edit(**more: Any) -> Any:
+    """knowledge.update_metadata of ONE: a new title, beside what `more` sends."""
+    body = KnowledgeUpdateMetadataInput(
+        org="org-a", namespace="a", source_uri=ONE, title="New title", **more
+    )
+    return await kh.handle_knowledge_update_metadata(body)
+
+
 async def _bulk_delete() -> Any:
     body = KnowledgeBulkDeleteInput(org="org-a", namespace="a", source_uris=[ONE, TWO])
     return await kh.handle_knowledge_bulk_delete(body)
@@ -305,7 +314,8 @@ def test_a_bulk_add_writes_the_other_entries_beside_a_guarded_entry_over_an_unpu
     store: _Kept,
 ) -> None:
     """Fails when the guarded entry over the head is embedded or leaves a chunk row, or
-    when the entry beside it is not written."""
+    answers a `conflict` that does not say reading again and sending the call again change
+    nothing, or when the entry beside it is not written or carries that note."""
     store.kept[ONE] = HEAD
     out = asyncio.run(
         _bulk_add(_entry(ONE, "text of one", expected_revision=0), _entry(TWO, "text of two"))
@@ -317,11 +327,45 @@ def test_a_bulk_add_writes_the_other_entries_beside_a_guarded_entry_over_an_unpu
         True,
     )
     assert by_uri[ONE].current == write_outcome.NOTHING_LIVE.current()
-    assert (by_uri[TWO].outcome, by_uri[TWO].written) == ("published", True)
+    assert by_uri[ONE].note == mark_notes.refusal_text("conflict_unpublished", uri=ONE)
+    assert (by_uri[TWO].outcome, by_uri[TWO].written, by_uri[TWO].note) == ("published", True, "")
     assert len(store.embedder.texts) == 1 and "text of two" in store.embedder.texts[0]
     assert {c["source_uri"] for c in store.chunks} == {TWO}
     assert store.own_retirements == []
     assert store.documents[TWO].content == "text of two" and ONE not in store.documents
+
+
+def test_a_guarded_bulk_add_entry_of_an_older_live_row_notes_an_unpublished_head_and_another_revision_does_not(
+    store: _Kept,
+) -> None:
+    """Fails when a guarded entry that names the revision a read serves, below a head the
+    read of the document leaves out, answers a `conflict` without the note that reading
+    again and sending the call again change nothing, or when an entry whose
+    `expected_revision` is not the live revision carries it, over such a head too: the
+    guard answers that one first, and reading again gives the caller the revision a read
+    serves."""
+    _leaves_out_a_head(store, older=True)
+    asyncio.run(_upsert("text of two", uri=TWO))
+    store.kept[TWO] = HEAD
+    served, before = dict(store.documents), store.counts()
+    out = asyncio.run(
+        _bulk_add(
+            _entry(ONE, "new text of one", expected_revision=1),
+            _entry(TWO, "new text of two", expected_revision=7),
+        )
+    )
+    by_uri = {o.source_uri: o for o in out.outcomes}
+    for uri in (ONE, TWO):
+        assert (by_uri[uri].outcome, by_uri[uri].written, by_uri[uri].conflict) == (
+            "conflict",
+            False,
+            True,
+        )
+        assert by_uri[uri].current == write_outcome.live_of(served[uri]).current()
+        assert by_uri[uri].revision == 1
+    assert by_uri[ONE].note == mark_notes.refusal_text("conflict_unpublished", uri=ONE)
+    assert by_uri[TWO].note == ""
+    assert out.written == [] and store.counts() == before and store.documents == served
 
 
 def test_a_head_gone_at_the_second_read_is_left_to_the_commit(
@@ -764,15 +808,170 @@ def test_a_guarded_write_under_a_label_scope_names_the_row_the_scope_admits(stor
     assert out.note == mark_notes.refusal_text("conflict_unpublished", uri=ONE)
 
 
-def test_a_reindex_alone_over_an_unpublished_head_names_the_reason(store: _Kept) -> None:
+@pytest.mark.parametrize("expected", [None, 1], ids=["unguarded", "guarded"])
+def test_a_reindex_alone_over_an_unpublished_head_names_the_reason(
+    store: _Kept, expected: int | None
+) -> None:
     """Fails when a `knowledge.update_metadata` that asks `reindex` and changes nothing
-    else answers anything but the refusal of the write it sends, or embeds for it."""
+    else answers anything but the refusal of the write it sends, or embeds for it. With
+    `expected_revision` at the revision a read serves, it stores no row of its own and its
+    reindex is an upsert without `expected_revision`, so it answers that refusal too, not a
+    `conflict`."""
     _leaves_out_a_head(store, older=True)
     before, commits = store.counts(), store.commits
-    edit = KnowledgeUpdateMetadataInput(org="org-a", namespace="a", source_uri=ONE, reindex=True)
+    edit = KnowledgeUpdateMetadataInput(
+        org="org-a", namespace="a", source_uri=ONE, reindex=True, expected_revision=expected
+    )
     _names_the_reason(_refusal(kh.handle_knowledge_update_metadata(edit)))
     assert store.counts() == before and store.commits == commits
     assert store.documents[ONE].content == "first text"
+
+
+def test_an_unguarded_metadata_edit_over_an_unpublished_head_names_the_reason(
+    store: _Kept,
+) -> None:
+    """Fails when a metadata edit of an older live row, whose row the commit refused over
+    a head the read of the document leaves out, carries no reason or stores anything: a
+    fresh read and a repeat change nothing until the head is published."""
+    _leaves_out_a_head(store, older=True)
+    served, commits = store.documents[ONE], store.commits
+    _names_the_reason(_refusal(_edit()))
+    assert store.commits == commits + 1  # the edit's row, refused
+    assert store.documents == {ONE: served}
+
+
+def test_an_unguarded_metadata_edit_keeps_the_answer_of_a_moved_head(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a metadata edit whose row the commit refused names the reason for a head
+    another write replaced since: that head is at another version after the read of the
+    row than before it, and a read serves it once it lands."""
+    _leaves_out_a_head(store, older=True)
+    _replaced_after_its_first_read(store, monkeypatch)
+    served, commits = store.documents[ONE], store.commits
+    refused = _refusal(_edit())
+    assert type(refused) is HeadMoved
+    assert "reason" not in refused.to_detail()
+    assert store.commits == commits + 1
+    assert store.documents == {ONE: served}
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["unpublished head", "moved head"])
+def test_a_guarded_metadata_edit_of_an_older_live_row_notes_an_unpublished_head_and_not_a_moved_one(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch, moved: bool
+) -> None:
+    """Fails when a guarded metadata edit that names the revision a read serves, whose row
+    the commit refused over a head above that row, is refused with a 409, stores anything
+    or notes the wrong head. Over a head the read of the document leaves out, its
+    `conflict` says that reading again and sending the call again change nothing, as an
+    unguarded one's 409 carries its reason; over one another write replaced since, it says
+    nothing, as that 409 carries no reason. Both name the row the edit read, from the
+    head's version read before and after a read of the document."""
+    _leaves_out_a_head(store, older=True)
+    if moved:
+        _replaced_after_its_first_read(store, monkeypatch)
+    served, commits, reads = store.documents[ONE], store.commits, store.head_reads
+    out = asyncio.run(_edit(expected_revision=1))
+    assert (out.outcome, out.updated, out.written, out.conflict) == (
+        "conflict",
+        False,
+        False,
+        True,
+    )
+    assert out.current == write_outcome.live_of(served).current() and out.revision == 1
+    unpublished = mark_notes.refusal_text("conflict_unpublished", uri=ONE)
+    assert out.note == ("" if moved else unpublished)
+    assert out.title == served.title
+    assert store.commits == commits + 1 and store.head_reads == reads + 2
+    assert store.documents == {ONE: served}
+
+
+def test_a_guarded_metadata_edit_on_another_revision_keeps_its_conflict_without_the_note(
+    store: _Kept,
+) -> None:
+    """Fails when the note of a head the read of the document leaves out reaches a
+    metadata edit whose `expected_revision` is not the revision a read serves, or when
+    that edit reads the head's version or sends a commit: the guard answers it first."""
+    _leaves_out_a_head(store, older=True)
+    served, commits, reads = store.documents[ONE], store.commits, store.head_reads
+    out = asyncio.run(_edit(expected_revision=7))
+    assert (out.outcome, out.written, out.conflict) == ("conflict", False, True)
+    assert out.current == write_outcome.live_of(served).current() and out.revision == 1
+    assert out.note == ""
+    assert (store.commits, store.head_reads) == (commits, reads)
+    assert store.documents == {ONE: served}
+
+
+@pytest.mark.parametrize("guarded", [False, True], ids=["unguarded", "guarded"])
+def test_a_metadata_edit_below_an_unpublished_head_answers_alike_whatever_the_heads_label(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch, guarded: bool
+) -> None:
+    """Fails when a metadata edit of a live row its caller is served, below a head the
+    read of the document leaves out, answers or reads otherwise when that head carries a
+    removal the caller does not hold than when it carries none: the row's commit is
+    refused over either, and the reads that choose the answer take no label scope."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"a": ("r9",)})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    _leaves_out_a_head(store, older=True)
+    fields = {"expected_revision": 1} if guarded else {}
+
+    def edit(removed: tuple[str, ...]) -> tuple[Any, int, int, int]:
+        store.kept_removed[ONE] = removed
+        commits, reads, rows = store.commits, store.head_reads, store.head_rows
+        try:
+            answer = asyncio.run(_edit(**fields)).model_dump()
+        except HeadMoved as refused:
+            answer = (type(refused).__name__, refused.to_detail())
+        sent = store.commits - commits, store.head_reads - reads, store.head_rows - rows
+        return answer, *sent
+
+    hidden, seen = edit(("r9",)), edit(())
+    assert hidden == seen
+    unpublished = mark_notes.refusal_text("conflict_unpublished", uri=ONE)
+    if guarded:
+        assert (seen[0]["outcome"], seen[0]["note"]) == ("conflict", unpublished)
+    else:
+        assert seen[0][1]["reason"] == "head_unpublished"
+
+
+def test_a_guarded_bulk_add_entry_written_alone_answers_its_conflict_with_the_note(
+    store: _Kept, calls: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a guarded entry written alone under a label, over a head the read of the
+    document leaves out, answers anything but a `conflict` whose note says that reading
+    again and sending the call again change nothing, or is embedded, or when an entry
+    written alone on another revision carries the note its write alone answers: an
+    entry's note is that one alone, as the batch's entries answer it."""
+    monkeypatch.setattr(kh, "handle_knowledge_upsert", UPSERT)
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_add", BULK_ADD)
+    store.kept[ONE] = HEAD
+    three = "doc://made-up/three"
+    body = KnowledgeBulkAddInput(
+        org="org-a",
+        namespace="a",
+        entries=[
+            _entry(ONE, "text of one", labels=["b"], expected_revision=0),
+            _entry(TWO, "text of two"),
+            _entry(three, "text of three", labels=["b"], expected_revision=5),
+        ],
+    )
+    out = asyncio.run(kh.handle_knowledge_bulk_add_op(body))
+    by_uri = {o.source_uri: o for o in out.outcomes}
+    for uri in (ONE, three):
+        assert (by_uri[uri].outcome, by_uri[uri].written, by_uri[uri].conflict) == (
+            "conflict",
+            False,
+            True,
+        )
+        assert by_uri[uri].current == write_outcome.NOTHING_LIVE.current()
+    assert by_uri[ONE].note == mark_notes.refusal_text("conflict_unpublished", uri=ONE)
+    assert by_uri[three].note == ""
+    assert (by_uri[TWO].outcome, by_uri[TWO].written, by_uri[TWO].note) == ("published", True, "")
+    assert len(store.embedder.texts) == 1 and "text of two" in store.embedder.texts[0]
+    assert ONE not in store.documents
 
 
 def test_a_bulk_add_asks_only_about_the_entries_it_would_write(store: _Kept) -> None:
