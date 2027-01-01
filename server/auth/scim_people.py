@@ -180,7 +180,8 @@ async def refuses_subject(
         except _Refused:
             return True
         except Exception as e:  # an unchecked identity never admits a person
-            raise login.SignInUnavailable from e
+            why = f"the identity check failed ({type(e).__name__})"
+            raise login.SignInUnavailable(why) from e
 
     return await authz.remembered(key, read)
 

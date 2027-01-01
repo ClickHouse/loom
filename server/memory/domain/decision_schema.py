@@ -4,7 +4,7 @@ whose decisions a new decision's writer may retire."""
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -41,6 +41,14 @@ WINDOW_TAG: Final = "window-expires:"
 OWNER_TAG: Final = "decision:owner:"
 MAKER_TAG: Final = "decision:maker:"
 PEOPLE_FAMILY: Final = (OWNER_TAG, MAKER_TAG)
+# The tags of a memory row as a read that serves no value serves them, over the bare
+# columns of `loom.memory`: `without_people_tags` of a `high` row's tags, and any other
+# row's whole. For a statement that counts or groups rows by tag.
+TAGS_WITHOUT_VALUE_SQL: Final = (
+    "if(sensitivity = 'high', arrayFilter(t -> NOT ("
+    + " OR ".join(f"startsWith(lowerUTF8(t), '{prefix}')" for prefix in PEOPLE_FAMILY)
+    + "), tags), tags)"
+)
 # The record keys of the owner and decision maker refs: compact JSON strings whose `keys`
 # are the person keys (`decision_people.to_record`).
 REF_FIELDS: Final = ("owner_ref", "decision_maker_ref")
@@ -110,6 +118,20 @@ def names_item_key(text: str) -> bool:
     digest of the key's list origin. A key spelled in upper case is no key the server
     writes or reads."""
     return _ITEM_KEY_WITHIN.search(text) is not None
+
+
+def is_people_tag(tag: str) -> bool:
+    """Whether `tag` is a people tag: under a prefix of `PEOPLE_FAMILY`, in any case, as a
+    write drops a caller's."""
+    return tag.lower().startswith(PEOPLE_FAMILY)
+
+
+def without_people_tags(tags: Iterable[str] | None) -> list[str]:
+    """`tags` less the people tags, in their order: what a read serves of a `high`
+    decision's tags when it serves the row without its value. A people tag names the
+    decision's owner or decision maker; the read by key that serves the value, an audited
+    read, serves the tags whole."""
+    return [t for t in tags or () if not is_people_tag(t)]
 
 
 def may_retire(user_id: str, session_id: str, writer_user_id: str, writer_session_id: str) -> bool:

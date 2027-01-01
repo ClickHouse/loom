@@ -12,13 +12,19 @@ shows its outcome: its words are read only by id, audited. A per-item decision, 
 live in the mirror of a collection the reader reads, resolves only once the list of the
 item it governs from admits the reader now (`decision_mirror.admitted_items`), and is shown
 under the collection, at its address there, with `access: per_item`; its links are still
-read at its stored address. The check notes nothing on the run's record of the reader's
-reads: the end carries the item (`DecisionEnd.item`), which an answer notes as an item
-read only once it serves or counts a link of the decision. Any other decision of a mirror
-resolves nothing: a link that names it is left out with no count. Each read is a decision
+read at its stored address. It carries that item (`DecisionEnd.item`), which an answer
+that serves or counts a link of it notes as a read of the item
+(`item_links_read.ServedRow`): a links read resolves the owners of its rows before its
+owner check drops some of them, and the ends of rows it keeps, which an answer need not
+serve, so what its resolution notes stays out of the request
+(`item_links_read._held_ends`). Any other decision of a mirror resolves
+nothing: a link that names it is left out with no count. Each read is a decision
 statement: what it answers decides which links are served. When the decisions cannot be
 read, none resolves: a links read drops their links, still answers and names
-`knowledge: decisions_unread` in `degraded`."""
+`knowledge: decisions_unread` in `degraded`. It reads no decision at the end of a row its
+owner check drops but a version of the decision that asserts the row, which that
+decision's own check reads with it (`item_links_read._read_first`), so no other such note
+or log line follows that row."""
 
 from __future__ import annotations
 
@@ -29,7 +35,6 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Final
 
-from server.core import request_work
 from server.core.ch import decision_reads
 from server.identity.app.request_scope import request_narrowed
 from server.knowledge.domain.addresses import (
@@ -66,9 +71,9 @@ class DecisionEnd:
     shown_address: str = ""
     # `per_item` for a per-item decision; '' otherwise.
     access: str = ""
-    # The address in the mirror of the item a per-item decision governs from, which an
-    # answer that serves or counts a link of the decision notes as an item read; ''
-    # otherwise.
+    # The address in the mirror of the item a per-item decision governs from, whose list
+    # admitted the reader, which an answer that serves or counts a link of the decision
+    # notes as an item read; '' otherwise.
     item: str = ""
 
 
@@ -115,18 +120,14 @@ async def _of_mirror(
 ) -> dict[str, DecisionEnd]:
     """The per-item decisions and versions `refs` name in `mirror`, the live mirror of
     `collection`, that the list of the item each governs from admits the reader to now,
-    each shown under the collection at its address there, never the mirror's, with that
-    item. The check notes no item read (`request_work.uncollected`): a read may resolve a
-    decision it neither serves nor counts, such as the end of a link whose asserter the
-    reader may not read, so the answer notes the item of each decision whose link it
-    serves or counts (`DecisionEnd.item`)."""
+    each shown under the collection at its address there, never the mirror's, with the
+    item it governs from."""
     from server.memory.app import decision_mirror
 
     if await decision_mirror.item_mirror(org, collection) != mirror:
         return {}
     keys = sorted({r.memory_key for r in refs.values()})
-    with request_work.uncollected():
-        items = await decision_mirror.admitted_items(org, collection, mirror, keys)
+    items = await decision_mirror.admitted_items(org, collection, mirror, keys)
     if not items:  # a refused decision's end reads nothing past its check
         return {}
     held = await _of_namespace(

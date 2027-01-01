@@ -38,6 +38,7 @@ from server.knowledge.domain.item_links import (
 )
 from server.knowledge.domain.link_checks import check_row
 from server.knowledge.store.item_links import alias_row, derivation_row, link_row
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 from tests.integration._versions_kept import versions_kept
@@ -241,7 +242,9 @@ async def test_a_user_and_then_a_namespace_erasure_leave_no_row_in_scope(
             requester="ops",
         )
     assert out["status"] == "completed", out
-    assert _left(out["census"]) == {}
+    # The receipt withholds its counts from its signed-in caller; the ledger row keeps them.
+    erasure_counts.withheld(out)
+    assert _left(erasure_counts.ledger_census(ch_client, out["erasure_id"])) == {}
     params = {"org": org, "u": user, "pub": pub}
     for table in TABLES:
         assert _count(ch_client, table, "user_id = {u:String}", params) == 0, table
@@ -265,7 +268,8 @@ async def test_a_user_and_then_a_namespace_erasure_leave_no_row_in_scope(
         "erasure.request", namespace=pub, scope_type="namespace", scope_value=pub, requester="ops"
     )
     assert out["status"] == "completed", out
-    assert _left(out["census"]) == {}
+    erasure_counts.withheld(out)
+    assert _left(erasure_counts.ledger_census(ch_client, out["erasure_id"])) == {}
     for table in TABLES:
         assert _count(ch_client, table, "namespace = {pub:String}", params) == 0, table
     # A namespace erasure takes its derived namespace with it (`saga_steps.erased_scope`).
@@ -350,7 +354,8 @@ async def test_a_held_items_rows_stay_until_the_release_leg(
         "erasure.request", namespace=ns, scope_type="namespace", scope_value=ns, requester="ops"
     )
     assert out["status"] == "completed", out
-    assert _left(out["census"]) == {}
+    erasure_counts.withheld(out)
+    assert _left(erasure_counts.ledger_census(ch_client, out["erasure_id"])) == {}
     for table, where in (
         ("loom.item_links", owned),
         ("loom.item_link_ends", owned),

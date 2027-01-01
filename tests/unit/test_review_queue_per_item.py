@@ -542,3 +542,41 @@ async def test_a_per_item_row_serves_the_words_of_the_item_it_governs_from_alone
     assert (rev.source.title, rev.source.link, rev.source.origin) == ("", "", "meeting")
     assert [(q.text, q.said_at) for q in rev.quotes] == [("", None)]
     assert (rev.changes[0].current, rev.changes[0].proposed) == ("", "")
+
+
+@pytest.mark.parametrize("left", [True, False])
+@pytest.mark.parametrize("sensitivity", ["high", "medium"])
+async def test_a_high_per_item_decision_whose_owner_left_is_named_by_its_items_list(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, sensitivity: str, left: bool
+) -> None:
+    """A per-item decision the caller reviews, whose item's list refuses its owner.
+    `owner_inactive` names no `high` one, and `owner_unadmitted` names a `high` one by
+    its item's list whether or not its owner left. Fails when the row of a `high`
+    decision loses `owner_unadmitted` once its owner left or names `owner_inactive`, or
+    when one of another class whose owner left names anything but `owner_inactive` of the
+    two, or loses `owner_unadmitted` while its owner stays."""
+    tag = "decision:owner:k1"
+
+    async def inactive_keys(org: str) -> Any:
+        return SimpleNamespace(owner_tags={tag if left else "decision:owner:k2": 1})
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    key = _per_item_decision(queue, GOVERNING)
+    head = queue.heads[key.memory_id]
+    queue.heads[key.memory_id] = head.model_copy(update={"tags": [tag], "sensitivity": sensitivity})
+    reviewed = frozenset({key.memory_id})
+    (row,) = await rq._waiting_rows(
+        DecisionReviewQueueInput(org="o", namespace=COLLECTION),
+        f"human:{ANA}",
+        CallerIds((ANA,)),
+        frozenset(),
+        [key],
+        namespace=MIRROR,
+        per_item=rq._PerItem(COLLECTION, reviewed, frozenset(), reviewed),
+    )
+    assert row.sensitivity == sensitivity
+    inactive = left and sensitivity != "high"
+    assert ("owner_inactive" in row.kinds, "owner_unadmitted" in row.kinds) == (
+        inactive,
+        not inactive,
+    )

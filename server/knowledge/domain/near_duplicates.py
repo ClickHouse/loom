@@ -117,9 +117,14 @@ def nearest_pairs(
             top = np.argpartition(s, n - kk, axis=1)[:, -kk:]
             r, t = np.nonzero(np.take_along_axis(s, top, axis=1) >= floor)
             c = top[r, t]
-        for i, j, score in zip(idx[r].tolist(), c.tolist(), s[r, c].tolist(), strict=True):
+        # BLAS can accumulate the same product differently across block sizes.
+        # Score each shortlisted pair in a fixed order for the verification budget.
+        for i, j in zip(idx[r].tolist(), c.tolist(), strict=True):
             pair = (i, j) if i < j else (j, i)
-            if score > out.get(pair, -3.0):
+            if pair in out:
+                continue
+            score = float(x[pair[0]] @ x[pair[1]])
+            if score >= floor:
                 out[pair] = score
     return out
 

@@ -83,6 +83,22 @@ def test_tests_benchmarks_lockfiles_and_workflows_fall_below_source() -> None:
     assert by_path[workflow.path] < by_path[impl.path]
 
 
+def test_a_tour_ranks_licenses_locales_and_scripts_below_source() -> None:
+    impl = _u("packages/zod/src/index.ts", 0.02)
+    license_file = _u("LICENSE", 0.03)
+    locale = _u("packages/zod/src/v4/locales/sk.ts", 0.03)
+    script = _u("scripts/triage-signal.ts", 0.03)
+    out = _apply_fusion_signals(
+        [license_file, locale, script, impl], "Give me a tour of this codebase"
+    )
+    scores = {unit.path: unit.score for unit in out}
+    assert scores[impl.path] > scores[license_file.path]
+    assert scores[impl.path] > scores[locale.path]
+    assert scores[impl.path] > scores[script.path]
+    plain = _apply_fusion_signals([license_file, impl], "how does zod parse a schema")
+    assert plain[0].path == license_file.path
+
+
 def test_a_named_symbol_outranks_a_close_match() -> None:
     parse = _u("packages/zod/src/v4/core/schemas.ts", 0.90, symbol="zod::ZodType::_parse")
     adapter = _u("packages/zod/src/v4/core/to-json-schema.ts", 1.0, symbol="toJSONSchema")
@@ -305,6 +321,17 @@ async def test_a_tour_does_not_turn_an_empty_search_into_a_match(packages: _Pack
     packages.rows = ()
     assert await _tour(packages) == []
     assert packages.manifest_reads == 0
+
+
+async def test_a_ci_observation_does_not_fetch_package_entries(packages: _Packages) -> None:
+    packages.rows = (chunk_row("a", "src/parse.ts", "main::parse", 1, lex_score=9.0, distance=0.1),)
+    query = "Parsing works locally but fails in CI. Which formats can I use?"
+    assert await _tour(packages, query=query, bodies="preview") == ["src/parse.ts"]
+    assert packages.manifest_reads == 0
+    assert await _tour(packages, query="Which formats can I use?", bodies="preview") == [
+        "src/parse.ts"
+    ]
+    assert packages.manifest_reads == 1
 
 
 async def test_preview_can_keep_a_matching_test_for_the_second_behavior(

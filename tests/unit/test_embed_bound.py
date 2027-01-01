@@ -16,8 +16,12 @@ import pytest
 from server.core import request_work
 from server.core.errors import EmbedTimeoutError
 from server.embedding.bound import bounded_embed
+from server.llm.embedding_route import Reads
 from server.observability import degradations
 from tests.unit.ask_knowledge_fake import ordinary_knowledge_scope as ordinary_knowledge_scope
+
+# A search of one standard namespace, which no route of these tests serves.
+READS = Reads.of("acme", ("default",))
 
 _SERVER = Path(__file__).resolve().parents[2] / "server"
 _SEARCH_PKG = _SERVER / "memory" / "app" / "search"
@@ -47,20 +51,20 @@ def bound(monkeypatch: pytest.MonkeyPatch):
 
 def test_a_fast_embed_passes_through(bound) -> None:
     e = _Embedder([0.0])
-    assert asyncio.run(bounded_embed(e, "q")) == [0.1, 0.2] and e.calls == 1
+    assert asyncio.run(bounded_embed(e, "q", reads=READS)) == [0.1, 0.2] and e.calls == 1
 
 
 def test_one_slow_attempt_is_cancelled_and_retried(bound) -> None:
     e = _Embedder([1.0, 0.0])
     work: dict = {}
-    assert asyncio.run(bounded_embed(e, "q", work)) == [0.1, 0.2]
+    assert asyncio.run(bounded_embed(e, "q", work, reads=READS)) == [0.1, 0.2]
     assert e.calls == 2 and work["embed_timeouts"] == 1
 
 
 def test_two_slow_attempts_answer_503_embed_timeout(bound) -> None:
     e = _Embedder([1.0, 1.0])
     with pytest.raises(EmbedTimeoutError) as ei:
-        asyncio.run(bounded_embed(e, "q"))
+        asyncio.run(bounded_embed(e, "q", reads=READS))
     assert ei.value.status_code == 503 and ei.value.code == "EMBED_TIMEOUT"
     assert ei.value.message.endswith("on 2 attempt(s)")
     assert e.calls == 2
@@ -71,7 +75,7 @@ def test_a_zero_bound_keeps_the_unbounded_call(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(settings, "memory_search_embed_bound_s", 0)
     e = _Embedder([0.02])
-    assert asyncio.run(bounded_embed(e, "q")) == [0.1, 0.2]
+    assert asyncio.run(bounded_embed(e, "q", reads=READS)) == [0.1, 0.2]
 
 
 class _Cached:
@@ -83,7 +87,7 @@ class _Cached:
 
 def test_a_cached_vector_comes_back_without_a_loop_pass(bound) -> None:
     async def first_step() -> object:
-        steps = bounded_embed(_Cached(), "q").__await__()
+        steps = bounded_embed(_Cached(), "q", reads=READS).__await__()
         with pytest.raises(StopIteration) as done:
             steps.send(None)
         return done.value.value
@@ -127,7 +131,7 @@ async def test_a_call_is_cancelled_once_when_the_caller_cancels_near_the_bound(
     holds the whole call when the request ends."""
     request_work.begin()
     embedder = _SlowToClose()
-    task = asyncio.create_task(bounded_embed(embedder, "q"))
+    task = asyncio.create_task(bounded_embed(embedder, "q", reads=READS))
     await asyncio.sleep(cancel_at)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -165,6 +169,7 @@ def _leg_ctx(**kw: Any) -> Any:
         embedder=_Stalled(),
         actual_work={"embedding_calls": 0, "vector_queries": 0},
         namespaces=["n"],
+        reads=READS,
         **kw,
     )
 

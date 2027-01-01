@@ -8,14 +8,14 @@ import { setSourceRetention, setSourceRules } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
-import { momentAhead } from "../lib/format";
+import { momentAhead, sentenceCase } from "../lib/format";
 import {
   isRuleChange,
   KEEP_PENDING,
   STOP_DELETION,
   STOP_DELETION_TITLE,
   stopDeletionBody,
-  typedCounts,
+  pendingWhat,
   type PendingChange,
 } from "../lib/knowledgeSources";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
@@ -80,7 +80,7 @@ export function StopDeletionDialog({
       }
     >
       <p className="text-sm">
-        {typedCounts(change.by_type, change.documents)} from <span className="font-mono">{name}</span> would be deleted{" "}
+        {sentenceCase(pendingWhat(change))} from <span className="font-mono">{name}</span> would be deleted{" "}
         {momentAhead(change.deletes_at)}.
       </p>
       {error && <ErrorNote>{error}</ErrorNote>}

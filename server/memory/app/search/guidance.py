@@ -403,10 +403,12 @@ _QUOTED_HIT_TRUST = _HIT_TRUST | {"quote"}
 
 
 def hit_trust_row(hit: _MemorySearchHit, namespace: str, index: int) -> dict[str, Any] | None:
-    """The row `trust_fields` reads for a decision hit: its identity, key, citation and its
-    head's memory id (`hit:<index>` when no head was read); None for a hit that is no
-    decision or whose identity was not read. Read as context.pack reads a hit: an
-    attribute a hit lacks is unread."""
+    """The row `trust_fields` reads for a decision hit: its identity, key, citation, its
+    head's memory id (`hit:<index>` when no head was read) and the version of the stored
+    row its document was built from (`doc_version`), whose review records a shadow-stored
+    decision's first records statement reads; None for a hit that is no decision or whose
+    identity was not read. Read as context.pack reads a hit: an attribute a hit lacks is
+    unread."""
     if hit.memory_type != "decision" or getattr(hit, "_row_identity", None) is None:
         return None
     ns, agent, user_id, session_id, key = doc_key(hit, namespace)
@@ -418,6 +420,7 @@ def hit_trust_row(hit: _MemorySearchHit, namespace: str, index: int) -> dict[str
         "session_id": session_id,
         "memory_key": key,
         "memory_type": "decision",
+        "version": int(getattr(hit, "version", 0) or getattr(hit, "_row_version", 0) or 0),
         "source_resource_id": getattr(hit, "source_resource_id", ""),
     }
 

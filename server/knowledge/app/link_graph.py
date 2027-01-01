@@ -8,6 +8,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
 
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified, private_answer
 from server.core import ifc, request_work
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
@@ -53,7 +54,8 @@ async def _markdown(org: str, hits: Sequence[_SearchHit]) -> dict[Document, list
     revisions = {stored_at(h): h.revision for h in hits}
     if not revisions:
         return {}
-    masking = await field_masking.masking_for(org, {ns for ns, _ in revisions})
+    with keeping_unverified():
+        masking = await field_masking.masking_for(org, {ns for ns, _ in revisions})
     keys = [k for k in revisions if not masking.names(k[0])]
     rows = await hit_documents.page_rows(org, keys) if keys else []
     heads = {
@@ -440,7 +442,7 @@ async def expand(
 ) -> KnowledgeSearchOutput:
     try:
         async with asyncio.timeout(request_time_left_s("knowledge.search")):
-            with private_work() if request_work.mirror_marked() else nullcontext():
+            with private_answer(request_work.mirror_marked()):
                 return await _expand(input, output)
     except Exception as e:  # noqa: BLE001 — an unavailable graph leaves the ordinary results intact
         with private_work() if request_work.mirror_marked() else nullcontext():

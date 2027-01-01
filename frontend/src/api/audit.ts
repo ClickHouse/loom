@@ -27,7 +27,7 @@ export const CLEAN_UP_REASONS: readonly string[] = [
 /** A memory's state now (`memory.statuses`). */
 export interface MemoryState {
   status: string;
-  /** The memory it is retired behind. */
+  /** The memory it is retired behind; "" when the reader may not read that memory. */
   superseded_by: string;
   /** Its expiry has passed and its deletion is not written yet: no read serves it. */
   expired?: boolean;

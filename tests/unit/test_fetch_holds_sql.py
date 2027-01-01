@@ -41,6 +41,11 @@ def _ident(key: str, session_id: str = "-") -> HoldKey:
     return "n", "a", "-", session_id, key
 
 
+def _bare(holds: dict[HoldKey, Hold]) -> dict[HoldKey, Hold]:
+    """The holds without the memory each row holds, which every write here mints anew."""
+    return {k: Hold(h.pinned, h.held) for k, h in holds.items()}
+
+
 async def _write(
     kept: KeptCH, key: str, version: int, columns: dict[str, str], *, at: tuple[str, str]
 ) -> None:
@@ -71,7 +76,7 @@ async def test_each_identity_reads_the_hold_of_its_newest_version(tmp_path: Path
     await _write(kept, "plain", 1, {"pinned": "1"}, at=("n", "s1"))
     await _write(kept, "plain", 9, {"pinned": "1"}, at=("elsewhere", "-"))
     asked = [*(_ident(key) for key in ROWS), _ident("plain", "s1"), _ident("absent")]
-    assert await fetch_holds("o", label_scope.every_row("n"), asked, ch=kept) == {
+    assert _bare(await fetch_holds("o", label_scope.every_row("n"), asked, ch=kept)) == {
         **{_ident(key): hold for key, (_, hold) in ROWS.items()},
         _ident("plain", "s1"): Hold(pinned=True, held=False),
     }
@@ -95,7 +100,7 @@ async def test_a_row_reads_the_hold_of_its_own_namespace_not_its_shadow(tmp_path
         {"namespace": "n", "agent": "a", "user_id": "-", "session_id": "-", "memory_key": "own"},
         {"namespace": shadow, "agent": "a", "user_id": "-", "session_id": "-", "memory_key": "own"},
     ]
-    holds = await fetch_holds("o", reader, map(hold_key, rows), ch=kept)
+    holds = _bare(await fetch_holds("o", reader, map(hold_key, rows), ch=kept))
     assert [holds.get(hold_key(r)) for r in rows] == [FREE, FREE, HELD]
 
 
@@ -122,6 +127,25 @@ async def test_a_shadow_read_on_the_readers_own_rows_reads_their_holds(
     row = {"namespace": shadow, "agent": "a", "user_id": "-", "session_id": "-"}
     asked = hold_key({**row, "memory_key": "mine"})
     with per_item_block:
-        assert await fetch_holds(ORG, reader, [asked], ch=kept) == {
+        assert _bare(await fetch_holds(ORG, reader, [asked], ch=kept)) == {
             asked: Hold(pinned=True, held=False)
         }
+
+
+async def test_each_row_names_the_memory_its_newest_version_is(tmp_path: Path) -> None:
+    """The fact leg takes a folded row only when it was written for the memory the ranked
+    row holds. A revision keeps the row's memory id; a key deleted and set again under the
+    same identity holds a new one, and the newest version names it. The key in another
+    session is another memory."""
+    first, again, other = (f"6b47c9b7-0000-0000-0000-00000000000{n}" for n in (1, 2, 3))
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _write(kept, "k", 1, {"memory_id": f"'{first}'"}, at=("n", "-"))
+    await _write(kept, "k", 2, {"memory_id": f"'{first}'", "pinned": "1"}, at=("n", "-"))
+    await _write(kept, "k", 3, {"memory_id": f"'{again}'"}, at=("n", "-"))
+    await _write(kept, "k", 1, {"memory_id": f"'{other}'"}, at=("n", "s1"))
+    asked = [_ident("k"), _ident("k", "s1")]
+    holds = await fetch_holds("o", label_scope.every_row("n"), asked, ch=kept)
+    assert holds == {
+        _ident("k"): Hold(pinned=False, held=False, memory_id=again),
+        _ident("k", "s1"): Hold(pinned=False, held=False, memory_id=other),
+    }

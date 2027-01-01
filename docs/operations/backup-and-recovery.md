@@ -20,6 +20,24 @@ ClickHouse:
 
 Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 
+The server stores no chat with the assistant, so a backup holds none: the dashboard keeps a
+person's chats in that person's browser for 30 days from last use
+([what is kept](../features/memory/retention-and-erasure.md#what-is-kept-and-for-how-long)).
+The chat app keeps its rows, which hold no message text, in a store of its own, a Postgres
+database or a SQLite file ([store modes](../architecture/chat-app.md#store-modes)): they are
+no Loom table, so a Loom backup does not cover them and a restore of Loom's tables leaves
+them as they are. A backup does hold what a chat source copied from a channel the chat app
+answers in, as that source's documents: the questions people posted there, like any other
+message, and the app's answers only where the source's `exclude_authors` does not name
+`answer_app`, which each source starts with
+([authors left out](../features/provenance.md#authors-a-chat-source-leaves-out)).
+`loom.answer_feedback` holds the record of an answer (the hash of its text, the namespaces
+it read, what it cited, its audience and its asker), its labels with their notes and the
+online judge's rows (a label, a verdict for each criterion and a fingerprint), with no text
+of a question or an answer
+([answer feedback](../architecture/assistant.md#answer-feedback)). The table is in the
+`content` group ([native backups](#native-backups)) and comes back with it.
+
 ## Choosing a backup
 
 | Method                                                | Covers                                                                          | Consistent snapshot                              | Use for                                                                                                      |
@@ -358,8 +376,13 @@ restore names that volume.
 With `--apply` it:
 
 1. refuses a server without the named collection or backup disk `backup_destination`
-   names, and a database that already holds a table; a server without the database passes,
-   and the migrate creates it;
+   names, a database that already holds a table, and a server where a materialized view of
+   another database names a table of this one, such as a view left in the renamed copy: the
+   refusal lists the `DROP TABLE` of each. A view that uses the database's name as an alias
+   of its own, where `IN (loom.x)` may be a column or a table, is listed to be checked, with
+   no drop. The views of the database
+   `LOOM_CH_TELEMETRY_DATABASE` names are the deployment's own and stay. A server without
+   the database passes, and the migrate creates it;
 2. runs `loom migrate --target <head>`;
 3. refuses while a worker reported a recent pass or `loom.instances` holds a live
    heartbeat;
@@ -1142,7 +1165,11 @@ says; then:
    the owed thread purges of a governance pass, that would close a removal record, drop a
    stale-copy entry, or settle an owed purge with nothing purged, at its address (the
    namespace's release or the source's pass fails with the same 409 and runs again after the
-   reconcile); the reconcile publishes it again.
+   reconcile); the reconcile publishes it again. `knowledge.bulk_delete` from a caller who
+   is not served that head, at an address where the caller is served no live document,
+   answers instead, as it does at that address without the head, but neither answers nor
+   retires a chunk there, which stays for whoever is served the head
+   ([labels](../architecture/labels.md#one-current-version-per-key)).
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
    and its source's content key, and takes a live one from the org's document count; the
@@ -1199,7 +1226,7 @@ returns the holds of every org to the backup's time: a hold placed since is abse
 released since is active, and a change of targets since is undone. After the restore, and
 before any worker or deleting request runs, start the server with its workers off
 (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for, and list the
-holds of each org, as its org admin or a platform admin.
+holds of each org, as its org admin on its own token (`authz.org_reach`).
 `SELECT DISTINCT org, namespace FROM loom.legal_holds` on the restored ClickHouse names
 each org and namespace that holds one.
 `loom holds list --server <address> --org <org> --namespace <ns> --all-namespaces --include-released`
@@ -1308,7 +1335,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   the user's name on other writers' documents (`document_people.scrub`) whatever that
   checkpoint lists, and rewrites only a name set up to the second the erasure completed
   in, in Postgres's heads and owed rows and on ClickHouse's versions: a name set after
-  that second is a write the erasure did not cover. A replay keeps the documents a legal
+  that second is a write the erasure did not cover. It runs a user erasure's
+  `llm_response_cache.delete` whatever that checkpoint lists too: the step deletes
+  cached model responses alone, which the next call stores again, so run again it
+  deletes nothing a user wrote. A replay keeps the documents a legal
   hold covers, as every run of the erasure does: it reads the holds from ClickHouse
   `loom.legal_holds`, which the legal holds step below has brought up to date,
   and after a ClickHouse restore it writes the erasure's `waiting` rows of
@@ -1856,6 +1886,7 @@ by id. The deployment serves nothing from step 1 to step 4. With an asynchronous
 | Marks of document sections whose code changed            | from a backup                    | `loom.document_open_marks`, `document_marks` and `document_mark_events` record what code did while nobody looked and who handled it; a re-parse raises no mark, so nothing rebuilds them                                                                                                        |
 | Vocabulary code refs and their confirmations             | from a backup                    | `loom.ontology_code_refs` holds each ref's baseline, its flag and the last confirmation, which no other table holds; the `ontology_code_refs_reconcile` worker writes a row again for a stored ref that has none, baselined at the indexed head, so a change made before the loss flags nothing |
 | The documents a page was built from                      | from a backup                    | `loom.document_links` records each page's sources and the revisions it used, which no text holds; `document_link_targets` comes back with it                                                                                                                                                    |
+| The stored finding counts of a namespace                 | from a backup                    | `loom.namespace_finding_counts` is in the `content` group and keeps one row a namespace and UTC day for 400 days; a curator pass stores only the row of the day it started, so nothing writes a lost earlier day again                                                                          |
 | Rows removed by an opt-in retention TTL                  | no                               | TTL deletes are final; only a backup taken before them                                                                                                                                                                                                                                          |
 | An org `org.delete` deleted, on a cell                   | no                               | the router keeps its name retired, and `loom reconcile` erases again the rows a restore brought back ([cells](../architecture/cells.md#restoring-a-cell))                                                                                                                                       |
 | An org `org.delete` deleted, with no router              | from a backup                    | a restore from before the deletion rewinds the org's directory row with its rows; delete it again                                                                                                                                                                                               |
@@ -2060,11 +2091,15 @@ revocations are in force first, each in journal order:
   a new request after a ClickHouse restore. Without the Postgres authority a speaker
   erasure finds the decisions that quote the person again from the preview record its saga
   erases by, since the restore took back the items its saga recorded, and its residue
-  census follows, as does every erasure's, counted as the erasure's own census counts it
-  and bounded at the second the erasure was recorded in: what the person wrote after
-  asking is theirs. Under the Postgres authority one store was restored, and a census
-  would count the person's later writes in the other. The evidence records (a checkpoint,
-  a pack's manifest, a receipt, a restore) change nothing and are never made again;
+  census follows, as does every erasure's, counted as the erasure's own census counts it:
+  the counts that census bounds in time stop at the second the erasure was recorded in
+  ([the residue census](../features/memory/retention-and-erasure.md#the-residue-census)),
+  and every other table is counted for whatever the scope holds. An erasure the restored
+  ledger shows completed before the restore point, its census included, is not counted:
+  its deletes are in the restored store, and what its scope stored after it is not the
+  erasure's. Under the Postgres authority one store was restored, and a census would count
+  the person's later writes in the other. The evidence records (a checkpoint, a pack's
+  manifest, a receipt, a restore) change nothing and are never made again;
 - `memory.redact` redacts the version again, and `memory.clear` tombstones the scope's rows
   whose version was stamped by the time the clear recorded, to the microsecond, so a row
   written later in the same second stays; it weighs each lock at that second: a row a lock
@@ -2080,7 +2115,14 @@ The run lists for the operator (`re-issue`):
   ledger too), a document deletion or move (which take its datasets), a held value's or an
   opted-out person's purge, a source removal or retirement and the rest. Each retires what
   was derived from the removed rows through its own path, and this build has no replay of
-  it;
+  it. A blacklist sweep is listed too, one that matched nothing included, since a sweep
+  records whatever it matched. Make it again with `blacklist.add` of the same pattern with
+  `sweep`, or with `blacklist.sweep` where `blacklist.list` still shows the pattern, since
+  the restored blacklist need not hold it, and call `blacklist.sweep` again while the
+  answer reads `swept_truncated` or `truncated`. Either removes the matching rows the
+  restore brought back. Without the Postgres authority it matches ClickHouse's rows. Under
+  the Postgres authority after a Postgres restore it matches the authority's heads, which
+  ClickHouse still holds deleted, and tombstones them, so `memory.get` stops serving them;
 - every erasure, a session erasure apart, of an org with a legal hold that the run did not
   make again: each one that completed after the hold, by its receipt or by the erasure
   ledger under the Postgres authority, and each one with no completion, which may have

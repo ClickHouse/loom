@@ -101,17 +101,23 @@ candidates and retries once with the same admission check. A second refusal leav
 next pass. Only accepted rows produce search mirrors and webhook events. Other copy
 writers that do not request exact-head admission fence only their insert: a write with
 a lower version between their source read and the fence is still overtaken. A deletion is
-not: a live copy of a row deleted since it was read is refused with the same 503, so a
-touch, an unpin or a status mark never brings a deleted memory back. A write of a batch
-(a conflict mark, a touch by `memory_keys`, an automatic retirement, a run's retention, a
-rejection, `observe.crystallize`, the reactivation of orphan duplicates) reads its rows
-again and leaves the deleted one; a write of one memory answers the 503. A
+not, whether the copy requests exact-head admission or not: a live copy of a row deleted
+since it was read is refused with the same 503, checked inside the fences before any head
+the write is held to, so a touch, an unpin or a status mark never brings a deleted memory
+back. A write of a batch (a conflict mark, a hypothesis's status, a touch by `memory_keys`,
+an automatic retirement, a run's retention, a rejection, `observe.crystallize`, the
+reactivation of orphan duplicates) reads its rows again and leaves the deleted one, also
+when it is written only over the heads it read or beside the hashes a verdict compared;
+one held to the deleted row's own version or hash (a conflict mark of two judged sides,
+the conflict resolver's clear of a pair) then writes nothing, as for a row that moved. A
+write of one memory answers the 503, which a `memory.touch` marks `retryable`, since it
+wrote nothing: sent again at the version it named, it answers 409. A
 `namespace.rollback` reads again too, and reinstates the version it was asked for over the
 deletion, unless the deletion refuses that text: a `memory.delete` of it, or a blacklist
 sweep, whose patterns the rollback then checks again.
 Under Postgres the copy commits only over the head it read (`heads_unchanged`): a head
-written since refuses it, and one deleted since (`Admission.copies`) is a deleted row to a
-batch, as above.
+written since refuses it, and one deleted since (`Admission.copies`), checked first, is a
+deleted row to a batch, as above, so both authorities answer a deletion alike.
 
 The ClickHouse fences use `server/core/lease_writes.py`: uncertain inserts retain their
 holders until every admitted send has finished or expired. Batches admit keys in bounded
@@ -444,11 +450,11 @@ its journal row by `(org, namespace, seq, committed_at)` (`pg_memory._POINTED`):
 claim, a parked head and a republish join on it. A read by range (an admission's gap,
 `memory.history`, a redaction's reach) takes the newest copy of each seq, since a drop's
 carry-forward copies a row under its seq into the current hour. The history reads
-(`history_target`, `status_before`, `revisions_at`, the moved-source refusal) read the
-journal, then ClickHouse's `memory_versions` for what the journal no longer holds, as do
-`memory.history`'s held versions (`pg_memory.held_revisions`). A version the journal lacks
-was taken by a drop only when it is at or below its key's head and below the lowest revision
-of the key that the journal holds above its namespace's floor
+(`history_target`, `status_before`, `status_at_version`, `revisions_at`, the moved-source
+refusal) read the journal, then ClickHouse's `memory_versions` for what the journal no
+longer holds, as do `memory.history`'s held versions (`pg_memory.held_revisions`). A version
+the journal lacks was taken by a drop only when it is at or below its key's head and below
+the lowest revision of the key that the journal holds above its namespace's floor
 (`pg_memory._dropped_through`): a key's versions rise one commit at a time, a write over a
 deleted memory included, which takes a new id. Any other is a commit a failover lost, which
 history leaves out and a rollback does not serve. The journal is read by memory id, so
@@ -1219,7 +1225,10 @@ sequenceDiagram
      read, which refuse new shared content from a writer they cover with 403
      `AUTH_INSUFFICIENT`, then the required suite's answer read before the transaction,
      which refuses new served content under a covered key with 409 `CHECKS_REQUIRED` and
-     nothing committed;
+     nothing committed. A commit with `Admission.heads_first`, an exact batch of
+     `namespace.rollback`, rechecks its heads before the admission too, after the
+     deleted-copy check, so a head moved since its read refuses it before the protection,
+     the review rules or the suite judges that head, and before the held answer;
    - one statement (`pg_memory._WRITE`) locks each namespace's generation row where it
      still holds the judged generation and, only when every one does, advances each by the
      number of rows it writes there, upserts the heads, inserts the revisions and their
@@ -1339,7 +1348,10 @@ their due time and the commit's return, then every 25 ms for two lane passes, wi
 lane usually sends them, and then twice as long after each read, up to a pass, until they
 owe nothing but a deleted decision's record (`pg_publish.publish`). It answers
 `PUBLICATION_PENDING` when they still do `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit
-started.
+started. A write that answered at its commit and waits for its publication later (its
+edges, a graph fence, the step after a `memory.set` answer) reads the same way, from 25 ms
+after its deliveries come due, or at once when that time has passed
+(`pg_publish.own_write_published`).
 
 A caller told not to repeat a write must not lose what follows it, so an op that answers
 `PUBLICATION_PENDING` does its other work first:
@@ -1489,32 +1501,51 @@ A memory version write (`write_fence.checked_write`) leaves them to expire in th
 unless no insert of it can still land: it then releases them at once. It counts every
 attempt the client starts of its inserts and statements, reads aside (`ch.write_attempts`),
 and releases when it failed having started no attempt, or with every attempt it started
-known to have written nothing, which only an attempt of a guarded batch can be. One that
-ends at the driver's read of the column types, which the driver makes first for a batch
-handed none, sent no batch, whatever that read was answered. One whose batch the driver sent
-once wrote nothing when ClickHouse refused the batch before the statement ran
-(`ch_errors.refused_before_it_ran`): a read-only user (164 `READONLY`), a sign-in it does
-not accept (516 `AUTHENTICATION_FAILED`), or the missing `INSERT` grant on the table the
-batch is inserted into (a 497 `ACCESS_DENIED` that names that grant), which ClickHouse
-checks before it builds the insert's pipeline. A read-only refusal and a refused sign-in are
-read on the sentence a server gives before the statement, as the missing grant is: the same
-codes raised while a statement runs, in another sentence or with words between the sentence
-and the code's name, keep the fences. Every other attempt keeps the fences, whatever a later
-attempt was answered.
+known to have written nothing. An attempt that a check of its own ended before the send
+(the write deadline, a block's attempt check, retention stamps too old to send, a server
+clock not yet measured for a guarded batch) sent nothing; a read's is neither counted as
+started nor as having written nothing. Of the attempts that reach the driver, only one of a
+guarded batch can be known to have written nothing. One that ends at the driver's read of
+the column types, which the driver makes first for a batch handed none, sent no batch,
+whatever that read was answered. One whose batch the driver sent once wrote nothing when
+nothing of the batch could run:
+
+- ClickHouse refused the batch before the statement ran (`ch_errors.refused_before_it_ran`):
+  a read-only user (164 `READONLY`), a sign-in it does not accept (516
+  `AUTHENTICATION_FAILED`), or the missing `INSERT` grant on the table the batch is inserted
+  into (a 497 `ACCESS_DENIED` that names that grant), which ClickHouse checks before it
+  builds the insert's pipeline. A read-only refusal and a refused sign-in are read on the
+  sentence a server gives before the statement, as the missing grant is: the same codes
+  raised while a statement runs, in another sentence or with words between the sentence
+  and the code's name, keep the fences.
+- ClickHouse was too busy to admit the statement (`ch_errors.refused_at_admission`: 202
+  `TOO_MANY_SIMULTANEOUS_QUERIES`, raised only as its process list takes a statement in).
+  ClickHouse sends it with HTTP 503, which the driver raises as `OperationalError` without
+  sending the batch again, since an insert allows it no retry.
+- The batch's own guard refused it (`ch_errors.own_throw_if_refusal`: the `throwIf` of its
+  column fence or its start deadline). The guard reads only `now64(3)`, one value per
+  query, and scalar subqueries, so every row of every block gets the same verdict, and the
+  first block is refused before any reaches the table.
+- The driver opened no connection to send the batch on (`ch_errors.opened_no_connection`:
+  the transport's `ClientConnectorError`, a refused connection or a failed handshake). That
+  is no answer at all; a connection that dropped or timed out once open may have carried
+  the batch.
+
+Every other attempt keeps the fences, whatever a later attempt was answered.
 
 A refusal is read only from the driver's relay of the connected server's own answer, which
 carries the exception code in a header. An error that quotes such an answer, a status with
-no exception code, and an answer the server relays from another server keep the fences. So
-does a 497 that names another grant or another table, or whose wording Loom does not
-recognise, since it may follow the write: a view of the table reads the inserted block under
-the writer's grants once the row is in the table, so a writer who holds `INSERT` and not
-`SELECT` is refused after the row landed. A refusal that answers a send the driver made
-again by itself (after a peer close or a connection that timed out), or a reconnect, says
-nothing of the earlier send, which got no answer. The count sees such a send only as the
-driver release Loom is tested with makes it: on any other release no refused batch counts as
-having written nothing. An attempt that a check of its own ended before the send (the write
-deadline, a block's attempt check, retention stamps too old to send), and one cut by a
-cancellation or by the client's deadline, counts as started and not as having written
+no exception code, an answer the server relays from another server, and one under a status
+the driver retries (`OperationalError`) keep the fences, but for the 202 above, which
+ClickHouse sends under such a status. So does a 497 that names another grant or another
+table, or whose wording Loom does not recognise, since it may follow the write: a view of
+the table reads the inserted block under the writer's grants once the row is in the table,
+so a writer who holds `INSERT` and not `SELECT` is refused after the row landed. A refusal
+that answers a send the driver made again by itself (after a peer close or a connection
+that timed out), or a reconnect, says nothing of the earlier send, which got no answer. The
+count sees such a send only as the driver release Loom is tested with makes it: on any
+other release no refused batch counts as having written nothing. An attempt cut by a
+cancellation or by the client's deadline counts as started and not as having written
 nothing. A refused insert sent without the guard, or a refused statement, never counts as
 having written nothing: the driver can send those again without the count seeing it. The
 process's carry acknowledgement (`loom.carry_acks`), which a write renews first when it
@@ -1647,7 +1678,8 @@ sections from ClickHouse with no barrier.
 
 An ordinary new memory also answers before its embed and its conflict verdict: its row is
 committed owing its search document, with no vectors staged, and the step after its answer
-embeds it, stores its search document once the lanes published the row, then judges it.
+embeds it while it waits for the lanes to publish the row, stores its search document, then
+judges it.
 `memory.get` by key serves the committed head at once, and `memory.search` finds the row
 once its document is stored. Until then the delivery owes that document with no vectors
 staged, which its commit marks on the delivery (`vectors_follow`). No wait waits for it:
@@ -1661,6 +1693,11 @@ passes the delivery, and the search overlay leaves it out of its gap, since it h
 to score it by, so a search neither waits for it nor counts it toward the overlay's cap;
 until then both read it as any delivery owing its row. A row whose step never ran gets the
 stub the lanes send 2 s after its commit, which the embedding worker fills, with no verdict.
+A write over a key whose live head under the row's name its caller is not served
+([labels](labels.md#one-current-version-per-key)) takes this path too: once the lanes
+published its row, the gap leaves its delivery out and the head's document would serve the
+replaced value, so once the row is published its step stores a stub of the row's document
+over the head's, beside its embed and as private work, before the row's document.
 A verdict lands through commits over the heads it read, so one whose row or peer another
 write changed first is not landed, and counts as a failed step ([a verdict reached after the
 answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
@@ -1704,9 +1741,10 @@ the destination and each shadow the caller can read. It checks parked and due de
 in one snapshot. After waiting it checks both again through the same generation before
 confirming replica markers. Releasing a delivery makes it due for publication. A
 delivery published during the wait can leave a marker that the queue must confirm. A
-`memory.record.query` at a past time whose label scope leaves out a removal waits at the
-same barrier, and refuses the same way, before it reads where the record history starts,
-since that read judges each record by ClickHouse's copy of its writer's memory row.
+`memory.record.query`, at present and at a past time, and `memory.record.conflicts` whose
+label scope leaves out a removal wait at the same barrier, and refuse the same way, before
+their first statement, since that statement, and where a past-time read's record history
+starts, judge each record by ClickHouse's copy of its writer's memory row.
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 
@@ -2127,7 +2165,7 @@ ClickHouse retrieves and ranks; Postgres says what is current
   delivery is still owed. The usage fold raises the counters in
   `loom.memory_usage_counters` at once, since they need only the live head the pick named.
   Its ClickHouse writes, the counters in `loom.memory` and the boost in
-  `loom.memory_reinforcement`, need the row in `loom.memory`, so a fold pass that runs
+  `loom.memory_folds`, need the row in `loom.memory`, so a fold pass that runs
   before the delivery skips them. Each pass starts from the earliest total whose recall,
   evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
   credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`
@@ -2670,24 +2708,24 @@ are that end user's. For a call through a party (a trusted caller or an end user
 issuer, a delegation's bot, an end user's agent) the hash holds the parties as its last
 part, so the row and its claim are those of a call through the same parties.
 
-| The key's row                               | A request with the key gets                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| none, or expired                            | it runs, holding the row (`running`, a 60 s lease, a token)                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| another request digest                      | 409 `IDEMPOTENT_CONFLICT`                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `done`                                      | the stored answer, once the caller holds each role the row records (`handler_checks`) and, for an op addressed by a row's id, the op's role on the namespace it records (`row_namespace`); else it runs as a request with no key                                                                                                                                                                                                                                                           |
-| `running` or `committed` under a live lease | 503 `IDEMPOTENT_IN_PROGRESS`, retryable                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `committed`, lease over                     | 200 with the committed revisions' identity (`memory_id`, `version`, `content_sha256`, `memory_key`) and `idempotent_replay: committed`; for `memory.bulk_set`, `written` names the rows the batch committed, in their commit order, not one result per entry; for `memory.update` and `memory.update_by_id`, `updated: true` with the revision's `new_version` and `content_sha256`, that of `memory.update_by_id` once the caller holds the op's role on the namespace that holds the row |
-| `committed`, an erasure removed a revision  | 404 `RESOURCE_NOT_FOUND`, for the whole request                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `running`, lease over                       | it runs, under the next token                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| The key's row                               | A request with the key gets                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| none, or expired                            | it runs, holding the row (`running`, a 60 s lease, a token)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| another request digest                      | 409 `IDEMPOTENT_CONFLICT`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `done`                                      | the stored answer, once the caller holds each role the row records (`handler_checks`) and, for an op addressed by a row's id, the op's role on the namespace it records (`row_namespace`); else it runs as a request with no key                                                                                                                                                                                                                                                                                                       |
+| `running` or `committed` under a live lease | 503 `IDEMPOTENT_IN_PROGRESS`, retryable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `committed`, lease over                     | 200 with the committed revisions' identity (`memory_id`, `version`, `content_sha256`, `memory_key`) and `idempotent_replay: committed`; for `memory.bulk_set`, `written` names the rows the batch committed, in their commit order, not one result per entry; for `memory.update` and `memory.update_by_id`, `updated: true` with the revision's `new_version` and `content_sha256`, that of `memory.update_by_id` once the caller holds the op's role on the namespace that holds the row, the target for a row of its derived shadow |
+| `committed`, an erasure removed a revision  | 404 `RESOURCE_NOT_FOUND`, for the whole request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `running`, lease over                       | it runs, under the next token                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
-The commit of `memory.set`, `memory.bulk_set`, `memory.append_batch`, `memory.update`
-and `memory.update_by_id` marks the key `committed` in the same transaction as the
-revisions, and only under the token its request holds: a request a retry took over can no
-longer commit under the key, and answers 503 `IDEMPOTENT_TAKEN_OVER`. The two update ops
-commit their key only once every replica runs a release that answers it in their shape
-(migration 286); until then their answer is stored as
-`done`, as any op's is. A request that answers without committing deletes its claim, so a
-retry runs at once. Keys are kept for 24 hours; a retry after that is a new request.
+The commit of `memory.set`, `memory.bulk_set`, `memory.append_batch`, `memory.update` and
+`memory.update_by_id` marks the key `committed` in the same transaction as the revisions,
+and only under the token its request holds: a request a retry took over can no longer
+commit under the key, and answers 503 `IDEMPOTENT_TAKEN_OVER`. A revision of the two
+update ops that `memory.set` stores apart ([revisions](labels.md#revisions)) commits the
+key in `memory.set`'s commit, under the update's op. A request that answers without
+committing deletes its claim, so a retry runs at once. Keys are kept for 24 hours; a retry
+after that is a new request.
 
 ## Erasure
 
@@ -3023,7 +3061,8 @@ ClickHouse just before one: for that time the fences that leave abandoned sagas 
 completed row is swept after `LOOM_ERASURE_LEDGER_DAYS`, an unfinished one only once
 ClickHouse's ledger TTL (90 days) would drop it, since ClickHouse's fences hold on it until
 then. Under the ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL`
-and sequential consistency.
+and sequential consistency, a decision statement with the query condition cache off
+([decision statements](clickhouse.md#decision-statements)).
 
 A head is served by its `value` text, and the checks of a commit that hash the value it
 holds (the review rule, a required suite) take that text alone
@@ -3083,8 +3122,9 @@ from the call ledger, and are listed whatever the authority holds. `memory.get` 
 from the authority, and `memory.list` and `memory.inspect` return no row of a lost
 revision. `memory.history` lists the versions the authority's journal holds under the
 key's identity, and those it may have dropped past its horizon, in one statement for the
-page (`pg_memory.held_revisions`): a version the journal lacks is lost when it is newer than
-its key's head or than a revision of the key above the namespace's floor. It reads
+page (`pg_memory.held_revisions`), each version under the namespace it is stored in, the
+derived shadow for a labelled one: a version the journal lacks is lost when it is newer than
+its key's head or than a revision of the key above that namespace's floor. It reads
 ClickHouse again without a lost version, so the versions on either side of it are compared
 with each other and the newest one the authority holds has an open `held_for`.
 `memory.search` drops a hit whose key has no live head, and, for a key the authority still
@@ -3176,24 +3216,38 @@ each committed batch of a `namespace.restore`. The user erasure's `kinds.recompu
 finds the erased user's experiment keys in ClickHouse's `loom.memory`, whose rows the step
 before it tombstoned.
 
-The blacklist sweep waits until ClickHouse holds the memory rows committed in the
-pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential
-read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
-parked delivery) in the deliveries' key order, so a sweep takes longer with the parked
-backlog `GET /v1/health?include=postgres` reports. The delete then reads each head from the
-authority and judges it with the same RE2 match, 500 rows a commit. A head that moves
-after this read refuses the commit, and the sweep splits its rows in halves, each read and
-judged again, until the row that moved is alone; that one gets three tries. A row whose
-head moved under each of them stays, the rows after it are still judged, and the sweep's
-`error` says `ADMISSION_CONTENDED` (or the call answers it, when no row the caller reads
-was tombstoned). Under the ClickHouse authority the insert fence compares the heads, with
-the same answers. The sweep's `matched` counts what ClickHouse matched and the parked
-heads it tombstoned or left protected. A failed match query is answered in `error`. A failure while
-tombstoning is the call's error until a row may have landed, and after that the sweep
-answers what landed, with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
-kept. A commit whose answer was lost may have landed: its tombstones are in the authority,
-each with its audit row, and the answer does not count them; their `memory.tombstoned`
-events and `memory_drops` count are not sent.
+The blacklist sweep matches the authority's live heads, not ClickHouse's rows: ClickHouse
+may trail the authority, and after a restore of Postgres alone it still holds the
+tombstones of earlier sweeps over the heads the restore brought back. A head's value is
+sealed under its content key, so no SQL condition can read it. The sweep reads every live
+head of the pattern's scope (the namespace and its derived shadow, or every namespace of
+the org), 1,000 a statement in primary-key order (`pg_memory.swept_heads`). The statement
+selects only what the sweep judges: the sealed content (`enc`), as text beside its
+content key, and the status, label, writer and protection fields, with no usage counters.
+The sweep's own thread opens each page and judges each head with the write path's
+matcher, so the event loop decodes no row: RE2 for a regex, and a substring in any case
+as Python folds it. Where ClickHouse's case-insensitive search folds a character
+otherwise (a final sigma, a titlecase digraph) in a row whose stored text holds the
+character itself rather than the `\u` escape `memory.set` and `memory.bulk_set` store,
+the sweep matches what a write of the value is refused for. Of the matches the caller
+reads it keeps one more than `memory_blacklist_sweep_limit` (5,000), to tell whether
+there are more, the rows a person stands behind last, and as many of the rest. It stops
+reading once the caller's matches nobody stands behind reach that count, so a sweep takes
+longer the more live heads its scope holds. It neither reads nor waits for ClickHouse.
+The delete then reads each head from the authority again and judges it with the same
+matcher, 500 rows a commit. A head that moves after this read refuses the commit, and the
+sweep splits its rows in halves, each read and judged again, until the row that moved is
+alone; that one gets three tries. A row whose head moved under each of them stays, the
+rows after it are still judged, and the sweep's `error` says `ADMISSION_CONTENDED` (or
+the call answers it, when no row the caller reads was tombstoned). Under the ClickHouse
+authority the insert fence compares the heads, with the same answers. The sweep's
+`matched` counts the matches the caller reads, at most 5,000 a call. A failed read of the
+heads is answered in `error`. A failure while tombstoning is the call's error until a row
+may have landed, and after that the sweep answers what landed, with `error` set;
+`blacklist.add` reports either in `sweep_error` with the pattern kept. A commit whose
+answer was lost may have landed: its tombstones are in the authority, each with its audit
+row, and the answer does not count them; their `memory.tombstoned` events and
+`memory_drops` count are not sent.
 
 The record of a deleted requirement, hypothesis, experiment or decision row is retired
 once its tombstone is committed, as a target of its delivery of its own
@@ -3272,7 +3326,14 @@ restatement of the same value is a copy too) or its live head is reached: they a
 scrubbed with it (`redaction_lineage`), and a restore of a key so deleted answers
 `redacted: true` and writes nothing. Text written anew later is reached by redacting
 that later version. The named version takes the latest redaction's time and reason; a copy
-keeps its first. A copy that an earlier build redacted and left its rejection reason in is
+keeps its first. Where an `anonymize` expiry stamped the named version, its reason stays as
+stored, `expired:anonymize` and what follows it, in the heads, the journal and ClickHouse;
+its `memory_redactions` row holds the call's reason, and a read that serves ClickHouse's
+copy scrubbed by that row serves the reason the copy stores. A later copy or a profile
+version that carries the expiry's stamp is scrubbed like the named version, not like a copy
+redacted before: it takes each call's time and keeps its reason as stored, in the same
+stores, and its `memory_redactions` row takes the call's time and reason while the journal
+holds the version. A copy that an earlier build redacted and left its rejection reason in is
 scrubbed again in ClickHouse, which clears the rejection reason
 ([rolling upgrades](rolling-upgrades.md#the-rules)), and keeps its first redaction time and
 reason there, as in its Postgres rows, which store no rejection reason: the boot cleared it
@@ -3486,8 +3547,10 @@ ClickHouse under either authority; then:
    store (422 `VALIDATION_FAILED`; other text is kept exactly, in base64 inside the
    stored row), then inserts the new version's chunks into ClickHouse. ClickHouse reads
    them as live from the moment they land; search serves them once the commit makes
-   them the head's ([knowledge search](#knowledge-search)). A write whose document does
-   not land retires them (deletes them when an erasure removed what it was built from).
+   them the head's ([knowledge search](#knowledge-search)). A write whose document is
+   known not to have landed retires them (deletes them when an erasure removed what it
+   was built from); one whose commit's answer was lost, or whose row is still to publish,
+   keeps them.
 2. The commit locks the sources' heads in key order and replaces each only when it is
    not newer than the version the writer read (one behind it is adopted) and the new row
    is above both. Every writer stamps its version past the one it read, so a host whose
@@ -3570,10 +3633,18 @@ A text write answers either before it stores the original's bytes, embeds or ins
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer
 it where the same two reads around a read of the document find the head, and the 409 of
-a moved head where a write committed while the delete read; a single delete of an older
-live row is refused at the commit of its tombstone and answers the same 409 with the
-reason, or that of a moved head, by the same reads. The one case: a `knowledge.delete`
-at an address that holds a served document under each name
+a moved head where a write committed while the delete read. A single delete reads such a
+head under the namespace the call names that carries a removal its caller does not hold,
+a head it would not be served ([labels](labels.md#one-current-version-per-key)), as none
+and runs over what ClickHouse holds below it as with no head above, but retires none of
+the chunks there, which may be that head's own. `knowledge.bulk_delete` answers neither
+over a head of the target its caller is not served, judged by the removals the head read
+returns, at an address where the caller is served no live document: it answers that
+address as it does without that head, but neither answers nor retires a chunk there
+([labels](labels.md#one-current-version-per-key)). A single delete of an older live row
+is refused at the commit of its tombstone and answers the same 409 with the reason, or
+that of a moved head, by the same reads. The one case: a `knowledge.delete` at an address
+that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
 served, and answers that 409 when the commit refuses the tombstone of the other, which
 stays live, and a read of the address serves it next. Another writer of the source (the
@@ -3709,6 +3780,19 @@ statement for a few hundred heads) and, where a record answers, up to two Postgr
 reads. A head that is matched, gone or at another version is read in the text read's
 sequential statement of `loom.documents`, which is then sent for it even where the read
 found no other source to confirm.
+
+Inside a request every statement such a read sends past its read of heads and its first
+ClickHouse statement (the records and their Postgres reads, the sequential statement,
+the text of a head newer than ClickHouse's row) runs as private work
+(`documents._confirm`, `ch.uncounted_in_request`), and so does the sequential statement
+of a read of heads alone (`document_heads`): in no `ch` or `pg` part of `Server-Timing`,
+the request's ledger row or its write trace, with the op alone in `log_comment`, and
+they leave no span or metric. The read takes a head under every label and its caller
+judges it after, so a request counts the same statements over a head its caller is not
+served as over an address that holds nothing
+([labels](labels.md#one-current-version-per-key)). A served head's statements run so
+too: the text read of the caller's own head still owed right after its write counts in
+no figure of its request and leaves no span. A worker pass counts them.
 
 A source with no head that a lagging replica shows absent is not read again and
 answers `missing`, even when it has an earlier live row, and so does one it shows

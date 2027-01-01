@@ -363,6 +363,52 @@ async def test_a_link_a_labelled_document_asserts_is_noted_on_the_run_s_record(
     assert served.namespaces == {"pub"}
 
 
+@pytest.mark.parametrize("limit", [1, 200])
+async def test_a_per_item_decision_the_chain_reaches_is_noted_as_a_read_of_its_item(
+    monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    """Fails when a per-item decision the chain reaches, as an end or as the item asserting
+    a link, is not noted as a read of the item it governs from, which its row carries: no
+    leg serves it, and its check noted nothing, so a write drawn from the chain, whose
+    room or cut it took, would reach people that item's list does not admit. Placed, its
+    kept link notes it; cut, every link read notes it."""
+    from server.core.label_scope import ItemRef
+
+    mirror = "acl-0123456789abcdef01234567"
+    owner = (mirror, decision_address(mirror, KEY))
+    store = _Store(
+        [(_at(TEAM), _at(COMPANY), "revises"), (_at(COMPANY), _at("ops"), "revises")],
+        {**_TEAM_READ, _at(COMPANY): "Use the stream", _at("ops"): "Use the queue"},
+    )
+    store.install(monkeypatch)
+    plain = store.node_links
+
+    def per_item(end: Resolved, item: str) -> Resolved:
+        return replace(end, row=ServedRow(end.namespace, item=(mirror, item)))
+
+    async def node_links(*a: Any, **kw: Any) -> dict[SeedRef, NodeLinks]:
+        got = await plain(*a, **kw)
+        out: dict[SeedRef, NodeLinks] = {}
+        for s, nl in got.items():
+            links = [replace(x, owners=(owner,)) for x in nl.links]
+            resolved = {k: per_item(e, f"item-{e.namespace}") for k, e in nl.resolved.items()}
+            rows = {owner: ServedRow(COMPANY, item=(mirror, "item-owner"))}
+            out[s] = replace(nl, links=links, resolved=resolved, owner_rows=rows)
+        return out
+
+    monkeypatch.setattr(item_links_read, "node_links", node_links)
+
+    with request_work.collect_served() as served:
+        found = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=limit)
+
+    assert found.cut is (limit == 1)
+    assert served.items == {
+        ItemRef(mirror, "item-company"),
+        ItemRef(mirror, "item-ops"),
+        ItemRef(mirror, "item-owner"),
+    }
+
+
 async def test_the_link_past_a_bounded_read_that_cuts_the_side_is_noted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -814,13 +860,18 @@ async def test_served_lives_lists_a_key_where_the_history_lists_it(
             behind: bounds(),
         }
         heads = {
-            served: store.Head(5, None, None, born),
-            marked: store.Head(5, None, None, born),
-            labelled: store.Head(5, None, None, born),
-            stamped: store.Head(5, born, None, born),
-            behind: store.Head(6, None, None, born),
+            served: store.Head(5, None, None, born, "active"),
+            marked: store.Head(5, None, None, born, "active"),
+            labelled: store.Head(5, None, None, born, "active"),
+            stamped: store.Head(5, born, None, born, "active"),
+            behind: store.Head(6, None, None, born, "active"),
         }
-        return held, heads, None
+        # Each key under the namespace alone (`store.ByName`).
+        return (
+            {key: {TEAM: b} for key, b in held.items()},
+            {key: {TEAM: h} for key, h in heads.items()},
+            None,
+        )
 
     def fence_of(fence: past_time.Fence) -> Any:
         async def read(org: str, namespace: str, started_s: int) -> past_time.Fence:
@@ -1210,16 +1261,17 @@ async def test_an_end_with_no_row_adds_no_node_no_edge_and_no_count(
     assert COMPANY not in served
 
 
-async def test_a_per_item_decision_the_chain_reaches_is_no_node_and_notes_nothing(
+async def test_a_per_item_decision_the_chain_reaches_is_no_node_and_no_edge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a per-item decision a lineage link reaches, which resolves under the
     collection that shows it while its rows live in the collection's mirror, is a node,
-    leaves its edge, is walked past, or notes anything on the run's record of the reader's
-    reads. The leg reads an end's rows in the namespace its node names, where the decision
-    holds none, so the chain serves nothing of it; its check notes nothing either
-    (`decision_ends.resolve`), so a leg that served one would also have to note the item
-    it governs from."""
+    leaves its edge or is walked past: the leg reads an end's rows in the namespace its
+    node names, where the decision holds none, so the chain serves nothing of it and its
+    leg notes nothing of it. The place it takes notes the item it governs from as read
+    (`decision_history._item_rows`)."""
+    from server.core.label_scope import ItemRef
+
     mirror, item = "acl-0123456789abcdef01234567", "chat://acme/general/1#source-1"
     stored, shown = _at(mirror), _at(COMPANY)
     store = _Store([(_at(TEAM), stored, "revises")], {**_TEAM_READ, stored: "Use the stream"})
@@ -1249,7 +1301,7 @@ async def test_a_per_item_decision_the_chain_reaches_is_no_node_and_notes_nothin
 
     assert [(n.memory_key, n.namespace) for n in out.nodes] == [(KEY, "")]
     assert out.edges == []
-    assert reached.items == served.items == set()
+    assert reached.items == {ItemRef(mirror, item)} and served.items == set()
     assert served.namespaces.isdisjoint({COMPANY, mirror})
 
 

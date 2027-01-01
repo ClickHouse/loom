@@ -22,9 +22,10 @@ from typing import Any, Final
 
 from clickhouse_connect.driver.binding import quote_identifier
 
-from server.core import ch, ch_params, governance_journal, pg
+from server.core import ch, ch_params, content_directory, governance_journal, pg
 from server.core.datetimes import as_aware_utc
 from server.knowledge.domain.content_replay import Table, present_columns
+from server.knowledge.store import content_moves
 from server.knowledge.store.embed_queue import QueueRow
 
 # A run's steps, each recorded once finished: its row written, its namespaces `restoring`
@@ -78,16 +79,27 @@ async def open_run(shard: int, org: str) -> Run | None:
 
 
 async def start_run(shard: int, org: str, backup: str, backup_started_at: datetime) -> Run:
-    """A new run's row, at its first step."""
-    row = await pg.fetchrow_in_transaction(
-        f"INSERT INTO loom.content_restores (org, run_id, shard, step, backup, "
-        f"backup_started_at) VALUES ($1, $2, $3, 'started', $4, $5) RETURNING {_COLUMNS}",
-        org,
-        uuid.uuid4(),
-        shard,
-        backup,
-        as_aware_utc(backup_started_at),
-    )
+    """A new run's row, at its first step, written under the shard's lock, so no move flips
+    onto the shard, claims the drop of the source copy of one that flipped onto it, or is
+    set back onto its source copy there, unseen (`content_directory.lock_shard`).
+    ShardRefused when the backup started before the flip of a move onto the shard whose
+    drop was claimed, while its namespace serves from the shard
+    (`content_moves.check_backup`), and for one org's run while a split of its namespaces
+    off the shard waits for its drop's claim (`content_moves.check_no_split`)."""
+    async with pg.transaction() as conn:
+        await content_directory.lock_shard(conn, shard)
+        await content_moves.check_backup(conn, shard, org, backup, backup_started_at)
+        if org:
+            await content_moves.check_no_split(conn, shard, org)
+        row = await conn.fetchrow(
+            f"INSERT INTO loom.content_restores (org, run_id, shard, step, backup, "
+            f"backup_started_at) VALUES ($1, $2, $3, 'started', $4, $5) RETURNING {_COLUMNS}",
+            org,
+            uuid.uuid4(),
+            shard,
+            backup,
+            as_aware_utc(backup_started_at),
+        )
     return _run(row)
 
 
@@ -128,13 +140,18 @@ class Restores:
     # one it restored into: a backup of the shard that started before then lacks rows the
     # run wrote, or holds rows it deleted.
     ended: Mapping[int, datetime] = field(default_factory=dict)
-    # The shard a finished whole shard's run restored each shard it replaced into.
+    # The shard each shard a finished whole shard's run replaced was restored into; when an
+    # org's move copied in another cell's run of the same shard, this cell's own run wins.
     replaced: Mapping[int, int] = field(default_factory=dict)
 
 
-async def restores() -> Restores:
-    """Every run's mark on the backups (`Restores`)."""
-    rows = await pg.fetch("SELECT shard, target, step, ended_at FROM loom.content_restores")
+async def restores(conn: Any = None) -> Restores:
+    """Every run's mark on the backups (`Restores`), read on `conn` when given. On another
+    cell's `conn` (the cell an org moves from) read only `ended`: `replaced` prefers runs
+    into shards this process's cell drew."""
+    rows = await (conn or pg).fetch(
+        "SELECT shard, target, step, ended_at FROM loom.content_restores"
+    )
     skipped: set[int] = set()
     ended: dict[int, datetime] = {}
     replaced: dict[int, int] = {}
@@ -143,12 +160,42 @@ async def restores() -> Restores:
         if r["step"] != "done":
             skipped |= {shard, target} - {0}
             continue
-        if target:
+        # A shard both cells held can have a run of each once an org moves between them
+        # (`copy_whole_runs`): this cell's own, into a shard it drew, restored its backups.
+        if target and (shard not in replaced or content_directory.issued_here(target)):
             replaced[shard] = target
         into = target or shard
         if into not in ended or r["ended_at"] > ended[into]:
             ended[into] = r["ended_at"]
     return Restores(frozenset(skipped), ended, replaced)
+
+
+async def copy_whole_runs(source: Any, target: Any, shards: Sequence[int]) -> None:
+    """Copy each finished whole shard run on `source` that restored one of `shards`, or
+    restored a shard into one, to `target`, another cell's Postgres, which holds those
+    shards under the same ids: `target` then refuses, as `source` does, a backup of the
+    shard a run restored into that started before the run ended (`restores`). A run
+    `target` holds already stays."""
+    rows = await source.fetch(
+        f"SELECT {_COLUMNS} FROM loom.content_restores WHERE org = '' AND step = 'done' "
+        "AND (shard = ANY($1::bigint[]) OR target = ANY($1::bigint[]))",
+        list(shards),
+    )
+    for r in rows:
+        await target.execute(
+            f"INSERT INTO loom.content_restores ({_COLUMNS}) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (org, run_id) DO NOTHING",
+            *r.values(),
+        )
+
+
+async def forget_shards(conn: Any, shards: Sequence[int]) -> None:
+    """Delete the whole shard runs of `shards`, shards the cell no longer holds, in the
+    caller's transaction `conn`."""
+    await conn.execute(
+        "DELETE FROM loom.content_restores WHERE org = '' AND shard = ANY($1::bigint[])",
+        list(shards),
+    )
 
 
 # -- a warehouse's databases --------------------------------------------------------------
@@ -286,8 +333,9 @@ _ERASURES = (
 
 async def erasures_since(cell: ch.CHClient, org: str, since: datetime) -> list[str]:
     """The user of each user erasure of `org` that may have run after `since`
-    (`_ERASURES`)."""
-    rows = await cell.query_all(_ERASURES, {"org": org, "since": since})
+    (`_ERASURES`). A decision statement: a restore leaves each user's content out."""
+    with ch.decision_reads():
+        rows = await cell.query_all(_ERASURES, {"org": org, "since": since})
     return [str(r["scope_value"]) for r in rows]
 
 
@@ -381,6 +429,20 @@ async def queue_page(
 # -- the deletes of a restore -------------------------------------------------------------
 
 
+async def held_pairs(c: ch.ContentShardClient, tables: Iterable[str]) -> set[tuple[int, int]]:
+    """The (org_id, ns_id) of the rows each of `tables` holds on the shard behind `c`,
+    whether or not a `placement` row names them, but for the shard's own rows at org id 0:
+    the metering worker's hour markers (`content_metering.marker_row`)."""
+    found: set[tuple[int, int]] = set()
+    for table in tables:
+        rows = await c.query_all(
+            f"/* content:restore_held */ SELECT DISTINCT org_id, ns_id FROM {table} "
+            "WHERE org_id != 0"
+        )
+        found.update((int(r["org_id"]), int(r["ns_id"])) for r in rows)
+    return found
+
+
 def delete_sql(table: str, patched: bool) -> str:
     """The delete of every row of some (org_id, ns_id) pairs from `table`; a `patched`
     table's writes a patch part (`content_passes.PATCHED`)."""
@@ -453,6 +515,7 @@ __all__ = [
     "erasures_since",
     "finish",
     "group_indexes",
+    "held_pairs",
     "open_run",
     "present",
     "present_sql",

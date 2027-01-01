@@ -193,7 +193,8 @@ def _ch_with_mirror_and_chunks() -> _CH:
 
 class _Harness:
     """The move's collaborators: the source read, memory.set and memory.delete
-    stubbed and recorded, a fake ClickHouse under the redirect write."""
+    stubbed and recorded, a fake ClickHouse under the redirect write, and a new key that
+    holds no version, as a dry run reads it (`write.refuse_as_stored`)."""
 
     def __init__(
         self,
@@ -224,7 +225,14 @@ class _Harness:
             self.get_by_key_calls.append((identity, key))
             return by_key.get(key)
 
-        async def _set(inp: Any) -> MemorySetOutput:
+        async def _heads_of_key(identity: Any, key: str, **_: Any) -> list[MemoryRow]:
+            # The key's heads under the target and its shadow: the source alone, and none
+            # at the new key.
+            self.key_reads.append(key)
+            row = by_key.get(key)
+            return [row] if row is not None else []
+
+        async def _set(inp: Any, **_: Any) -> MemorySetOutput:
             self.set_inputs.append(inp)
             return self.set_out
 
@@ -233,8 +241,10 @@ class _Harness:
             self.deleted_for = dest_id
             return object()
 
+        self.key_reads: list[str] = []
         self.by_key = by_key
         monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
+        monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads_of_key)
         monkeypatch.setattr(write_mod, "handle_memory_set", _set)
         monkeypatch.setattr(
             "server.memory.app.write.handle_memory_set", write_mod.handle_memory_set
@@ -399,7 +409,7 @@ async def _merge_answer(monkeypatch: pytest.MonkeyPatch, inp: Any, into: MemoryR
 def _merging_into(monkeypatch: pytest.MonkeyPatch, h: _Harness, into: MemoryRow) -> None:
     """The destination write merges into `into` and writes nothing."""
 
-    async def _set(inp: Any) -> Any:
+    async def _set(inp: Any, **_: Any) -> Any:
         h.set_inputs.append(inp)
         return await _merge_answer(monkeypatch, inp, into)
 
@@ -448,7 +458,7 @@ def _checked_destination_write(
     peers = _PeersCH(source)
     monkeypatch.setattr(cf, "get_client", lambda: peers)
 
-    async def _set(inp: Any) -> Any:
+    async def _set(inp: Any, **_: Any) -> Any:
         h.set_inputs.append(inp)
         verdict = await cf.check_on_commit(
             write_scope=EVERYWHERE_KEY,
@@ -693,6 +703,7 @@ def test_dry_run_writes_nothing_and_previews_the_destination(
     assert (out.memory_id, out.version, out.content_sha256) == ("", 0, "")
     assert out.memory_type == "episodic" and out.value_preview == "x" * 200
     assert h.set_inputs == [] and h.delete_inputs == [] and h.ch.inserts == []
+    assert h.key_reads == [_TO]
 
     out = _move(_inp(dry_run=True))
     assert out.value_preview == json.dumps(_OLD_VALUE)[:200]
@@ -1059,7 +1070,7 @@ def test_a_row_whose_postgres_head_the_history_lacks_keeps_the_edges(
     async def _heads(_org: str, _ns: str, keys: list[str], *, label: Any, **_: Any) -> Any:
         # bob's head under the target, committed and not in the history yet.
         held = "ops-alerts" in label_scope.read_names(label) and _FROM in keys
-        return ({("bob", "-", "-", _FROM): ("id-bob", 3)} if held else {}), set()
+        return ({("ops-alerts", ("bob", "-", "-", _FROM)): ("id-bob", 3)} if held else {}), set()
 
     monkeypatch.setattr(mv.upstream_reads, "pg_head_versions", _heads)
     assert _move(_inp()).old_edges_kept is True
@@ -1317,7 +1328,7 @@ def test_a_move_preserves_a_source_written_while_the_destination_was_created(mon
     h = _Harness(monkeypatch, source=source)
     newer = source.model_copy(update={"value": "a newer fact", "version": source.version + 100})
 
-    async def set_destination(inp):
+    async def set_destination(inp: Any, **_: Any) -> Any:
         h.ch.memory_heads[identity_key(newer)] = build_memory_version_row(newer)
         return h.set_out
 

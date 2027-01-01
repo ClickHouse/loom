@@ -109,6 +109,7 @@ def test_publishing_a_skill_requires_an_independent_human_administrator(
         # The draft's text names no operation.
         "operations": [],
         "self_published": False,
+        "restored": False,
         "dry_run": False,
     }
     # The same decision again writes nothing and answers the same.
