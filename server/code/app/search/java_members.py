@@ -92,6 +92,17 @@ def _request(text: str) -> str:
     return request
 
 
+def _unresolved_type(text: str, owners: dict[str, CodeUnit]) -> bool:
+    # A missing receiver won't have a row to check. Treat capitalized
+    # words inside the sentence as possible types, even for plain names.
+    for sentence in re.split(r"(?<=[.?!])\s+", text):
+        _, _, rest = sentence.partition(" ")
+        words = set(re.findall(r"\b[A-Z]\w*\b", rest))
+        if words.difference(owners, ("I", "Java")):
+            return True
+    return False
+
+
 def select_java_members(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> tuple[int, ...]:
@@ -184,7 +195,9 @@ def select_java_members(
     # A weaker hit on the second receiver can leave just two strong hits
     # on the first. Unqualified calls do not settle that comparison.
     extra = set(owners).difference((left, right))
-    if extra & subjects or (not qualified and (extra or competing)):
+    if extra & subjects or (
+        not qualified and (extra or competing or _unresolved_type(text, owners))
+    ):
         return ()
     selected = tuple(hits.values())
     ids = tuple(ranked[i].unit_id for i in selected)

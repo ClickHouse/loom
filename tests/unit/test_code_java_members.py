@@ -173,6 +173,20 @@ async def test_a_second_setup_call_cannot_be_replaced_by_a_better_ranked_namesak
     assert not st.body_group
 
 
+@pytest.mark.parametrize("receiver", ["TreeLeaf", "Leaf", "Node"])
+async def test_an_unmatched_receiver_is_still_named(receiver: str) -> None:
+    rows = _rows()
+    rows[2] = _unit(3, "Trunk")
+    rows[6] = _unit(7, "Trunk", "measure")
+    question = (
+        f"I call weight() on TreeBranch then measure() on {receiver}. "
+        "What does the second call return?"
+    )
+    st = _state(1, 2)
+    assert await place_related(st, rows, question, []) is rows
+    assert not st.body_group
+
+
 @pytest.mark.parametrize(
     "question",
     [
