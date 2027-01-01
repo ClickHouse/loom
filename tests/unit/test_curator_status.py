@@ -22,6 +22,7 @@ import itertools
 import json
 import random
 import re
+import time
 import uuid
 from collections import Counter
 from collections.abc import Sequence
@@ -42,7 +43,7 @@ from server.core.ch_params import FIELD_BYTES, chunks, rendered_width
 from server.core.errors import BackendUnavailableError
 from server.core.field_classes import MASKED, Declaration
 from server.core.hashing import served_content_sha256
-from server.core.label_scope import LabelScope
+from server.core.label_scope import LabelScope, RequestedRow
 from server.core.tenant_pool import TenantPool
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -73,6 +74,7 @@ from server.memory.app import (
     stewardship,
 )
 from server.memory.app import curator_gates as gates
+from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.stewardship import Attention
 from server.memory.domain import context_layout
 from server.memory.domain import curator as codes
@@ -105,6 +107,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, principal
 from tests.unit.switch_state import switch_off, switch_stale
+from tests.unit.test_reads_wait_for_readable_revisions import _Publication
+from tests.unit.test_reads_wait_for_readable_revisions import _row as _journal_row
 from tests.unit.test_stewardship_assign import NS as WORLD_NS
 from tests.unit.test_stewardship_assign import ORG as WORLD_ORG
 from tests.unit.test_stewardship_assign import _World
@@ -7933,3 +7937,137 @@ async def test_a_kept_copy_counts_once_toward_the_scan_cap(
     assert (stale.unavailable, [i.memory_key for i in stale.items]) == ("", ["a", "b"])
     counted = await curator_status.count_sections(ORG, NS, ["stale"], 5)
     assert counted == {"stale": (2, "")}
+
+
+# ------------------------------------------- the wait for a revision the shadow still owes
+
+
+def _awaiting(
+    monkeypatch: pytest.MonkeyPatch, name: str, label_set: int, *, caller: bool = True
+) -> _Publication:
+    """A fact `a` linked to `b`, which ClickHouse holds as gone while Postgres owes it a
+    revision under `name`, of the shadow's `label_set`. The caller reads set 1; with no
+    `caller`, as in a pass, the scope holds no set."""
+    shadows = {naming.shadow_of(NS): (1,)} if caller else {}
+    _store(monkeypatch, rows=[_row(1, "a")], dangling=[("a", "b")])
+    world = _Publication(monkeypatch, LabelScope(targets=(NS,), shadows=shadows))
+    world.owed.append((name, 41, _journal_row(name, label_set)))
+    return world
+
+
+@pytest.mark.parametrize("sections", [["stale"], [], ["flagged", "stale"]])
+@pytest.mark.parametrize("name", [NS, naming.shadow_of(NS)], ids=["namespace", "read-set"])
+async def test_stale_waits_for_a_revision_under_each_name_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch, sections: list[str], name: str
+) -> None:
+    """Fails when a link reads as dangling while its target, written again, waits for
+    ClickHouse under a name the caller reads."""
+    _awaiting(monkeypatch, name, 1 if name != NS else 0)
+    with pytest.raises(ProjectionBehindError):
+        await _status(sections=sections)
+
+
+async def test_stale_does_not_wait_for_a_set_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a revision the caller does not read holds the answer."""
+    _awaiting(monkeypatch, naming.shadow_of(NS), 2)
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert [(i.memory_key, i.code) for i in stale.items] == [("a", "dangling_link")]
+
+
+async def test_a_call_without_stale_waits_for_no_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a section that judges no link takes on the wait of the one that does."""
+    world = _awaiting(monkeypatch, naming.shadow_of(NS), 1)
+    assert (await _status(sections=["pin"])).pin is not None
+    assert world.judged == 0
+
+
+@pytest.mark.parametrize("name", [NS, naming.shadow_of(NS)], ids=["namespace", "shadow"])
+async def test_a_pass_counts_no_stale_section_past_the_wait(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Fails when a pass counts a link as dangling while its target waits for ClickHouse,
+    or loses another section, or the whole pass, to that wait."""
+    world = _awaiting(monkeypatch, name, 2 if name != NS else 0, caller=False)
+    counted = await curator_status.count_sections(ORG, NS, ["flagged", "stale"], 20)
+    assert counted == {"stale": (0, codes.UNREADABLE), "flagged": (0, "")}
+    world.owed.clear()
+    assert await curator_status.count_sections(ORG, NS, ["stale"], 20) == {"stale": (1, "")}
+
+
+async def test_a_pass_waits_no_longer_than_its_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the wait for publication outlasts the time the pass has left."""
+    _awaiting(monkeypatch, NS, 0, caller=False)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 60_000)
+    async with asyncio.timeout(5):
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], 20, cap_s=0)
+    assert counted == {"stale": (0, codes.UNREADABLE)}
+
+    left: list[float] = []
+
+    async def count_sections(*_: Any, cap_s: float) -> dict[str, tuple[int, str]]:
+        left.append(cap_s)
+        return {}
+
+    async def mode_on(org: str, ns: str) -> bool:
+        return True
+
+    monkeypatch.setattr(curator_status, "count_sections", count_sections)
+    monkeypatch.setattr(gates, "mode_on", mode_on)
+    await worker._count(ORG, NS, time.monotonic() - 100, {}, {})
+    assert len(left) == len(codes.PASS_STEPS)
+    assert all(0 < s <= codes.PASS_SECONDS - 100 for s in left)
+
+
+async def test_stale_waits_for_no_shadow_read_only_through_a_publication_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version an open publication request lets in, which no read of this
+    section serves, names a shadow the answer waits for."""
+    shadow = naming.shadow_of(NS)
+    _store(monkeypatch, rows=[_row(1, "a")], dangling=[("a", "b")])
+    asked = RequestedRow(_id(9), 2, _sha(9), NS)
+    world = _Publication(monkeypatch, LabelScope(targets=(NS,), requested={shadow: (asked,)}))
+    world.owed.append((shadow, 41, None))
+    assert (await _status(sections=["stale"])).stale is not None
+
+
+async def test_stale_does_not_wait_for_a_version_only_a_publication_request_lets_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version of a set the caller reads only through an open publication
+    request holds the answer: this section serves no such version."""
+    shadow = naming.shadow_of(NS)
+    _store(monkeypatch, rows=[_row(1, "a")], dangling=[("a", "b")])
+    asked = RequestedRow(_id(9), 2, _sha(9), NS)
+    scope = LabelScope(targets=(NS,), shadows={shadow: (1,)}, requested={shadow: (asked,)})
+    world = _Publication(monkeypatch, scope)
+    version = {"memory_id": asked.memory_id, "content_sha256": asked.content_sha256}
+    world.owed.append((shadow, 41, _journal_row(shadow, 2) | version))
+    assert (await _status(sections=["stale"])).stale is not None
+
+
+async def test_a_pass_counts_the_sections_after_a_stale_wait_that_ran_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a wait that ran out leaves the pass no time for the steps after
+    `stale`, or ends it."""
+    _awaiting(monkeypatch, NS, 0, caller=False)
+    monkeypatch.setattr(gates, "mode_on", _always)
+    counts: dict[str, int] = {}
+    unavailable: dict[str, str] = {}
+    outcome = await worker._count(ORG, NS, time.monotonic(), counts, unavailable)
+    assert outcome == codes.OUTCOME_OK
+    assert unavailable == {"stale": codes.UNREADABLE}
+    assert {"flagged", "pin", "primer", "unpin"} <= set(counts)
+    # The wait's own bound, not the pass's time, is what ends it.
+    default_ms = type(settings).model_fields["pg_projection_wait_ms"].default
+    assert default_ms / 1000 < codes.PASS_SECONDS / 10
+
+
+async def _always(org: str, ns: str) -> bool:
+    return True

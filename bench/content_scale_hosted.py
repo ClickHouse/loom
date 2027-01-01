@@ -77,9 +77,34 @@ The legs (`--leg`, every one of the rung's by default):
   query drawn the same way, beside K neighbour orgs, each in a process of its own keeping
   `--neighbour-concurrency` whole-org searches running over a share of the held-out
   queries of its own (`share`), for K = 0 and each of `gates.NEIGHBOUR_COUNTS`.
-A search's reader is granted groups 0 to N - 1, N the fixed layout's group count or
-`gates.NARROWEST` of a granted namespace's groups, whichever is larger: every group of a
-fixed namespace and a narrow slice of the proportional and directory ones (`Run.caller`).
+- exhaustive, at H1: as the load passes each of the first namespace's sizes around
+  `content_exhaustive_rows` and each of `DECADES` (`sweep_rows`), its slice is trained on
+  the rows it holds and searched in the one-namespace class through each path, every code
+  row read and its lists as the server plans them: warm after a pass that warms it, uncut,
+  unhedged and with no query term, so each candidate statement is the code scan alone. Each
+  path's candidate statements' mean CPU and p50 and p99 come from every replica's query log,
+  and its recall@10 is counted as the recall check counts it, against each query's exact top
+  10 on the shard (`exact_top`). The setting in force is recorded beside the sweep, which
+  the gate holds to the largest size its rule picks.
+- cost, at H2, once the other legs are done: each class searched one search at a time as the
+  server runs it, deadlines included, its namespaces drawn as the latency leg draws them, by
+  a reader of `gates.COST_SHARE` of each namespace read whole. An uncut, unhedged pass by
+  that reader and by the latency legs' reader, which rescores and pages rows the first never
+  reads, fills the caches; then warm searches by both fill each shard's answer times with
+  warm answers alone, so the warm passes hedge as a warm server does (`warmed`). Every class
+  is then searched warm by each reader, and last by the first with the shards' caches
+  dropped, each search hedging and setting its cut-offs on the warm times as a cold search
+  among a warm server's many warm ones does, so a cold search's GETs include its hedge's
+  (`warm_times`). Each search's statements give its CPU by what it did, its GETs and the
+  bytes they returned, from every replica's query log (`spent`); beside them the search
+  service's vCPU read before the load (`Run.floor_vcpu`), the writer service's CPU over the
+  load from every replica's metric log, and the codes' bytes a chunk of the first namespace.
+  Each of `gates.COST_COMPONENTS` is priced a PB-month at the reference mix from those, at
+  the model's `cost_rates` (`priced`).
+A search's reader, the cost leg's reference reader aside, is granted groups 0 to N - 1, N
+the fixed layout's group count or `gates.NARROWEST` of a granted namespace's groups,
+whichever is larger: every group of a fixed namespace and a narrow slice of the proportional
+and directory ones (`Run.caller`).
 
 The results are saved after the load, each checkpoint and each leg, so a run that fails
 keeps what it measured. On the way out, whether the run ended or failed, it logs its spend,
@@ -127,10 +152,18 @@ from bench import content_scale_slices as slices
 from bench.content_scale_run import SCOPES, rig_generator
 from server.core import ch, content_directory, pg
 from server.embedding import content as content_embedding
-from server.knowledge.app import content_search, vector_training, window_settings
+from server.knowledge.app import (
+    content_bm25,
+    content_search,
+    vector_leg,
+    vector_training,
+    window_settings,
+)
 from server.knowledge.app import content_writer as cw
-from server.knowledge.domain import chunking
+from server.knowledge.domain import chunking, vector_lists
 from server.knowledge.domain.access_groups import AccessScope
+from server.knowledge.domain.content_search import HEDGE_AT, AnswerTimes
+from server.knowledge.domain.vector_lists import Candidate, Key, Rescored
 from server.knowledge.store import vector_codes
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
@@ -181,9 +214,10 @@ def refusal(args: argparse.Namespace) -> str | None:
     """Why a hosted run may not start, past its endpoints and its approval: the Postgres
     it runs under, the services it drops and the key it drops them with, the price its
     spend is logged at, its corpus, its legs, for the filtered leg the model file that
-    gives rung L's draw count at the narrowest share, and for H2's latency leg the model's
-    3x peak and a query for each neighbour. It starts on services of its own, so it never
-    resumes."""
+    gives rung L's draw count at the narrowest share, for H2's latency leg the model's 3x
+    peak and a query for each neighbour, for the cost leg the model's rates, and for the
+    exhaustive leg a threshold to sweep around. It starts on services of its own, so it
+    never resumes."""
     other = [leg for leg in legs(args) if leg not in gates.LEGS[args.rung]]
     if other:
         return f"rung {args.rung} has no {', '.join(other)} leg"
@@ -191,6 +225,12 @@ def refusal(args: argparse.Namespace) -> str | None:
         return "rung H2 runs on real vectors: --corpus real"
     if args.rung == "H2" and "latency" in legs(args) and (why := peak_refusal(args)):
         return why
+    if "cost" in legs(args):
+        rates = gates.Model.read(args.model).cost_rates
+        if missing := [name for name in gates.COST_RATES if name not in rates]:
+            return f"the cost leg prices at the model's rates: --model with {', '.join(missing)}"
+    if "exhaustive" in legs(args) and not settings.content_exhaustive_rows:
+        return "the exhaustive leg sweeps sizes around content_exhaustive_rows, which is 0"
     if not pg.enabled():
         return "the content shards run under the Postgres authority: set LOOM_PG_DSN"
     if args.resume:
@@ -416,8 +456,8 @@ class Run:
     keep: Callable[[Points], None] = lambda _: None
     # Rung H2's neighbour orgs' namespaces, by org.
     neighbours: Mapping[str, Mapping[str, content_directory.Entry]] = field(default_factory=dict)
-    # The threshold the settings give, read before a growth load sets it to 0: the org
-    # leg's searches run at it.
+    # The threshold the settings give, read before a growth or exhaustive load sets it to
+    # 0: the org leg's searches run at it and the exhaustive leg sweeps around it.
     exhaustive_rows: int = field(kw_only=True)
     # Each namespace's chunk rows by access group, and its namespace-wide documents' rows,
     # as loaded; and its rows that landed.
@@ -433,9 +473,16 @@ class Run:
     rows: Counter[str] = field(default_factory=Counter)
     points: Points = field(default_factory=list)
     io_pool: int = 0  # the search service's `max_io_thread_pool_size`, for the latency leg
+    # The search service's vCPU before the load, idle, for the cost leg: read after the
+    # peaks, it would count the replicas they added (`service_vcpu`).
+    floor_vcpu: float | None = None
     chunks: int = 0  # the ladder's own org's chunk rows loaded so far
     mirrored: Counter[str] = field(default_factory=Counter)  # each neighbour's documents
+    copies: int = 0  # the neighbours' chunk rows
     org_points: list[dict[str, Any]] = field(default_factory=list)
+    # When the load started and ended, Unix seconds: the cost leg reads the writer's CPU over
+    # it.
+    load_window: tuple[float, float] | None = None
 
     def count_directory(self, g: int, directory: str | None) -> None:
         """Count a document of the directory namespace's group `g` by its directory, if `g`
@@ -453,13 +500,13 @@ class Run:
 
     @functools.cached_property
     def caller(self) -> frozenset[bytes]:
-        """The latency and org legs' reader: groups 0 to N - 1, N the fixed layout's group
-        count or `gates.NARROWEST` of a granted namespace's groups, whichever is larger.
-        That is every group of a fixed namespace and a narrow slice of the proportional and
-        directory ones, beside their namespace-wide documents. In the proportional namespace
-        the slice holds about that share of the rows; the directory namespace's groups
-        differ in size, so there it holds what their directories do. All of a granted
-        namespace's groups would be a principal a group, ten million at H2."""
+        """The latency, org, exhaustive and cost legs' reader: groups 0 to N - 1, N the fixed
+        layout's group count or `gates.NARROWEST` of a granted namespace's groups, whichever
+        is larger. That is every group of a fixed namespace and a narrow slice of the
+        proportional and directory ones, beside their namespace-wide documents. In the
+        proportional namespace the slice holds about that share of the rows; the directory
+        namespace's groups differ in size, so there it holds what their directories do. All
+        of a granted namespace's groups would be a principal a group, ten million at H2."""
         narrow = max(math.ceil(self.layouts[ns].groups * gates.NARROWEST) for ns in GRANTED)
         return load.reader(range(max(self.layouts[FIXED].groups, narrow)))
 
@@ -627,17 +674,31 @@ async def _on_stack(
     )
     if args.rung == "H1" and "latency" in chosen:  # read before the load, which takes days
         run.io_pool = await io_pool_width((await _clients(run))[0])
+    if "cost" in chosen:
+        run.floor_vcpu = await service_vcpu((await _clients(run))[0])
     growth = "growth" in chosen
-    marking = [f for leg, f in (("growth", checkpoint), ("org", org_point)) if leg in chosen]
+    # What each leg measures as the first namespace's rows pass each of its marks.
+    marking: dict[int, list[Callable[[Run, int], Awaitable[None]]]] = defaultdict(list)
+    for leg, point in (("growth", checkpoint), ("org", org_point)):
+        if leg in chosen:
+            for n in args.checkpoints or CHECKPOINTS[args.rung]:
+                marking[n].append(point)
+    if "exhaustive" in chosen:
+        for n in sweep_rows(run.exhaustive_rows):
+            marking[n].append(sweep_point)
 
     async def at_mark(n: int) -> None:
-        for point in marking:
+        for point in marking[n]:
             await point(run, n)
 
-    marks = (args.checkpoints or CHECKPOINTS[args.rung]) if marking else ()
-    exhaustive = overridden("content_exhaustive_rows", 0) if growth else contextlib.nullcontext()
+    # A slice below the settings' threshold trains too, so the growth leg has lists to
+    # measure and the exhaustive leg lists to time beside its scan.
+    trains = growth or "exhaustive" in chosen
+    exhaustive = overridden("content_exhaustive_rows", 0) if trains else contextlib.nullcontext()
     with exhaustive, overridden("content_writer_idle_release_seconds", HOLD_S):
-        results["loaded"] = await load_corpus(run, marks, at_mark)
+        started = time.time()
+        results["loaded"] = await load_corpus(run, sorted(marking), at_mark)
+        run.load_window = (started, time.time())
         # Every slice a later leg reads, trained on its rows while the load's writers hold
         # their buckets; then the whole corpus's point, unless the last checkpoint already
         # measured every row.
@@ -656,6 +717,9 @@ async def _on_stack(
         await filtered(run, rng)
     if "latency" in chosen:
         results["latency"] = await (latency(run) if args.rung == "H1" else peak(run, rng))
+    if "cost" in chosen:
+        save(results)
+        results["cost"] = await cost(run, rng)
 
 
 def _by_namespace(docs: Sequence[corpus.Document]) -> dict[str, list[corpus.Document]]:
@@ -751,6 +815,7 @@ async def mirror(run: Run, docs: Sequence[corpus.Document]) -> None:
         for ns, taken in _by_namespace(docs).items():
             got = await load.write_batch(entries[ns], taken, run.layouts[ns])
             run.mirrored[org] += got.documents
+            run.copies += got.chunks
 
 
 async def _clients(
@@ -941,18 +1006,27 @@ def tag_of(pass_id: str, search: int) -> str:
     return f"content-ladder:{pass_id}:{search}"
 
 
+async def _pass_rows(
+    client: ch.ContentShardClient, pass_id: str, sql: str
+) -> dict[int, list[dict[str, Any]]]:
+    """The rows of `sql`, a read of the query log by a pass's tags, in pass `pass_id`, by
+    search, from every replica, read once the pass is done."""
+    await client.execute(f"SYSTEM FLUSH LOGS ON CLUSTER '{settings.ch_cluster}'")
+    prefix = tag_of(pass_id, 0)[:-1]
+    params = {"prefix": prefix, "pattern": f"{prefix}([0-9]+)"}
+    out: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for r in await client.query_all(sql.format(log=_cluster("system.query_log")), params):
+        out[int(r["search"])].append(r)
+    return out
+
+
 async def statements(
     client: ch.ContentShardClient, pass_id: str
 ) -> dict[int, list[load.Statement]]:
     """Each search's statements in pass `pass_id`, by search, from every replica's query
     log, read once the pass is done."""
-    await client.execute(f"SYSTEM FLUSH LOGS ON CLUSTER '{settings.ch_cluster}'")
-    prefix = tag_of(pass_id, 0)[:-1]
-    params = {"prefix": prefix, "pattern": f"{prefix}([0-9]+)"}
-    out: dict[int, list[load.Statement]] = defaultdict(list)
-    for r in await client.query_all(_STATEMENTS.format(log=_cluster("system.query_log")), params):
-        out[int(r["search"])].append(load.statement_of(r))
-    return out
+    rows = await _pass_rows(client, pass_id, _STATEMENTS)
+    return {search: [load.statement_of(r) for r in found] for search, found in rows.items()}
 
 
 async def io_pool_width(client: ch.ContentShardClient) -> int:
@@ -1037,6 +1111,15 @@ def unhedged() -> Iterator[None]:
     """No statement of this process's searches hedged: a pass whose statements are timed
     would count a hedge's duplicate and the loser it cancels."""
     with mock.patch.object(content_search, "_percentile", lambda *_: None):
+        yield
+
+
+@contextlib.contextmanager
+def warm_times() -> Iterator[None]:
+    """This process's answer and stage times kept as they stand: each search of the block
+    hedges and sets its cut-offs on them and adds none of its own, as a cold search among a
+    warm server's many warm ones does."""
+    with mock.patch.object(AnswerTimes, "add", lambda *_: None):
         yield
 
 
@@ -1259,6 +1342,178 @@ async def burst(
         section["searches"][c] = len(answers)
         section["partial"][c] = sum(a.partial is not None for a in answers)
     return section, list(found.values())
+
+
+# --- the exhaustive threshold (H1) --------------------------------------------------------
+# The sweep's sizes, `content_exhaustive_rows` times each, and the decades beside them, so a
+# setting far off still leaves a measured size that fits and a larger one that does not:
+# the gate's rule takes the largest that fits once a larger one was measured.
+SWEEP = (0.25, 0.5, 1.0, 2.0, 4.0)
+DECADES = (10**5, 10**7)
+# `content_exhaustive_rows` while the sweep times the exhaustive path: a slice the load took
+# past its mark is read whole too.
+EVERY_ROW = 2**62
+
+
+def sweep_rows(setting: int) -> list[int]:
+    """The first namespace's rows at which the exhaustive leg times both paths, smallest
+    first."""
+    return sorted({round(setting * f) for f in SWEEP} | set(DECADES))
+
+
+@contextlib.contextmanager
+def vector_alone() -> Iterator[None]:
+    """This block's searches with no query term: each shard is sent its vector leg alone, so
+    a candidate statement's time and CPU are its code scan's."""
+    with mock.patch.object(content_bm25, "query_terms", lambda text: []):
+        yield
+
+
+@dataclass
+class Watched:
+    """What a search did, counted around the server's functions: its rescoring rounds and
+    the candidates they rescored (`vector_leg.rescore_round`), and the query ids of the
+    hedges it sent, each the statement `content_search.hedged` sends on a new connection
+    (`_fresh_client`)."""
+
+    rounds: int = 0
+    rescored: list[Rescored] = field(default_factory=list)
+    hedges: set[str] = field(default_factory=set)
+
+
+@contextlib.contextmanager
+def watching(found: Watched) -> Iterator[None]:
+    """The search this block runs, counted into `found`."""
+    rescore_round = vector_leg.rescore_round
+    fresh_client, query_id = content_search._fresh_client, content_search._query_id
+    # `hedged` takes the hedge's query id right after its new connection, with no await
+    # between them.
+    hedging = False
+
+    async def rescored(batch: Sequence[Candidate], send: vector_leg.Send) -> list[Rescored]:
+        found.rounds += 1
+        got = await rescore_round(batch, send)
+        found.rescored.extend(got)
+        return got
+
+    async def fresh(shard: int) -> ch.ContentShardClient:
+        nonlocal hedging
+        client = await fresh_client(shard)
+        hedging = True
+        return client
+
+    def next_id() -> str:
+        nonlocal hedging
+        taken = query_id()
+        if hedging:
+            found.hedges.add(taken)
+            hedging = False
+        return taken
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(vector_leg, "rescore_round", rescored))
+        stack.enter_context(mock.patch.object(content_search, "_fresh_client", fresh))
+        stack.enter_context(mock.patch.object(content_search, "_query_id", next_id))
+        yield
+
+
+async def exact_top(
+    client: ch.ContentShardClient,
+    entry: content_directory.Entry,
+    vector: np.ndarray,
+    caller: frozenset[bytes],
+) -> list[tuple[Key, float]]:
+    """The slice's exact top 10 for `vector` as `caller` reads it, ranked as the recall
+    check ranks it (`vector_codes.truth_sql`, over `content_recall_truth_rows` rows) and
+    bounded by `slices.SCAN_S`: none where fewer than 10 of those rows are readable and the
+    slice may hold more, a query the recall check leaves out."""
+    depth, rows = vector_lists.RESCORE_DEPTH, settings.content_recall_truth_rows
+    scope = AccessScope(caller, ordinary=frozenset({entry.ns_id}))
+    sql, params = vector_codes.truth_sql(
+        entry.org_id, entry.ns_id, entry.models[0], vector, scope, rows=rows, depth=depth
+    )
+    with ch.statement_timeout(slices.SCAN_S):
+        found, ranked = await vector_codes.truth(
+            client, sql, params, ns_id=entry.ns_id, threads=slices.TRUTH_THREADS
+        )
+    return [] if len(found) < depth and ranked >= rows else found
+
+
+@dataclass(frozen=True)
+class Swept:
+    """A search of the sweep: the statements it sent and the candidates it rescored."""
+
+    statements: list[load.Statement]
+    rescored: list[Rescored]
+
+
+async def swept(run: Run, texts: Sequence[str]) -> list[Swept]:
+    """Each of `texts` searched once in the one-namespace class, warm after a pass that
+    warms it, uncut, unhedged and with its vector leg alone: its statements and the
+    candidates it rescored."""
+    warm, pass_id = uuid.uuid4().hex, uuid.uuid4().hex
+    watched = []
+    with load.generator_embeds(run.source.queries), vector_alone(), unhedged(), uncut():
+        for i, text in enumerate(texts):
+            await searched(run, "one", text, tag_of(warm, i))
+        for i, text in enumerate(texts):
+            found = Watched()
+            with watching(found):
+                await searched(run, "one", text, tag_of(pass_id, i))
+            watched.append(found)
+    search, _ = await _clients(run)
+    by = await statements(search, pass_id)
+    return [Swept(by.get(i, []), w.rescored) for i, w in enumerate(watched)]
+
+
+def sweep_figures(
+    found: Sequence[Swept], truth: Sequence[Sequence[tuple[Key, float]]]
+) -> dict[str, float]:
+    """A path's figures: the mean CPU-seconds and the p50 and p99 of its candidate
+    statements that ran to their end, and its recall@10 as the recall check counts it, the
+    rows of each query's exact top 10 it rescored. A search that lost its statement rescored
+    none, so it counts against the recall. RuntimeError when no candidate statement ran to
+    its end, or no query has an exact top."""
+    ran = [s for f in found for s in f.statements if s.round == "candidates" and not s.failed]
+    if not ran:
+        raise RuntimeError("no candidate statement of the sweep ran to its end")
+    wanted = hits = 0
+    for f, top in zip(found, truth, strict=True):
+        kth = vector_lists.kth_score(r.score for r in f.rescored)
+        w, h = vector_lists.recall_counts(top, {r.candidate.key for r in f.rescored}, kth)
+        wanted, hits = wanted + w, hits + h
+    if not wanted:
+        raise RuntimeError("the sweep's slice holds no exact top for its queries")
+    ms = [s.ms for s in ran]
+    return {
+        "cpu_s": float(np.mean([s.cpu_s for s in ran])),
+        "p50_ms": float(np.quantile(ms, 0.5)),
+        "p99_ms": float(np.quantile(ms, 0.99)),
+        "recall": hits / wanted,
+    }
+
+
+async def sweep_point(run: Run, n: int) -> None:
+    """The exhaustive leg at `n` rows of the first namespace: its slice trained on the rows
+    it holds, each of the first `--latency-queries` queries' exact top 10 ranked, then each
+    path's row, the exhaustive path's with every code row read and the lists' as the server
+    plans them, saved as each is measured beside the setting in force."""
+    await trained_at_rows(run, [FIXED])
+    entry = run.entries[FIXED]
+    search, _ = await _clients(run)
+    texts = run.query_texts
+    truth = [
+        await exact_top(search, entry, q.vector, run.caller)
+        for q in run.source.queries[: len(texts)]
+    ]
+    section = run.results.setdefault("exhaustive", {"sweep": [], "setting": run.exhaustive_rows})
+    for path, threshold in (("exhaustive", EVERY_ROW), ("lists", 0)):
+        with overridden("content_exhaustive_rows", threshold):
+            figures = sweep_figures(await swept(run, texts), truth)
+        row = {"path": path, "rows": n, "slice_rows": run.rows[FIXED], **figures}
+        section["sweep"].append(row)
+        run.save(run.results)
+        print(f"exhaustive sweep: {row}", flush=True)
 
 
 # --- rung H2 ------------------------------------------------------------------------------
@@ -1602,6 +1857,309 @@ async def neighbours(
             if process.is_alive():
                 process.terminate()
                 await asyncio.to_thread(process.join)
+
+
+# --- the cost (H2) ------------------------------------------------------------------------
+HOURS_A_MONTH = 730.0
+# How far past a window's start a service's metric log may begin and still hold the window's
+# CPU: it takes a row a second.
+METRIC_SLACK_S = 60.0
+# Each statement of a pass of searches, tagged `<pass>:<search>`, from every replica, with
+# what the cost leg prices it by.
+_SPENT = (
+    "SELECT toUInt32(extract(log_comment, {{pattern:String}})) AS search, tables, query_id, "
+    "(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6 "
+    "AS cpu_s, ProfileEvents['DiskS3GetObject'] AS gets, result_bytes, "
+    "ProfileEvents['CachedReadBufferReadFromSourceBytes'] AS fetched_bytes FROM {log} "
+    "WHERE event_date >= yesterday() AND type IN ('QueryFinish', 'ExceptionWhileProcessing') "
+    "AND is_initial_query AND position(log_comment, {{prefix:String}}) > 0"
+)
+# A service's vCPU, each replica's as its cgroup limits it.
+_VCPU = "SELECT sum(value) AS vcpu FROM {log} WHERE metric = 'CGroupMaxCPU'"
+# A service's CPU over a window, from every replica's metric log, with the window's first
+# row there: a log that no longer holds the window's start misses its CPU.
+_SERVICE_CPU = (
+    "SELECT count() AS n, toUnixTimestamp(min(event_time)) AS first, "
+    "sum(ProfileEvent_UserTimeMicroseconds + ProfileEvent_SystemTimeMicroseconds) / 1e6 "
+    "AS cpu_s FROM {log} WHERE event_date >= toDate(toDateTime({{since:UInt32}})) "
+    "AND event_time >= toDateTime({{since:UInt32}}) AND event_time < toDateTime({{until:UInt32}})"
+)
+
+
+@dataclass(frozen=True)
+class Spent:
+    """What a search's statements spent, from every replica's query log: the candidate
+    statements' CPU-seconds and the rescoring statements', the hedges left out of both, the
+    hedges', and every statement's; their GETs, the bytes they returned and the bytes the
+    caches read from the object store; and the search's rescoring rounds."""
+
+    candidates_cpu_s: float = 0.0
+    rescoring_cpu_s: float = 0.0
+    hedged_cpu_s: float = 0.0
+    cpu_s: float = 0.0
+    gets: int = 0
+    result_bytes: int = 0
+    fetched_bytes: int = 0
+    rounds: int = 0
+
+    @property
+    def extra_rounds_cpu_s(self) -> float:
+        """The rescoring past the first round, each round rescoring as many candidates."""
+        return self.rescoring_cpu_s * (self.rounds - 1) / self.rounds if self.rounds else 0.0
+
+
+async def spent(
+    client: ch.ContentShardClient, pass_id: str, watched: Sequence[Watched]
+) -> list[Spent]:
+    """What each search of pass `pass_id` spent, in order, `watched` saying what each did."""
+    rows = await _pass_rows(client, pass_id, _SPENT)
+    out = []
+    for i, w in enumerate(watched):
+        candidates = rescoring = hedged = cpu = 0.0
+        gets = result = fetched = 0
+        for r in rows.get(i, []):
+            cpu_s = float(r["cpu_s"])
+            cpu += cpu_s
+            gets += int(r["gets"])
+            result += int(r["result_bytes"])
+            fetched += int(r["fetched_bytes"])
+            if r["query_id"] in w.hedges:
+                hedged += cpu_s
+            elif (kind := load.round_of(r["tables"])) == "candidates":
+                candidates += cpu_s
+            elif kind == "vectors":
+                rescoring += cpu_s
+        out.append(
+            Spent(
+                candidates_cpu_s=candidates,
+                rescoring_cpu_s=rescoring,
+                hedged_cpu_s=hedged,
+                cpu_s=cpu,
+                gets=gets,
+                result_bytes=result,
+                fetched_bytes=fetched,
+                rounds=w.rounds,
+            )
+        )
+    return out
+
+
+async def cost_pass(
+    run: Run,
+    cls: str,
+    scopes: Sequence[Sequence[str]],
+    caller: frozenset[bytes],
+    cache: load.Cache,
+) -> list[Spent]:
+    """Each of the first `--latency-queries` queries searched once in class `cls`, over its
+    namespaces in `scopes`, by `caller`, in `cache`'s state, as the server runs it: what
+    each spent."""
+    pass_id, watched = uuid.uuid4().hex, []
+    for i, (namespaces, text) in enumerate(zip(scopes, run.query_texts, strict=True)):
+        await drop_caches(run, cache)
+        found = Watched()
+        with watching(found):
+            await search_once(
+                load.ORG, namespaces, text, caller, whole_org=cls == "org", tag=tag_of(pass_id, i)
+            )
+        watched.append(found)
+    search, _ = await _clients(run)
+    return await spent(search, pass_id, watched)
+
+
+async def warmed(
+    run: Run,
+    scopes: Mapping[str, Sequence[Sequence[str]]],
+    callers: Sequence[frozenset[bytes]],
+) -> None:
+    """One uncut, unhedged pass of each class's searches over its namespaces in `scopes`, by
+    each of `callers`, to fill the caches, its times then forgotten; then warm passes by
+    each until every shard they reach has timed `content_hedge_min_samples` candidate
+    answers. RuntimeError when that many passes leave one short."""
+    shards = {
+        shard
+        for found in scopes.values()
+        for namespaces in found
+        for ns in namespaces
+        for shard in run.entries[ns].shard_ids()
+    }
+
+    def short() -> list[int]:
+        candidates = content_search.CANDIDATES
+        return sorted(
+            s for s in shards if content_search._percentile(s, candidates, HEDGE_AT) is None
+        )
+
+    pass_id = uuid.uuid4().hex
+
+    async def one_pass() -> None:
+        for caller in callers:
+            for cls, found in scopes.items():
+                for i, (namespaces, text) in enumerate(zip(found, run.query_texts, strict=True)):
+                    tag = tag_of(pass_id, i)
+                    await search_once(
+                        load.ORG, namespaces, text, caller, whole_org=cls == "org", tag=tag
+                    )
+
+    # The first search of each query may read what no cache holds: no warm answer time, and
+    # a deadline would cut its statements before they read every list.
+    with unhedged(), uncut():
+        await one_pass()
+    content_search.reset()
+    for _ in range(settings.content_hedge_min_samples):
+        await one_pass()
+        if not short():
+            return
+    raise RuntimeError(f"shards {short()} timed too few answers to hedge after the warm passes")
+
+
+async def service_vcpu(client: ch.ContentShardClient) -> float | None:
+    """The vCPU of the service `client` reaches; None where its replicas publish none."""
+    [row] = await client.query_all(_VCPU.format(log=_cluster("system.asynchronous_metrics")))
+    return float(row["vcpu"]) or None
+
+
+async def ingest_cpu_s_a_chunk(run: Run, client: ch.ContentShardClient) -> float | None:
+    """The writer service's CPU-seconds a chunk row the load wrote, the neighbours' copies
+    included, with its merges and trainings, from every replica's metric log over the load;
+    None when the log no longer holds the load's start."""
+    if run.load_window is None or not run.chunks + run.copies:
+        return None
+    since, until = run.load_window
+    await client.execute(f"SYSTEM FLUSH LOGS ON CLUSTER '{settings.ch_cluster}'")
+    params = {"since": int(since), "until": math.ceil(until)}
+    [row] = await client.query_all(_SERVICE_CPU.format(log=_cluster("system.metric_log")), params)
+    if not int(row["n"]) or int(row["first"]) > since + METRIC_SLACK_S:
+        print("the writer's metric log no longer holds the load's start", file=sys.stderr)
+        return None
+    return float(row["cpu_s"]) / (run.chunks + run.copies)
+
+
+@dataclass(frozen=True)
+class CostFigures:
+    """What the cost leg measured, a search at the reference mix by the reference reader
+    unless named otherwise: its candidate statements' CPU-seconds, and a whole reader's; its
+    hedges'; its rescoring past the first round; every statement's; a cold search's GETs,
+    its hedge's included, and a cold GET's bytes (None: no GET); the bytes its statements
+    returned; the codes' bytes a chunk (None: no code row); the search service's vCPU before
+    the load (None: none published); and the writer service's CPU-seconds a chunk over the
+    load (None: not read)."""
+
+    candidate_cpu_s: float
+    whole_candidate_cpu_s: float
+    hedged_cpu_s: float
+    extra_rounds_cpu_s: float
+    cpu_s: float
+    cold_gets: float
+    bytes_a_get: float | None
+    result_bytes: float
+    scanned_bytes_a_chunk: float | None
+    floor_vcpu: float | None
+    ingest_cpu_s_a_chunk: float | None
+
+
+def priced(f: CostFigures, rates: Mapping[str, float]) -> dict[str, float]:
+    """Each of `gates.COST_COMPONENTS`' dollars a PB-month from `f` at the model's `rates`
+    (`gates.COST_RATES`). A busy vCPU is provisioned `vcpu_a_busy_vcpu` times over; the
+    search service keeps its idle vCPU in each of a PB's warehouses where the searches keep
+    fewer busy; the warm set is the codes of the chunks searched within the warm window,
+    read in again at a cold GET's bytes `warm_refills_a_day` times a day. A component whose
+    figure was not measured is left out, so the gate fails it as not measured."""
+    searches = rates["searches_a_pb_second"]
+    provisioned = rates["vcpu_a_busy_vcpu"]
+    vcpu_month = rates["vcpu_hour_usd"] * HOURS_A_MONTH
+
+    def cpu(cpu_s: float) -> float:
+        """A search's CPU-seconds as the vCPU provisioned for them, a month."""
+        return cpu_s * searches * provisioned * vcpu_month
+
+    def each_search(amount: float, price: float) -> float:
+        """`amount` a search, at `price` each, over a month's searches."""
+        return amount * searches * HOURS_A_MONTH * 3600 * price
+
+    out = {
+        "candidate-scan CPU": cpu(f.whole_candidate_cpu_s),
+        "restricted readers' extra probing": cpu(
+            max(0.0, f.candidate_cpu_s - f.whole_candidate_cpu_s)
+        ),
+        "hedged statements": cpu(f.hedged_cpu_s),
+        "extra rescoring rounds": cpu(f.extra_rounds_cpu_s),
+        "object-storage requests": each_search(f.cold_gets * rates["cold_share"], rates["get_usd"]),
+        "bytes transferred": each_search(f.result_bytes / 1e9, rates["transfer_gb_usd"]),
+    }
+    if f.scanned_bytes_a_chunk is not None:
+        warm = f.scanned_bytes_a_chunk * rates["chunks_a_pb"] * rates["active_share"]
+        out["warm-set cache"] = warm / 1e9 * rates["cache_gb_month_usd"]
+        if f.bytes_a_get:
+            fills = rates["warm_refills_a_day"] * HOURS_A_MONTH / 24
+            out["replica starts and recovery"] = fills * warm / f.bytes_a_get * rates["get_usd"]
+    if f.floor_vcpu is not None:
+        idle = f.floor_vcpu * rates["warehouses_a_pb"] - f.cpu_s * searches * provisioned
+        out["idle elastic replicas"] = max(0.0, idle) * vcpu_month
+    if f.ingest_cpu_s_a_chunk is not None:
+        chunks = rates["ingest_chunks_a_pb_second"]
+        out["ingestion and merges"] = f.ingest_cpu_s_a_chunk * chunks * provisioned * vcpu_month
+    return out
+
+
+def mixed(by_class: Mapping[str, Sequence[Spent]], figure: Callable[[Spent], float]) -> float:
+    """The mean `figure` a search over each class's searches, weighed by the reference
+    mix."""
+    mix = gates.MIXES[gates.COST_MIX]
+    return sum(share * float(np.mean([figure(s) for s in by_class[c]])) for c, share in mix.items())
+
+
+async def cost(run: Run, rng: np.random.Generator) -> dict[str, Any]:
+    """Rung H2's cost leg (the module docstring): each component's dollars a PB-month, the
+    codes' bytes a chunk, and the figures they were priced from."""
+    search, writer = await _clients(run)
+    ingest = await ingest_cpu_s_a_chunk(run, writer)
+    entry = run.entries[FIXED]
+    [codes] = (
+        await slices.table_bytes(search, entry.org_id, entry.ns_id, ("vector_codes",))
+    ).values()
+    reference = load.reader(range(math.ceil(run.layouts[FIXED].groups * gates.COST_SHARE)))
+    scopes = {cls: [drawn(cls, rng) for _ in run.query_texts] for cls in gates.CLASSES}
+    passes: dict[str, dict[str, list[Spent]]] = {"reference": {}, "whole": {}, "cold": {}}
+    with load.generator_embeds(run.source.queries):
+        # The latency legs' reader rescores the vectors and pages the passages of groups the
+        # reference reader never reads, so the caches are filled for both: its pass below
+        # reads warm, and the times the cold pass hedges and cuts on are warm times alone.
+        await warmed(run, scopes, (reference, run.caller))
+        for name, caller in (("reference", reference), ("whole", run.caller)):
+            for cls in gates.CLASSES:
+                passes[name][cls] = await cost_pass(run, cls, scopes[cls], caller, load.Cache.WARM)
+        # A hedge of a cold statement repeats its GETs on another replica. Past a cold share
+        # of 1 - SET_ASIDE_AT a server would set aside cold stage times and cut a cold
+        # search's candidates sooner, and past 1 - HEDGE_AT its p95 would sit among cold
+        # answers, so the GETs and the hedged statements are priced above what it would
+        # send.
+        with warm_times():
+            for cls in gates.CLASSES:
+                passes["cold"][cls] = await cost_pass(
+                    run, cls, scopes[cls], reference, load.Cache.COLD_DATA
+                )
+    warm, cold = passes["reference"], passes["cold"]
+    gets = sum(s.gets for found in cold.values() for s in found)
+    fetched = sum(s.fetched_bytes for found in cold.values() for s in found)
+    figures = CostFigures(
+        candidate_cpu_s=mixed(warm, lambda s: s.candidates_cpu_s),
+        whole_candidate_cpu_s=mixed(passes["whole"], lambda s: s.candidates_cpu_s),
+        hedged_cpu_s=mixed(warm, lambda s: s.hedged_cpu_s),
+        extra_rounds_cpu_s=mixed(warm, lambda s: s.extra_rounds_cpu_s),
+        cpu_s=mixed(warm, lambda s: s.cpu_s),
+        cold_gets=mixed(cold, lambda s: s.gets),
+        bytes_a_get=fetched / gets if gets else None,
+        result_bytes=mixed(warm, lambda s: s.result_bytes),
+        scanned_bytes_a_chunk=codes["bytes"] / codes["rows"] if codes["rows"] else None,
+        floor_vcpu=run.floor_vcpu,
+        ingest_cpu_s_a_chunk=ingest,
+    )
+    return {
+        "components": priced(figures, run.model.cost_rates),
+        "scanned_bytes_a_chunk": figures.scanned_bytes_a_chunk,
+        "figures": asdict(figures),
+    }
 
 
 # --- the services -------------------------------------------------------------------------

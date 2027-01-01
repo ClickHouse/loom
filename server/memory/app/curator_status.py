@@ -36,8 +36,9 @@ review and lists those whose cited document the request's label condition keeps,
 with the question it answers and the passage it quotes (`curator_draft_status`). Under
 the Postgres memory authority the reads start once ClickHouse holds every revision the
 namespace committed that the caller's label scope admits
-(`pg_validation.published_reads`); past that wait, or with Postgres down, the call
-answers that 503. No model is called and nothing is written. A process computes
+(`pg_validation.published_reads`), and with `stale` asked every such revision under the
+derived shadow too; past that wait, or with Postgres down, the call answers that 503. No
+model is called and nothing is written. A process computes
 `CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the calls
 together hold a part of its ClickHouse pool and a call past them waits its turn. Before
 its first read a call decides its store figures by its label scope of the namespace and
@@ -65,7 +66,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.auth import context as auth_context
-from server.core import label_scope, request_work
+from server.core import label_scope, naming, request_work
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.label_scope import LabelScope
@@ -254,7 +255,15 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
     served = await _figures_served(input.org, input.namespace, scope)
     # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
     # no part of the pool.
-    async with pg_validation.published_reads(input.org, [input.namespace], scope=scope), _turn():
+    names, judged = [input.namespace], scope
+    if "stale" in (input.sections or codes.STATUS_SECTIONS):
+        # A link is judged by the rows at its ends under every name the caller reads, and
+        # a memory written again under a label and not yet in ClickHouse reads as gone. No
+        # version a publication request lets in is served here, so none is waited for.
+        judged = label_scope.without_requested(scope)
+        readable = label_scope.read_names(judged, table="loom.memory")
+        names = list(dict.fromkeys([*names, *readable]))
+    async with pg_validation.published_reads(input.org, names, scope=judged), _turn():
         return await _status(input, served=served)
 
 
@@ -649,14 +658,36 @@ def _last_pass(row: Any) -> CuratorLastPass:
 
 
 async def count_sections(
-    org: str, ns: str, sections: Collection[str], limit: int
+    org: str, ns: str, sections: Collection[str], limit: int, *, cap_s: float | None = None
 ) -> dict[str, tuple[int, str]]:
     """What a scheduled pass stores of each of `sections`: the number of findings the
     section lists, at most `limit` (the pending proposals for `proposals`, 1 for a
     `primer` over a startup budget), and the code of a section that cannot be computed.
     The sections are read one after the other, then one read cites the live revision of
     every fact they list, as for the answer but with no hash, and each counts the facts
-    the answer shows (`_shown`). No fact a section lists is returned."""
+    the answer shows (`_shown`). No fact a section lists is returned. `stale` waits
+    until ClickHouse holds every revision under the namespace and its derived shadow but
+    a parked one, no longer than `cap_s`; past that wait it is `unreadable`, and the
+    others are counted in the time the pass has left."""
+    out: dict[str, tuple[int, str]] = {}
+    async with contextlib.AsyncExitStack() as held:
+        if "stale" in sections:
+            # A pass has no caller, and a link is judged by the rows of every label set
+            # under both names.
+            wait = pg_validation.published_reads(org, naming.key_names(ns), cap_s=cap_s)
+            try:
+                await held.enter_async_context(wait)
+            except pg_validation.UNPUBLISHED_ERRORS as e:
+                degradations.partial("curator.status", "links_unread", e)
+                out["stale"] = (0, codes.UNREADABLE)
+                sections = [s for s in sections if s != "stale"]
+        return out | await _counted(org, ns, sections, limit)
+
+
+async def _counted(
+    org: str, ns: str, sections: Collection[str], limit: int
+) -> dict[str, tuple[int, str]]:
+    """`count_sections` once its wait is over."""
     out: dict[str, tuple[int, str]] = {}
     if "proposals" in sections:
         queue = await _proposals(org, ns)

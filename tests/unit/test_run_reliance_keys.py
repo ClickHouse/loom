@@ -26,7 +26,9 @@ import pytest
 
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY
 from server.tasks.api.models_run import RunRelianceInput
+from server.tasks.domain.reliance import Reported
 from server.tasks.store import runs as runs_store
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_run_ledger import (
     T0,
     _counted_judgment,
@@ -35,7 +37,9 @@ from tests.unit.test_run_ledger import (
     _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
     env,  # noqa: F401 — the fixture `ledger` takes
 )
-from tests.unit.test_run_reliance import _readable
+from tests.unit.test_run_reads_statement_sql import _opened
+from tests.unit.test_run_reads_statement_sql import _run_row as _ledger_row
+from tests.unit.test_run_reliance import _readable, _receipt
 from tests.unit.test_run_stored_keys import (
     ITEM,
     _behind,
@@ -412,6 +416,163 @@ def test_a_request_whose_receipts_under_its_keys_are_all_hidden_answers_as_one_t
         answers.append(_answered(h, caplog, request_id="q1", keys=["secret:read"]))
     assert answers[0] == answers[1]
     assert answers[0][0]["found"] is False
+
+
+# The settings a statement's limits are sent as, which a read made under the caller-shaped
+# ceilings carries lowered to them.
+_LIMITS = (
+    "max_rows_to_read",
+    "max_memory_usage",
+    "read_overflow_mode",
+    "max_bytes_before_external_group_by",
+)
+
+
+class _LimitedCH(KeptCH):
+    """KeptCH whose reads carry the limits the client sends them with
+    (`ch.statement_settings`), with the settings of `extra`, and whose cap errors answer
+    as the client answers them."""
+
+    def __init__(self, path: Path, *setup: str, config: Path | None = None) -> None:
+        super().__init__(path, *setup, config=config)
+        self.extra: dict[str, Any] = {}
+
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        settings: Any = None,
+        external_data: Any = None,
+    ) -> list[Any]:
+        from server.core import ch as ch_core
+
+        sent = ch_core.statement_settings(sql, settings)
+        limits = {k: v for k, v in sent.items() if k in _LIMITS} | self.extra
+        try:
+            return await super().query_all(
+                sql, params, settings=limits, external_data=external_data
+            )
+        except AssertionError as e:
+            ch_core._raise_if_caller_cap(e)
+            raise
+
+
+def _hidden_receipts(opened: Any, count: int) -> str:
+    """`count` receipts of the run of the memory item at `secret:read`, each of a version
+    of its own."""
+    at = (opened + timedelta(seconds=3)).isoformat(sep=" ", timespec="seconds")
+    return (
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version,"
+        f" operation, run_id) SELECT '{at}', 'o', 'n', 'memory', 'secret:read', number + 1,"
+        f" 'memory.get', 'r1' FROM numbers({count})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("hides", ["the-key", "every-memory-row"])
+def test_receipts_of_keys_hidden_from_the_caller_take_no_part_in_the_reads_ceilings(
+    monkeypatch, tmp_path: Path, hides: str
+) -> None:
+    """Fails when the receipts a run holds of a key the caller is not served decide whether
+    run.reliance refuses it: past the rows a caller-shaped read may read they made it 422,
+    where the same run without them answered. A run whose receipts of hidden keys take the
+    read past that ceiling answers as the run without them, on the production table, its
+    receipts in one part as merges leave them: of a key the caller's labels hide, and of
+    every memory item of a namespace where they may hide a row, which the read reads with
+    the other items of the granules it shares with them."""
+    from server.settings import settings
+    from server.tasks.app import run as h
+    from server.tasks.app import run_as_served
+
+    _counted_judgment(monkeypatch, {"secret:read"})
+    if hides == "every-memory-row":
+        _may_hide(monkeypatch)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", 100)
+    opened = _opened()
+    served = (
+        _ledger_row(opened, {}),
+        _receipt(opened, 1, "ci:flaky", "r1"),
+        _receipt(opened, 2, "docs://guide", "r1", kind=DOCUMENT),
+    )
+    answers = []
+    for name, hidden in (("held", (_hidden_receipts(opened, 1000),)), ("never", ())):
+        path = tmp_path / name
+        path.mkdir()
+        ch = _LimitedCH(path, ddl("agent_runs"), ddl("read_receipts"))
+        ch.create(*served, *hidden, "OPTIMIZE TABLE loom.read_receipts FINAL")
+        with (
+            patch.object(h, "get_client", return_value=ch),
+            patch.object(run_as_served, "utc_now", return_value=T0.replace(tzinfo=UTC)),
+        ):
+            out = asyncio.run(
+                h.handle_run_reliance(RunRelianceInput(org="o", namespace="n", run_id="r1"))
+            )
+        answers.append(out.model_dump())
+    assert answers[0] == answers[1]
+    listed = [(i["kind"], i["key"]) for i in answers[0]["items"]]
+    if hides == "the-key":
+        assert listed == [(DOCUMENT, "docs://guide"), (MEMORY, "ci:flaky")]
+    else:
+        assert listed == [(DOCUMENT, "docs://guide")]
+
+
+# A clickhouse-local configuration that keeps a query log.
+_QUERY_LOG = (
+    "<clickhouse><query_log><database>system</database><table>query_log</table></query_log>"
+    "</clickhouse>"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_receipt_read_answers_the_same_when_its_grouping_spills_to_disk(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Fails when the receipt read answers otherwise once its grouping spills to disk, or
+    when the threshold it is sent does not make it spill. Over the receipts of 20,000
+    items, forty each, a threshold of one byte makes ClickHouse write the grouping out,
+    and the items, their order, their pairs and the cut are those of the read that kept
+    it in memory."""
+    from tests.unit.clickhouse_local import run
+
+    opened = _opened()
+    at = (opened + timedelta(seconds=1)).isoformat(sep=" ", timespec="seconds")
+    config = tmp_path / "query_log.xml"
+    config.write_text(_QUERY_LOG)
+    path = tmp_path / "db"
+    path.mkdir()
+    ch = _LimitedCH(path, ddl("read_receipts"), config=config)
+    ch.create(
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version,"
+        f" content_sha256, operation, run_id) SELECT toDateTime('{at}') + number % 4, 'o',"
+        " 'n', if(number % 50 = 0, 'document', 'memory'), concat('k', toString(number % 20000)),"
+        " intDiv(number, 20000), toString(number % 7), 'memory.get', 'r1' FROM numbers(800000)",
+    )
+    label = runs_store.run_label("r1", (opened, opened + timedelta(seconds=5)))
+    reported = [Reported("k7", 7)]
+
+    def read(tag: str) -> list[Any]:
+        ch.extra = {"log_queries": 1, "log_comment": tag}
+        return asyncio.run(
+            runs_store.receipted_items(ch, "o", "n", label, reported, memory_in=["n"])
+        )
+
+    kept = read("kept")
+    monkeypatch.setattr(runs_store, "_RECEIPTS_SPILL_BYTES", 1)
+    spilled = read("spilled")
+
+    assert spilled == kept
+    assert len(kept) == runs_store.DERIVED_LIMIT + 1 and kept[0].key == "k7"
+    assert any(len(item.seen) > runs_store.RECEIPT_PAIRS for item in kept)
+    logged = run(
+        ["SYSTEM FLUSH LOGS"],
+        "SELECT log_comment, ProfileEvents['ExternalAggregationWritePart'] AS parts"
+        " FROM system.query_log WHERE type = 'QueryFinish' AND log_comment != ''",
+        path=path,
+        config=config,
+    )
+    parts = {row["log_comment"]: int(row["parts"]) for row in logged}
+    assert parts["kept"] == 0 and parts["spilled"] > 0
 
 
 # The gap the coverage of an answer whose memory items are unread names.

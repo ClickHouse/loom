@@ -706,15 +706,14 @@ async def code_namespaces(
     return [(str(r["org"]), str(r["code_namespace"])) for r in rows]
 
 
-_HEADS = """
+_HEAD_COLUMNS = """
 SELECT org, namespace, agent, user_id, session_id, memory_key, actor,
        toString(memory_id) AS mid, value, tags, files,
        toString(content_sha256) AS sha,
        CAST(status AS String) AS status, tombstoned_at,
        pinned, lock_mode, lock_until, verified_by, verified_sha256, verified_at,
-       confirmed_at, sensitivity, updated_at, memory_type, valid_to, invalid_at, temporal_anchor
-FROM loom.memory FINAL
-"""
+       confirmed_at, sensitivity, updated_at, memory_type, valid_to, invalid_at, temporal_anchor"""
+_HEADS = _HEAD_COLUMNS + "\nFROM loom.memory FINAL\n"
 # The `_HEADS` columns a stored row holds under the same name.
 _HEAD_FIELDS = (
     "org", "namespace", "agent", "user_id", "session_id", "memory_key", "actor", "value",
@@ -722,11 +721,20 @@ _HEAD_FIELDS = (
     "verified_sha256", "verified_at", "confirmed_at", "sensitivity", "updated_at", "memory_type",
     "valid_to", "invalid_at", "temporal_anchor",
 )  # fmt: skip
+# `_HEADS` with what tells the tombstone a move leaves from a delete's (`source_trace`,
+# `labels.left_by_a_move`) and the removal entries that can hide a row of a target from a
+# reader of its shadow (`reach_removed`), which decide whether a row takes copies of its
+# id's links (`code_links._moved`). The other reads built on `_HEADS` do not select them.
+# Each statement names its table, so the label census sees what it reads
+# (`tests/unit/label_reads.py`).
+_TRACED_HEADS = _HEAD_COLUMNS + ",\n       source_trace, reach_removed\nFROM loom.memory FINAL\n"
+_TRACED_FIELDS = (*_HEAD_FIELDS, "source_trace", "reach_removed")
 
 
-def _pg_head(row: Mapping[str, Any]) -> dict[str, Any]:
-    """A Postgres head (`pg_memory.decode_head`) in `_HEADS`' columns."""
-    head = {c: row.get(c) for c in _HEAD_FIELDS}
+def _pg_head(row: Mapping[str, Any], fields: Sequence[str] = _HEAD_FIELDS) -> dict[str, Any]:
+    """A Postgres head (`pg_memory.decode_head`) in `_HEADS`' columns, or in those `fields`
+    name (`_TRACED_FIELDS`)."""
+    head = {c: row.get(c) for c in fields}
     head["mid"] = str(row["memory_id"])
     head["sha"] = str(row["content_sha256"])
     head["status"] = str(row["status"])
@@ -1038,21 +1046,24 @@ async def _heads(
 async def memory_heads(
     org: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The head rows of these memories, in the shape `queued_memories` returns: every
-    head that holds one, a deleted one included. Under Postgres, its heads, read durably:
-    the link worker writes ClickHouse links from them. Under ClickHouse the ids go through
-    the `memory_id` skip index without FINAL and FINAL reads only the keys they sit at: with
-    a plain `memory_id IN` it reads most of the table (`final_reads.keyed_by_index`)."""
+    """The head rows of these memories, in the shape `queued_memories` returns with the
+    trace and removal entries each stores (`_TRACED_HEADS`): every head that holds one, a
+    deleted one included, so a move's tombstone is told from a delete's. Under Postgres,
+    its heads, read durably: the link worker writes ClickHouse links from them. Under
+    ClickHouse the ids go through the `memory_id` skip index without FINAL and FINAL reads
+    only the keys they sit at: with a plain `memory_id IN` it reads most of the table
+    (`final_reads.keyed_by_index`)."""
     if not memory_ids:
         return []
     if pg.enabled():
-        return [_pg_head(h) for h in await pg_memory.heads_holding_ids(org, memory_ids)]
+        heads = await pg_memory.heads_holding_ids(org, memory_ids)
+        return [_pg_head(h, _TRACED_FIELDS) for h in heads]
     held = keyed_by_index(
         "loom.memory", ", ".join(IDENTITY), "org = {org:String} AND memory_id IN {ids:Array(UUID)}"
     )
     return await query_all_sliced(
         ch or _default_client(),
-        _HEADS + "WHERE 1" + held,
+        _TRACED_HEADS + "WHERE 1" + held,
         {"org": org, "ids": sorted(set(memory_ids))},
         "ids",
     )
@@ -1062,7 +1073,7 @@ async def memory_heads_in(ids: Sequence[tuple[str, str, str]]) -> list[dict[str,
     """Under Postgres, `memory_heads` for (org, namespace, memory_id) triples of any number
     of orgs, in one durable read: every head of each triple's namespace that holds its
     id."""
-    return [_pg_head(h) for h in await pg_memory.heads_holding_ids_in(ids)]
+    return [_pg_head(h, _TRACED_FIELDS) for h in await pg_memory.heads_holding_ids_in(ids)]
 
 
 async def revision_page(shares: Sequence[pg_memory.LinkShare]) -> pg_memory.LinkPage:

@@ -2,18 +2,20 @@
 with no stores: what a run refuses against the registry, a run that names a registered shard
 registering nothing, a new warehouse registered first, the shard's tables made on the writer
 service before the shard is registered, the command's argument refusals, and the shard
-clients a command reached closed before its loop ends. And of every `loom content` command:
-its `--help` prints its help text, and the status help opens with a sentence the CLI
-reference prints whole, with a word for each field a status prints.
+clients a command reached closed before its loop ends, each whatever another's close does,
+and nothing awaited when there is none. And of every `loom content` command: its `--help`
+prints its help text, and the status help opens with a sentence the CLI reference prints
+whole, with a word for each field a status prints.
 tests/integration/test_content_directory_pg.py registers a shard on Postgres and ClickHouse."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import dataclasses
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -303,6 +305,28 @@ def test_the_status_help_opens_with_a_sentence_the_cli_reference_prints_whole() 
         assert said in summary, f"the summary has no {said!r} for `{field}`: {summary}"
 
 
+class _ShardClose:
+    """A shard client whose close records its start and its end, fails, or waits until
+    it is cut."""
+
+    def __init__(
+        self, name: str, events: list[str], how: Literal["ends", "fails", "hangs"] = "ends"
+    ) -> None:
+        self.name, self.events, self.how, self.connected = name, events, how, True
+
+    async def disconnect(self) -> None:
+        self.events.append(f"start {self.name}")
+        if self.how == "fails":
+            raise OSError("closing failed")
+        if self.how == "hangs":
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.events.append(f"cut {self.name}")
+                raise
+        self.events.append(f"end {self.name}")
+
+
 async def test_a_command_closes_the_shard_clients_it_reached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -310,25 +334,52 @@ async def test_a_command_closes_the_shard_clients_it_reached(
     its loop ends, and the cell's client even when closing them fails."""
     from server.cli import _ch
 
-    closed: list[str] = []
-
-    class _Client:
-        def __init__(self, name: str, fails: bool = False) -> None:
-            self.name, self.fails, self.connected = name, fails, True
-
-        async def disconnect(self) -> None:
-            closed.append(self.name)
-            if self.fails:
-                raise OSError("closing failed")
-
+    events: list[str] = []
     monkeypatch.setattr(pg, "close_pool", AsyncMock())
-    monkeypatch.setattr(
-        ch, "_content_shards", {("w", 1, "a"): _Client("a"), ("w", 1, "b"): _Client("b")}
-    )
-    await _ch.disconnect(cast(Any, _Client("cell")))
-    assert (closed, ch._content_shards) == (["a", "b", "cell"], {})
-    closed.clear()
-    monkeypatch.setattr(ch, "_content_shards", {("w", 1, "a"): _Client("a", fails=True)})
+    shards = {("w", 1, "a"): _ShardClose("a", events), ("w", 1, "b"): _ShardClose("b", events)}
+    monkeypatch.setattr(ch, "_content_shards", shards)
+    await _ch.disconnect(cast(Any, _ShardClose("cell", events)))
+    closed_all = ["start a", "end a", "start b", "end b", "start cell", "end cell"]
+    assert (events, ch._content_shards) == (closed_all, {})
+    events.clear()
+    monkeypatch.setattr(ch, "_content_shards", {("w", 1, "a"): _ShardClose("a", events, "fails")})
     with pytest.raises(OSError):
-        await _ch.disconnect(cast(Any, _Client("cell")))
-    assert closed == ["a", "cell"]
+        await _ch.disconnect(cast(Any, _ShardClose("cell", events)))
+    assert events == ["start a", "start cell", "end cell"]
+
+
+async def test_a_shard_client_close_that_fails_leaves_none_of_the_others_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    shards = {
+        ("w", 1, "a"): _ShardClose("a", events, "fails"),
+        ("w", 1, "b"): _ShardClose("b", events),
+    }
+    monkeypatch.setattr(ch, "_content_shards", shards)
+    with pytest.raises(OSError, match="closing failed"):
+        await ch.disconnect_content_shard_clients()
+    assert (events, ch._content_shards) == (["start a", "start b", "end b"], {})
+
+
+async def test_a_cut_of_the_shard_clients_close_cuts_each_close_it_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    shards = {
+        ("w", 1, "a"): _ShardClose("a", events, "hangs"),
+        ("w", 1, "b"): _ShardClose("b", events),
+    }
+    monkeypatch.setattr(ch, "_content_shards", shards)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.2):
+            await ch.disconnect_content_shard_clients()
+    assert events == ["start a", "start b", "end b", "cut a"]
+
+
+async def test_no_shard_client_costs_no_loop_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ClickHouse-only and chDB hold no shard client: the close ends on its first step."""
+    monkeypatch.setattr(ch, "_content_shards", {})
+    closing = ch.disconnect_content_shard_clients()
+    with pytest.raises(StopIteration):
+        closing.send(None)

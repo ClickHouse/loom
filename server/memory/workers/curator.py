@@ -647,8 +647,13 @@ async def _count(
             return codes.OUTCOME_TIME_BOUND
         if not await gates.mode_on(org, namespace):
             return codes.OUTCOME_MODE_CHANGED
+        # The wait for publication ends with the pass's time.
         counted = await curator_status.count_sections(
-            org, namespace, sections, codes.PASS_SECTION_LIMIT
+            org,
+            namespace,
+            sections,
+            codes.PASS_SECTION_LIMIT,
+            cap_s=codes.PASS_SECONDS - (time.monotonic() - began),
         )
         for section, (count, code) in counted.items():
             if code:

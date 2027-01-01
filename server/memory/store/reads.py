@@ -2047,6 +2047,14 @@ async def key_heads_across_sessions(
     )
 
 
+# A live, accepted fact at a key, whoever holds it: the rows a proposal's fact guard refuses
+# beside (`key_holds_established_fact`), as `fact_ids_by_keys` and the reflection pass's pick
+# read them too.
+ESTABLISHED_FACT_SQL: Final = (
+    "tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')"
+)
+
+
 async def key_holds_established_fact(
     org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
 ) -> bool:
@@ -2069,7 +2077,7 @@ async def key_holds_established_fact(
         f"""
         SELECT 1 FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names} AND memory_key = {{key:String}}
-          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')
+          AND {ESTABLISHED_FACT_SQL}
         LIMIT 1
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
@@ -2134,7 +2142,7 @@ async def fact_ids_by_keys(
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND (memory_key IN {{keys:Array(String)}}{_SIBLING_LEG if families else ""})
-          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')
+          AND {ESTABLISHED_FACT_SQL}
         GROUP BY memory_key
         LIMIT {{n:UInt32}}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
