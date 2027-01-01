@@ -16,6 +16,8 @@ from server.code.app.index import gitrepo
 from server.code.app.search import handler
 from server.code.app.search import public_import as lookup
 from server.code.app.search.public_import import imported_function
+from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.app.search.window import _order_window
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.repos import WHOLE_TREE
 from server.code.domain.units import CodeUnit, estimate_json_tokens
@@ -24,6 +26,7 @@ from server.core.read_envelope import ReplyBudget, bind_budget
 from server.memory.app import read_receipts
 from server.observability import invocation
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
 from server.transport import gates, mcp_call, mcp_outcome, post_rows
 from server.transport.lean_results import mcp_op_result
 from server.transport.mcp_call import _validated_input
@@ -476,6 +479,115 @@ async def test_require_a_live_import_and_definition_in_scope(
     if case in ("prefix", "scoped", "deadline", "budget_spent", "partial", "different_head"):
         index.file_rows_for_paths.assert_not_awaited()
         read.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "match",
+        "two_calls",
+        "bad_hash",
+        "package_conflict",
+        "reassigned",
+        "differs",
+        "constrained",
+        "other_owner",
+        "named_slot",
+        "reranked",
+        "deadline",
+        "fixed",
+        "calls_method",
+        "same_name",
+        "filtered",
+        "no_room",
+    ],
+)
+async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_same_file(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    sources, files = _modules(case)
+    index = SimpleNamespace(
+        get_state=AsyncMock(return_value=HEAD),
+        file_rows_for_paths=AsyncMock(
+            side_effect=lambda org, ns, paths: {p: files[p] for p in paths if p in files}
+        ),
+    )
+    monkeypatch.setattr(
+        lookup, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=WHOLE_TREE)
+    )
+    monkeypatch.setattr(lookup, "present_dir", AsyncMock(return_value="checkout"))
+    read = AsyncMock(side_effect=lambda commit, path, **kw: sources[path])
+    monkeypatch.setattr(gitrepo.LocalBlobBatch, "read", read)
+    monkeypatch.setattr(lookup, "_RANK_SECONDS", 10.0)
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    st = _SearchState(
+        result=CodeSearchResult(),
+        work={},
+        model="m",
+        scope=None,
+        constrained=case == "constrained",
+        shape="issue",
+        legs_mode="hybrid",
+        run_lexical=True,
+        run_vector=True,
+        fusion_signals=True,
+    )
+    if case == "reranked":
+        st.reranked = frozenset({"top"})
+    if case == "deadline":
+        monkeypatch.setattr(request_work, "age_s", lambda: 120.0)
+    other, impl, *rest = _page().results
+    slot = CodeUnit(
+        path=MODULE,
+        symbol="src.widget._queue::flush",
+        kind="function",
+        body="def flush(): pass\n",
+        start_line=10,
+        end_line=10,
+    )
+    if case == "differs":
+        impl.body = "def message(): pass\n"
+    if case == "no_room":
+        slot.path = "src/widget/unused.py"
+    rows = [rest[0], other, slot, *rest[1:], impl]
+    if case == "fixed":
+        rows[0], rows[2] = rows[2], rows[0]
+    for i, row in enumerate(rows):
+        row.score = 1 / (1 + i)
+        row.unit_id = str(i)
+        row.via = "both"
+    query = {
+        "other_owner": "What does self.client.message(data) return?",
+        "two_calls": "client.message(data) before client.options.clear(True) on a failed send",
+        "named_slot": "What does client.message(data) return when flush() fails?",
+        "calls_method": "How does Client.message(data) handle failures?",
+        "same_name": "Compare client.message(data) with widget.message(data)",
+    }.get(case, "What does client.message(data) return on a failed send?")
+    ranked = await _order_window(
+        index,
+        "o",
+        "ns",
+        st,
+        rows,
+        query=query,
+        top_k=5,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=case != "filtered",
+    )
+    assert [u.path for u in ranked] == [u.path for u in rows]
+    assert [u.score for u in ranked] == [u.score for u in rows]
+    expected = [str(i) for i in range(len(rows))]
+    if case in ("match", "two_calls"):
+        expected[2], expected[5] = expected[5], expected[2]
+        assert ranked[2].symbol == OWNER and ranked[2].body == BODY
+        assert st.result.score_explanation_extra == "public_import"
+    elif case not in ("bad_hash", "package_conflict", "reassigned", "differs"):
+        index.file_rows_for_paths.assert_not_awaited()
+    assert [u.unit_id for u in ranked] == expected
+    assert [u.unit_id for u in st.result.pool] == expected
 
 
 async def test_search_keeps_the_match_off_the_shared_page_and_sends_the_definition(

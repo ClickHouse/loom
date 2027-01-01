@@ -1,4 +1,4 @@
-"""Check the public import and the declaration of a function or method on the page."""
+"""Follow a public import to a verified declaration in the search results."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ from server.code.app.index import gitrepo
 from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.mirrors import present_dir
 from server.code.app.read import _verified_blob
+from server.code.app.search.priors import _noise_path, asks_for_implementation
+from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.stable_head import at_stable_head
 from server.code.domain.extract import py_member_reads
@@ -26,7 +28,7 @@ from server.code.domain.extract.lang_python import (
     module_scope,
 )
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CodeUnit, _without_repeated_context
 from server.code.store.index import CodeRepo
 from server.core import ch, request_work
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
@@ -35,7 +37,10 @@ from server.observability.budgets import effective_budget_ms
 from server.settings.catalog import OP_BUDGETS_P99_MS
 
 _MODULE = re.compile(r"(src/)?([A-Za-z_]\w*)/(?:([A-Za-z_]\w*)/)?[A-Za-z_]\w*\.py", re.ASCII)
-_MAX_SECONDS = 0.15  # not a setting: limit the share an optional check takes of the search budget
+# A cold local reader can take longer than the excerpt check allows. Spend
+# that time only when a verified call could bring a missing body onto the page.
+_MAX_SECONDS = 0.15  # not a setting: limit the share an excerpt takes of the search budget
+_RANK_SECONDS = 0.35  # not a setting: one optional read within the same request budget
 
 
 def _changes_method(tree: ast.Module, owner: str, method: str) -> bool:
@@ -290,16 +295,26 @@ async def check_public_import(
         return None
     if not (plan := _plan(spelling, out.results)):
         return None
-    wall = effective_budget_ms("code.search", OP_BUDGETS_P99_MS["code.search"]) / 1000
-    seconds = min(_MAX_SECONDS, (wall - request_work.age_s()) / 2)
+    seconds = _remaining_seconds(_MAX_SECONDS)
     if deadline := resolve_deadline_ms(request.deadline_ms):
         seconds = min(seconds, started + (deadline - 50) / 1000 - time.monotonic())
+    symbol = await _verified_symbol(CodeRepo(), org, ns, plan, seconds, commit=commit)
+    return (symbol, ".".join(spelling)) if symbol else None
+
+
+def _remaining_seconds(limit: float) -> float:
+    wall = effective_budget_ms("code.search", OP_BUDGETS_P99_MS["code.search"]) / 1000
+    return min(limit, (wall - request_work.age_s()) / 2)
+
+
+async def _verified_symbol(
+    repo: CodeRepo, org: str, ns: str, plan: _Plan, seconds: float, *, commit: str = ""
+) -> str | None:
     if seconds <= 0:
         return None
-    repo = CodeRepo()
 
     async def build(head: str) -> str | None:
-        if head != commit:
+        if (commit and head != commit) or not re.fullmatch("[0-9a-f]{40}", head):
             return None
         return await _verify(repo, org, ns, head, plan)
 
@@ -318,8 +333,8 @@ async def check_public_import(
                 symbol, head, kept = await at_stable_head(
                     repo, org, ns, build, what="checking a public import"
                 )
-        if symbol and head == commit and kept:
-            return symbol, ".".join(spelling)
+        if symbol and kept and (not commit or head == commit):
+            return symbol
     except Exception as exc:
         # An optional import must not fail a search. Refusals still reach the caller.
         if isinstance(exc, (PermissionError, HTTPException, LoomServerError)) and not isinstance(
@@ -328,3 +343,68 @@ async def check_public_import(
             raise
         degradations.partial("code_index", "public_import_unavailable", exc)
     return None
+
+
+_CALL = re.compile(r"(?<![\w.:>])([a-z][a-z0-9_]*)\.([a-zA-Z][a-zA-Z0-9_]*)\s*\(")
+
+
+async def place_imported(
+    repo: CodeRepo, org: str, ns: str, st: _SearchState, ranked: list[CodeUnit], query: str
+) -> list[CodeUnit]:
+    """Use a file's spare place for the function a package exports from that file."""
+    if (
+        len(ranked) <= _FIRST_PAGE
+        or "." not in query
+        or not st.fusion_signals
+        or st.constrained
+        or st.shape == "symbol"
+        or st.reranked
+        or st.history_units
+        or st.history_section
+        or st.result.abstain
+        or st.result.partial
+        or st.result.budget
+        or not asks_for_implementation(query)
+    ):
+        return ranked
+    calls = set(_CALL.findall(query))
+    if len(calls) != 1:
+        return ranked
+    package, name = calls.pop()
+    mentioned = set(re.findall(r"\w+", query))
+    slots = {
+        unit.path: i
+        for i, unit in enumerate(ranked[1:_FIRST_PAGE], 1)
+        if unit.kind == "function"
+        and unit.path.endswith(".py")
+        and unit.via != "definition"
+        and unit.symbol.rpartition("::")[2] not in mentioned
+        and not _noise_path(unit.path, prose=True)
+    }
+    if not slots:
+        return ranked
+    candidates = [
+        (j, unit)
+        for j, unit in enumerate(ranked[:_POOL_KEEP])
+        if unit.path.endswith(".py")
+        and unit.symbol.endswith("::" + name)
+        and unit.symbol.count("::") == 1
+    ]
+    if not any(j >= _FIRST_PAGE and u.path in slots for j, u in candidates):
+        return ranked
+    plan = _plan((package, name), [_without_repeated_context(u) for _, u in candidates])
+    if not plan:
+        return ranked
+    symbol = await _verified_symbol(repo, org, ns, plan, _remaining_seconds(_RANK_SECONDS))
+    for j, unit in candidates:
+        if j >= _FIRST_PAGE and unit.symbol == symbol and unit.path in slots:
+            i = slots[unit.path]
+            out = ranked.copy()
+            out[i] = unit.model_copy(update={"score": ranked[i].score})
+            out[j] = ranked[i].model_copy(update={"score": unit.score})
+            prior = st.result.score_explanation_extra
+            st.result.score_explanation_extra = (
+                f"{prior}, public_import" if prior else "public_import"
+            )
+            return out
+    return ranked
