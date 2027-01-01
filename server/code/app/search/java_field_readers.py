@@ -10,11 +10,10 @@ from typing import Any, NamedTuple
 from server.code.app.search import called_helpers, script_bindings
 from server.code.app.search import connectivity as graph
 from server.code.app.search.definitions import _MAX_NAMES
-from server.code.app.search.java_context import _method, _receiver
-from server.code.app.search.java_documentation import _javadoc
+from server.code.app.search.java_context import _method, matches_receiver
+from server.code.app.search.java_documentation import _javadoc, complete_chains, plain_receiver
 from server.code.app.search.java_members import _LITERAL
 from server.code.app.search.java_overloads import _literal, _quote
-from server.code.app.search.java_wrapper import _assignment_types
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.related_methods import _eligible, place_support
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
@@ -26,7 +25,6 @@ from server.code.domain.index.state import IndexState
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 
-_CHAIN = re.compile(r"(?<![\w$.])([a-z]\w*)((?:\.[a-z]\w*\s*\([^()]*\)){2,})")
 _BRANCHES = {"if_statement", "switch_expression", "ternary_expression", "while_statement"}
 
 
@@ -39,7 +37,7 @@ class _Setting(NamedTuple):
 def _examples(text: str) -> list[str]:
     # A line break before a dot can separate the last call from the rest.
     code = re.sub(r"\)\s+\.", ").", _LITERAL.sub(_quote, text))
-    return ["".join(calls.split()) for _, calls in _CHAIN.findall(code)]
+    return [calls for _, calls in complete_chains(code)]
 
 
 def _documents(doc: CodeUnit, chain: str) -> bool:
@@ -64,9 +62,8 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
     if (
         not 2 <= len(objects) <= _MAX_NAMES
         or len(set(objects)) != 1
-        or not _receiver(objects[0], owner)
-        or (types := _assignment_types(text, "", objects[0], objects[0])) is None
-        or types - {owner}
+        or not plain_receiver(text, objects[0])
+        or not matches_receiver(text, objects[0], owner)
         or not asks_for_behavior_source(query)
         or not group_subject(query, page, ())
         or any(u.kind == "function" and u.path.endswith(".java") for u in page)

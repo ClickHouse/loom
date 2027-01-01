@@ -106,12 +106,15 @@ def _case(
     return repo, state, [*ranked, setter]
 
 
+@pytest.mark.parametrize("prefix", ["What does", "Does"])
 async def test_setting_and_consumer_fit_beside_the_leading_result(
     monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
 ) -> None:
     repo, st, ranked = _case(monkeypatch)
-    baseline = await _order(repo, _state(), ranked, _QUERY, 5)
-    order = await _order(repo, st, ranked, _QUERY, 5)
+    query = _QUERY.replace("What does", prefix)
+    baseline = await _order(repo, _state(), ranked, query, 5)
+    order = await _order(repo, st, ranked, query, 5)
     assert [u.unit_id for u in order[:3]] == ["1", "replaceWith", "apply"]
     assert order[1].lexical_rank == 40
     assert order[2].via == "connectivity"
@@ -129,7 +132,7 @@ async def test_setting_and_consumer_fit_beside_the_leading_result(
         bodies="auto",
         track_path="",
         embedder=None,
-        question=_QUERY,
+        question=query,
     )
     assert "String.valueOf(ch)" in st.result.units[1].body
     assert "clean(replacement)" in st.result.units[2].body
@@ -197,6 +200,40 @@ async def test_unrelated_or_ambiguous_calls_keep_the_candidate_pool(
             ranked.append(ranked[-1].model_copy(update={"unit_id": "competing"}))
     order = await _order(repo, st, ranked, query, 5)
     assert not st.body_group and all(u.unit_id != "apply" for u in order)
+    repo.file_rows_for_paths.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "OtherDecoder decoder = new OtherDecoder(); ",
+        "Alternative decoder = source; ",
+        "Other<Frame> decoder = source; ",
+        "var decoder = new Alternative(); ",
+        "decoder is an OtherDecoder. ",
+        "I configured a DifferentDecoder. ",
+        "decoder = other; ",
+        "decoder = new FrameDecoder(); ",
+        "// ",
+    ],
+)
+async def test_a_declared_receiver_takes_precedence_over_a_similar_name(
+    monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    repo, st, rows = _case(monkeypatch)
+    order = await _order(repo, st, rows, prefix + _QUERY, 5)
+    assert not st.body_group and all(u.unit_id != "apply" for u in order)
+    repo.file_rows_for_paths.assert_not_awaited()
+
+
+@pytest.mark.parametrize("suffix", [".resize(width())", " .resize(3)", "[index]"])
+async def test_a_shared_prefix_is_not_the_whole_configuration(
+    monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    repo, st, rows = _case(monkeypatch)
+    query = _QUERY.replace("('x')", "('x')" + suffix)
+    await _order(repo, st, rows, query, 5)
+    assert not st.body_group
     repo.file_rows_for_paths.assert_not_awaited()
 
 
