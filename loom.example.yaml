@@ -3110,8 +3110,8 @@ settings:
   # or cursor page can exceed it. 0 = unlimited. [restart]
   # code_search_places_token_budget: 600
 
-  # Maximum lines in the full body of the leading search place. 0 = omit the full body.
-  # [restart]
+  # Maximum lines of extra source in an MCP search place: a full body, or the excerpt
+  # around a statement of a named function. 0 = no extra source. [restart]
   # code_search_places_source_max_lines: 30
 
   # Maximum distinct query words used to select matching lines in search places.
@@ -4799,8 +4799,9 @@ settings:
   # content_rescore_limit: 2000
 
   # Residual standard deviations of the code score's fit to the int8 score that the best
-  # unrescored candidate is given: rescoring stops once that estimate is less than the
-  # 10th rescored score. A calibration of the codes' error against int8. [live]
+  # unrescored candidate is given: rescoring stops once the rounds have sent the
+  # search's fusion depth and that estimate is less than the 10th rescored score. A
+  # calibration of the codes' error against int8. [live]
   # content_rescore_margin: 4.0
 
   # Threads a content search's candidate statement runs on, half a 62-vCPU search
@@ -5900,6 +5901,11 @@ settings:
   # a mirror's copies; past it that mirror's counts, or each binding's, answer null and
   # the dry run's hash still confirms. [live]
   # knowledge_source_reads_as_count_max_rows_to_read: 5000000
+
+  # Rows a held list's page or held_now's count may read where the caller's labels hide
+  # documents of the namespace; past it the list answers 422 held_list_too_large,
+  # held_now null. [live]
+  # knowledge_source_held_max_rows_to_read: 5000000
 
   # Phrases a source or item description on a source card may not contain,
   # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
@@ -7657,11 +7663,11 @@ settings:
 
   # Serve the earlier synthesized answer to the same question and shape, with no LLM
   # call, when the synthesis window is byte-identical (same keys, same content_sha256
-  # per key); otherwise synthesize and store. An ask whose prompt holds its run's
-  # working-memory blocks or the request's recent turns neither reuses nor stores one,
-  # nor does an ask that shows source passages or one for an audience that narrows the
-  # read, and an ask that read a raw session turn stores none. A per-request precedents
-  # field overrides. [live]
+  # per key, and for a superseded row the same replacing row and day); otherwise
+  # synthesize and store. An ask whose prompt holds its run's working-memory blocks or
+  # the request's recent turns neither reuses nor stores one, nor does an ask that shows
+  # source passages or one for an audience that narrows the read, and an ask that read a
+  # raw session turn stores none. A per-request precedents field overrides. [live]
   # memory_ask_precedents: false
 
   # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone
@@ -8698,9 +8704,10 @@ settings:
 
   # ===== Rate limits: per-actor and per-traffic-class buckets, shared across web workers =====
 
-  # Per-actor rate-limit bucket, keyed (namespace, token subject), as a fraction of the
-  # namespace limit. 1.0 = no actor bucket; 0.6 leaves a second credential budget while
-  # one sweeps. [restart]
+  # Per-actor rate-limit bucket, keyed (token org, namespace, actor), as a fraction of
+  # the namespace limit; the actor is a delegation token's bot, else the token's subject
+  # as it is in the org the call acts in. 1.0 = no actor bucket; 0.6 leaves a second
+  # credential budget while one sweeps. [restart]
   # ratelimit_actor_fraction: 1.0
 
   # Per-credential rate-limit bucket, keyed (org, the token's own subject or its

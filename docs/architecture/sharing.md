@@ -411,13 +411,14 @@ Under any other audience a read also leaves out:
   names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
   namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold));
 - what the source list, a source's inspect, the catalogue and a source's update (its
-  card, its contract, its mailboxes, a chat source's channels and the team items of a
-  tracker source in the mirror) answer to a namespace's administrators or to a platform
-  admin alone, and the email addresses of a meeting's or a chat's participants: each
-  answers as to a reader who is no administrator, and a refusal of the update names a
-  chat source's channels and a mail source's mailboxes only by the ids and the addresses
-  the call sent
-  ([access follows the source](document-sources.md#access-follows-the-source),
+  card, its contract, its mailboxes, a chat source's channels, the team items of a
+  tracker source in the mirror, the probe of a tracker source with member access or of a
+  recording source in the mirror and the people a recording source's config names that
+  the call did not send) answer to a namespace's administrators or to a platform admin
+  alone, and the email addresses of a meeting's or a chat's participants: each answers
+  as to a reader who is no administrator, and a refusal of the update names a chat
+  source's channels and a mail source's mailboxes only by the ids and the addresses the
+  call sent ([access follows the source](document-sources.md#access-follows-the-source),
   [reads](discussion-contract.md#reads)).
 
 The gate decides the audience after the caller, in every form it takes
@@ -440,8 +441,11 @@ is served (`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
 `memory.record.history`, whose records are keyed without a user: for an audience they
 serve the records, and versions, written for no one user that both the caller and the
 audience read, and refuse a query with a time field, whose past-time block counts nothing
-the audience cut. What the audience reads is read once per request from
-the cached grant maps, never per namespace. Each search leg an audience
+the audience cut. A source's check, a rotation of its credential and an add answer what a
+credential reads at the source's store, which no reader's access has judged, so under an
+audience that narrows the read each is refused 403 `audience_unsupported` before its
+handler runs (`read_scope.AUDIENCE_REFUSED_OPS`). What the audience reads is read once per
+request from the cached grant maps, never per namespace. Each search leg an audience
 cut that does not count what it cut answers `partial` with reason `audience`, so the
 answer never reads as complete. The documents leg, and the memory leg of an `all_mine`
 search, count instead: their ranked reads also rank the namespaces the audience cut,
@@ -660,31 +664,45 @@ hidden value:
   stand, the part a cut side holds included, and each word it stands in reads `masked`
   with it. A line of the file hook is composed around its location as so read, past the
   words that name a copied repository's file by its field, and the line is then read by
-  whole words, the words and fence markers Loom adds to it included. Spellings that
-  overlap in a text read as one `masked`, as does the part masked on a cut side with a
-  spelling it overlaps, and the text is counted under the class of each that does not lie
-  inside what another reads `masked`. A spelling that values of two classes share is
-  counted under one of the two; in one item, under the class of the value stored in that
-  spelling rather than of a value it is a form of. A person value also matches its handle,
-  an address its key. Each spelling is looked for as stored, with every run of whitespace
-  read as one space, in that form without the inline markup, the closing `#` run and the
-  heading id a heading is cleaned of, in it also without the opening `#` run or `<hN>`
-  tags of a spelling that is a heading line or the one `<hN>` tag a spelling begins or
-  ends with, in the text after the first `>` of a spelling that begins inside the
-  attributes of a tag (the text before that `>` holds `=` or a quote and no `<`), in that
-  text also without the one `<hN>` tag it begins or ends with, in each of these as a
-  heading is cleaned that closes a bracket the spelling leaves open at its start, at its
-  end or at both, in each cleaned form without any `*` or backtick and without any `*`,
-  backtick, `<` or `>`, as a heading spells it, and in the form a
+  whole words, the words Loom adds to it and the label of each fence marker included; the
+  `<<data` or `<</data` and the code of each marker of a `data` block stand as composed,
+  and a spelling that runs across one of them reads `masked` on each side of it. The call
+  of a pointer is composed from its namespace and its address, each read by whole words,
+  and from the headings of its section path, each read as such a text, and is not read
+  again. Spellings that overlap in a text read as one `masked`, as does the part masked on
+  a cut side with a spelling it overlaps, and the text is counted under the class of each
+  that does not lie inside what another reads `masked`. A spelling that values of two
+  classes share is counted under one of the two; in one item, under the class of the value
+  stored in that spelling rather than of a value it is a form of. A person value also
+  matches its handle, an address its key. Each spelling is looked for as stored, with
+  every run of whitespace read as one space, in that form without the inline markup, the
+  closing `#` run and the heading id a heading is cleaned of, in it also without the
+  opening `#` run or `<hN>` tags of a spelling that is a heading line or the one `<hN>`
+  tag a spelling begins or ends with, in the text after the first `>` of a spelling that
+  begins inside the attributes of a tag (the text before that `>` holds `=` or a quote and
+  no `<`), in that text also without the one `<hN>` tag it begins or ends with, in each of
+  these as a heading is cleaned that closes a bracket the spelling leaves open at its
+  start, at its end or at both, in each cleaned form without any `*` or backtick and
+  without any `*`, backtick, `<` or `>`, as a heading spells it, and in the form a
   [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
-  passage around a quote spells it; a form shorter than three characters is not looked
-  for, and a text that holds a form longer than 1,024 characters reads `masked` whole. A
-  spelling stands on whole words as a quote of a citation check does: where it starts or
-  ends on a letter, a digit or an underscore, the character beside it in the text is none
-  of those, and an end on punctuation or a symbol needs no word edge. A character of a
-  script written without spaces between words (Han ideographs, hiragana, katakana and its
-  half-width forms, Thai, Lao, Khmer, Myanmar) is a word by itself, so a spelling is found
-  beside one and anywhere in such text, as is the part of a value on a cut side. A whole
+  passage around a quote spells it, and in each of these with its letters composed and
+  with them decomposed (an accent joined to its letter or written after it, a Hangul
+  syllable whole or as its jamo), and as stored and in each of these forms with every
+  character drawn as nothing written as `⟨U+XXXX⟩`, as a line of the file hook writes one;
+  a form shorter than three characters is not looked for, and a text that holds a form
+  longer than 1,024 characters reads `masked` whole. A spelling stands on whole words as a
+  quote of a citation check does: where it starts or ends on a letter, a digit or an
+  underscore, the character beside it in the text is none of those, and an end on
+  punctuation or a symbol needs no word edge. A character of a script written without
+  spaces between words (Han ideographs, hiragana, katakana and its half-width forms, Thai,
+  Lao, Khmer, Myanmar) is a word by itself, so a spelling is found beside one and anywhere
+  in such text, as is the part of a value on a cut side. A combining mark, an accent or a
+  vowel sign written after its letter, belongs to the word it is written in: where such a
+  mark stands on one side of an end of a spelling, or of the part masked on a cut side,
+  and a letter, a digit, an underscore or another such mark on the other, the letters,
+  digits, underscores and marks of that word read `masked` with it, in every text. A
+  character drawn as nothing (a variation selector, a grapheme joiner), an enclosing mark
+  and a mark of a script written without spaces between words are no such mark. A whole
   word is read in the text served, except in a text that spells cleaned headings; the
   passage around a quote of an item that holds such a spelling is also read in the stored
   words it was cut from, and reads `masked` whole where it does not read as those words do
@@ -899,12 +917,14 @@ key holds the subject, the pinned end user and each party the call runs through
 Limits, each served as it stands:
 
 - a value the text words otherwise than the stored value, its form with single spaces, its
-  forms as a heading is cleaned and its compared form (none of these forms is looked for
-  in a live row or an entity record), a value shorter than three characters, holding a
-  line break or of the type datetime, duration or boolean (its cell is masked, its
-  spellings in text are not), a person's handle or an address's key shorter than three
-  characters (the whole value is masked in text, the handle or key alone is not), and a
-  live leg's item hit, which names no field;
+  forms as a heading is cleaned, its compared form and each of these composed and
+  decomposed, and the value and each of these forms with every character drawn as nothing
+  written as `⟨U+XXXX⟩` (none of these forms is looked for in a live row or an entity
+  record), a value shorter than three characters, holding a line break or of the type
+  datetime, duration or boolean (its cell is masked, its spellings in text are not), a
+  person's handle or an address's key shorter than three characters (the whole value is
+  masked in text, the handle or key alone is not), and a live leg's item hit, which names
+  no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item

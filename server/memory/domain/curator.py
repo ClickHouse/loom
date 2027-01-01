@@ -625,7 +625,7 @@ CORRECTION_TITLES: dict[str, str] = {
     CORRECTION_PRIVATE_SCOPE: "The fact belongs to one user or session",
     CORRECTION_TYPE_NOT_SUPPORTED: "Definitions and procedures are not corrected here",
     CORRECTION_TOO_LONG: "The fact is longer than the curator rewrites",
-    CORRECTION_REPORT_CLOSED: "The report or the fact is gone",
+    CORRECTION_REPORT_CLOSED: "The report is not open or matches no served fact",
     CORRECTION_ATTEMPTS_EXHAUSTED: "Twenty tries were used",
     CORRECTION_WAITING: "Not reached in this pass",
     CORRECTION_UNREADABLE: "The reports could not be read",
@@ -723,12 +723,15 @@ REQUEST_STARTS_WITHIN_SECONDS = 300  # not a setting: the worker's tick
 # Why `curator.opinions_request` passes over a chosen id, which then costs nothing and is
 # not asked about: the first that holds, in this order.
 PASSED_NOT_PENDING = "not_pending"
+# Stored in the derived shadow, which the worker's plain read of the namespace never holds.
+PASSED_LABELLED = "labelled"
 PASSED_SENSITIVE = "sensitive"
 PASSED_SCOPED = "scoped"
 PASSED_NO_TEXT = "no_text"
 PASSED_HAS_OPINION = "has_opinion"
 PASSED_OVER_TITLES: dict[str, str] = {
     PASSED_NOT_PENDING: "Not a pending proposal of this namespace",
+    PASSED_LABELLED: "Stored under a label: the curator asks about none",
     PASSED_SENSITIVE: "Marked or read as sensitive",
     PASSED_SCOPED: "Filed under a user or a session",
     PASSED_NO_TEXT: "Holds no text to ask about",

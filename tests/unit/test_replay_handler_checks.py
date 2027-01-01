@@ -2209,6 +2209,7 @@ _UNNOTED_CALLERS = {
     ("server/code/app/repo_admin.py", "_require_reach_admin"): _OWN_ROLE,
     ("server/code/app/repo_admin.py", "may_turn_on_inheritance"): _OWN_ROLE,
     ("server/code/app/repo_audience.py", "validate_change"): _OWN_ROLE,
+    ("server/erasure/app/count_state.py", "reader"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "_administers_any"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "_authorize_status_read"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "_erasure_list"): _OWN_ROLE,
@@ -2308,9 +2309,9 @@ def test_every_function_that_decides_with_a_check_that_keeps_nothing_is_listed()
     token and so keeps nothing (`CachedGate.admits_without_reach`,
     `CachedGate.verdict_without_reach`), are not found. It does not follow a call into
     another function: a handler that admits through a function it finds is not found itself.
-    Nor does it see a handler that admits by a flat org-wide or platform role read off the
-    token (`authz.org_reach`, `authz.is_platform_admin`,
-    `authz.require_platform_admin`), by the token's own role map or write claim
+    The scan includes `authz.org_reach`. It misses a handler that admits by a platform
+    role (`authz.is_platform_admin`, `authz.require_platform_admin`), by the token's
+    own role map or write claim
     (`effective_role`, `can_write`), by the sharing reads (`sharing.readable`,
     `sharing.roles`), by `agents.owns`, by a collection's `owner`, by a rule of the
     namespace (the join rule of `namespace.join`), by a grant map read through

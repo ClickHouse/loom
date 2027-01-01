@@ -263,6 +263,13 @@ class OrgDeleteInput(BaseModel):
         "the org's own tokens are refused; it takes no `immediate` or `reason` (422), and an "
         "org with no deletion answers 409.",
     )
+    version: int | None = Field(
+        default=None,
+        ge=1,
+        description="The version org.get or org.list answered: a call that would change a "
+        "row at another version answers 409 `PRECONDITION_FAILED`, reason `version`; one "
+        "that changes nothing answers the row as it is. Null checks no version.",
+    )
 
 
 class OrgListInput(BaseModel):

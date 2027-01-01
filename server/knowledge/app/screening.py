@@ -23,8 +23,7 @@ from typing import Any, Final
 from server.auth.machines import ROLLOUT_INCOMPLETE
 from server.core import governance_journal, instances, sealed_keys
 from server.core.caller_regex import compile_caller_regex
-from server.core.ch import op_named
-from server.core.diagnostics import private_work
+from server.core.diagnostics import log_apart
 from server.core.errors import OverloadedError, SecretRefusedError
 from server.core.hashing import as_valid_unicode
 from server.core.label_scope import LabelScope
@@ -39,11 +38,15 @@ from server.knowledge.domain.hidden_text import HiddenMarks, HiddenSpan
 from server.knowledge.domain.source_controls import SCREEN_MIGRATION, Controls, ControlsUnreadable
 from server.knowledge.store import held_items
 from server.knowledge.store import sources as sources_store
+from server.memory.app.labels import unserved_apart
 from server.memory.domain.lineage import source_name_of
 from server.observability import metrics
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+# A failed retirement of a hidden document's held rows, the whole line where the request's
+# diagnostics withhold lines: no error, whose type can tell what the rows are.
+_RETIREMENT_FAILED = "screen: the held rows of a document a write replaced stay until its purge"
 
 HELD_SPAN_PURPOSE: Final = "knowledge.held_span"
 HOLD_KEY: Final = SealedKey("knowledge.hold_key", "loom.knowledge_hold_key")
@@ -276,22 +279,28 @@ async def screen_texts(
     the event loop at once, and the decisions of every document it found a value in read
     in one statement, under `scope` as `screen_text` reads them. A refuse policy that
     meets a value refuses the whole call (SecretRefusedError naming the entry)."""
-    screens, refused = await screen_until_refused(org, namespace, texts, policy, scope)
-    if refused is not None:
-        raise refused
+    screens: list[Screened] = []
+    for each in await screen_each(org, namespace, texts, policy, scope):
+        if isinstance(each, SecretRefusedError):
+            raise each
+        screens.append(each)
     return screens
 
 
-async def screen_until_refused(
+async def screen_each(
     org: str,
     namespace: str,
     texts: Sequence[tuple[str, str, str, str]],
     policy: ScreenPolicy | None = None,
     scope: LabelScope | None = None,
-) -> tuple[list[Screened], SecretRefusedError | None]:
-    """`screen_texts` that stops at the first text a refuse policy meets a value in: the
-    screens of the texts before it, and its refusal (naming the entry), or every screen
-    and None. A source worker's batch writes the documents before the refused one."""
+    *,
+    stop: bool = True,
+) -> list[Screened | SecretRefusedError]:
+    """`screen_texts` for a source worker's batch: each text's screen, or, for a text a
+    refuse policy meets a value in, its refusal (naming the entry), counted. With `stop`
+    the list ends at the first refusal, and the batch writes the documents before it;
+    without, every text is answered, each refused one by its own refusal, and the others
+    screened as they would be alone."""
     open_ = await screen_open()
     pol = policy or policy_for(None)
     found, heads = await _screened(
@@ -303,16 +312,19 @@ async def screen_until_refused(
         scope,
         [head for _, _, title, description in texts for head in (title, description)],
     )
-    screens: list[Screened] = []
+    out: list[Screened | SecretRefusedError] = []
     for i, (r, (_, content, _, _)) in enumerate(zip(found, texts, strict=True)):
         try:
             _refuse(r, entry=i)
         except SecretRefusedError as refused:
-            return screens, refused
-        screens.append(
+            out.append(refused)
+            if stop:
+                break
+            continue
+        out.append(
             replace(_result(r, content, pol), title=heads[2 * i], description=heads[2 * i + 1])
         )
-    return screens, None
+    return out
 
 
 @dataclass(frozen=True)
@@ -588,25 +600,34 @@ async def _retire_absent(
             await held_items.retire_absent(org, namespace, kept)
 
 
-async def retire_unserved(org: str, namespace: str, s: Screened | None, head: Any) -> None:
-    """Once a write's row is in over `head`, a deleted document at its address that its
-    writer is not served: `retire_dropped` of `head` with the new text holding only the
-    values its own screen (`s`) held, since none of `head`'s rows was placed again in it
-    (`held_rows`' `carried`), so each of `head`'s held rows goes but one of a value the
-    screen held again, which the write's own row replaced. As private work, logged under
-    the retirement's query tag (`ch.op_named`): the request's counted statements, spans
-    and metrics show nothing of a document its caller cannot read. Never raises, as
-    `after_stored`."""
-    if s is None:
+async def retire_unserved(
+    org: str, namespace: str, left: Mapping[str, tuple[Screened | None, Any]]
+) -> None:
+    """Once the writes' rows are in, by source_uri (the screen of each write's text and
+    the head it went over, a deleted document at its address that its writer is not
+    served): `retire_dropped` of each head with the new text holding only the values its
+    own screen held, since none of the head's rows was placed again in it (`held_rows`'
+    `carried`), so each of the head's held rows goes but one of a value the screen held
+    again, which the write's own row replaced; in one statement, none when no head held
+    a placeholder. As private work apart from the request (`labels.unserved_apart`): the
+    request's counted statements, spans, metrics, memos, `degraded` notes and the lines
+    that carry its request id show nothing of a document its caller cannot read. Never
+    raises, as `after_stored`: a failure is logged for the operator from no request
+    (`diagnostics.log_apart`), as `_RETIREMENT_FAILED` with the error's type, or that text
+    alone where the request's diagnostics withhold lines."""
+    held = {
+        uri: (head, tuple(span.ref for span in s.held))
+        for uri, (s, head) in left.items()
+        if s is not None
+    }
+    if not held:
         return
-    own = tuple(span.ref for span in s.held)
     try:
-        with private_work(logs_after=True), op_named():
-            await _retire_absent(org, namespace, {head.source_uri: (head, own)})
+        with unserved_apart():
+            await _retire_absent(org, namespace, held)
     except Exception as e:  # noqa: BLE001 — a published row's effects must run
-        log.warning(
-            "screen: the held rows of a document a write replaced stay until its purge: %s",
-            type(e).__name__,
+        log_apart(
+            log, logging.WARNING, _RETIREMENT_FAILED, "%s: %s", _RETIREMENT_FAILED, type(e).__name__
         )
 
 
@@ -822,10 +843,10 @@ __all__ = [
     "require_open",
     "retire_dropped",
     "screen_artifact",
+    "screen_each",
     "screen_open",
     "screen_text",
     "screen_texts",
-    "screen_until_refused",
     "sync_turn",
     "turn_policy",
 ]

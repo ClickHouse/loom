@@ -255,7 +255,8 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
   422 in place of a verdict. It checks against no row whose label carries restricted items
   (a row drawn from per-item reads, [labels](../../architecture/labels.md#outcomes)), so its
   verdict and `peers` leave those rows out; the write itself is checked against every row
-  its caller reads.
+  its caller reads but one carrying a removal entry that lapsed, which some readers of the
+  namespace are not served ([labels](../../architecture/labels.md#storing-a-labelled-write)).
 - The verdict is empty when no check ran: a non-searchable type or a `high` sensitivity
   row.
 - A write an [OKF import](../integrations/okf.md#import) makes (its `source_trace` starts
@@ -452,14 +453,40 @@ A pin is a write-time rule, not a ranking hint:
   the same 409. The row can be the writer's own, the same user's under another agent or
   session, or a shared one. Another user's own pinned row refuses nothing and is never
   named. A pinned row of another agent or session that the caller may not read refuses,
-  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. Another
+  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. A write whose
+  row is labelled ([labels](../../architecture/labels.md#storing-a-labelled-write)) is
+  guarded by the namespace's pinned rows and by the pinned rows of its own label set, which
+  every reader of the write reads, where the caller reads that set, or holds every
+  namespace and person it names now while its label scope leaves the set out unchecked. A
+  set whose items the request's label scope checked and refused is never read. Each of
+  those pinned rows is judged, so a write that says the namespace's pinned text again is
+  still refused beside another text pinned in its own set. A `memory.set` whose own reads
+  gave its label items is guarded by the pins of that set whatever `include_per_item`
+  says, when every item admits the caller, and so is an update whose own reads gave it a
+  label, stored joined with its row's. A restore, and an update that keeps its row's
+  label, store a label whose items the request may not have checked: where the check
+  stopped at a bound, or the request checks no item under a `none` ceiling, it meets none
+  of that set's pins; where the check could not be verified, it is refused 503
+  `label_state_unavailable`. A copy computes its own label, which carries no items. Such a
+  refusal names the row as a namespace's does, unless the request leaves that row out; a
+  pinned row of another label set, which other readers read, guards nothing against it,
+  and an unlabelled write meets no labelled pin. Where the namespace's label sets could
+  not be read, or a grant the write's own set names could not be checked, a labelled write
+  is refused 503 `label_state_unavailable` and nothing is written: resend it. Another
   agent's or session's write is stored beside the pinned row once that row is past its
-  `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a `memory.set`
-  by the row's own agent, user and session, which would replace its text, is still refused.
+  `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a
+  `memory.set` by the row's own agent, user and session, which would replace its text, is
+  still refused.
 - A byte-identical restatement passes: of the writer's own pinned row, which keeps its
-  pin, and of the pinned text by another writer, whose row stands beside it. An update
-  that changes only tags or other fields of a row beside the pin passes as well, unless
-  it moves the row into the pinned row's scope, as new scope tags or
+  pin, and of the pinned text by another writer, whose row stands beside it. A restatement
+  stored for readers its served version did not reach is new to them and is judged as a
+  new text: a labelled revision or a share of the writer's kept row (`memory.update_by_id`
+  with `per_item_outcome` set to `labelled`), and a disclosure, through `memory.set` or of
+  a labelled row by id. A declassification (`governance.declassify`) is not judged beside
+  pinned rows: a person who holds the declassify role rewrites the rows it selects in
+  bulk, confirmed by the hash of a preview, and never selects a row whose label carries
+  items. An update that changes only tags or other fields of a row beside the pin passes
+  as well, unless it moves the row into the pinned row's scope, as new scope tags or
   `memory.apply_everywhere` do, or brings the row's text back to reads, as `revive=true`
   does for an expired row. A head the caller's label scope leaves out, which a read
   answers as missing, restates nothing, so its own value is refused as a changed one is,
@@ -570,7 +597,8 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   team rules without the writer role, for a memory the caller may not read, for a memory
   stored apart from its namespace because of its
   [label](../../architecture/labels.md#one-current-version-per-key), for a text written from
-  a namespace the memory's readers may not read, for a text that no request stores (below),
+  a namespace the memory's readers may not read or stored under a label, the write's own or
+  the one it keeps from the version it replaces, for a text that no request stores (below),
   for a write refused because its text is close to a pinned memory under another key, for
   one memory of a call over many, or before every replica can store a request.
 - **What is refused.** A memory that is neither pinned nor protected answers 409
@@ -604,8 +632,21 @@ the terminal before it sends the decision, and without a terminal sends nothing 
 The op takes the change's `fingerprint` and the memory's `current.version_text`:
 
 - `accept` writes the suggested text as that person's revision and keeps the pin and the
-  protection. It takes `text` alone, and not one that is withheld: any other change is made
-  on the memory, which settles the request.
+  protection. It takes `text` alone, and not one that is withheld: any other change is
+  made on the memory, which settles the request. The text is labelled as that person's
+  `memory.update_by_id` of it would be, and stored or refused as that revision is: what
+  their run read is joined with the memory's label. A shared memory whose new label not
+  every reader of the namespace reads is written as `memory.set` writes the same text,
+  stored apart under the memory's id, while the memory is still the version they read: 409
+  `MEMORY_MOVED`, with the request still open, for one changed since, and not found for
+  one deleted since, which settles the request; a 503 while it is still that version
+  leaves the request open, for the accept to be sent again. The shared version is retired,
+  so the namespace's readers the new label leaves out no longer read the memory at all. A
+  decision, requirement, hypothesis or experiment is refused instead (422
+  `label_too_wide`, cause `record`), since it is kept only in its namespace. A label the
+  memory cannot carry refuses the accept (422), and 503 `derivation_pending` answers while
+  the run's record cannot be read, with nothing written and the request still open
+  ([revisions](../../architecture/labels.md#revisions)).
 - `reject` writes nothing to the memory. Rejects of one change sent together record one
   decision: the one that waited answers `decided: false` with `rejected`, or 503
   `OVERLOADED` with `reason: "change_request_busy"` when the other one is still recording
@@ -1610,7 +1651,11 @@ generations again once its policy moved, and its commit refuses a change that mo
 ([storage authority](../../architecture/storage-authority.md)). Any other check reloads
 only an org whose generation the replica heard move; a process that hears no notices
 (the workers child, the CLI, a web process whose listener is down) reads the generations
-once per check interval.
+once per check interval. Under either authority the patterns are rows of ClickHouse. The
+patterns a replica's cache loads, the watermark it reads with ClickHouse alone, a pattern a
+remove or a sweep finds by id and the regexes an add counts are read with the query
+condition cache off ([decision
+statements](../../architecture/clickhouse.md#decision-statements)).
 
 Two failures leave a change unseen for longer, and both answer the add or remove an error. A
 change whose notice was not sent reaches a replica that missed it at a memory write in its

@@ -93,7 +93,7 @@ A `value` answer also carries:
 | Field           | Meaning                                                                                                                     |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `recorded_at`   | When the version was written.                                                                                               |
-| `superseded_at` | When the next version of the key was written; null when it is the newest.                                                   |
+| `superseded_at` | When the next version of the key took its place, a judged retirement when it took effect; null when it is the newest.       |
 | `since`         | `current` when the key still holds this content, `changed` when it does not, `deleted` when the key has been deleted since. |
 | `valid_from`    | The date the version holds from; null when it held from an unknown time until its `valid_to`.                               |
 | `valid_basis`   | Where `valid_from` comes from: `stated`, `anchor` (the event date) or `first_write`; with no `valid_from`, where it would.  |
@@ -225,7 +225,9 @@ A read of the past serves nothing its writer removed since.
   versions are not served. The key answers as one that never existed.
 - **A key an erasure may reach.** While an erasure of the namespace, of a namespace list
   that names it or of the key's user is unfinished, the key answers as one that never
-  existed. So does a key an erasure stamped deleted in place.
+  existed. So does a key the decision extractor wrote while an erasure of a person's
+  words whose decisions reach the namespace is unfinished, and a key an erasure stamped
+  deleted in place.
 - **A key past the retention window.** It answers `not_retained` until a merge removes
   its row, after which it answers as a key with no row today. Under a window a key
   leaves at its own expiry or one window after its first write, whichever is earlier.
@@ -257,7 +259,21 @@ lacks the row of the other name, and that row was first written by the end of th
 version it serves: the missing row may be the one a read then served. The key is one row
 across the two names: a `high` version and an expiry that anonymized the key count under
 both names where the caller may read the row of the name that holds them, and a row it
-may not read under one name, such as another writer's own row, changes no answer. One
+may not read under one name, such as another writer's own row, changes no answer. A
+delete under one name deletes the key only where the other name then held no version the
+caller may read that is not a delete, as a read with no time field then found none: a
+person's delete of their own kept version leaves them the shared one, and the tombstone
+a labelled rewrite leaves on the version it moved away from leaves the key to the row it
+wrote. After such a delete a read by key and a list serve the other name's version,
+`since` says `deleted` only past a delete that ended the key, a search keeps the key,
+and `memory.changes` reads the change to the other name's version as `revised` or
+`retired`, dated no earlier than when that version last began to be served, not as
+`restored`. A search leaves out a name whose newest version the caller may not read, as
+a read by key does, except where that version is another person's kept version, which
+the search does not read: a match on that name's version below it is then dropped. A
+version is placed at the time it counts from: a judged retirement at the time it took
+effect, so `superseded_at`, a change's time and a run's revisions date it then, and
+one that a newer version of its name overtook before then never takes the key. One
 exception fails closed by design: a version the caller may not read below a row it may
 read under the same name still counts toward the key's `high`, the expiry's anonymize
 and that name's newest delete, except another person's kept version, which the reads
@@ -946,12 +962,22 @@ record that applied at that world time: among the records that had started by th
 written last decides the key. It is served while it holds: its status is `active` or
 `superseded`, and its `valid_to` is empty or after the time asked. A time equal to
 `valid_to` is outside the record. A `rejected` or tombstoned record that decides a key
-serves nothing, and no older record of the key comes back. A requirement, hypothesis or
-experiment record is its writer's own, and the query with no time field returns each
-writer's record of a key, so with `as_of` the record that applied is chosen in each
-writer's records of the key, one for each writer: a record the caller may not read, or
-one that serves nothing, leaves out that writer's record alone. A record written with no
-key is its own logical key. Filters and predicates select as they do with no time field.
+serves nothing, and no older record of the key comes back. So does a record an unfinished
+erasure leaves out (below) that decides a key: the key serves nothing while the erasure
+runs. A requirement, hypothesis or experiment record is its writer's own, and the query
+with no time field returns each writer's record of a key, so with `as_of` the record that
+applied is chosen in each writer's records of the key, one for each writer: a record the
+caller may not read, or one that serves nothing, leaves out that writer's record alone. A
+record written with no key is its own logical key. Filters and predicates select as they
+do with no time field.
+For a caller whose label condition leaves out a removal or reads some of the label sets
+of the namespace's derived rows, a record the caller may not read now, by the label of its
+current row or, while it is its key's active record, of its writer's memory row at the
+key, is returned at no time. The read judges it before its `limit`, and where the record
+history starts counts none of its versions: a page holds `limit` records the caller reads
+while more follow, and `truncated` and the coverage answer as in a namespace that never
+held the record. Any other caller's condition names the namespace alone, and keeps none of
+its records from them.
 
 Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 (`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its
@@ -963,9 +989,18 @@ record is never before the retained history, so by default the read asks where t
 history starts only for an empty answer. With `LOOM_PAST_TIME_RETAINED_FROM=true` every
 read asks and reports it as `retained_from` ([coverage](#coverage)). A record an erasure
 removed is not returned at any time: the erasure deletes its version history, a read that
-runs during the erasure drops the records it may reach, and a record whose current row is
-gone or was tombstoned in place is dropped. A redaction of a decision deletes its record,
-and no other record stands in for it.
+runs during the erasure leaves out the records it may reach (a user erasure's user's, and
+under an erasure of a person's words whose decisions reach the namespace the decision
+extractor's), and a record whose current row is gone or was tombstoned in place is
+dropped. The read leaves the erasure's records out before it takes `limit` rows, so they
+take no place in the answer and `truncated` counts none of them: while such an erasure
+runs, a decision query with `known_as_of` still returns the decisions other writers
+recorded, and one with `as_of` those that decide a key no left-out record decides. The
+ledger is read after the records; when it names an erasure the read did not leave out, the
+read runs again without that erasure's records, and a ledger that changes at each of three
+readings answers 503 `BACKEND_UNAVAILABLE`. `memory.record.history` drops the versions of
+those records too. A redaction of a decision deletes its record, and no other record
+stands in for it.
 
 `memory.definitions.list` takes `known_as_of`. It lists the definitions the namespace
 shared at that record time, from the history of shared copies, and grades each against
@@ -1143,11 +1178,11 @@ page lists; `namespace.history_coverage` leaves nothing.
   `PROJECTION_BEHIND`. Content then comes from ClickHouse's version history, and the
   head check and the refusal check read the authority's own heads
   ([storage authority](../../architecture/storage-authority.md)). A past-time
-  `memory.record.query` waits only before it reads where its record history starts, and
-  only for a caller whose label condition leaves out a removal: that statement judges
-  each record by ClickHouse's copy of its writer's memory row. It waits for every memory
-  row the namespace committed, and answers 503 `PROJECTION_BEHIND` while a memory
-  delivery of the namespace is parked.
+  `memory.record.query` waits only for a caller whose label condition leaves out a
+  removal, once, before its first statement: that statement and the one that reads where
+  its record history starts judge each record by ClickHouse's copy of its writer's memory
+  row. It waits for every memory row the namespace committed, and answers 503
+  `PROJECTION_BEHIND` while a memory delivery of the namespace is parked.
 - **An older build.** A server that does not read the time fields serves today's state
   with no past-time `coverage` and names the field in `ignored_args`. Every SDK turns
   that answer into an error ([a client checks the coverage](#a-client-checks-the-coverage)).

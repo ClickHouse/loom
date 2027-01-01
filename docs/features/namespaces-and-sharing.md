@@ -813,8 +813,9 @@ label](../architecture/labels.md#default-label) and every label and removal the 
 ([labels](../architecture/labels.md#lapsed-removals)). A copy keeps the source's type and tags, so a copy of a
 decision's, requirement's, hypothesis's or experiment's row, or of one tagged a decision, whose label names a namespace
 or a person is refused 422 `label_too_wide` with `detail.cause` `record`: such a row is stored in its namespace, beside
-its typed record ([typed records](../architecture/labels.md#typed-records)). The Python SDK reaches it through
-`agent.client`:
+its typed record ([typed records](../architecture/labels.md#typed-records)). So is a copy of any row not kept for one
+person whose label stores it apart to a `target_key` that holds such a row you read: copy it under another key, one
+that holds no such row. The Python SDK reaches it through `agent.client`:
 
 ```python
 from loom import Agent
@@ -1490,10 +1491,22 @@ shows served memories and no recall. `served_7d` is that figure: one for each me
 agent's read returned from the namespace on today and the six days before it (UTC),
 context packs included. A read by the dashboard or the assistant, a lookup by key and an
 evaluation read are not counted, and the figure does not follow `activity_seconds`. It
-names no reader and no memory. A namespace that served nothing answers 0; `null` means
-the read failed or passed its two-second limit, which the answer's `degraded` list names
-as `served_7d: unread`, and the other figures still answer. Each namespace row of the
-dashboard's Flow page shows the same number.
+names no reader and no memory. It counts the reads of the rows of the namespace and its
+derived shadow that the caller may read, as `namespace.worklist`'s `served_total` does: a
+read of a row under a removal the caller does not hold, or of a labelled row it does not
+read, adds nothing. A caller who reads every row of the namespace and none of its shadow,
+as every caller does in an org with no label and no removal, is summed from the served
+rows alone, so the reads of rows since erased or purged count too; any other caller's
+reads are matched to the stored rows, so that call is held to the larger latency budget of
+the `matched_served` shape. A namespace that served nothing answers 0; `null`
+means the read failed or passed its two-second limit, which the answer's `degraded` list
+names as `served_7d: unread`, and the other figures still answer. Each namespace row of
+the dashboard's Flow page (`/v1/me/sharing-summary`) shows the same number: each
+namespace is summed or matched as its own `namespace.summary` call does it, whatever the
+caller's other namespaces hold, in one read for the page, so only the namespaces with a
+label or a removal that reaches the caller pay the matched read. The page lists no
+namespace whose default label the caller does not hold, as `namespace.list_mine` lists
+none, and counts nothing of it.
 
 Every `namespace.audit` and `namespace.validate` finding carries the same evidence fields,
 so the CLI, the dashboard and an MCP client read one shape:
@@ -1826,14 +1839,31 @@ apply, runs a read of its own; in a namespace with no labels every caller under 
 scope shares one, so forty such calls at once, from one member of the namespace or from
 forty, cost two reads of each kind.
 The `upstream_changed`, `link_suggestion`, `change_request`, `learning`,
-`misleading_memory`, `question`, `correction` and `names_replaced` kinds are the
-exception: their answers depend on the caller, so each one's read is shared only by the
-calls of one caller under one principal.
+`misleading_memory`, `question`, `correction`, `names_replaced`, `skill_evidence_changed`,
+`labelled_output`, `discussion_decision`, `decision_owner_inactive`,
+`decision_owner_unadmitted`, `publication_requested`, `publication_declined`,
+`label_item_gone` and `kept_person_inactive` kinds are the exception: their answers depend
+on the caller, so each one's read is shared only by the calls of one caller under one
+principal and one token, on one org host, for one audience and per-item scope. These
+decide what such a read finds in other namespaces: `skill_evidence_changed` judges each
+memory a skill cites under the caller's labels in the namespace it is cited in, which the
+label scope of the worklist's namespace does not cover, and off an org host alone a
+token's `platform_admin` counts.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
-the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
-in each call it answers, and a read is cancelled once every call it answers was
-cancelled. Nothing is kept once the calls are answered.
+the caller whose ClickHouse quota they count against. Each call it answers notes what the
+read served as if it had read it on its own: the rows go on the
+[record of the call's run reads](runs.md#run-reads-and-parent-runs), their labels on the
+call's audit rows that name them, and a read that served rows through a mirror's per-item
+check marks each answer `mirrored: true`. A call of a kind read per caller also takes what
+the read's checks noted, since they ran under its own token and reach: the
+`namespace.platform_access` audit row of each namespace a platform grant admitted it to,
+the namespaces its audience cut, and a check that could not be verified, which counts the
+call as the server's failure. A read every caller shares ran its checks as the caller of
+the call that started it, so those stay with that call. A read that fails is
+`unavailable` in each call it answers, which still takes those notes, and a read is
+cancelled once every call it answers was cancelled. Nothing is kept once the calls are
+answered.
 
 #### Who looks after an item
 
@@ -1860,13 +1890,13 @@ addresses it.
 An item carries numbers from three records, each with its own denominator, and none of
 them is derived from another:
 
-| Number                                            | What it proves                                                                                                     | What it does not                                                               | A share of                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key in the window (the daily served rows).                            | That any reader used it.                                                       | `served_total`: every served read of the namespace in the window. |
-| `runs`                                            | That many distinct runs were served the key in the window (the [read receipts](../architecture/read-receipts.md)). | That a run used the key.                                                       | The runs that read the key under a run label; `runs` is exact.    |
-| `grades` (`pass`, `fail`, `ungraded`)             | The grade of each readable run, as stored when the call is made.                                                   | That the key caused a pass or a failure: a grade is its run's, not the item's. | `runs_readable`, which the three grades sum to.                   |
-| `used_count`                                      | A client reported using this row.                                                                                  | That the row was right.                                                        | The row's own reports over all time, not the window, not the key. |
-| `harm_count`                                      | A client reported harm from this row.                                                                              | That the report was reviewed.                                                  | The row's own reports over all time, not the window, not the key. |
+| Number                                            | What it proves                                                                                                      | What it does not                                                               | A share of                                                                                   |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key stored under the row's name in the window (the daily served rows). | That any reader used it.                                                       | `served_total`: every served read in the window of the namespace's rows the caller may read. |
+| `runs`                                            | That many distinct runs were served the key in the window (the [read receipts](../architecture/read-receipts.md)).  | That a run used the key.                                                       | The runs that read the key under a run label; `runs` is exact.                               |
+| `grades` (`pass`, `fail`, `ungraded`)             | The grade of each readable run, as stored when the call is made.                                                    | That the key caused a pass or a failure: a grade is its run's, not the item's. | `runs_readable`, which the three grades sum to.                                              |
+| `used_count`                                      | A client reported using this row.                                                                                   | That the row was right.                                                        | The row's own reports over all time, not the window, not the key.                            |
+| `harm_count`                                      | A client reported harm from this row.                                                                               | That the report was reviewed.                                                  | The row's own reports over all time, not the window, not the key.                            |
 
 A run counts when a read receipt of the key carries its label. A read under no run, a
 read under an MCP session's own run and a read by an inspecting client (the dashboard,
@@ -1875,7 +1905,8 @@ the key's runs whose run rows were looked for, at most 50 a key, and `runs_sampl
 true when it is less than `runs`. `runs_readable` is the examined runs that have a run
 row in this namespace: a run stored in another namespace is examined, is not readable and
 takes no grade, and the answer names no run. The live copies of a key share the five run
-numbers, as they share `served_count`. An entry carries none.
+numbers, its copies in the derived shadow too: a read receipt names the namespace and the
+key, not the copy. An entry carries none.
 
 `runs_evidence` says whether the run numbers could be read: `recorded` (the deployment
 records read receipts, `read_receipts_enabled`, and the read answered: a key no run was
@@ -1885,7 +1916,8 @@ read failed or took more than 2 seconds; the rest of the answer is whole and the
 response's `degraded` list says so).
 Unless it is `recorded`, the five run numbers of every item are `null`, never 0 or
 `false`. `graded_covers` repeats on every answer what a grade covers, as `served_covers`
-does for the served count. `served_recorded` is true exactly when `served_total` is above 0. Nothing but the served reads orders the list.
+does for the served count. `served_recorded` is true when `served_total` is above 0 or
+could not be read. Nothing but the served reads orders the list.
 
 #### Reviews in the worklist
 
@@ -1954,7 +1986,9 @@ identity provider deactivated or removed over SCIM: one entry per person and nam
 whatever the decisions' dates and whether a person confirmed them. A decision is open
 while it is active (not superseded, rejected, conflicted, deleted, expired or past its
 stated validity) and has no recorded outcome. An owner is matched by the person keys of
-its owner tags, never by a name. Each
+its owner tags, never by a name. A decision whose sensitivity is `high` counts in no
+entry, and neither this kind nor the review kind `owner_inactive` lists it: a worklist
+entry and a review queue row serve such a decision without its people. Each
 entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
@@ -1969,8 +2003,8 @@ and neither does one whose record quotes no owner. Of the other kinds, only
 `entity_suggestion`, `kept_person_inactive`, `decision_orphaned` and
 `decision_owner_unadmitted` carry `open_count`.
 `loom worklist` names
-`loom review list --kind owner_inactive`, which lists every open decision whose owner
-left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
+`loom review list --kind owner_inactive`, which lists the decisions the entries count.
+The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
 open decisions they own need a new owner.") with **Show decisions whose owner left**,
 which filters the tab to them. The kind's `total` counts the entries, one per person, and
 `capped` says that the directory held more deactivated people than one read takes
@@ -2031,11 +2065,14 @@ they review
 answers one entry for the collection, and none while there are none: `target_kind`
 `memory`, `label` `Decisions whose owner lost access`, `target_key` and `ref` empty,
 since the entry names no person and no decision, `state` `open` (or `capped`, below), in
-`open_count` the number of them, and in `waiting_since` the oldest one's said time. An
-owner who left is counted by `decision_owner_inactive` instead, and an owner whose item
-cannot be judged by neither. The entry counts among the newest 1,000 of the collection's
-open per-item decisions; when more are open, `state` is `capped` and `open_count` is a
-floor, and `decision.review_queue` with `kind: owner_unadmitted` pages through every one.
+`open_count` the number of them, and in `waiting_since` the oldest one's said time. A
+decision whose owner left is counted by `decision_owner_inactive` instead, unless it is
+`high`: `decision_owner_inactive` counts no `high` decision, and this kind judges the
+owner of one by the item's list whether or not the owner left. An owner whose item cannot
+be judged is counted by neither. The entry counts among the newest 1,000 of the
+collection's open per-item decisions; when more are open, `state` is `capped` and
+`open_count` is a floor, and `decision.review_queue` with `kind: owner_unadmitted` pages
+through every one.
 
 The kind is listed to a reader of the collection (`settle_op: decision.review`,
 `settle_role: writer`), since a person who took part in the item reviews it below writer.
@@ -2198,20 +2235,32 @@ it is taken only with `kinds: ["upstream_changed"]` and refused with any other `
 The read walks the namespace's links in key order, in windows of 100,000 link rows of
 any relation. Of each window's counted links it keeps the upstream keys whose rows
 changed after the first link into them (at most 2,000 a window), and judges the rows
-resting on those, inside the reader's scope on both sides. A namespace with no counted
-link answers after one statement. The read stops at the namespace's end, after 2.5
-seconds, or what is left of the call's 3-second budget less 0.3 seconds if that is
-shorter, which it keeps for the kinds read after it, and, when it only counts the kind
-(the all-kinds page, or a listing of another kind), at 1,000 notes. One that stopped
-early, or whose 2,000 filled, is `capped`, and its `total` and `groups_total` are
-floors, so a count can be lower than a listing's. A row whose history cannot be read
-whole is neither listed nor counted, and `degraded` names `upstream_unavailable`. Under
-the Postgres memory authority the read finds a change once ClickHouse's copy of the
-history holds it: a change the projection has not delivered yet is neither listed nor
-counted until a later read. A call that lists the kind reads with sequential
-consistency, so a list read after a settle answered shows it settled on any replica;
-one that only counts it reads plainly. Since `also_settles_other_writers` is the
-caller's own count, the read is shared only by the calls of one caller.
+resting on those, inside the reader's scope on both sides. Where a memory may be hidden
+from the reader (the org has ever stored a label set or holds a removal entry), it takes
+only the links out of a key that holds a live memory the reader can see, and a window
+ends after 100,000 of those: a link out of a memory the reader's labels hide neither
+fills the 2,000 nor dates a change, so the answer is the one the reader gets where that
+memory was never written. Each window is then one statement, which also finds where the
+window ends, so the read sends as many statements as where those memories were never
+written. Finding those keys reads the namespace's memories, about one scan of them for
+the first statement and one for each window. Elsewhere no memory is hidden from the
+reader, and every counted link counts, one out of a deleted memory's key too. A
+namespace with no link the read takes answers after one statement, which runs
+for what is left of the call's 3-second budget less 0.3 seconds; one cut short leaves
+the kind unavailable. The read then stops at the namespace's end, after 2.5 seconds, or
+what is left of the budget less 0.3 seconds if that is shorter, which it keeps for the
+kinds read after it, and, when it only counts the kind (the all-kinds page, or a listing
+of another kind), at 1,000 notes. One that stopped early, or whose 2,000 filled, is
+`capped`, and its `total` and `groups_total` are floors, so a count can be lower than a
+listing's. A row whose history cannot be read whole is neither listed nor counted, and
+`degraded` names `upstream_unavailable`. Under the Postgres memory authority the read
+finds a change once ClickHouse's copy of the history holds it: a change the projection
+has not delivered yet is neither listed nor counted until a later read, and a memory
+whose newest version there hides it from the reader still counts as one the reader can
+see until that version is delivered. A call that lists the kind reads with sequential
+consistency, so a list read after a settle answered shows it settled on any replica; one
+that only counts it reads plainly. Since `also_settles_other_writers` is the caller's
+own count, the read is shared only by the calls of one caller.
 
 A writer settles a note by writing the link again (`memory.link` with the same
 `from_key`, `to_key` and `relation`), which settles it for every row at the resting key;
@@ -2223,14 +2272,22 @@ moves the link. Revising the resting memory (`memory.update_by_id`) or verifying
 (`memory.verify`) settles it too. Nothing done to the upstream settles a note.
 
 `memory.health` counts the notes in `staleness.upstream_flagged`. It first reads whether
-the namespace holds a counted link (`staleness.upstream_edges`); with none the count is 0
-after that one statement. Otherwise it counts plainly for what is left of the op's
-budget less 20 milliseconds, at most 120 milliseconds, and a count cut short is a floor
-(`upstream_flagged_lower_bound`): out of time, at 1,000 notes, or at 2,000 changed
-upstream keys in one window. A count that failed is null, and so is `upstream_edges`
-when its read failed. `memory.backlinks` answers `dependents_total`: the counted links
-into its key whose source key holds a live memory the reader can see, one per resting
-key and relation.
+the namespace holds a link the read above takes (`staleness.upstream_edges`), for what
+is left of the op's budget less 20 milliseconds: where a memory may be hidden from the
+reader, a counted link out of a key that holds a live memory the reader can see, so a
+link out of a memory the reader's labels hide counts as none; elsewhere any counted
+link. With none the count is 0 after that one statement. Otherwise it counts plainly for
+what is left of the op's budget less 20 milliseconds, at most 120 milliseconds, and a
+count cut short is a floor (`upstream_flagged_lower_bound`): out of time, at 1,000
+notes, or at 2,000 changed upstream keys in one window. When that first statement took
+the count's whole time, the count is a floor of 0 and reads no further. Where a memory
+may be hidden, the first window reads the namespace's memories again as that statement
+did; elsewhere that statement is one short read of the links, usually 10 to 17
+milliseconds, so one that slow means the window's statements, sent one after another,
+would not answer in time either. A count that failed is null, and so is `upstream_edges`
+when its read failed or was cut short. `memory.backlinks` answers `dependents_total`:
+the counted links into its key whose source key holds a live memory the reader can see,
+one per resting key and relation.
 
 #### Names of a replaced decision in the worklist
 
@@ -2849,8 +2906,13 @@ and neither is a row whose verification was revoked.
 Inside a kind of memory rows the order is `served_count`, most first, then the oldest
 write.
 `served_count` is the number of retrieval reads that returned any live copy of the row's
-key in the namespace over `window_days` UTC days, today included (30 by default, 1 to
-90); the copies of a key share it. `served_agents` is the distinct agents among those
+key stored under the same name as the row, over `window_days` UTC days, today included
+(30 by default, 1 to 90); the copies of a key stored there share it. A labelled row is
+stored in the namespace's derived shadow, so the namespace's own copies of a key and its
+copies in the shadow are counted apart: a person's kept version of one of the namespace's
+rows, which keeps the row's id, counts its own reads and not the row's. A copy the caller
+may not read, and a version the caller reads only through an open publication request, add
+nothing. `served_agents` is the distinct agents among those
 reads and `last_served_at` the newest. The count holds reads by a named agent or
 consumer. It leaves out key lookups (`memory.get`, `memory.bulk_get`, `memory.list`),
 dashboard and assistant reads, evaluation reads (`memory.search` with `auto_touch:
@@ -2858,9 +2920,17 @@ false`, `memory.ask` with `reinforce: false`), benchmark runs and reads that nam
 an agent nor a consumer; the answer says so in `served_covers`. A read returns a proposal
 only when it asks for proposals (`include_proposed`), so a proposal's count is 0 until
 such a read returns it, or a read returns a fact another identity wrote under its key.
-`served_recorded: false` says the namespace recorded no served read in the window: every
-count is 0 and the order is by last write. `used_count` and `harm_count` are the row's
-own all-time totals.
+`served_recorded: false` says no served read of a row the caller may read is recorded in
+the window, or that the answer is `count_only`, which reads none: every count is 0 and the
+order is by last write. `served_total` is read apart from the ranking, within 2 seconds;
+when it cannot be read it is null, the response's `degraded` list names
+`namespace.worklist: served_total_unread`, and `served_recorded` is true, since whether a
+read is recorded is not known; each item's count is still its own. For a caller who may
+read every row of the namespace and none of its derived shadow, `served_total` also counts
+the reads of rows since erased or purged; for any other caller, only those of rows still
+stored, which the sum reads, so that call is held to the larger latency budget of the
+`matched_served_total` shape.
+`used_count` and `harm_count` are the row's own all-time totals.
 
 ```bash
 loom worklist --namespace <ns>                             # each waiting kind's total, reason and settling role
@@ -3552,7 +3622,9 @@ the rows that carry entities, its documents and records (the `available` of `con
 `graph`, `documents` and `records`), the rows this agent wrote that are documents or
 checkpoints, its writes marked duplicates after their answer, the credited keys no live row
 answers, and the length of the most read key's value. A reader from whom a teammate's
-private notes are hidden is told the counts of a namespace without them. These counts and
+private notes are hidden is told the counts of a namespace without them. A record counts
+only while the caller reads its writer's memory row: one whose writer's row took a removal
+the caller does not hold after the record was written is not counted. These counts and
 the repository count are the token's for one audience: its audience claim on every call
 when it holds one, else the audience its request reads for (the `audience` it sends or the
 person a bot reads for), so one token is told each audience's counts apart. When a claim

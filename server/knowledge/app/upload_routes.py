@@ -57,7 +57,6 @@ from server.core.document_formats import (
     names_of,
 )
 from server.core.naming import WILDCARD_REFUSED
-from server.core.principals import subject_in
 from server.identity.app.namespace_autoregister import NewNameRefused, maybe_autoregister
 from server.identity.app.restricted_access import note_platform_access, note_restricted_access
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, normalize_name
@@ -120,7 +119,7 @@ def _admit(auth: Any, org: str, namespace: str) -> None:
         "knowledge.add",
         namespace,
         org=_bucket_org(auth, org),
-        actor=subject_in(auth, org) if auth is not None else None,
+        actor=ratelimit.bucket_actor(auth, org),
         label="knowledge.upload",
         traffic_class=_class(auth),
         org_tier=not ratelimit.org_charged(),

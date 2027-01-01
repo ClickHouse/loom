@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -21,7 +23,10 @@ from server.memory.store import records, upstream_reads
 from server.memory.store.past_time import KeyId
 from server.memory.store.records import DecisionRecord, RecordHistory, ScopedRow
 from server.observability.event_args import request_work_columns
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import gates
 from server.transport.http import server_timing_header
+from tests.unit.principals import acting_as, principal
 
 T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 NOW = T0 + timedelta(days=1)
@@ -154,6 +159,20 @@ def store_figures(bag: request_work.RequestWork) -> tuple[dict[str, str], str]:
     whole namespace would carry, from `bag`."""
     with request_work.bind(bag):
         return request_work_columns(bag), server_timing_header(1, narrowed=False)
+
+
+@contextmanager
+def admitted(scope: ReadFilters, op: str = "knowledge.get") -> Iterator[request_work.RequestWork]:
+    """A request for `op` admitted under `scope` as the transports admit one
+    (`gates.read_scope`): its bag bound, its token acting and `scope` bound as its read
+    scope. A narrowed scope's token is pinned to its user; the bag is the request's."""
+    claims = {"read_user_id": scope.user_id} if scope.narrowed else {}
+    auth = principal("viewer", org="o", namespaces=(NS,), **claims)
+    decl = OPERATIONS_BY_NAME[op]
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), acting_as(auth):
+        gates.read_scope(decl, auth, decl.input_model.model_construct(org="o", namespace=NS))
+        yield bag
 
 
 @pytest.fixture
@@ -550,7 +569,8 @@ async def test_a_narrowed_writers_store_figures_are_the_same_whatever_rows_outsi
     rows at both keys, one moved in from another key. The write reads the namespace's
     rows whoever wrote them, so its ladder's rows and bytes and the moves read follow
     B's rows: A's answer, its ledger row's store figures and `Server-Timing` must be the
-    same in both worlds. A writer that reads the whole namespace keeps its figures."""
+    same in both worlds, a request admitted under A's narrowed scope holding them back. A
+    writer that reads the whole namespace keeps its figures."""
     own = [
         ver(D, "mA", 0, user="A"),
         ver(D, "mA", 10, user="A", tombstoned_at=T0 + timedelta(minutes=10)),
@@ -568,8 +588,7 @@ async def test_a_narrowed_writers_store_figures_are_the_same_whatever_rows_outsi
 
     async def written(rows: list[Version], scope: ReadFilters) -> tuple[Any, ...]:
         store.versions[NS] = rows
-        bag = request_work.RequestWork()
-        with request_work.bind(bag):
+        with admitted(scope, "knowledge.add") as bag:
             found = await dt.resolve_refs(
                 "o", [(NS, D), (NS, D2)], home_ns=NS, may_read_ns=reads, scope=scope
             )
@@ -585,13 +604,14 @@ async def test_a_narrowed_writers_store_figures_are_the_same_whatever_rows_outsi
 
 
 async def test_a_narrowed_readers_store_figures_are_the_same_whatever_records_outside_its_scope_hold(
-    store: Store, monkeypatch: pytest.MonkeyPatch
+    store: Store,
 ) -> None:
     """A's own rows at D and D2, and A's records there; D's row was withdrawn. The second
     world adds B's rows at both keys and B's older records there, which A cannot read. The
     views and states read the key's records whoever wrote them, so their rows and bytes
     follow B's records: A's answer, its ledger row's store figures and `Server-Timing`
-    must be the same in both worlds. A reader of the whole namespace keeps its figures."""
+    must be the same in both worlds, a request admitted under A's narrowed scope holding
+    them back. A reader of the whole namespace keeps its figures."""
     gone = T0 + timedelta(minutes=10)
     own_versions = [
         ver(D, "mA", 0, user="A"),
@@ -618,9 +638,7 @@ async def test_a_narrowed_readers_store_figures_are_the_same_whatever_records_ou
         store.versions[NS] = own_versions + (other_versions if others else [])
         store.rows[NS] = {k: own_rows[k] + (other_rows[k] if others else []) for k in own_rows}
         store.active[NS] = own_records + (other_records if others else [])
-        monkeypatch.setattr(dt, "request_scope", lambda: scope)
-        bag = request_work.RequestWork()
-        with request_work.bind(bag):
+        with admitted(scope) as bag:
             views = await dt.reader_view("o", [(NS, D), (NS, D2)])
             states = await dt.reader_states("o", [(NS, D)])
         left = {r: (s.live, s.departure, s.claims) for r, s in states.items()}
@@ -634,35 +652,6 @@ async def test_a_narrowed_readers_store_figures_are_the_same_whatever_records_ou
     assert "out_ch_statements" not in alone[2] and "ch;" not in alone[3]
     whole = await read(WHOLE_NAMESPACE, others=False)
     assert whole[2]["out_ch_statements"] == "3" and "ch;" in whole[3]
-
-
-@pytest.mark.parametrize("read", ["write", "view", "state"])
-async def test_a_narrowed_callers_figures_are_held_before_the_first_read(
-    store: Store, monkeypatch: pytest.MonkeyPatch, read: str
-) -> None:
-    """The hold comes before the namespace's reads, not after them: a read that counts and
-    then fails leaves the request's store figures held back."""
-    monkeypatch.setattr(dt, "request_scope", lambda: OWN_A)
-
-    async def fails(*_: Any, **__: Any) -> Any:
-        counted(1)
-        raise RuntimeError("read failed")
-
-    monkeypatch.setattr(upstream, "read_keys", fails)
-    monkeypatch.setattr(records, "decision_rows_in_scope", fails)
-
-    async def reads(ns: str) -> bool:
-        return True
-
-    bag = request_work.RequestWork()
-    with request_work.bind(bag), pytest.raises(RuntimeError):
-        if read == "write":
-            await dt.resolve_refs("o", [(NS, D)], home_ns=NS, may_read_ns=reads)
-        elif read == "view":
-            await dt.reader_view("o", [(NS, D)])
-        else:
-            await dt.reader_states("o", [(NS, D)])
-    assert bag.ch_statements >= 1 and bag.store_parts_withheld
 
 
 async def test_unknown_bare_key_names_three_readable_namespaces(store: Store) -> None:
