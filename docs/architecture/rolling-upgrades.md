@@ -35933,6 +35933,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_rewrite_stored_values.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1358. **Under the Postgres memory authority the marked view of `decision.review_queue` lists
+      a mark by the decision's Postgres head** (no migration, setting, stored form or wire
+      field; `store.review_queue.marked_keys_sql`'s `mirrored`). N's page statement pairs
+      each reject record with its decision row under the caller's label condition whatever
+      status ClickHouse's copy of the row holds, and the handler's read of the Postgres
+      heads keeps the rejected ones, as both builds' handlers do. N-1's statement keeps a
+      mark only while that copy holds the row `rejected`, so while the copy lags the head,
+      N-1 lists no mark that N lists, and its `total` leaves the mark out. N's `total`
+      also counts a mark whose head a later write took out of `rejected`, a withdrawn one
+      among them, as an upper bound; N-1's leaves out those whose copy shows it. Under the
+      ClickHouse authority both builds send the same statement. Neither build writes
+      anything here, so a rollback needs no step.
+      `tests/unit/test_review_queue_sql.py` and `tests/unit/test_review_queue.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

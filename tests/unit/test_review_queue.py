@@ -12,12 +12,15 @@ the marked_wrong view takes a waiting filter or reads edges before it knows whic
 stand; or when a failed read of the records or heads is served as a list, or a failed
 read of the facts or roles serves actions.
 
-Row-level SQL behaviour is tests/integration/test_review_queue.py's: these fakes and the
-analyzer do not evaluate it."""
+Row-level SQL behaviour is tests/integration/test_review_queue.py's and
+tests/unit/test_review_queue_sql.py's: these fakes and the analyzer do not evaluate it, except
+the marked view's page statement over a ClickHouse copy behind its Postgres heads, which runs
+on clickhouse-local."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 from collections.abc import Iterator, Sequence
@@ -28,7 +31,7 @@ from typing import Any
 import pytest
 
 from server.auth.context import set_current_auth
-from server.core import label_scope, naming
+from server.core import label_scope, naming, pg
 from server.core.errors import CursorFiltersChangedError, OverloadedError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.knowledge.app import discussion_reads
@@ -53,6 +56,7 @@ from server.memory.store.records import DecisionRecord
 from server.memory.store.sql import SHARED_ROW_SQL
 from server.observability import degradations
 from server.operations.base import Role
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_memory_verify import _token
 
 NS = "ns"
@@ -482,8 +486,11 @@ def test_every_read_of_decision_rows_takes_the_shared_version_alone() -> None:
     assert sql.count("FROM loom.memory FINAL") == 5
     assert sql.count(SHARED_ROW_SQL) == 4
     assert sql.count(f"NOT {naming.shadow_name_sql('namespace')}") == 1
-    marked = store.marked_keys_sql(_NAMES, _KEY_NAMES, memory_key=False, after=False)
-    assert marked.count("FROM loom.memory FINAL") == marked.count(SHARED_ROW_SQL) == 1
+    for mirrored in (False, True):
+        marked = store.marked_keys_sql(
+            _NAMES, _KEY_NAMES, memory_key=False, after=False, mirrored=mirrored
+        )
+        assert marked.count("FROM loom.memory FINAL") == marked.count(SHARED_ROW_SQL) == 1
 
 
 def test_the_page_statement_reads_narrow_rows_one_per_decision() -> None:
@@ -628,13 +635,16 @@ def test_a_later_page_reads_after_its_position() -> None:
     assert (params["ct"], params["ck"], params["cm"]) == (at, "decision:2", "m2")
 
 
+@pytest.mark.parametrize("mirrored", [False, True], ids=["clickhouse", "postgres"])
 @pytest.mark.parametrize(("key", "after"), [(False, False), (True, False), (False, True)])
-def test_the_marked_statement_lists_marks_newest_first(key: bool, after: bool) -> None:
-    sql = store.marked_keys_sql(_NAMES, _KEY_NAMES, memory_key=key, after=after)
+def test_the_marked_statement_lists_marks_newest_first(
+    key: bool, after: bool, mirrored: bool
+) -> None:
+    sql = store.marked_keys_sql(_NAMES, _KEY_NAMES, memory_key=key, after=after, mirrored=mirrored)
     for part in (
         f"WHERE org = {{org:String}} AND {_KEY_NAMES} AND action = 'reject'",
-        # A mark counts while the request reads its rejected row, under the record's name,
-        # identity and id.
+        # A mark counts while the request reads its row, under the record's name, identity
+        # and id.
         "AND (namespace, memory_id, agent, user_id, session_id, memory_key) IN (",
         f"FROM loom.memory FINAL\n      WHERE org = {{org:String}} AND {_NAMES}\n",
         # Those rows are read by the names and identities the records name, a sort key
@@ -643,7 +653,6 @@ def test_the_marked_statement_lists_marks_newest_first(key: bool, after: bool) -
         "            IN (SELECT namespace, agent, user_id, session_id, memory_key\n"
         "                FROM loom.decision_reviews WHERE org = {org:String}"
         f" AND {_KEY_NAMES} AND action = 'reject')\n",
-        "AND status = 'rejected'",
         "GROUP BY memory_id",
         "max(at) AS marked_at",
         "QUALIFY",
@@ -651,6 +660,9 @@ def test_the_marked_statement_lists_marks_newest_first(key: bool, after: bool) -
     ):
         assert part in sql, part
     assert "AS memory_id" not in sql
+    # The row's status decides under the ClickHouse authority; under the Postgres one
+    # `loom.memory` is a copy that can lag the head the handler reads, which decides.
+    assert ("AND status = 'rejected'" in sql) == (not mirrored)
     assert ("memory_key = {memory_key:String}" in sql) == key
     assert ("marked_at < {ct:DateTime64(3, 'UTC')}" in sql) == after
     # A decision its remaining sources are stating again is listed only by its key.
@@ -878,6 +890,46 @@ async def test_marked_wrong_reads_heads_and_records_before_the_edges(queue: _Que
     assert _ids(out) == [mid]
     reads = [c for c in queue.calls if c in ("heads", "records", "edges")]
     assert reads[-1] == "edges" and set(reads[:2]) == {"heads", "records"}
+
+
+# The marked view's page statement itself, which `_Queue` replaces with its marks.
+_STORED_MARKS = store.marked_keys
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_postgres_head_decides_a_mark_whose_row_a_copy_behind_it_holds_active(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres memory authority Cy marked decision 1 wrong, and ClickHouse's copy
+    of its row, behind the Postgres head, still holds it `active`; the page statement runs
+    on clickhouse-local over that copy. Fails when the statement keeps a mark only while the
+    copy is `rejected`: the view lists nothing and counts nothing, though the head holds the
+    mark. The head decides: once it is no longer `rejected`, the row is left out."""
+    row = queue.add(1)
+    mid = str(row.memory_id)
+    queue.heads[mid] = row.model_copy(update={"status": "rejected"})
+    sha = served_content_sha256(row.value)
+    queue.records.append(_record(mid, "reject", f"human:{CY}", 1, sha))
+    copy = LocalCH(
+        ddl("decision_reviews"),
+        ddl("decision_rederivations"),
+        ddl("memory"),
+        ddl("memory_versions"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, memory_id, status) VALUES"
+        f" ('o', '{NS}', '{EXTRACTOR_AGENT}', '-', '-', '{row.memory_key}', 'decision',"
+        f" 'Decided.', {row.version}, '{mid}', 'active')",
+        "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
+        " memory_key, action, via, actor, reviewed_version) VALUES"
+        f" ('o', '{NS}', '{mid}', now64(3), 'r-1', '{EXTRACTOR_AGENT}', '{row.memory_key}',"
+        f" 'reject', 'decision.review', 'human:{CY}', {row.version})",
+    )
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(rq.store, "marked_keys", functools.partial(_STORED_MARKS, ch=copy))
+    out = await _list(marked_wrong=True)
+    assert (_ids(out), out.total) == ([mid], 1)
+    queue.heads[mid] = row
+    assert _ids(await _list(marked_wrong=True)) == []
 
 
 async def test_a_marked_row_shows_the_document_its_speaking_edge_quotes(queue: _Queue) -> None:
