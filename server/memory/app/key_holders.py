@@ -17,13 +17,16 @@ from server.core import label_scope, naming, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import op_named
 from server.core.diagnostics import private_work
+from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.label_scope import LabelScope
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, row_in_read_scope
 from server.memory.app import link_ends
 from server.memory.app.digest_chain import DIGEST_KEY_PREFIX
 from server.memory.app.search import pg_validation
 from server.memory.domain.search_types import TraceHit, split_chunk_key
 from server.memory.store import pg_memory
+from server.memory.store import shared as shared_store
 from server.memory.store.reads import SHADOW_ROW_TABLES, HiddenKeys, ReadChunk, WriterKey
 
 # The keys of the hits a search computes from the rows it read, which name no row
@@ -119,6 +122,10 @@ def _stored(flags: Mapping[tuple[str, str], bool], at: str, names: Sequence[str]
     return [flags[(n, at)] for n in names if (n, at) in flags]
 
 
+# The user and session a shared copy lies under: none.
+_SHARED_IDENTITY: Final = ("-", "-")
+
+
 class _NameReads(NamedTuple):
     """What the reads of `trace_hits_read` found of the hits judged by their names: the
     chunks by the (session, index) pair they are stored at, so a hit looks up its own."""
@@ -127,16 +134,18 @@ class _NameReads(NamedTuple):
     parents: ChunkParents
     digests: set[str]
     summaries: dict[tuple[str, str], bool]
+    # The (namespace, key) of each shared copy the request reads (`_shared_copies`).
+    shared: set[tuple[str, str]]
 
     @property
     def keys(self) -> HiddenKeys:
         return self.parents.keys
 
     def whole(self, key: str, names: Sequence[str]) -> bool:
-        """Whether a row is stored at `key` under `names`, live or deleted, and the request
-        reads every such row."""
+        """Whether a memory row is stored at `key` under `names`, live or deleted, or a
+        shared copy the request reads, and the request reads every memory row there."""
         held = _stored(self.keys.whole, key, names)
-        return bool(held) and all(held)
+        return all(held) and (bool(held) or any((n, key) in self.shared for n in names))
 
     def chunk(self, session_id: str, index: int | None, names: Sequence[str]) -> bool:
         """Whether a chunk is stored at the pair under `names`, live or deleted, and the
@@ -182,8 +191,10 @@ async def trace_hits_read(
       scope, never which rows are stored at the key. To such a
       request, by every row its name could mean, under the namespace the trace names for
       it, else under the namespace and its shadow, live or deleted: a memory key, or the
-      key a current-state hit quotes, while a row is stored at it and the scope reads
-      every such row (`HiddenKeys.whole`); a chunk's id, `chunk:<session>:<index>`, while
+      key a current-state hit quotes, while a row is stored at it, or the namespace holds
+      a live shared copy at it the request reads (`_shared_copies`, as a copy promoted
+      under another key is), and the scope reads every row stored there
+      (`HiddenKeys.whole`); a chunk's id, `chunk:<session>:<index>`, while
       a chunk is stored there and the scope reads every such chunk (`read_chunks`) and
       each follows the row it was cut from (`ChunkParents.follows`), as an evidence export
       judges a chunk; `entity_summary:<entity>` while a summary of the entity is stored
@@ -273,13 +284,15 @@ async def trace_hits_read(
                     {(h.namespace, h.memory_id, _row_key(h.memory_key)) for h in by_row},
                 ),
                 keys_held(org, namespace, sorted(live)),
+                _shared_copies(org, namespace, named),
             )
             parents: ChunkParents
             digests: set[str]
             summaries: dict[tuple[str, str], bool]
             read_rows: set[tuple[str, str, str]]
             held: set[str]
-            parents, digests, summaries, read_rows, held = await gather_or_cancel(*reads)
+            shared: set[str]
+            parents, digests, summaries, read_rows, held, shared = await gather_or_cancel(*reads)
             # A set is stored before its rows: every live set of a row the reads above
             # found is listed now, whatever the scope's cached copy of the sets holds.
             if by_name and not await _reads_every_set(
@@ -289,7 +302,7 @@ async def trace_hits_read(
     at_pair: dict[tuple[str, int], list[ReadChunk]] = {}
     for c in found:
         at_pair.setdefault((c.session_id, c.chunk_index), []).append(c)
-    judged = _NameReads(at_pair, parents, digests, summaries)
+    judged = _NameReads(at_pair, parents, digests, summaries, {(namespace, k) for k in shared})
     served = {h for h in by_row if (h.namespace, h.memory_id, _row_key(h.memory_key)) in read_rows}
     for h in by_name:
         names = (h.namespace,) if h.namespace else (namespace, shadow)
@@ -308,6 +321,24 @@ async def trace_hits_read(
         if ok:
             served.add(h)
     return {h for h in served if h.memory_key not in live - held}
+
+
+async def _shared_copies(org: str, namespace: str, keys: Collection[str]) -> set[str]:
+    """Of `keys`, those at which `namespace` holds a live shared copy the request reads
+    (`shared.live_keys`, under the Postgres authority each live head's). A copy carries
+    no label and lies under no user or session, so every read scope of the namespace
+    reads it but one narrowed to a user or a session, which reads none, as a read of
+    shared copies at a past time answers it; a scope that does not resolve reads none
+    either. Nothing is read for no key or for a scope that reads no copy."""
+    if not keys:
+        return set()
+    try:
+        reads = row_in_read_scope(request_scope(), *_SHARED_IDENTITY)
+    except (AuthInsufficientError, IdentityIncompleteError):
+        reads = False
+    if not reads:
+        return set()
+    return await shared_store.live_keys(org, namespace, sorted(keys))
 
 
 async def _other_sets_in_shadow(

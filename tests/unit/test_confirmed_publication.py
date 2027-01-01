@@ -705,6 +705,16 @@ _STATEMENTS: list[Any] = [
     ),
     *(
         pytest.param(
+            lambda marked=marked, parked=parked: pg_memory.own_unpublished(
+                "o", ["n~derived"], pg_memory.SEARCHED, actor="me", marked=marked, parked=parked
+            ),
+            id=f"own-unpublished-{'marked' if marked else 'owed'}-parked-{parked}",
+        )
+        for marked in (False, True)
+        for parked in (None, "heads", "history")
+    ),
+    *(
+        pytest.param(
             lambda tables=tables: pg_memory.other_sets_unpublished(
                 "o", "n~derived", {1, 2}, tables
             ),

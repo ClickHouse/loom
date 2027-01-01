@@ -7329,13 +7329,14 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
     control_plane_url, ch_client, mint_test_token
 ) -> None:
     """A run label is a client's own value, and receipts under it can sit in a namespace
-    the caller cannot read. Fails when any field of the caller's answer differs with
-    and without such receipts, or when naming that namespace answers anything but the
-    refusal it gave before they existed."""
+    the caller cannot read, of memories stored there. Fails when any field of the caller's
+    answer differs with and without such receipts, or when naming that namespace answers
+    anything but the refusal it gave before they existed."""
     org = unique_org("reliance-leak")
     tag = uuid.uuid4().hex[:6]
     home, secret = f"home-{tag}", f"secret-{tag}"
     ann = mint_test_token(org=org, namespaces=[home], roles=["writer"], subject=f"ann-{tag}")
+    bob = mint_test_token(org=org, namespaces=[secret], roles=["writer"], subject=f"bob-{tag}")
     mine = {"org": org, "namespace": home}
 
     def ok(op: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -7346,6 +7347,20 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
     run = ok("run.begin", {**mine, "agent": "a", "goal": "answer"})["run_id"]
     now = datetime.now(UTC).replace(microsecond=0)
     nonce = _canary()
+    # An item is listed only while a memory is stored at its key.
+    for token, namespace, key in (
+        (ann, home, "own-key"),
+        (bob, secret, "own-key"),
+        (bob, secret, f"secret-key-{nonce}"),
+    ):
+        memory = {"org": org, "namespace": namespace, "agent": "a", "memory_key": key}
+        r = _post(
+            control_plane_url,
+            token,
+            "memory.set",
+            {**memory, "value": f"the note {key}", "labels": []},
+        )
+        assert r.status_code == 200, r.text[:300]
 
     def receipt(namespace: str, key: str) -> list[Any]:
         reader = [f"sa:other-{nonce}", f"jti-{nonce}", f"user-{nonce}", f"session-{nonce}"]
@@ -7375,6 +7390,17 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
         parameters={"org": org, "ns": secret, "run": run},
     ).result_rows
     assert stored == [(2,)]
+    wait_until(
+        lambda: (
+            ch_client.query(
+                "SELECT uniqExact(memory_key) FROM loom.memory WHERE org = {org:String}"
+                " AND namespace = {ns:String}",
+                parameters={"org": org, "ns": secret},
+            ).result_rows
+            == [(2,)]
+        ),
+        description="the memories of the unreadable namespace are stored",
+    )
 
     assert _without_timing(ok("run.reliance", reliance)) == before
     refused = _post(control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]})
@@ -7974,6 +8000,13 @@ def test_two_principals_under_one_label_each_see_only_their_runs_window(
         return r.json()
 
     runs: dict[str, str] = {}
+    # An item is listed only while a memory is stored at its key.
+    for key in ("read-in-anns-window", "read-in-bobs-window"):
+        ok(
+            "ann",
+            "memory.set",
+            {"namespace": team, "agent": "a", "memory_key": key, "value": key, "labels": []},
+        )
 
     def team_read(who: str, key: str, at: datetime) -> None:
         """A read of the team's `key` by `who` at `at`, filed under each run's id."""
@@ -20106,17 +20139,19 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     assert (row.get("held_skipped"), row["waiting_on_holds"]) == (None, [waits_a]), row
 
 
-def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
+def test_a_held_shadow_document_is_counted_for_no_signed_in_caller(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """A document of namespace C stored in C's derived shadow, labelled with namespace L,
-    is kept by C's hold from an erasure of L. No token names the shadow: an org admin and
-    an admin of C and L read C's hold on `erasure.status` (the positive control), without
-    the count, which the erasure's waiting rows keep under C, and C's hold withholds the
-    erasures waiting on it with its counts, since the erased L's entry on the document has
-    no holder left; an admin of L alone reads none of the hold fields, nor a hold that
-    confirms C's."""
-    from tests.integration.test_erasure_legal_holds import _shadow_document
+    is kept by C's hold from an erasure of L, and the erasure's waiting rows keep it under
+    C (the positive control). The org holds a label set, so `erasure.status` answers no
+    caller with a token the hold counts or the holds that keep them
+    (`hold_counts_withheld`): an org admin, an admin of C and L and an admin of L alone
+    each read `holds_partial` and the flag, and no `held_skipped` or `waiting_on_holds`
+    that would confirm C's hold. The erasure moved L to a new incarnation, so no reader
+    holds the document's label and C's hold names no waiting erasure to either admin
+    (`counts_withheld`)."""
+    from tests.integration.test_erasure_legal_holds import _shadow_document, _shadow_set
     from tests.integration.test_label_lapse_reads import _adopted_everywhere, _skip_under_postgres
 
     _skip_under_postgres(control_plane_url)
@@ -20124,7 +20159,7 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     tag = uuid.uuid4().hex[:6]
     c, label = f"c-{tag}", f"l-{tag}"
     uri = f"doc://labelled-{tag}.md"
-    fields = ('"held_skipped"', '"waiting_on_holds"', '"holds_partial"')
+    fields = ('"held_skipped"', '"waiting_on_holds"')
 
     def person(name: str, namespaces: list[str], roles: list[str]) -> str:
         return mint_test_token(
@@ -20146,6 +20181,8 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
         assert r.status_code == 200, f"{op}: {r.text[:500]}"
         return r.json()
 
+    # The shadow's label set before the first call, which reads the org's label state.
+    _shadow_set(ch_client, org, c, f"{label}#0")
     boss = person("boss", ["*"], ["org_admin", "admin", "writer"])
     ok(boss, "knowledge.add", namespace=c, source_uri=uri, content="Plan text.")
     _shadow_document(ch_client, org, c, uri, f"{label}#0")
@@ -20171,19 +20208,18 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     assert out["status"] == "completed", out
     erasure = out["erasure_id"]
 
-    # The shadow's document waits under C, as the erasure's waiting rows keep it. Each
-    # answer names C's hold and withholds the count (`counts_withheld`): it takes the
-    # shadow's documents of every label set.
+    # The shadow's document waits under C, as the erasure's waiting rows keep it. No
+    # answer counts it or names the hold that keeps it (`hold_counts_withheld`): in an
+    # org that may hold a labelled row, they take documents its reader may not be served.
+    # The hold's own counts take C's shadow, whose label no reader holds once L's
+    # incarnation moved: withheld from both admins.
     assert erasure_counts.held_documents(ch_client, org, erasure) == (1, {(c, "H-1"): 1})
-    waits = {"hold_id": "H-1", "namespace": c, "documents": 0, "turns": 0}
     for token in (boss, person("ada", [c, label], ["admin", "writer"])):
         status = ok(token, "erasure.status", erasure_id=erasure)
         assert status["counts_withheld"] is True, status
-        assert (
-            status.get("held_skipped"),
-            status["waiting_on_holds"],
-            status["holds_partial"],
-        ) == (None, [waits], False), status
+        assert status["hold_counts_withheld"] is True, status
+        assert status["holds_partial"] is False, status
+        assert not {"held_skipped", "waiting_on_holds"} & set(status), status
         hold = ok(token, "knowledge.legal_hold.get", namespace=c, hold_id="H-1")["hold"]
         assert (hold["counts_withheld"], hold["waiting_erasures"]) == (True, None), hold
 
@@ -20196,6 +20232,7 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
         )
     assert r.status_code == 200 and r.json()["found"] is True, r.text[:300]
     assert not any(f in r.text for f in fields), r.text[:500]
+    assert (r.json()["holds_partial"], r.json()["hold_counts_withheld"]) == (False, True)
 
 
 def test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary(

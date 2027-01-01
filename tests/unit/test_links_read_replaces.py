@@ -308,13 +308,21 @@ async def test_the_label_check_of_the_replacers_sends_a_form_field_of_addresses_
     world["readable"] = world["live"] = {("team", u) for u in uris}
     sent: list[tuple[str, list[str]]] = []
 
-    async def label_judged(
-        org: str, namespace: str, source_uris: Any, **_: Any
+    async def by_label(
+        org: str, namespace: str, source_uris: Any, *_: Any, **__: Any
     ) -> tuple[dict[str, Any], set[str]]:
         sent.append((namespace, list(source_uris)))
         return {}, set()
 
-    monkeypatch.setattr(documents, "label_judged", label_judged)
+    async def scope_of(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(documents, "_by_label", by_label)
+    monkeypatch.setattr(label_scope, "_loader", scope_of)
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
     naming = [_link(("team", u), (NS, f"kb/old-{i}.md"), version=1) for i, u in enumerate(uris)]
     served = await links_read.serve(ORG, PageLinks({}, naming))
     assert len(served.replaced_by) == len(uris)

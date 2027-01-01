@@ -5840,7 +5840,7 @@ async def test_a_search_document_is_judged_by_its_own_keys_revision(
     finally:
         await pg.close_pool()
     assert other[7] != hashed[7] and len(other[7]) == 64
-    assert live == {unhashed, hashed}
+    assert live == ({unhashed, hashed}, set())
 
 
 async def test_a_delete_not_yet_in_clickhouse_is_restored(
