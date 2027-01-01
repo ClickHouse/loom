@@ -36066,7 +36066,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_people.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1361. **A guarded `knowledge.delete` below a head ClickHouse does not hold says so in its
+1362. **A guarded `knowledge.delete` below a head ClickHouse does not hold says so in its
       `note`** (no migration, no setting, no stored form; the answer field `note`;
       `writes._delete`, `writes._delete_found`, `writes._head_conflict`). Under the
       Postgres authority, a guarded single delete that names the revision a read serves,
