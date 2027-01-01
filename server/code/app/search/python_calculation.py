@@ -59,15 +59,34 @@ def _receiver(node: ast.expr) -> bool:
     )
 
 
+def _same_index(target: ast.Subscript, key: str, expr: ast.expr, nodes: list[ast.AST]) -> bool:
+    if not isinstance(target.slice, ast.Name):
+        return isinstance(target.slice, ast.Constant)
+    index = target.slice.id
+    if binding_counts(n for n in nodes if target.lineno <= getattr(n, "lineno", 0) < expr.lineno)[
+        index
+    ]:
+        return False
+    if not binding_counts(ast.walk(expr))[index]:
+        return True
+    # A comprehension can revisit each key, but it must be the same mapping.
+    for part in ast.walk(expr):
+        if not isinstance(part, ast.comprehension) or not isinstance(part.target, ast.Name):
+            continue
+        match part.iter:
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr="keys")):
+                if name == key and part.target.id == index:
+                    return binding_counts(ast.walk(expr))[index] == 1
+    return False
+
+
 def _consumes(target: ast.expr, key: str, expr: ast.expr, nodes: list[ast.AST]) -> bool:
     """An assignment to one field cannot explain a read of a different field."""
     if expr.lineno <= target.lineno:
         return False
     if isinstance(target, ast.Name):
         return any(isinstance(n, ast.Name) and n.id == key for n in ast.walk(expr))
-    if not isinstance(target, ast.Subscript) or not isinstance(
-        target.slice, ast.Constant | ast.Name
-    ):
+    if not isinstance(target, ast.Subscript) or not _same_index(target, key, expr, nodes):
         return False
     for n in nodes:
         if (

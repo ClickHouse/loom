@@ -73,6 +73,9 @@ async def test_store_keeps_the_source_of_the_value_and_the_named_side_effect() -
         "key = self.encode(value)\n        return key",
         "value[0] = self.encode(value[0])\n        self.key = ''.join(value)",
         "value['id'] = self.encode(value)\n        self.key = value['id']",
+        "i = 0\n        value[i] = self.encode(value)\n        return value[i]",
+        "for i in value.keys():\n            value[i] = self.encode(value[i])\n"
+        "        self.key = ''.join(value[i] for i in value.keys())",
         "if value:\n            value[0] = self.encode(value)\n"
         "        else:\n            value[0] = 'x'\n        self.key = value[0]",
     ],
@@ -131,6 +134,10 @@ async def test_unrelated_or_ambiguous_queries_skip_graph_reads(query: str) -> No
         "value[0] = self.encode(value)\n        value[0] = 'x'\n        self.key = ''.join(value)",
         "value[0] = self.encode(value)\n        value.clear()\n        self.key = ''.join(value)",
         "value[0] = self.encode(value)\n        self.key = len(value)",
+        "i = 0\n        value[i] = self.encode(value)\n        i += 1\n        return value[i]",
+        "i = 0\n        value[i] = self.encode(value)\n        i = 1\n        self.key = value[i]",
+        "i = 0\n        value[i] = self.encode(value)\n"
+        "        self.key = ''.join(value[i] for i in other.keys())",
     ],
 )
 async def test_a_discarded_or_uncertain_result_never_starts_a_walk(replacement: str) -> None:
