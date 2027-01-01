@@ -38263,7 +38263,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N's reads and pass, `tests/unit/test_memory_for_file.py` N's file answer; the
       mixed-version gate does not check this rule.
 
-1408. **Each stored row of a decision id on a page takes its own trust fields** (no
+1431. **Each stored row of a decision id on a page takes its own trust fields** (no
       migration, no setting, no stored form, no wire field; `decision_trust.trust_by_row`).
       The trust read answers by memory id, and one id can name two stored rows on a page: a
       copy a namespace restored into itself under another agent holds beside its original,
