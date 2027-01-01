@@ -5968,11 +5968,12 @@ its isolation lives in ClickHouse:
   ClickHouse, so `loom sql-access` checks it instead: it refuses a grant naming one or a
   wildcard reaching one, and `list` names a grant that a later configuration makes reach
   one.
-- The views apply the listing rules of [Sensitivity](#sensitivity) in SQL: a `high`
-  row's value and hash, a redacted value and every value of a key that was ever `high` are
-  NULL, rejected and deleted rows are absent. The two memory views also serve a row or a
-  version whose value they withhold without its set-aside note, the words a person gave
-  when setting the memory aside, which a redaction drops with the value it scrubs. A
+- The views apply the listing rules of [Sensitivity](#sensitivity) in SQL: a `high` row's
+  value and hash, a redacted value and every value of a key that was ever `high` are NULL,
+  rejected and deleted rows are absent. The two memory views also serve a row or a version
+  whose value they withhold without the tags about its text: its set-aside note, the words
+  a person gave when setting the memory aside, which a redaction drops with the value it
+  scrubs, and the `sensitivity:` and `attribute:` tags a write set from the text. A
   conversation turn has no sensitivity label and is served as written, as
   `conversation.get` serves it. The memory and conversation views read the tables erasure
   deletes from, which the [residue census](memory-architecture.md#erasure-saga) counts;

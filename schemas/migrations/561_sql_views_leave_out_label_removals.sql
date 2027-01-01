@@ -15,14 +15,16 @@
 --     take the label condition on each row. Under the Postgres authority the runner then
 --     puts the view's variant in place (server/core/schema/mode_views.py), which tests
 --     the same term.
--- The two memory views serve a version whose value they withhold without its set-aside
--- note, a `set-aside-note:` tag (`record_kinds.SET_ASIDE_NOTE`): the words a person gave
--- when setting the row aside, which a redaction drops with the value it scrubs
--- (`redaction._NOTE_DROPPED`). Each view tests the note by the condition it serves
--- `value` and `content_sha256` by, and serves the version's other tags as it did. Each
--- view is otherwise the one its last migration left, with the same columns, sources and
--- scope: the memories view is migration 549's, the history view migration 560's and the
--- conversations view migration 474's.
+-- The two memory views serve a version whose value they withhold without the tags that
+-- are about its text: its set-aside note, a `set-aside-note:` tag
+-- (`record_kinds.SET_ASIDE_NOTE`), the words a person gave when setting the row aside,
+-- which a redaction drops with the value it scrubs (`redaction._NOTE_DROPPED`); and the
+-- two labels a write sets from the text, the `sensitivity:` and `attribute:` tags
+-- (`sensitivity.SENSITIVITY_TAG_PREFIX`, `sensitivity.ATTRIBUTE_TAG_PREFIX`). Each view
+-- tests them by the condition it serves `value` and `content_sha256` by, and serves the
+-- version's other tags as it did. Each view is otherwise the one its last migration left,
+-- with the same columns, sources and scope: the memories view is migration 549's, the
+-- history view migration 560's and the conversations view migration 474's.
 
 CREATE OR REPLACE VIEW loom.sql_v1_memories
 DEFINER = CURRENT_USER SQL SECURITY DEFINER
@@ -42,9 +44,11 @@ SELECT
         AS value_withheld,
     version, status, confidence, pinned,
     if(redacted_at IS NULL AND sensitivity != 'high', tags,
-       arrayFilter(t -> NOT startsWith(t, 'set-aside-note:'), if(sensitivity = 'high',
-           arrayFilter(t -> NOT (startsWith(lowerUTF8(t), 'decision:owner:')
-               OR startsWith(lowerUTF8(t), 'decision:maker:')), tags), tags))) AS tags,
+       arrayFilter(t -> NOT (startsWith(t, 'set-aside-note:')
+               OR startsWith(t, 'sensitivity:') OR startsWith(t, 'attribute:')),
+           if(sensitivity = 'high',
+               arrayFilter(t -> NOT (startsWith(lowerUTF8(t), 'decision:owner:')
+                   OR startsWith(lowerUTF8(t), 'decision:maker:')), tags), tags))) AS tags,
     sensitivity, source_class, actor,
     if(redacted_at IS NULL AND sensitivity != 'high', content_sha256, NULL) AS content_sha256,
     created_at, updated_at, expires_at, valid_at, invalid_at
@@ -76,9 +80,11 @@ SELECT
         ever_high, 'sensitive', '') AS value_withheld,
     version, status, confidence, pinned,
     if(redacted_at IS NULL AND NOT ever_high AND version > anonymized_through, tags,
-       arrayFilter(t -> NOT startsWith(t, 'set-aside-note:'), if(ever_high,
-           arrayFilter(t -> NOT (startsWith(lowerUTF8(t), 'decision:owner:')
-               OR startsWith(lowerUTF8(t), 'decision:maker:')), tags), tags))) AS tags,
+       arrayFilter(t -> NOT (startsWith(t, 'set-aside-note:')
+               OR startsWith(t, 'sensitivity:') OR startsWith(t, 'attribute:')),
+           if(ever_high,
+               arrayFilter(t -> NOT (startsWith(lowerUTF8(t), 'decision:owner:')
+                   OR startsWith(lowerUTF8(t), 'decision:maker:')), tags), tags))) AS tags,
     sensitivity, source_class, actor,
     if(redacted_at IS NULL AND NOT ever_high AND version > anonymized_through,
        content_sha256, NULL) AS content_sha256,

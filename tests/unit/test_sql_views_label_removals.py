@@ -6,8 +6,9 @@ every version of a key whose newest version does, and a version it leaves out st
 for the key's `high` label and its newest `anonymize` expiry. `loom.sql_v1_conversations`
 leaves out a turn row that carries one, in the migration's text and in the Postgres-mode
 variant (`mode_views`). The memory views serve a version whose value they withhold without
-its set-aside note (`record_kinds.SET_ASIDE_NOTE`), under the test they serve the value and
-its hash by. Each view is otherwise the one the migration before left, column for column.
+the tags about its text (`ABOUT_THE_TEXT`: its set-aside note and the two labels a write
+sets from the text), under the test they serve the value and its hash by. Each view is
+otherwise the one the migration before left, column for column.
 The rows are read on clickhouse-local through each view as the last migration that replaces
 it leaves it, so a later replacement of a view keeps these rules."""
 
@@ -34,6 +35,7 @@ from server.memory.domain.expire_reasons import (
 )
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE, with_set_aside
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import (
     CLICKHOUSE,
@@ -63,6 +65,9 @@ SERVED = {
     HISTORY: "redacted_at IS NULL AND NOT ever_high AND version > anonymized_through",
 }
 HIGH_TEST = {MEMORIES: "sensitivity = 'high'", HISTORY: "ever_high"}
+# The prefixes of the tags about a row's text, which a memory view serves only with the
+# row's value: its set-aside note, and the two labels a write sets from the text.
+ABOUT_THE_TEXT = (SET_ASIDE_NOTE, SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
 # The places of the statements the removal terms join: the end of the history's row
 # filter before its test of a deleted head, the last aggregate over a key with the window
 # the aggregates share, and the end of the conversation view's row filter.
@@ -104,8 +109,9 @@ def _tags_before(name: str) -> str:
 
 def _tags_now(name: str) -> str:
     """`tags` as the view `name` selects them: whole where it serves the value, and
-    elsewhere what it selected before, less a set-aside note."""
-    dropped = f"arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'), {_tags_before(name)})"
+    elsewhere what it selected before, less the tags about the row's text."""
+    about = " OR ".join(f"startsWith(t, '{prefix}')" for prefix in ABOUT_THE_TEXT)
+    dropped = f"arrayFilter(t -> NOT ({about}), {_tags_before(name)})"
     return f"if({SERVED[name]}, tags, {dropped})"
 
 
@@ -116,7 +122,7 @@ def test_the_migration_replaces_the_three_views_alone() -> None:
     ]
 
 
-def test_the_memories_view_differs_from_the_one_before_in_the_removal_and_the_note() -> None:
+def test_the_memories_view_differs_from_the_one_before_in_the_removal_and_the_tags() -> None:
     """Fails when the view tests a head's removals by another term, reads `tags` under
     another test than the one it serves a value and its hash by, or when anything else of
     the view moved."""
@@ -128,7 +134,7 @@ def test_the_memories_view_differs_from_the_one_before_in_the_removal_and_the_no
     )
 
 
-def test_the_history_view_differs_from_the_one_before_in_the_removal_and_the_note() -> None:
+def test_the_history_view_differs_from_the_one_before_in_the_removal_and_the_tags() -> None:
     """Fails when the view reads a key's newest version's removals by another aggregate or
     over another window than its other aggregates, filters a version before the
     aggregates read it, reads `tags` under another test than the one it serves a value and
@@ -166,13 +172,15 @@ def test_the_variant_tests_a_turn_rows_removals_where_it_reads_the_turns() -> No
 
 
 @pytest.mark.parametrize("name", [MEMORIES, HISTORY])
-def test_a_memory_view_tests_the_prefix_a_set_aside_note_is_stored_under(name: str) -> None:
-    """Fails when the prefix a view drops a tag by is not the one a set-aside note is
-    stored under, which a redaction drops from the version it scrubs, or when the view
-    tests the note under a test of its own beside the one it serves the value and its
-    hash by."""
+def test_a_memory_view_tests_the_prefixes_the_tags_about_a_text_are_stored_under(
+    name: str,
+) -> None:
+    """Fails when the prefixes a view drops a tag by are not the ones the tags about a
+    row's text are stored under (a set-aside note, which a redaction drops from the version
+    it scrubs, and the two labels a write sets from the text), or when the view tests them
+    under a test of its own beside the one it serves the value and its hash by."""
     statement = _statement(NOW, name)
-    assert re.findall(r"startsWith\(t, '([^']*)'\)", statement) == [SET_ASIDE_NOTE]
+    assert re.findall(r"startsWith\(t, '([^']*)'\)", statement) == list(ABOUT_THE_TEXT)
     assert statement.count(SERVED[name]) == 3
 
 
@@ -193,10 +201,14 @@ GRANT = (
 REMOVED = {"reach_removed": [Removal("eng", "source", 1, "everyone").entry]}
 HIGH = {"sensitivity": "high"}
 REDACTED_AT = "2024-05-01 00:00:00"
-# The tags of a row set aside with a note, the note itself, and the tags without it.
-ASIDE = with_set_aside(["deploy"], "scope", "not this quarter", date(2024, 5, 1))
+# The labels a write sets from a row's text, as its tags hold them.
+LABELS = [f"{SENSITIVITY_TAG_PREFIX}medium", f"{ATTRIBUTE_TAG_PREFIX}gender"]
+# The tags of a labelled row set aside with a note, the note itself, the tags a redaction
+# leaves of them, and the ones a view serves of a row without its value.
+ASIDE = with_set_aside(["deploy", *LABELS], "scope", "not this quarter", date(2024, 5, 1))
 NOTE = f"{SET_ASIDE_NOTE}not this quarter"
 NO_NOTE = [t for t in ASIDE if t != NOTE]
+WITHOUT_TEXT = [t for t in ASIDE if not t.startswith(ABOUT_THE_TEXT)]
 OWNER = f"{OWNER_TAG}ka"
 
 
@@ -357,31 +369,31 @@ _ASIDE = "startsWith(memory_key, 'aside')"
 
 
 @needs_clickhouse
-def test_the_history_serves_a_set_aside_note_only_with_the_versions_value() -> None:
-    """Fails when the history serves the note of a version it withholds the value of (a
-    `high` key's, one at or below an expiry's, a redacted one), drops another set-aside
-    tag of it, serves a people tag of a `high` key, or drops the note of a version it
-    serves the value of."""
+def test_the_history_serves_the_tags_about_a_text_only_with_the_versions_value() -> None:
+    """Fails when the history serves the note or a label tag of a version it withholds the
+    value of (a `high` key's, one at or below an expiry's, a redacted one), drops another
+    tag of it, serves a people tag of a `high` key, or drops a tag of a version it serves
+    the value of."""
     assert _read(_stated(HISTORY), _TAGS, _ASIDE) == [
         ("aside", 1, "", ASIDE),
-        ("aside-lapsed", 1, "redacted", NO_NOTE),
-        ("aside-lapsed", 2, "redacted", NO_NOTE),
+        ("aside-lapsed", 1, "redacted", WITHOUT_TEXT),
+        ("aside-lapsed", 2, "redacted", WITHOUT_TEXT),
         ("aside-lapsed", 3, "", ASIDE),
-        ("aside-scrubbed", 1, "redacted", NO_NOTE),
-        ("aside-secret", 1, "sensitive", NO_NOTE),
+        ("aside-scrubbed", 1, "redacted", WITHOUT_TEXT),
+        ("aside-secret", 1, "sensitive", WITHOUT_TEXT),
     ]
 
 
 @needs_clickhouse
-def test_the_memories_view_serves_a_set_aside_note_only_with_the_rows_value() -> None:
-    """Fails when the view serves the note of a `high` or a redacted head, drops another
-    set-aside tag of it, serves a people tag of a `high` head, or drops the note of a head
+def test_the_memories_view_serves_the_tags_about_a_text_only_with_the_rows_value() -> None:
+    """Fails when the view serves the note or a label tag of a `high` or a redacted head,
+    drops another tag of it, serves a people tag of a `high` head, or drops a tag of a head
     it serves the value of."""
     assert _read(_stated(MEMORIES), _TAGS, _ASIDE) == [
         ("aside", 1, "", ASIDE),
         ("aside-lapsed", 3, "", ASIDE),
-        ("aside-scrubbed", 1, "redacted", NO_NOTE),
-        ("aside-secret", 1, "sensitive", NO_NOTE),
+        ("aside-scrubbed", 1, "redacted", WITHOUT_TEXT),
+        ("aside-secret", 1, "sensitive", WITHOUT_TEXT),
     ]
 
 

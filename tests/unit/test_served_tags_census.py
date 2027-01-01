@@ -75,13 +75,14 @@ REPORT_TAGS: dict[str, str] = {
 # View of the SQL surface with a `tags` column -> how it selects a memory row's tags.
 VIEW_TAGS: dict[str, str] = {
     "sql_v1_memories": (
-        "a row served without its value is selected as `TAGS_WITHOUT_VALUE_SQL`, less a "
-        "set-aside note; the view serves no `high` value"
+        "a row served without its value is selected as `TAGS_WITHOUT_VALUE_SQL`, less the "
+        "tags about its text (a set-aside note and the two labels a write sets from the "
+        "text); the view serves no `high` value"
     ),
     "sql_v1_memory_history": (
         "a version served without its value is selected as `TAGS_WITHOUT_VALUE_SQL` under "
         "the view's own test of a key with a `high` version, whose every version it serves "
-        "without its value, less a set-aside note"
+        "without its value, less the tags about its text"
     ),
 }
 
