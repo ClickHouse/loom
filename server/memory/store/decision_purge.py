@@ -345,8 +345,7 @@ _RECORD_FIELDS: Final = (
 )
 # The conflict rows of the keys that name one of those records as the prior or the
 # incoming one, each of which holds that record's value of a field: a kind's record names
-# no memory id, so its conflict rows go by record id, after the records and before the
-# record history a repeat reads the ids from (`delete_rows`).
+# no memory id, so its conflict rows go by record id.
 _RECORD_CONFLICTS: Final = (
     "loom.memory_record_conflicts",
     _NS + _KEYS + " AND (prior_record_id IN {record_ids:Array(UUID)}"

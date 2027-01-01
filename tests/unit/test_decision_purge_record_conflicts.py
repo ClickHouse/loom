@@ -158,10 +158,10 @@ async def test_a_purge_deletes_the_conflict_rows_naming_its_records_and_no_other
         "a purged record named at another key": (OTHER_KEY, apart[0], mine[0]),
     }
     await _seed_conflicts(ch, sides)
-    read = await store.record_ids(ORG, NS, [KEY], ch=ch)  # type: ignore[arg-type]
+    read = await store.record_ids(ORG, NS, [KEY], ch=ch)
     assert read == {KEY: set(mine)}
     ids = {KEY: {str(uuid.uuid4())}}
-    await store.delete_rows(ORG, NS, [KEY], ids, sorted(read[KEY]), ch=ch)  # type: ignore[arg-type]
+    await store.delete_rows(ORG, NS, [KEY], ids, sorted(read[KEY]), ch=ch)
     assert await _conflicts_left(ch, sides) == [
         "two records of another writer",
         "two records at another key",
@@ -192,8 +192,8 @@ class _CutCH(clickhouse_local.KeptCH):
 async def _purge(ch: clickhouse_local.KeptCH, ids: Mapping[str, Collection[str]]) -> None:
     """The record steps of one purge call of `KEY`: its record ids read from the record
     history, then the deletes."""
-    read = await store.record_ids(ORG, NS, [KEY], ch=ch)  # type: ignore[arg-type]
-    await store.delete_rows(ORG, NS, [KEY], ids, sorted(read.get(KEY, ())), ch=ch)  # type: ignore[arg-type]
+    read = await store.record_ids(ORG, NS, [KEY], ch=ch)
+    await store.delete_rows(ORG, NS, [KEY], ids, sorted(read.get(KEY, ())), ch=ch)
 
 
 @needs_clickhouse
@@ -245,9 +245,9 @@ async def test_a_derived_purge_deletes_the_conflict_rows_of_a_record_of_any_sche
     ch = clickhouse_local.KeptCH(tmp_path, *_SETUP)
     await ch.insert("loom.memory_records", [_record(key, i, PERSON, schema) for i in mine])
     await ch.insert(CONFLICTS, [_conflict(0, key, *mine, schema=schema)])
-    read = await store.record_ids(ORG, NS, [key], identity=PERSON, derived=True, ch=ch)  # type: ignore[arg-type]
+    read = await store.record_ids(ORG, NS, [key], identity=PERSON, derived=True, ch=ch)
     assert read == {key: set(mine)}
     records = sorted(read[key])
-    await store.delete_rows(ORG, NS, [key], {}, records, identity=PERSON, derived=True, ch=ch)  # type: ignore[arg-type]
+    await store.delete_rows(ORG, NS, [key], {}, records, identity=PERSON, derived=True, ch=ch)
     for table in (CONFLICTS, *RECORD_TABLES):
         assert not await ch.query_all(f"SELECT version FROM {table}"), table
