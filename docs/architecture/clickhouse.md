@@ -5067,6 +5067,15 @@ errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
 
+An `ON CLUSTER` statement sent through `execute` runs under `distributed_ddl_output_mode`
+'none' unless its caller names a mode, and its answer is read whole (`wait_end_of_query`),
+so it fails once, with the DDL's error: code 159 for a replica that did not finish within
+`distributed_ddl_task_timeout`. Read as it streams, a mode that sends status rows, such as
+the server's default 'throw', would send that error after the other replicas' rows,
+mid-body, and the client would take it for a dropped connection and send the statement
+again. A caller that reads the rows names its mode, such as
+`null_status_on_timeout_only_active` for the part log's flush.
+
 A caller's own bound can end the wait for a statement before its deadline does: the bound
 of a claim (`leases.holding`, `leases.holding_all`) or of a grant change. The client cannot
 tell whether a `write` or `ddl` statement whose attempt had started reached the server, and
