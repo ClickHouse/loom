@@ -35716,7 +35716,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_rows_private.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1278. **A caller check run as private work marks the answer the server's when the grant
+1350. **A caller check run as private work marks the answer the server's when the grant
       could not be read** (no migration, no setting, no stored form, no wire field;
       `fail_closed.keeping_unverified`, `mcp_worker_approval._require_caller`,
       `mcp_worker_protected._ProtectedRead.standing`, `connected_accounts.in_scope`). On N,
