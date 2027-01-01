@@ -6765,7 +6765,8 @@ memory and document builders, `memory.set`, `memory.pin`, a version delete and
 reads that serve a request its rows note each labelled row they serve, a writer's own
 shadow row (`own_actor`) among them: the memory store's `get_by_key`,
 `get_by_id`, `heads_by_ids` and `kind_heads`, under either authority, the version a key
-pair serves (`labels.split_key`), the documents `document_pair`, `served_document`,
+pair serves (`labels.split_key`), the head `memory.evidence` serves under a `*` user or
+session (`evidence_reads._key_head`), the documents `document_pair`, `served_document`,
 `served_documents` and `served_heads` serve, and the chunk read `knowledge.synthesize`
 serves. So an op that acts on a row it read there and writes nothing files an audit row that
 carries the row's entry: `memory.unlock` of a row with no lock, `memory.unpin` of one with
@@ -7962,15 +7963,20 @@ person's kept row, is not stored under; a call that stores no fact apart stores 
 its turns, since no link would reach them, and names `memory_evidence: projection_skipped`
 in `degraded` with the reason `no fact stored apart` (`extract.handler._EvidenceWrite`).
 `loom.memory_evidence` has no label column: `memory.evidence` reads the turns of a row's
-links under the namespace the row is stored in and its target. Search's source passages
-and `memory.ask`'s deep pass read a hit's memory under the name it is stored in, under the
-caller's label condition, and its links under that name and, for a shadow, the target,
-whose links they follow by the memory's id alone: a fact revised under a label keeps its
-id in the shadow and the links and turns of its earlier versions in the target. A link
-joins a turn stored under its own name and, for a link of the shadow, under the target: a
-capture no per-item read attributes that restates a key whose live version is labelled
-stores the fact and its link in the shadow and its turns in the target. A link of the
-target joins only a turn of the target (`payload._source_passages`,
+links under the namespace the row is stored in and its target. Under the Postgres authority
+it takes the row from the authority's heads, for a read under a concrete agent and a `*`
+user or session too (`evidence_reads._key_head`, `pg_memory.heads_for_identity`): ClickHouse
+may not hold a revision committed there yet, and would serve a reader whom the revision's
+label leaves out the older version and the turns its id links. That open-axis read takes the
+head on `loom.memory`'s rules on either authority, with no version an open publication
+request lets in. Search's source passages and `memory.ask`'s deep pass read a hit's memory
+under the name it is stored in, under the caller's label condition, and its links under that
+name and, for a shadow, the target, whose links they follow by the memory's id alone: a fact
+revised under a label keeps its id in the shadow and the links and turns of its earlier
+versions in the target. A link joins a turn stored under its own name and, for a link of the
+shadow, under the target: a capture no per-item read attributes that restates a key whose
+live version is labelled stores the fact and its link in the shadow and its turns in the
+target. A link of the target joins only a turn of the target (`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
 its reader is served, never through a fact of the namespace that links it. Each of these
 reads judges such a turn by the label of the fact's version whose link it follows, so a
