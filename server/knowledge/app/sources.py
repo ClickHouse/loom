@@ -2627,9 +2627,8 @@ async def handle_knowledge_source_list(
         sync_block_shown=synced,
         counted=counted,
     )
-    withheld = _mining_withheld(found, counted)
     counts = await _fill_mining(
-        input.org, found, entries, synced - withheld, op="knowledge.source.list"
+        input.org, found, entries, synced, counted=counted, op="knowledge.source.list"
     )
     await _fill_mining_views(
         input.org,
@@ -2640,7 +2639,7 @@ async def handle_knowledge_source_list(
         counts,
         mail,
         windows=windows,
-        withheld=withheld,
+        counted=counted,
         op="knowledge.source.list",
     )
     applied = await _fill_unresolved(input, found, entries)
@@ -3468,9 +3467,8 @@ async def handle_knowledge_source_inspect(
         mail = await _mail_cards([src], viewer, synced, op="knowledge.source.inspect")
         await _fill_mailboxes([src], [output], states, viewer, mail, cards.contracts)
         if synced:
-            withheld = _mining_withheld([src], counted)
             counts = await _fill_mining(
-                src.org, [src], [output], synced - withheld, op="knowledge.source.inspect"
+                src.org, [src], [output], synced, counted=counted, op="knowledge.source.inspect"
             )
             await _fill_mining_views(
                 src.org,
@@ -3481,7 +3479,7 @@ async def handle_knowledge_source_inspect(
                 counts,
                 mail,
                 windows=windows,
-                withheld=withheld,
+                counted=counted,
                 op="knowledge.source.inspect",
             )
         await _fill_access_counts(
@@ -7413,21 +7411,24 @@ async def _fill_mining(
     entries: Sequence[Any],
     shown: Collection[str],
     *,
+    counted: bool,
     op: str,
 ) -> Mapping[str, mining_store.Counts] | None:
     """The mining counts of each entry that mines and whose sync block and counts the
-    caller is shown (`shown`, by name, less those `_mining_withheld` names): as the mining
-    worker's last pass over the org kept them, one point read for the page, once every
-    live process runs DECISION_MINING_MIGRATION, which its sync block takes and its
-    `mining` view reads (`_fill_mining_views`). None with no such entry, and before then:
-    an older process mines in its sync pass, and the counts its sync state holds stand, as
-    they do when the read fails ({})."""
+    caller is shown (`shown`, by name, less those `_mining_withheld` names for `counted`,
+    the request's `_counts_decided`): as the mining worker's last pass over the org kept
+    them, one point read for the page, once every live process runs
+    DECISION_MINING_MIGRATION, which its sync block takes and its `mining` view reads
+    (`_fill_mining_views`). None with no such entry, and before then: an older process
+    mines in its sync pass, and the counts its sync state holds stand, as they do when the
+    read fails ({})."""
     from server.knowledge.app import decision_mining  # it imports the sync
 
+    withheld = _mining_withheld(found, counted)
     mined = [
         (s, e)
         for s, e in zip(found, entries, strict=True)
-        if e.mine_decisions and e.sync is not None and s.name in shown
+        if e.mine_decisions and e.sync is not None and s.name in shown and s.name not in withheld
     ]
     if not mined or not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
         return None
@@ -7458,7 +7459,7 @@ async def _fill_mining_views(
     mail: Mapping[tuple[str, str], str] | None,
     *,
     windows: Mapping[str, rolling.Rolling | None],
-    withheld: Collection[str],
+    counted: bool,
     op: str,
 ) -> None:
     """The `mining` view of each entry whose sync block the caller is shown (`shown`, by
@@ -7466,8 +7467,9 @@ async def _fill_mining_views(
     `counts` (`_fill_mining`), each selected channel's name and each channel waiting for the
     notice that names mining as the entry shows them, the mail sources among them by the
     page's cards (`mail`, `_mail_cards`, None when unread) and each source's window by name
-    (`windows_shown`; `mining_view.views`), with no figure of a source `withheld` names
-    (`_mining_withheld`). A failed read is noted for `op`."""
+    (`windows_shown`; `mining_view.views`), with no figure of a source `_mining_withheld`
+    names for `counted`, the request's `_counts_decided`. A failed read is noted for
+    `op`."""
     picked = [(s, e) for s, e in zip(found, entries, strict=True) if s.name in shown]
     if not picked:
         return
@@ -7484,7 +7486,7 @@ async def _fill_mining_views(
         None if mail is None else {sid for _, sid in mail},
         waiting,
         windows=windows,
-        withheld=withheld,
+        withheld=_mining_withheld(found, counted),
         op=op,
     )
     for s, e in picked:

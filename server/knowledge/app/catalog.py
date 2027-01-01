@@ -13,9 +13,9 @@ judged by `ReadPlan.admits`. A source assigned to a worker subject with namespac
 stores each copy under its upload's label, which can carry a removal entry a reader does not
 hold; its rows count every copy, so a reader not answered counts over every document of
 the namespace (`source_passes.counts_decided`) is answered none of its counts or dates,
-said withheld (`documents_withheld`). Every other part is computed at read from the
-registry: nothing read here is written but a namespace's document sets, counted in the
-background when none are fresh (`catalog_sets`).
+and an admin none of its spend, said withheld (`documents_withheld`). Every other part is
+computed at read from the registry: nothing read here is written but a namespace's
+document sets, counted in the background when none are fresh (`catalog_sets`).
 
 An answer is a list of entries in one fixed order (`catalog_fill`): the cards, the
 channels waiting for their notice, the described items, the other items, the summary
@@ -795,7 +795,8 @@ class _Seen:
     viewer: Viewer
     admin: bool
     # Whether the reader is answered counts over every copy stored in the namespace under
-    # its upload's label (`source_passes.counts_decided`); true where no copy is counted.
+    # its upload's label (`source_passes.counts_decided`); true where no copy is counted
+    # and no spend shown.
     counts_whole: bool
     sets_modes: bool = False
 
@@ -1035,22 +1036,35 @@ async def _namespace_cards(
     async def admin() -> bool:  # the grants `_viewer` read
         return viewer.admin
 
-    cards, details, stats, newest, rates, costs = await asyncio.gather(
-        catalog_admin.cards_of(srcs, op=OP, admin=admin, items=want.items, item_maps_for_all=True),
-        _details(org, namespace, srcs),
-        _stats(org, namespace, shared, want, pin),
-        _newest(org, namespace, srcs, want),
-        # The budgets, to an admin who asked for them: one read for the namespace. None of
-        # a connected source, whose budget is its owner's account connection's.
-        sync_health.rate_views(
-            org,
-            [s for s in srcs if s.credential_mode != "connected"],
-            admin=want.has("rate") and viewer.admin,
-            op=OP,
-        ),
-        # The spend, to an admin who asked for it: one ledger read for the namespace.
-        catalog_costs.cost_views(
-            viewer, org, namespace, srcs if want.has("cost_30d") else [], op=OP
+    async def decided() -> bool:
+        """One decision for the cards' counts, their spend and the progress, from the label
+        state alone, whatever the reads beside it find; read only where a part counts
+        copies, or an admin asked for the spend, and a source stores labelled copies."""
+        if want.counts or want.has("progress") or (want.has("cost_30d") and viewer.admin):
+            return await source_passes.counts_decided(org, namespace, srcs, op=OP)
+        return True
+
+    counted, (cards, details, stats, newest, rates, costs) = await asyncio.gather(
+        decided(),
+        asyncio.gather(
+            catalog_admin.cards_of(
+                srcs, op=OP, admin=admin, items=want.items, item_maps_for_all=True
+            ),
+            _details(org, namespace, srcs),
+            _stats(org, namespace, shared, want, pin),
+            _newest(org, namespace, srcs, want),
+            # The budgets, to an admin who asked for them: one read for the namespace. None of
+            # a connected source, whose budget is its owner's account connection's.
+            sync_health.rate_views(
+                org,
+                [s for s in srcs if s.credential_mode != "connected"],
+                admin=want.has("rate") and viewer.admin,
+                op=OP,
+            ),
+            # The spend, to an admin who asked for it: one ledger read for the namespace.
+            catalog_costs.cost_views(
+                viewer, org, namespace, srcs if want.has("cost_30d") else [], op=OP
+            ),
         ),
     )
     if not cards.summaries:  # `cards_of` answers none for sources it could not read
@@ -1060,13 +1074,6 @@ async def _namespace_cards(
     held, rows = details or {}, stats or _StatsRead()
     mirrored = await _mirrored(
         auth, org, namespace, [s for s in srcs if s.access != NAMESPACE_ACCESS], viewer, want, pin
-    )
-    # One decision for the cards' counts and the progress, read only where a part counts
-    # copies and a source stores labelled ones.
-    counted = (
-        await source_passes.counts_decided(org, namespace, srcs, op=OP)
-        if want.counts or (want.has("progress") and details is not None)
-        else True
     )
     if mirrored.unread:
         out.left("reach_unverified", namespace)
@@ -1097,7 +1104,9 @@ async def _namespace_cards(
             now=now,
         )
         built.card.rate = (rates or {}).get(src.source_id)
-        built.card.cost_30d = (costs or {}).get(src.source_id)
+        # A labelled source's spend, like its counts, covers every copy.
+        withheld = built.card.documents_withheld
+        built.card.cost_30d = None if withheld else (costs or {}).get(src.source_id)
         out.cards.append(built.card)
         if built.line is not None:
             out.lines.append(Line(namespace, src.name, built.line))

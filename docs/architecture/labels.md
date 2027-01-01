@@ -1996,10 +1996,11 @@ spend and the discovery state go only to a caller shown its turn's counts; anyon
 answered zeros, `''` and false with the view's `counts_withheld`, and the request reads
 none of them (`sources._mining_withheld`). Those of a source that may be mined whose
 copies are in a mirror go to no caller, as its turn counts do. The catalogue's stats rows
-count every copy too (`catalog_stats.refresh`), so the card answers a caller not `counted`
-`documents` and each item's count and dates as null with `documents_withheld`; the
-catalogue makes the decision once for each namespace, only where a part counts copies and
-the namespace holds such a source, and its progress takes the same one.
+count every copy too (`catalog_stats.refresh`), and so do the ledger rows booked to the
+source, so the card answers a caller not `counted` `documents`, each item's count and dates
+and `cost_30d` as null with `documents_withheld`; the catalogue makes the decision once for
+each namespace, beside its first reads, only where a part counts copies or an admin asked
+for the spend and the namespace holds such a source, and its progress takes the same one.
 
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by

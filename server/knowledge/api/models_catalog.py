@@ -687,10 +687,10 @@ class CatalogCard(BaseModel):
     # The source's copies the caller may read; null where none may be counted or they were
     # not counted.
     documents: int | None = None
-    # Whether `documents` and its items' counts and dates are withheld (null): of a source
-    # assigned to a worker subject with namespace access, to a caller whose labels may hide
-    # a document of the namespace or could not be read, since its counts are of every copy;
-    # left out when false.
+    # Whether `documents`, its items' counts and dates, and `cost_30d` are withheld (null):
+    # of a source assigned to a worker subject with namespace access, to a caller whose
+    # labels may hide a document of the namespace or could not be read, since its counts and
+    # spend are of every copy; left out when false.
     documents_withheld: bool = False
     # The tag prefixes the source's copies carry, the facets a search filters on, such as
     # created: and author:; [] for a worker source.
@@ -743,7 +743,8 @@ class CatalogCard(BaseModel):
     # answer.
     rate: KnowledgeSourceRate | None = None
     # The source's spend over the last 30 days, to a namespace admin; null for anyone
-    # else, when `fields` leaves `cost_30d` out, or when the ledger did not answer.
+    # else, when `fields` leaves `cost_30d` out, when the ledger did not answer, or with
+    # `documents_withheld`.
     cost_30d: CostView | None = None
     # A live source's operations and schema cards; null for every other card.
     live: LiveCardView | None = None

@@ -3174,10 +3174,11 @@ it to choose where to search.
   [`contract`](#a-sources-contract), from which the mode, words and data sets are read.
   Nothing of a source's configuration or credential is in it. A source assigned to a
   worker subject with namespace access stores each copy under its upload's label, and its
-  counts are of every copy: a reader whose labels may hide a document of the namespace, or
-  could not be read, a namespace admin included, is answered `documents` and its items'
-  counts and dates as null with `documents_withheld: true` (left out when false), which
-  the Catalogue and `loom sources catalog` show as withheld. A namespace admin's card
+  counts and spend are of every copy: a reader whose labels may hide a document of the
+  namespace, or could not be read, a namespace admin included, is answered `documents`,
+  its items' counts and dates and `cost_30d` as null with `documents_withheld: true` (left
+  out when false), which the Catalogue, `loom sources catalog` and a `catalog://` card read
+  through `knowledge.get` show as withheld. A namespace admin's card
   also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate) as the
   Library row shows it, except a connected source's, and `cost_30d`, its spend over the
   last 30 days (`window_days`) in dollars: `embedding_usd`, the embedding spend, and

@@ -15832,7 +15832,7 @@ export interface KnowledgeSourceMiningView {
   not_mined?: string;
   /** Whether the source keeps its copies for a limited window, its decisions going with them unless an org admin attests the terms; left out when it does not. */
   rolling?: boolean;
-  /** Whether the source's mining counts are withheld at their zero values: `pending`, `queued`, `spent_today_usd` and `discovering` here, and the sync block's… */
+  /** Whether the source's mining counts, spend and discovery state (here and in the sync block) are withheld at their zero values because some of its documents may… */
   counts_withheld?: boolean;
 }
 

@@ -3,12 +3,11 @@ follow the caller's labels too. A copy of such a source with namespace access is
 with its upload's label, which can carry a removal entry: once the entry's rule lapses, a
 reader of the namespace who does not hold it is not served the copy. So the counts kept
 once for every copy (the mining worker's counts in the sync block and the mining view, with
-the day's spend and the discovery state, and the catalogue card's copy counts) go only to a
-caller whose scope of the namespace keeps every row, a namespace admin included, and the
-count a request makes again (the copies a consolidation's offered grant opens) goes only to
-a caller served every copy. A mirrored source's mining counts, an assignment's or a shared
-one's, like its turn counts, go to no reader: its copies are each read by the readers its
-list admits.
+the day's spend and the discovery state, and the catalogue card's copy counts and spend) go
+only to a caller whose scope of the namespace keeps every row, a namespace admin included;
+a scope that cannot be read withholds them, noted. A mirrored source's mining counts, an
+assignment's or a shared one's, like its turn counts, go to no reader: its copies are each
+read by the readers its list admits.
 
 Each case runs two worlds that differ only in a copy the caller cannot read: the stored
 counts differ between them, and the answers do not. A defect these fail on: a count, a
@@ -21,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import types
 from datetime import UTC, datetime
 from typing import Any
 
@@ -28,29 +28,28 @@ import pytest
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
+from server.knowledge.api.models_catalog import CostView, KnowledgeCatalogInput
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
 )
-from server.knowledge.app import decision_mining, mining_view
+from server.knowledge.app import catalog, catalog_fetch, decision_mining, mining_view, served_counts
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import mining
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
     AssignedSourceConfig,
-    assigned_prefix,
     encode_assigned_source,
 )
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import decision_mining as mining_store
+from server.observability import degradations
 from tests.unit import test_catalog_cards as cards
-from tests.unit import test_consolidate as consolidation
 from tests.unit import test_knowledge_sources as native
 from tests.unit.principals import acting_as, principal
-from tests.unit.test_assigned_source import _assign, _Registry
+from tests.unit.test_assigned_source import HOME, ORG, _assign, _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
-from tests.unit.test_consolidate import world as world  # the fixture
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.test_knowledge_sources import governed as governed  # the fixture
 from tests.unit.test_source_mining_switch import _stored_native
@@ -248,9 +247,53 @@ def test_a_mirrored_shared_sources_mining_counts_go_to_no_reader(
         assert entry.mining.counts_withheld is True
 
 
-# A source assigned with namespace access under the collection a consolidation's offered
-# grant opens.
-PAGES = "pages"
+def _scope_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The counts decision's label scope fails to load; the reads' own scopes still
+    answer."""
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("the label state did not answer")
+
+    monkeypatch.setattr(
+        served_counts,
+        "label_scope",
+        types.SimpleNamespace(scope=unread, keeps_every_row=label_scope.keeps_every_row),
+    )
+
+
+def _unread_notes(notes: list[str]) -> list[str]:
+    """The ops `degraded` names `label_scope_unread` for, sorted."""
+    return sorted(n.split(":")[0] for n in notes if "label_scope_unread" in n)
+
+
+@pytest.mark.parametrize("caller", [VIEWER, ADMIN], ids=["reader", "namespace_admin"])
+def test_an_unread_label_scope_withholds_the_mining_counts_and_is_noted(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, caller: Any
+) -> None:
+    """Fails when list or inspect fails, or answers the mining worker's counts, spend or
+    discovery state, where the caller's label scope cannot be read: the counts decision
+    withholds them, marks the view `counts_withheld` and notes `label_scope_unread`."""
+    source_id = _assign().source_id
+    _mining_on(monkeypatch, source_id, _mined(True))
+    worlds.scope = EVERY
+    _scope_unread(monkeypatch)
+
+    async def noted() -> tuple[list[Any], list[str]]:
+        degradations.begin()
+        with acting_as(caller):
+            listed = await source_ops.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org=ORG, namespace=HOME)
+            )
+            inspected = await source_ops.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=HOME, name="notes")
+            )
+        return [listed.sources[0], inspected], degradations.current()
+
+    entries, notes = asyncio.run(noted())
+    for entry in entries:
+        assert _mining_shown(entry) == (NO_SYNC_COUNTS, NO_VIEW_COUNTS)
+        assert entry.mining.counts_withheld is True
+    assert _unread_notes(notes) == ["knowledge.source.inspect", "knowledge.source.list"]
 
 
 def _assigned(namespace: str, name: str) -> KnowledgeSource:
@@ -266,10 +309,10 @@ def _assigned(namespace: str, name: str) -> KnowledgeSource:
         paused=False,
     )
     return encode_assigned_source(
-        org=consolidation.ORG,
+        org=cards.ORG,
         namespace=namespace,
         name=name,
-        source_id="33333333-2222-4333-8444-555555555555",
+        source_id="44444444-2222-4333-8444-555555555555",
         worker_subject="sa:worker",
         registrant="sa:control",
         access=NAMESPACE_ACCESS,
@@ -292,43 +335,22 @@ def _scoped(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> list[tuple[st
     return loads
 
 
-@pytest.mark.parametrize("copy", ["absent", "hidden"])
-def test_a_grants_opened_copies_are_counted_only_for_a_caller_served_every_copy(
-    world: consolidation.World, monkeypatch: pytest.MonkeyPatch, copy: str
-) -> None:
-    """Fails when a consolidation's offered grant counts, for an assigned source it opens,
-    the items of a caller whose labels may hide one of its copies: it is answered no count
-    in either world (`served_counts.copies_served_apart`), and a caller whose scope hides
-    none every copy."""
-    team = consolidation.TEAM
-    pages = _assigned(team, PAGES)
-    world.rows[(team, PAGES)] = pages
-    stored = [f"{assigned_prefix(pages.source_id)}a"]
-    if copy == "hidden":
-        stored.append(f"{assigned_prefix(pages.source_id)}b")
-    world.held[f"source:{PAGES}@{team}"] = set(stored)
-    _scoped(monkeypatch, LabelScope(targets=(team,), unheld={team: (ENTRY,)}))
-    [offer] = consolidation._call().offers
-    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(team, PAGES, None)]
-    _scoped(monkeypatch, LabelScope(targets=(team,)))
-    [offer] = consolidation._call().offers
-    assert [o.items for o in offer.opens] == [len(stored)]
+# The catalogue's two scopes: one that may hide a copy of the namespace, one that hides none.
+HIDES = LabelScope(targets=(cards.NS,), unheld={cards.NS: (ENTRY,)})
+HIDES_NONE = LabelScope(targets=(cards.NS,))
 
 
-def _catalogue(monkeypatch: pytest.MonkeyPatch, documents: int) -> KnowledgeSource:
+def _catalogue(monkeypatch: pytest.MonkeyPatch, documents: int) -> cards._World:
     """The catalogue's world with a source assigned with namespace access beside the chat
     source, whose last count found `documents` copies, each counted on its card alone."""
-    worker = dataclasses.replace(
-        _assigned(cards.NS, "docs"), org=cards.ORG, source_id="44444444-2222-4333-8444-5555"
-    )
+    worker = _assigned(cards.NS, "docs")
     stats = [
         *cards._stats(),
         cards._row(worker, "item", cards.NS, item_key="item:site", item_name="Site"),
         cards._count(worker, cards.NS, "", documents),
         cards._clocks(worker, cards.NS),
     ]
-    cards._World({cards.NS: [cards.SHARED, worker]}, stats).install(monkeypatch)
-    return worker
+    return cards._World({cards.NS: [cards.SHARED, worker]}, stats).install(monkeypatch)
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
@@ -337,41 +359,105 @@ def test_a_catalogue_card_counts_no_copy_where_one_may_be_hidden(
 ) -> None:
     """Fails when the catalogue card of an assigned source answers a reader whose labels
     may hide one of its copies the count its last refresh kept of every copy, 1 in one
-    world and 2 in the other, rather than none, said withheld. A reader whose scope hides
-    none is answered the count, and a source whose copies carry no label is counted for
-    either."""
-    _catalogue(monkeypatch, 2 if copy == "hidden" else 1)
-    _scoped(monkeypatch, LabelScope(targets=(cards.NS,), unheld={cards.NS: (ENTRY,)}))
+    world and 2 in the other, rather than none, said withheld, on the wire and in the card
+    a `catalog://` read renders. A reader whose scope hides none is answered the count, and
+    a source whose copies carry no label is counted for either."""
+    stored = 2 if copy == "hidden" else 1
+    _catalogue(monkeypatch, stored)
+    _scoped(monkeypatch, HIDES)
     out = cards._ask()
     card = cards._card(out, "docs")
     assert (card.documents, [i.documents for i in card.items]) == (None, [None])
     assert card.documents_withheld is True
+    assert "- Documents: withheld" in catalog_fetch.render_card(card).splitlines()
     chat = cards._card(out, "chat")
     assert (chat.documents, chat.documents_withheld) == (12, False)
+    assert "- Documents: 12" in catalog_fetch.render_card(chat).splitlines()
     # The marker is on the wire only where it is set.
     assert "documents_withheld" in card.model_dump(mode="json")
     assert "documents_withheld" not in chat.model_dump(mode="json")
-    _scoped(monkeypatch, LabelScope(targets=(cards.NS,)))
+    _scoped(monkeypatch, HIDES_NONE)
     card = cards._card(cards._ask(), "docs")
-    assert (card.documents, card.documents_withheld) == (2 if copy == "hidden" else 1, False)
+    assert (card.documents, card.documents_withheld) == (stored, False)
     assert "documents_withheld" not in card.model_dump(mode="json")
+    assert f"- Documents: {stored}" in catalog_fetch.render_card(card).splitlines()
+
+
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+@pytest.mark.parametrize("fields", [["cost_30d"], ["items", "cost_30d"]], ids=["spend", "both"])
+def test_a_catalogue_card_shows_no_spend_where_a_copy_may_be_hidden(
+    monkeypatch: pytest.MonkeyPatch, copy: str, fields: list[str]
+) -> None:
+    """Fails when a namespace admin's catalogue card of an assigned source, whose ledger
+    rows cover every copy, answers an admin whose labels may hide one of its copies the
+    30-day spend, 0.3 in one world and 0.4 in the other, rather than null with
+    `documents_withheld`, asked alone or with the items. An admin whose scope hides none
+    is answered the spend, and a source whose copies carry no label is for either."""
+    world = _catalogue(monkeypatch, 1)
+    world.admin = {cards.NS}
+    docs = _assigned(cards.NS, "docs").source_id
+    world.costs = {
+        docs: (0.3 + 0.1 * (copy == "hidden"), 0.05),
+        cards.SHARED.source_id: (0.2, 0.0),
+    }
+    _scoped(monkeypatch, HIDES)
+    out = cards._ask(fields=fields)
+    card = cards._card(out, "docs")
+    assert (card.cost_30d, card.documents_withheld) == (None, True)
+    assert cards._card(out, "chat").cost_30d == CostView(
+        embedding_usd=0.2, extraction_usd=0.0, includes_mirrors=True
+    )
+    _scoped(monkeypatch, HIDES_NONE)
+    card = cards._card(cards._ask(fields=fields), "docs")
+    assert card.cost_30d == CostView(
+        embedding_usd=0.3 + 0.1 * (copy == "hidden"), extraction_usd=0.05, includes_mirrors=True
+    )
+    assert card.documents_withheld is False
+
+
+def test_an_unread_label_scope_withholds_the_catalogue_cards_counts_and_is_noted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the catalogue fails, or answers an assigned source's count or an admin
+    its spend, where the caller's label scope cannot be read: the card says them withheld
+    and the answer notes `label_scope_unread`; the chat source's card is counted."""
+    world = _catalogue(monkeypatch, 1)
+    world.admin = {cards.NS}
+    world.costs = {_assigned(cards.NS, "docs").source_id: (0.3, 0.05)}
+    _scope_unread(monkeypatch)
+
+    async def noted() -> tuple[Any, list[str]]:
+        degradations.begin()
+        out = await catalog.handle_catalog(
+            KnowledgeCatalogInput(org=cards.ORG, namespace=cards.NS, fields=["items", "cost_30d"])
+        )
+        return out, degradations.current()
+
+    out, notes = asyncio.run(noted())
+    card = cards._card(out, "docs")
+    assert (card.documents, card.cost_30d, card.documents_withheld) == (None, None, True)
+    assert cards._card(out, "chat").documents == 12
+    assert _unread_notes(notes) == ["knowledge.catalog"]
 
 
 def test_a_catalogue_that_counts_no_copy_reads_no_scope(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a catalogue request whose `fields` leave the items out, so that it counts
-    no copy, reads the caller's label scope for an assigned source's card: it has no
-    count to withhold."""
+    """Fails when a catalogue request whose `fields` leave the items and the spend out, so
+    that it counts no copy, reads the caller's label scope for an assigned source's card:
+    it has no count to withhold. Nor does a reader's request for the spend, which only a
+    namespace admin is shown."""
     _catalogue(monkeypatch, 1)
-    loads = _scoped(monkeypatch, LabelScope(targets=(cards.NS,), unheld={cards.NS: (ENTRY,)}))
+    loads = _scoped(monkeypatch, HIDES)
     card = cards._card(cards._ask(fields=["mode"]), "docs")
     assert (card.documents, card.documents_withheld, loads) == (None, False, [])
+    card = cards._card(cards._ask(fields=["cost_30d"]), "docs")
+    assert (card.cost_30d, card.documents_withheld, loads) == (None, False, [])
 
 
 def test_a_catalogue_without_an_assigned_source_reads_no_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cards._World({cards.NS: [cards.SHARED]}, cards._stats()).install(monkeypatch)
-    loads = _scoped(monkeypatch, LabelScope(targets=(cards.NS,), unheld={cards.NS: (ENTRY,)}))
+    loads = _scoped(monkeypatch, HIDES)
     card = cards._card(cards._ask(), "chat")
     assert (card.documents, card.documents_withheld, loads) == (12, False, [])
 

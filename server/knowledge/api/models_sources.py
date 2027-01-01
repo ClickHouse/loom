@@ -3576,13 +3576,9 @@ class KnowledgeSourceMiningView(BaseModel):
     counts_withheld: bool = Field(
         default=False,
         exclude_if=lambda value: not value,
-        description="Whether the source's mining counts are withheld at their zero values: "
-        "`pending`, `queued`, `spent_today_usd` and `discovering` here, and the sync block's "
-        "`pending_extract`, `mining_queued`, `last_extracted_at`, `extracted`, `unextracted` "
-        "and `extract_error`, whose '' then does not mean never mined. Of a source that may "
-        "be mined whose copies are in a mirror, or an assignment with namespace access where "
-        "your labels may hide a document of the namespace or could not be read; left out "
-        "when not.",
+        description="Whether the source's mining counts, spend and discovery state (here and "
+        "in the sync block) are withheld at their zero values because some of its documents "
+        "may be hidden from you; left out when not.",
     )
 
 
