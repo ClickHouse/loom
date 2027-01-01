@@ -583,23 +583,24 @@ def _judged_left(op: str) -> float:
 
 async def _stored_keys_published(
     op: str, org: str, namespaces: Sequence[str], held: AsyncExitStack
-) -> bool:
+) -> tuple[bool, label_scope.LabelScope | None]:
     """Whether the one wait for Postgres of a request of `op` that serves the keys a run's
-    row or its receipts store passed: under the Postgres authority, until ClickHouse holds
-    every revision committed in `namespaces` and their shadows that the caller's label
+    row or its receipts store passed, and the scope it waited under (None without the
+    Postgres authority, where nothing waits): under the Postgres authority, until ClickHouse
+    holds every revision committed in `namespaces` and their shadows that the caller's label
     scope admits (`published_reads`, with the scope `pg_validation.caller_scope` loads,
     entered on `held`, which the request holds until its keys are judged, so no read after
-    it waits again, and those reads run sequentially where the wait says so). run.list
-    waits when its fold, its order or its fields read a run's stored key lists;
-    run.reliance for every run it finds and every request id. It runs as private work,
-    within what is left of the op's judged budget (`_judged_left`), for every such
-    request, whatever the caller's labels or the keys stored: the barrier's part of the
-    wait is capped short of that (`_STORED_KEYS_WAIT_RESERVE_S`), and the deadline is the
-    backstop, for the barrier's read and for the part over the names the scope reads in
-    part (`admit_readable`), which moves its end on by the time of its own reads. When it
-    fails, with Postgres down or its pool busy too, or runs past that, `degraded` names
-    `stored_keys_unread`: run.list's fold then reads every run's lists as empty and its
-    page serves none of them, and run.reliance lists no memory item and no reported key."""
+    it waits again, and those reads run sequentially where the wait says so). run.list waits
+    when its fold, its order or its fields read a run's stored key lists; run.reliance for
+    every run it finds and every request id. It runs as private work, within what is left of
+    the op's judged budget (`_judged_left`), for every such request, whatever the caller's
+    labels or the keys stored: the barrier's part of the wait is capped short of that
+    (`_STORED_KEYS_WAIT_RESERVE_S`), and the deadline is the backstop, for the barrier's
+    read and for the part over the names the scope reads in part (`admit_readable`), which
+    moves its end on by the time of its own reads. When it fails, with Postgres down or its
+    pool busy too, or runs past that, `degraded` names `stored_keys_unread`: run.list's fold
+    then reads every run's lists as empty and its page serves none of them, and run.reliance
+    lists no memory item and no reported key."""
     every = [name for namespace in namespaces for name in (namespace, shadow_of(namespace))]
     scope = await pg_validation.caller_scope(org, every)
     left = _judged_left(op)
@@ -612,8 +613,27 @@ async def _stored_keys_published(
                 )
     except (TimeoutError, *pg_validation.UNPUBLISHED_ERRORS) as e:
         degradations.partial(op, "stored_keys_unread", e)
-        return False
-    return True
+        return False, scope
+    return True, scope
+
+
+def _judged_as_waited(
+    judged: Sequence[str], published: bool, waited: label_scope.LabelScope | None
+) -> list[str]:
+    """Of `judged` (`_keys_judged_in`), the namespaces whose stored keys are judged after
+    the request's wait for Postgres (`_stored_keys_published`): none once it failed, and
+    under the Postgres authority only those whose every row the scope it waited under
+    keeps too (`label_scope.keeps_every_row`). That scope is loaded once over every
+    namespace the request names, apart from each namespace's own, and the two can differ,
+    as when the removals' read fails for one load or an entry lapses between them; a
+    namespace it may leave rows of out was waited for only for the revisions it admits,
+    so a tombstone it skipped would leave a row live that a judgment under a scope
+    keeping every row reads as live."""
+    if not published:
+        return []
+    if waited is None:
+        return list(judged)
+    return [n for n in judged if label_scope.keeps_every_row(waited, n)]
 
 
 async def _keys_served(
@@ -2758,9 +2778,10 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     # The scopes first, on the request; then the one wait, held until the keys are judged.
     judged = await _keys_judged_in(input.org, namespaces)
     async with AsyncExitStack() as held:
-        published = await _stored_keys_published("run.reliance", input.org, namespaces, held)
-        if not published:
-            judged = []
+        published, waited = await _stored_keys_published(
+            "run.reliance", input.org, namespaces, held
+        )
+        judged = _judged_as_waited(judged, published, waited)
         receipts = await _served_receipts(
             input, namespaces, label, reported, stored_keys, judged=judged, keys=input.keys
         )
@@ -3028,7 +3049,11 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     async with AsyncExitStack() as held:
         published = True
         if lists or _folds_lists(input):
-            published = await _stored_keys_published("run.list", input.org, [input.namespace], held)
+            # The wait and the judgment both load the scope over the namespace alone, which
+            # the request loads once, so the judgment takes the scope it waited under.
+            published, _ = await _stored_keys_published(
+                "run.list", input.org, [input.namespace], held
+            )
         # A caller served no key a run's row stores folds, orders and counts every run as
         # one whose lists are empty, as its rows answer them, so neither the page, its order
         # nor `total` follows the keys hidden from it. Any other caller's labels hide no row

@@ -1774,8 +1774,11 @@ answers without the session's reads while a rolling upgrade lasts
   key, and none of a namespace where your labels may hide a row
   ([labels](../architecture/labels.md)). A key left out answers as if the run was never
   served it and never reported it, takes no place in the 500 items, and a request whose
-  every receipt is of such a key answers `found: false`. Under the Postgres memory authority the
-  call first waits for ClickHouse once. When that wait fails, the judgment of the keys does
+  every receipt is of such a key answers `found: false`. Under the Postgres
+  memory authority the call first waits for ClickHouse once, for what your
+  label scope admits, loaded once over every namespace the call names, and it
+  judges a namespace's keys only where that scope and the namespace's own scope
+  both read every row. When that wait fails, the judgment of the keys does
   not end within the op's latency budget or reads more rows than its keys' ceiling, or the
   receipts hold more than 5,000 items or name, with the report, more than 5,000 keys, no
   memory item and no reported key is listed, `degraded` names `stored_keys_unread` and the

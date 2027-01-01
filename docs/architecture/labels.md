@@ -5933,10 +5933,15 @@ marks and its `not_recorded` item are left out, and a request id whose every rec
 the call's `keys` and without them is of such a key answers `found: false`, as one that
 holds no receipt. With `keys`, only the report's entries of those keys are judged, as only
 their items are listed. The request takes each namespace's label scope first, on the
-request, then waits for Postgres once for every namespace and its shadow, as `run.list`
-does, within what is left of `run.reliance`'s judged latency budget, for every run it finds
-and every request id. The receipt read takes a memory item only in a namespace whose scope
-hides no row, and none once the wait failed (`receipted_items`' `memory_in`), so a memory
+request, then waits for Postgres once for every namespace and its shadow, for the
+revisions the caller's label scope admits, that scope loaded once over every namespace the
+call names, within what is left of `run.reliance`'s judged latency budget, for every run
+it finds and every request id. It judges a namespace's keys only where that scope and the
+namespace's own both read every row (`label_scope.keeps_every_row`): the two are loaded
+apart and can differ, as when an entry lapses between the loads, and a namespace the
+wait's scope may narrow was waited for only for the revisions it admits, so a tombstone it
+skipped would leave a row live. The receipt read takes a memory item only in a namespace
+so judged, and none once the wait failed (`receipted_items`' `memory_in`), so a memory
 item of any other namespace holds no place in the read's bound or the answer's cut. With
 such a namespace it takes up to 5,000 items (`STORED_KEYS_JUDGED_MAX`), and with none the
 501 the answer's cut needs; the cut of 500 items follows the judgment, so the items listed

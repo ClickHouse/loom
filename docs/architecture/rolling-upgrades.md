@@ -36997,10 +36997,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       confirm and serves them. N judges the keys a run's row stores (`run.get`,
       `run.list`, `run.reliance`) and the `run.list` fold check by the same rule: under
       the Postgres authority each sends the Postgres statement once every live set is read
-      and serves no stored key while it finds such a row. N-1 judges those keys as it
-      judges such hits: it waits for every revision of the namespace and its shadow,
-      so its `run.list` and `run.reliance` answer `stored_keys_unread` when a revision
-      the caller does not read stays owed or unconfirmed past the wait, and it judges
+      and serves no stored key while it finds such a row. N-1 judges those keys as it judges
+      such hits: it waits for every revision of the namespaces it reads and their shadows,
+      so its `run.list` and `run.reliance` answer `stored_keys_unread` when a revision the
+      caller does not read stays owed or unconfirmed past the wait, and it judges
       by what ClickHouse holds while such a delivery is parked, so it may serve keys N
       leaves out. While both builds serve, the same read can wait, answer 503 or note
       a parked write by the replica that served it. The statements read
