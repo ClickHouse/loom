@@ -35220,6 +35220,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1336. **A request's answer run as private work keeps the marks of its checks** (no
+      migration, no setting, no stored form, no wire field; `fail_closed.private_answer`,
+      `fail_closed.unkept_in_private_work`, `mcp_worker_approval._require_caller`,
+      `connected_sources.add`, `check` and `update`, `consolidate._mirror_reads`). On N, a
+      check that keeps no mark of its own and could not verify inside the private work a
+      request whose read plan binds a mirror runs its answer in marks the answer the
+      server's, as it does on a request that reads no mirror: a label condition that rests
+      on a grant a removal entry needs (`namespace_labels._scope`), or the gate's label step
+      under a check that neither keeps its mark through private work nor drops it there by
+      design. That holds in `knowledge.list`, `knowledge.search` and its pages,
+      `knowledge.synthesize`, `knowledge.inspect`, `knowledge.source.inspect`, a parked
+      page, `memory.ask`'s knowledge scope, `insights.query`'s doc sets and a
+      `context.pack`, `memory.stack` or `search.query` section. So do a connected source's
+      add, check and update and the MCP source worker's setup, approval and authorization
+      handlers when the caller's grant could not be read, and a consolidation's reads of
+      mirrored copies, a decision evidence check's read of a mirrored copy's turns, an
+      assigned source's switch preview over its mirror and the read of a per-item
+      decision's row or key by id, when a label condition among them rests on a grant that
+      could not be read. N counts such a request as the server's failure in its ledger
+      row's `status_class` (the deployment's event views), where N-1 drops the mark inside
+      that private work and counts it as answered, or as the caller's refusal. A check
+      whose mark private work drops by design, such as a person's home check, the mentor's
+      code listing or a vocabulary's admin check, marks nothing there on both builds. A
+      request marked as a mirror's, such as a connected source's add, check or update,
+      stays out of the SLOs on both builds; on N, a request nothing marks so, such as a
+      worker setup call, counts in them as a failure. Every reader of the mark inside such
+      a block reads none on both builds, so both answer the same and write the same data
+      rows; only the ledger row's `status_class` differs by the replica while both serve. A
+      rollback needs no step. `tests/unit/test_private_answer_marks.py`,
+      `tests/unit/test_fail_closed_private_work.py`,
+      `tests/unit/test_gate_label_marks_kept.py`, `tests/unit/test_source_list_result.py`,
+      `tests/unit/test_source_checked_stack.py`, `tests/unit/test_mcp_worker_approval.py`,
+      `tests/unit/test_connected_source_operations.py`,
+      `tests/unit/test_per_item_decision_reads.py`, `tests/unit/test_consolidate.py`,
+      `tests/unit/test_decision_evidence.py`, `tests/unit/test_assigned_switch_plan.py`
+      and `tests/unit/test_decision_review_op.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1336. **A `curator.opinions_request` passes over a proposal stored in the derived shadow,
       judges the row of an id its worker reads, holds its store figures back, and its
       audit row carries the removal of each proposal the plan judged** (no migration, no

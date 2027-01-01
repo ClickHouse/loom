@@ -3189,7 +3189,10 @@ those ops. A `connected` source's owner is named as `writer` or `admin` on the n
 grant held through a group, or on a collection above the place, admits the person at the
 gate but is not the owner's standing, which is read from the grants of the place under
 the person's own spellings. Without it `add` answers `CONNECTION_UNAVAILABLE`, and a
-source whose owner loses it stops. On a `connected` source only its owner adds items or changes `include`, since
+source whose owner loses it stops. A connected source's `add`, `check` and `update` run as
+[private work](live-broker.md#private-work) (`fail_closed.private_answer`), and one that
+refuses because the caller's grant on the namespace could not be read counts as the
+server's failure in the request's ledger row. On a `connected` source only its owner adds items or changes `include`, since
 the items read with the owner's account; its owner or an admin of the namespace may
 `check`, `sync_now` and `remove` it, and only its owner, who sees them, removes its
 items. `rotate` stays `admin` (for a crawl, also the org-wide role) and is refused for a
