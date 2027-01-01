@@ -395,7 +395,9 @@ async def test_a_second_helper_can_hide_the_observed_result(
     await _keeps_lead(rows, monkeypatch)
 
 
-async def _keeps_lead(rows: list[CodeUnit], monkeypatch: pytest.MonkeyPatch) -> None:
+async def _keeps_lead(
+    rows: list[CodeUnit], monkeypatch: pytest.MonkeyPatch, *, budget: int = 2400
+) -> None:
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
     st, baseline = _state(), _state()
     _pin(st, rows[4])
@@ -411,7 +413,7 @@ async def _keeps_lead(rows: list[CodeUnit], monkeypatch: pytest.MonkeyPatch) -> 
         order,
         top_k=5,
         bodies="auto",
-        token_budget=2400,
+        token_budget=budget,
         question=_QUERY,
         track_path="",
         embedder=None,
@@ -420,7 +422,7 @@ async def _keeps_lead(rows: list[CodeUnit], monkeypatch: pytest.MonkeyPatch) -> 
     assert order[0] == rows[0] and order[4] == rows[4]
     assert [u.unit_id for u in st.result.units] == [u.unit_id for u in expected[:5]]
     assert not st.go_result_windows
-    assert st.result.tokens_returned <= 2400
+    assert st.result.tokens_returned <= budget
 
 
 async def test_a_nil_guard_and_an_adjustment_to_another_field_keep_the_writer() -> None:
@@ -432,3 +434,110 @@ async def test_a_nil_guard_and_an_adjustment_to_another_field_keep_the_writer() 
     _pin(st, rows[4])
     order = await place_related(st, rows, _QUERY, [])
     assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        'if mode == "a" || mode == "b" { b.sheet.Text, b.sheet.Starts = special(mode); return }',
+        'if mode == "b" { b.sheet = alternate(mode); return }',
+        'if mode == "b" { b.sheet.Text = mode; b.sheet.Starts = nil; return }',
+        'if mode == "b" { return }',
+        'switch mode { case "b": b.sheet = alternate(mode); return }',
+        'if mode == "b" { b.sheet.Text, b.sheet.Starts = special(mode) }',
+        'if mode == "b" { mode = "c" }',
+        "rewrite(&mode)",
+        "rewrite(&(mode))",
+        "if enabled { (mode) = missing }",
+        "f := func() { b.sheet = alternate(mode) }; f()",
+        "func() { b.sheet = alternate(mode) }()",
+    ],
+)
+async def test_an_earlier_path_can_bypass_the_loop(
+    prefix: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _rows()
+    writer = rows[9]
+    body = writer.body.replace(_BRANCH, "    " + prefix + "\n" + _BRANCH)
+    rows[9] = _unit("collect", body, writer.start_line)
+    await _keeps_lead(rows, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        'if mode == "b" { return special(data) }',
+        'if mode == "a" { return special(data) }',
+        "if mode[0] == 'b' { return special(data) }",
+        'switch mode { case "b": return special(data) }',
+        'if mode != "" { if alternate(mode) { return special(data) } }',
+        'if mode == "b" { mode = "d" }',
+        'if mode == "b" { defer record(mode) }',
+        "if enabled { return(fallback) }",
+        "if enabled { var mode string; if len(mode) == 0 { return special(data) } }",
+        "if mode[0] == 'a' { return special(data) }",
+        "if (mode[0] == 'x' && enabled) || mode[0] == 'b' { return special(data) }",
+    ],
+)
+async def test_a_producer_window_cannot_skip_another_path(
+    prefix: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _rows()
+    producer = rows[4]
+    body = producer.body.replace(_SOURCE, "    " + prefix + "\n" + _SOURCE)
+    rows[4] = _unit("Load", body, producer.start_line)
+    await _keeps_lead(rows, monkeypatch, budget=700)
+
+
+@pytest.mark.parametrize(
+    "alternatives",
+    [
+        'case "b": b.sheet = alternate(mode); return\ndefault:\n' + _BRANCH,
+        'case "x":\n' + _BRANCH + "default: b.sheet.Text, b.sheet.Starts = special(mode)",
+    ],
+)
+async def test_a_second_case_can_populate_the_pair(
+    alternatives: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _rows()
+    writer = rows[9]
+    body = writer.body.replace(_BRANCH, "switch mode {\n" + alternatives + "\n}\n")
+    rows[9] = _unit("collect", body, writer.start_line)
+    await _keeps_lead(rows, monkeypatch)
+
+
+async def test_both_inputs_exclude_a_guard_and_the_writer_keeps_its_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    rows, st = _rows(), _state()
+    prefix = """    if len(mode) > 0 {
+        if (mode[0] == 'x' && enabled) || mode[0] == 'y' {
+            return special(data)
+        }
+    }
+"""
+    source = rows[4].body.replace(_SOURCE, prefix + _SOURCE)
+    rows[4] = _unit("Load", source, rows[4].start_line)
+    case = '    case "a", "b":\n' + _BRANCH + "        b.sheet = fallback\n"
+    writer = rows[9].body.replace(_BRANCH, "    switch mode {\n" + case + "    }\n")
+    rows[9] = _unit("collect", writer, rows[9].start_line)
+    _pin(st, rows[4])
+    order = await _order(st, rows, _QUERY)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=700,
+        question=_QUERY,
+        track_path="",
+        embedder=None,
+    )
+    assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
+    assert st.result.units[3].body == case
+    assert st.result.units[4].body == _SOURCE
+    assert st.result.tokens_returned <= 700

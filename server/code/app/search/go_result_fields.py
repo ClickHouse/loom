@@ -6,11 +6,12 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from server.code.app.search.go_arguments import _params
+from server.code.app.search.go_arguments import _matches, _params
 from server.code.app.search.go_callbacks import (
     _binding,
     _body,
     _field,
+    _Function,
     _one,
     _parse,
     _parts,
@@ -18,7 +19,13 @@ from server.code.app.search.go_callbacks import (
     _text,
     callback_lookup,
 )
-from server.code.app.search.go_evidence import _INERT, _QUOTED, _declaration, _lines
+from server.code.app.search.go_evidence import (
+    _INERT,
+    _QUOTED,
+    _declaration,
+    _lines,
+    package_selector,
+)
 from server.code.app.search.go_method_path import _field as field_type
 from server.code.app.search.go_method_path import _members, receiver_body
 from server.code.app.search.state import _POOL_KEEP
@@ -71,9 +78,9 @@ def _observed(
     return field, indexed
 
 
-def _preserved(unit: CodeUnit, indexed: str, deadline: Budget | None, *, adjusts: bool) -> bool:
+def _preserved(fn: _Function | None, indexed: str, *, adjusts: bool) -> bool:
     """The outer method can adjust individual offsets. Neither method can replace the list."""
-    if not (fn := _parse(unit, 0, deadline)) or not (steps := _body(fn.node)):
+    if not fn or not (steps := _body(fn.node)):
         return False
     obj = fn.receiver
     if adjusts:
@@ -199,6 +206,59 @@ def _collects(branch: Any, result: str, fields: set[str]) -> bool:
     return False
 
 
+def _diverts(step: Any, params: set[str], closures: set[str]) -> bool:
+    """An omitted statement must not exit early or redirect an input."""
+    for use in (step, *named_descendants(step, stop_at="func_literal")):
+        if (
+            use.type in {"return_statement", "goto_statement", "continue_statement"}
+            or _text(use, "function") == "panic"
+        ):
+            return True
+        if use.type == "func_literal":
+            name, value = _binding(use.parent.parent)
+            if value != use:
+                return True
+            closures.add(name)
+        if use.type != "identifier":
+            continue
+        if _text(use) in closures:
+            return True
+        if _text(use) in params:
+            site = use.parent
+            if (
+                site.type == "parenthesized_expression"
+                or site == _field(site.parent, "left")
+                or _text(site, "operator") == "&"
+            ):
+                return True
+    return False
+
+
+def _guard(branch: Any, obj: str, params: set[str]) -> Any:
+    """Keep enclosing conditions and reject earlier exits on the path to the loop."""
+    window = branch
+    closures: set[str] = set()
+    while branch.type != "function_declaration":
+        parent = branch.parent
+        if parent.type in {"if_statement", "expression_case", "default_case"}:
+            window = parent
+        if parent.type == "statement_list":
+            for step in _parts(parent):
+                if step == branch:
+                    break
+                # The caller passed the address of a freshly allocated context.
+                if (
+                    step.type == "if_statement"
+                    and _text(step, "condition") in {f"{obj} == nil", f"nil == {obj}"}
+                    and not (_field(step, "initializer") or _field(step, "alternative"))
+                ):
+                    continue
+                if _diverts(step, params, closures):
+                    return None
+        branch = parent
+    return window
+
+
 def _branch(
     node: Any, calls: dict[str, int], typ: str, member: str, fields: set[str]
 ) -> list[tuple[int, int]] | None:
@@ -210,14 +270,15 @@ def _branch(
     obj = params[position][0]
     if obj == "_":
         return []
-    matches = []
-    seen = set()
+    window = None
+    closure = False
+    seen = []
     for use in named_descendants(_field(node, "body"), stop_at="func_literal"):
         if use.type in {"defer_statement", "go_statement"}:
             return None
         if use.type == "func_literal":
             # A closure can populate the pair without a visible loop in this body.
-            seen.update(fields)
+            closure = True
         if use.type == "identifier" and _text(use) == obj:
             parent = use.parent
             if parent.type == "binary_expression" and "nil" in {
@@ -235,19 +296,21 @@ def _branch(
             if _text(parent, "field") == member:
                 selector = parent.parent
                 field = _text(selector, "field")
-                if field and selector != _field(selector.parent, "function"):
-                    seen.add(field)
-                else:
-                    seen.update(fields)
+                seen.append((use, "" if selector == _field(selector.parent, "function") else field))
         if use.type == "if_statement" and _collects(use, f"{obj}.{member}", fields):
-            # Keep a guard enclosing the loop so the reader can identify its input.
-            parent = use.parent.parent.parent
-            if parent.type == "if_statement" and _body(parent, "consequence")[:1] == [use]:
-                use = parent
-            matches.append((use.start_point.row, use.end_point.row))
-    if not matches and fields <= seen:
+            if window or not (window := _guard(use, obj, {name for name, _ in params})):
+                return None
+    # Account for other cases and competing writes on either side of the window.
+    outside = {
+        field
+        for use, field in seen
+        if not window or not window.start_byte <= use.start_byte < window.end_byte
+    }
+    if "" in outside or fields <= outside or (closure and not window):
         return None
-    return matches
+    if not window:
+        return []
+    return [(window.start_point.row, window.end_point.row - int(window.end_point.column == 0))]
 
 
 def _calls(node: Any, binding: Any, result: Any, method: str) -> dict[str, int]:
@@ -315,19 +378,93 @@ def _chunks(
     return unit, head
 
 
+def _inputs(
+    query: str, producer: CodeUnit, source: _Function, method: _Function
+) -> tuple[str, tuple[str, ...]]:
+    """The method must forward its single string argument to the same parameter."""
+    params, arguments = _params(source.node), _params(method.node)
+    passed = _parts(_one(_body(method.node)[0], "right"), "arguments")
+    if (
+        len(params) != 2
+        or len(arguments) != 1
+        or params[1][1] != "string"
+        or arguments[0][1] != "string"
+        or len(passed) != 2
+        or _text(passed[1]) != arguments[0][0]
+    ):
+        return "", ()
+    package = ".".join(package_selector(producer))
+    literal = r'"([^"\\\s]+)"'
+    first = re.search(rf"(?<![\w.])(\w+) := {re.escape(package)}\(\w+, {literal}\)", query)
+    if not first or query.count(package + "(") != 1:
+        return "", ()
+    selector = f"{first[1]}.{_text(method.node, 'name')}"
+    rest = query[first.end() :]
+    second = re.search(rf"(?<![\w.])\w+ := {re.escape(selector)}\({literal}\)", rest)
+    if not second or rest.count(selector + "(") != 1 or not (first[2] + second[1]).isascii():
+        return "", ()
+    return params[1][0], (first[2], second[1])
+
+
+def _excluded(test: Any, item: str, values: tuple[str, ...], depth: int = 0) -> bool:
+    """Only a known false condition can exclude a return for both calls."""
+    if depth >= 8:
+        return False
+    if test.type == "parenthesized_expression":
+        return _excluded(_one(test), item, values, depth + 1)
+    op = _text(test, "operator")
+    if op in {"&&", "||"}:
+        combine = all if op == "||" else any
+        return combine(
+            _excluded(_field(test, side), item, values, depth + 1) for side in ("left", "right")
+        )
+    return all(_matches(_text(test), item, value) is False for value in values)
+
+
+def _prefix(steps: list[Any], item: str, values: tuple[str, ...]) -> bool:
+    """Do not start a window after a different return or a change of input."""
+    while steps:
+        step = steps.pop()
+        if step.type == "expression_statement" and re.fullmatch(
+            r"(?!panic\()\w+\(\w+\)", _text(step)
+        ):
+            continue
+        if (decl := re.fullmatch(r"var (\w+) \w+", _text(step))) and decl[1] not in {item, "len"}:
+            continue
+        test = _field(step, "condition")
+        if (
+            not values
+            or step.type != "if_statement"
+            or _field(step, "initializer")
+            or _field(step, "alternative")
+            or any(
+                n.type == "func_literal"
+                or _text(n, "operator") == "&"
+                or (n.type == "call_expression" and _text(n, "function") != "len")
+                for n in (test, *named_descendants(test))
+            )
+        ):
+            return False
+        if not _excluded(test, item, values):
+            steps.extend(_body(step, "consequence"))
+    return True
+
+
 def _writer(
     ranked: list[CodeUnit],
     duplicates: Sequence[CodeUnit],
     producer: CodeUnit,
     path: tuple[int, ...],
     observed: tuple[str, str],
+    query: str,
     deadline: Budget | None,
 ) -> tuple[int, ...]:
     method, reader, helper = (ranked[i] for i in path)
     if (
-        not _preserved(method, observed[1], deadline, adjusts=True)
+        not (forward := _parse(method, 0, deadline))
+        or not _preserved(forward, observed[1], adjusts=True)
         or not _delegates(reader, deadline)
-        or not _preserved(helper, observed[1], deadline, adjusts=False)
+        or not _preserved(_parse(helper, 0, deadline), observed[1], adjusts=False)
     ):
         return ()
     if not (source := _parse(producer, 0, deadline)) or not (steps := _body(source.node)):
@@ -349,6 +486,8 @@ def _writer(
     if len(bindings) != 1:
         return ()
     binding, typ = bindings[0]
+    if not _prefix(steps[: steps.index(binding)], *_inputs(query, producer, source, forward)):
+        return ()
     package = producer.symbol.partition("::")[0]
     units = _members(producer, ranked, duplicates)
     owner = method.symbol.rpartition("::")[0]
@@ -418,7 +557,7 @@ async def result_writer(
     ):
         return ()
     return await callback_lookup(
-        lambda: _writer(ranked, duplicates, producer, steps, fields, deadline), deadline
+        lambda: _writer(ranked, duplicates, producer, steps, fields, query, deadline), deadline
     )
 
 
