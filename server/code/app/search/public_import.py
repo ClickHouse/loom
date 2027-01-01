@@ -93,17 +93,21 @@ def _namespace_access(node: ast.AST) -> bool:
 
 
 def _changes_export(
-    tree: ast.Module, names: set[str], *, bindings: list[ast.AST] | None = None
+    tree: ast.Module,
+    names: set[str],
+    *,
+    bindings: list[ast.AST] | None = None,
+    related: bool = False,
 ) -> bool:
     scope = _import_scope(
         bindings if bindings is not None else py_member_reads._binding_nodes(tree)
     )
     if any(map(_namespace_access, scope)):
         return True
-    # A qualified write can replace the export through an alias. Decline
-    # either name without guessing the receiver. For free functions a
-    # setter in an unrelated function need not change the module.
-    for node in scope if bindings is not None else ast.walk(tree):
+    # An initializer can call a function that replaces a helper or marker.
+    # Check explicit writes through any alias, but a dynamic setter in an
+    # unrelated function need not change the module.
+    for node in ast.walk(tree) if bindings is None or related else scope:
         if (
             isinstance(node, ast.Attribute)
             and isinstance(node.ctx, (ast.Store, ast.Del))
@@ -116,7 +120,11 @@ def _changes_export(
             and (node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
             in ("setattr", "delattr")
             and len(node.args) >= 2
-            and (not isinstance(node.args[1], ast.Constant) or node.args[1].value in names)
+            and (
+                node.args[1].value in names
+                if isinstance(node.args[1], ast.Constant)
+                else not related
+            )
         ):
             return True
     return False
@@ -243,7 +251,9 @@ def _definition(
     if name not in definitions:
         return False
     names = {name, *related.names()} if related else {name}
-    if not method and _changes_export(tree, names, bindings=statements):
+    if not method and _changes_export(
+        tree, names, bindings=statements, related=related is not None
+    ):
         return False
     body = _class_body(tree, module, name, method) if method else tree.body
     for unit in (row, *companions):

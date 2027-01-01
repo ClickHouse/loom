@@ -10,6 +10,7 @@ import pytest
 
 from server.code.app.index import gitrepo
 from server.code.app.search import public_import
+from server.code.app.search.constructors import place_constructor
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
 from server.code.domain.git_blob import blob_sha
@@ -408,6 +409,47 @@ async def test_explicit_placements_and_incomplete_searches_keep_their_order() ->
         )
 
 
+@pytest.mark.parametrize("owner", ["Queue", "generated"])
+async def test_a_constructor_on_a_later_page_cannot_change_the_first_page(
+    owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    rows = _pool()
+    path = "src/record/queue.py"
+    outline = _unit("Queue", 4, path, "class Queue:\n    def __init__(self): ...\n")
+    outline.kind = "class_skeleton"
+    init = _unit("__init__", 9, path, "    def __init__(self):\n        self.items = []\n")
+    init.symbol = outline.symbol + "::__init__"
+    outline.end_line = init.end_line
+    rows[3] = outline
+    rows.append(init)
+    query = _MARKER.replace("happens", f"happens in the {owner} constructor")
+
+    state = _state()
+    first = await _window(state, place_constructor(state, rows, query, 3), query, top_k=3)
+    retry = _state()
+    retry.result.page_offset = 3
+    later = await _window(retry, place_constructor(retry, rows, query, 6), query, top_k=6)
+    assert first[:3] + later[3:] == later
+    if owner == "Queue":
+        assert [u.unit_id for u in later[:6]] == [
+            "field",
+            "record",
+            "encode",
+            "__init__",
+            "parse",
+            "resolve",
+        ]
+        assert retry.result.score_explanation_extra == "constructor"
+    else:
+        assert first[1].unit_id == "resolve"
+        assert (
+            state.result.score_explanation_extra
+            == retry.result.score_explanation_extra
+            == "sentinel"
+        )
+
+
 async def test_a_named_match_cannot_change_a_promotion_on_cursor_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -474,6 +516,46 @@ async def test_a_local_check_must_read_the_marker_exported_by_its_package(
         _state(), rows, _MARKER, allow=False
     )
     assert not state.result.score_explanation_extra
+
+
+@pytest.mark.parametrize(
+    "query,write",
+    [
+        (_MARKER, "module.NO_VALUE = object()"),
+        (_MARKER, "module.resolve = None"),
+        (_MARKER, "del module.NO_VALUE"),
+        (_MARKER, "setattr(module, 'NO_VALUE', object())"),
+        (_MARKER, "delattr(module, 'resolve')"),
+        (_METHOD, "module.wrap_format = None"),
+    ],
+)
+async def test_a_package_can_replace_a_binding_by_calling_a_function(
+    monkeypatch: pytest.MonkeyPatch, query: str, write: str
+) -> None:
+    rows = _pool() if query == _MARKER else _method_pool()
+    sources = _local_sources(rows)
+    sources["src/record/api.py"] += f"def configure(module):\n    {write}\n".encode()
+    sources["src/record/__init__.py"] += (
+        b"from .api import configure\nfrom . import build\nconfigure(build)\n"
+    )
+    repo = _verified_repo(monkeypatch, sources)
+    state = _state()
+    assert await _window(state, rows, query, repo=repo) == await _window(
+        _state(), rows, query, allow=False
+    )
+    assert not state.result.score_explanation_extra
+
+
+async def test_an_unrelated_dynamic_setter_does_not_hide_a_marker_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _pool()
+    sources = _local_sources(rows)
+    sources[_BUILDER] += b"def configure(item, key, value):\n    setattr(item, key, value)\n"
+    state = _state()
+    after = await _window(state, rows, _MARKER, repo=_verified_repo(monkeypatch, sources))
+    assert after[1].unit_id == "resolve"
+    assert state.result.score_explanation_extra == "sentinel"
 
 
 @pytest.mark.parametrize("query", [_MARKER, _METHOD])
