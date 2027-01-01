@@ -334,6 +334,7 @@ from server.memory.app import (
     speaker_decisions,
 )
 from server.memory.app import evidence as memory_evidence
+from server.memory.app.search import evidence_support
 from server.memory.app.search import payload as search_payload
 from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
@@ -3527,6 +3528,33 @@ async def _record_writers(client: _SettingsRecorder) -> None:
         )
 
 
+async def _past_time_hidden_heads(client: _SettingsRecorder) -> None:
+    """The heads a past-time list counts for the keys its naming statement leaves out for
+    a hidden version that decides at the time asked (`past_time.heads_behind` with
+    `listed`), read for a request whose label scope leaves rows out: the statement finds
+    those keys in the rows the label condition refuses, so a granule the condition cache
+    skipped before a label set was removed would hide a key the page counts."""
+
+    async def narrowing(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"team": ("ops#0:default_label",)})
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(label_scope, "_loader", narrowing)
+        await past_time_store.heads_behind(
+            past_time_store.ScopeQuery("acme", "team", "*", "*", "*"),
+            1,
+            scope=WHOLE_NAMESPACE,
+            after=None,
+            up_to=None,
+            since_s=0,
+            margin_s=60,
+            listed=past_time_store.Listed(None, None, now),
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert len(client.sent) == 1
+
+
 async def _record_history_start(client: _SettingsRecorder) -> None:
     """Where the record history starts, for a past-time record query whose label scope
     leaves out a removal: it leaves out the records whose writer's memory row carries one,
@@ -4111,6 +4139,22 @@ async def _source_passage_links(client: _SettingsRecorder) -> None:
         assert await search_payload._source_passages([_apart_hit()], asked) == {}
 
 
+async def _evidence_support_links(client: _SettingsRecorder) -> None:
+    """Search's count of the links of the memories its hits name, which it weighs in its
+    confidence, with the head that judges them in the same statement."""
+    asked = MemorySearchInput(org="acme", namespace="team", query="q")
+    with _reads_apart_shadow(), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(evidence_support, "get_client", lambda: client)
+        assert await evidence_support._evidence_support_count(asked, [_apart_hit()]) == 0
+
+
+async def _backlinks_evidence_links(client: _SettingsRecorder) -> None:
+    """memory.backlinks' count of the turns the links of a key's memories name, with the
+    heads that judge them in the same statement."""
+    with _reads_apart_shadow():
+        assert await evidence_support.key_support_count("acme", "team", "k", ch=client) == 0  # type: ignore[arg-type]
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -4174,6 +4218,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "memory.evidence links": _sequential(_evidence_links),
     "deep pass links": _sequential(_deep_pass_links),
     "source passage links": _sequential(_source_passage_links),
+    # The counts that weigh those links, search's evidence support and memory.backlinks'
+    # evidence count: a replica that trails a retirement would count a retired link.
+    "evidence support links": _sequential(_evidence_support_links),
+    "backlinks evidence links": _sequential(_backlinks_evidence_links),
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
     "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),
@@ -6271,6 +6319,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "connected source cover": _source_cover,
+    # The heads a past-time list counts for keys left out for a hidden deciding version.
+    "past-time list's hidden heads": _past_time_hidden_heads,
     # The read of a failed text write's row at its version, which decides whether its
     # chunks are dropped: on one server, and on every replica of a replicated cluster.
     "text write settle": lambda c: _text_write_settle(c, None),

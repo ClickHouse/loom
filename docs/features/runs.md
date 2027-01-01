@@ -1618,13 +1618,21 @@ kept, then the items served most recently.
 Those bounds are on the answer, not on the read. The read's cost grows with the receipts
 the named namespaces keep and with the receipts that carry the run's id. An id that one
 long-lived client sends on every read is the costly case: it is one list of every read
-labelled with it. The read runs under the caller-shaped caps
-(`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its time and memory peers); one that needs
-more answers 422, and a run id of its own for each run avoids it. A call that names
-other namespaces is one statement over all of them, so its 422 also says to name fewer.
+labelled with it, and a run id of its own for each run keeps the read short. Each other
+namespace a call names adds the receipts it keeps to the one statement's cost. The read
+also takes the receipts of keys whose items the caller is not served, so it runs under no
+caller-shaped row or memory cap (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`,
+`LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`), which would count them. Its grouping spills to
+disk past 256 MiB, though one item's recorded pairs, which do not split, can take memory
+past it. Its time is bounded by `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S` or by the read
+deadline (`LOOM_CH_TIMEOUT_READ_S`), each 30 s by default, whichever is shorter, and by
+nothing when both are 0.
+Its time, and so whether it ends inside that bound, still grows with those receipts, as do
+its latency, its memory through one item's pairs, and whether the spill runs out of
+temporary disk: none of them answers 422, but a read past the bound answers 504.
 
 For [a run opened in an MCP session](#a-run-opened-in-an-mcp-session) the cost also grows
-with the receipts of the session's run, and a run id of its own does not avoid the 422:
+with the receipts of the session's run, and a run id of its own does not keep it short:
 such a run has one. The run's window decides which of the session's receipts are grouped
 into the list, not which are read. The read takes every granule of the run's namespace
 that holds a receipt of the session's run, in the window or not, so a run of five seconds
@@ -1632,8 +1640,9 @@ opened in a session that has read the namespace for weeks reads the granules tha
 those weeks' receipts. Closing the run bounds what is grouped. A new MCP session bounds
 what is read: its run starts with no receipt, and a run opened in it names that run.
 
-A read past the read deadline (`LOOM_CH_TIMEOUT_READ_S`, 30 s by default) fails the op.
-Neither a 422 nor a failed read answers a partial list.
+No failed read answers a partial list. With `include_content`, the read of the passages of
+the documents listed takes their receipts alone and runs under the caller-shaped caps:
+past one it answers 422 and says what narrows it.
 [The op that reads a run](../architecture/read-receipts.md#the-op-that-reads-a-run) gives
 the measured cost.
 
@@ -2060,8 +2069,8 @@ What the answer leaves unknown:
 The reads of the record take the item's range of the table's sort key inside the window,
 so their cost grows with the item's own receipts and not with the namespace's. The read
 of the run rows grows with the run rows of the namespaces read. Each runs under the
-caller-shaped caps, as `run.reliance` does: an item read too often for one call answers
-422 and says to send a shorter window, and run rows past a cap answer 422 and say to name
+caller-shaped caps: an item read too often for one call answers 422 and says to send a
+shorter window, and run rows past a cap answer 422 and say to name
 fewer run namespaces or send a shorter window. A failed read fails the call; no answer
 carries a zero for a count that was not read.
 

@@ -1318,73 +1318,162 @@ def test_a_missing_run_is_not_found_whatever_was_named(env) -> None:
     assert [kind for kind, _, _ in fake.calls] == ["one"]
 
 
-def test_only_the_receipt_read_runs_under_the_caller_shaped_ceilings(env) -> None:
+@pytest.mark.parametrize(
+    ("read_s", "shaped_s", "bound_s"),
+    [
+        (30.0, 30.0, 30),
+        (0.0, 30.0, 30),
+        (10.0, 30.0, 10),
+        (60.0, 30.0, 30),
+        (30.0, 0.5, 0.5),
+        (30.0, 0.0, 30),
+        (0.0, 0.0, None),
+    ],
+    ids=[
+        "equal",
+        "no_read_deadline",
+        "shorter_deadline",
+        "longer_deadline",
+        "fraction",
+        "no_time_ceiling",
+        "neither",
+    ],
+)
+def test_no_read_of_the_items_runs_under_the_caller_shaped_ceilings(
+    env, monkeypatch, read_s: float, shaped_s: float, bound_s: float | None
+) -> None:
+    """The receipt read groups the receipts of every key under the run's labels, those of
+    keys the caller is not served too, so no caller-shaped row or memory ceiling refuses
+    it: whether one did would follow those receipts. Its grouping spills to disk, and
+    its time is bounded by the caller-shaped time ceiling, as set, or by the read
+    deadline where that is shorter: with one of them 0 the other bounds it, and with both
+    0 nothing does, so no time limit is sent. The point read of the run's row and the one
+    keyed row that says receipts were kept are not caller-shaped either."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_timeout_read_s", read_s)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", shaped_s)
     fake, h = env
     fake.one.append(_run_row())
-    shaped: list[tuple[str, bool]] = []
+    sent: list[tuple[str, bool, dict[str, Any]]] = []
     query_one, query_all = fake.query_one, fake.query_all
 
+    def note(kind: str, sql: str) -> None:
+        sent.append((kind, ch_core.caller_shaped_var.get(), ch_core.statement_settings(sql)))
+
     async def one(sql, params=None):
-        shaped.append(("one", ch_core.caller_shaped_var.get()))
+        note("one", sql)
         return await query_one(sql, params)
 
     async def every(sql, params=None):
-        shaped.append(("all", ch_core.caller_shaped_var.get()))
+        note("all", sql)
         return await query_all(sql, params)
 
     fake.query_one, fake.query_all = one, every
 
     _reliance(h)
 
-    # A run id on a read is client input, so the read grouped by it is the caller's to
-    # shape; the point read of the run's row and the one keyed row that says receipts
-    # were kept are not.
-    assert shaped == [("one", False), ("one", False), ("all", True)]
+    assert [(kind, shaped) for kind, shaped, _ in sent] == [
+        ("one", False),
+        ("one", False),
+        ("all", False),
+    ]
+    read = sent[-1][2]
+    assert "max_rows_to_read" not in read and "max_memory_usage" not in read
+    assert read["max_bytes_before_external_group_by"] == runs_store._RECEIPTS_SPILL_BYTES
+    assert read.get("max_execution_time") == bound_s
+
+
+# A statement ClickHouse stopped at its `max_execution_time`.
+_TIMED_OUT = RuntimeError(
+    "Code: 159. DB::Exception: Timeout exceeded: elapsed 10.000123 seconds, maximum: 10. "
+    "(TIMEOUT_EXCEEDED)"
+)
+
+
+class _Failing:
+    """A client whose every read raises `error`."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def query_all(self, sql: str, params: Any = None) -> Any:
+        raise self.error
 
 
 @pytest.mark.parametrize(
-    ("metadata", "named", "narrow"),
+    ("read_s", "shaped_s", "bound_s"),
+    [(30.0, 10.0, 10.0), (5.0, 30.0, 5.0), (0.0, 0.5, 0.5)],
+    ids=["time_ceiling", "read_deadline", "fraction_alone"],
+)
+def test_a_receipt_read_stopped_at_its_time_bound_answers_504(
+    monkeypatch, read_s: float, shaped_s: float, bound_s: float
+) -> None:
+    """Fails when the receipt read, stopped by ClickHouse at the time bound it was sent,
+    fails the op with 500 instead of the 504 a read past its deadline answers, or names
+    another bound than the one in force: the lower of the read deadline and the
+    caller-shaped time ceiling."""
+    from server.core.errors import BackendTimeoutError
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_timeout_read_s", read_s)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", shaped_s)
+    label = runs_store.run_label("r1", (T0, T0))
+    with pytest.raises(BackendTimeoutError) as stopped:
+        asyncio.run(
+            runs_store.receipted_items(_Failing(_TIMED_OUT), "o", "n", label, [], memory_in=["n"])
+        )
+    assert stopped.value.status_code == 504
+    assert stopped.value.extra == {"statement_class": "read", "timeout_s": bound_s}
+    assert str(stopped.value) == f"ClickHouse read statement exceeded {bound_s:g} s"
+
+
+def test_a_receipt_read_failing_otherwise_fails_with_its_own_error() -> None:
+    """Fails when an error of the receipt read other than its time limit is answered as
+    a timeout."""
+    other = RuntimeError("Code: 210. DB::NetException: Connection refused. (NETWORK_ERROR)")
+    label = runs_store.run_label("r1", (T0, T0))
+    with pytest.raises(RuntimeError) as failed:
+        asyncio.run(runs_store.receipted_items(_Failing(other), "o", "n", label, [], memory_in=[]))
+    assert failed.value is other
+
+
+@pytest.mark.parametrize(
+    ("label", "narrow"),
     [
-        ('{"k": 1}', (), "one run id for each run"),
+        (runs_store.run_label("r1", (T0, T0)), "one run id for each run"),
         (
-            json.dumps({"session_run": SESSION_RUN}),
-            (),
+            runs_store.run_label("r1", (T0, T0), SESSION_RUN),
             "close the run, and open the next one in a new MCP session",
         ),
-        ('{"k": 1}', ("team",), "fewer namespaces, or one run id for each run"),
         (
-            json.dumps({"session_run": SESSION_RUN}),
-            ("team",),
-            "fewer namespaces, or close the run, and open the next one in a new MCP session",
+            runs_store.request_label("q1", admin=["n"], own_subjects=[]),
+            "one request id for each request",
         ),
-        # Naming the run's own namespace reads no other: the hint names none.
-        ('{"k": 1}', ("n",), "one run id for each run"),
     ],
-    ids=["own_id", "session_run", "named", "named_session_run", "own_namespace_named"],
+    ids=["own_id", "session_run", "request"],
 )
-def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(
-    env, metadata: str, named: tuple[str, ...], narrow: str
+def test_a_passage_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(
+    label: runs_store.ReceiptLabel, narrow: str
 ) -> None:
-    """A run opened in an MCP session has an id of its own, and its read grows with the
-    receipts of the session's run: the refusal names what bounds those, not a run id. A
-    read that names other namespaces grows with them too."""
-    fake, h = env
-    fake.one.append(_run_row(memories_used=["k1"], metadata=metadata))
+    """The read of the passages of the documents an answer lists reads their receipts
+    alone, so it stays caller-shaped. A run opened in an MCP session has an id of its own,
+    and its read grows with the receipts of the session's run: the refusal names what
+    bounds those, not a run id."""
     over = RuntimeError(
         "Code: 241. DB::Exception: Query memory limit exceeded: would use 3.74 GiB "
         "(attempt to allocate chunk of 4.00 MiB), maximum: 3.73 GiB: While executing "
         "AggregatingTransform. (MEMORY_LIMIT_EXCEEDED)"
     )
 
-    async def capped(sql, params=None):
-        # As the client does for a statement's own cap inside the scope.
-        ch_core._raise_if_caller_cap(over)
-        raise over
+    class Capped:
+        async def query_all(self, sql: str, params: Any = None) -> Any:
+            # As the client does for a statement's own cap inside the scope.
+            ch_core._raise_if_caller_cap(over)
+            raise over
 
-    fake.query_all = capped
-
-    with _readable(h, "team", "n"), pytest.raises(ValidationError) as refused:
-        _reliance(h, namespaces=named)
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(runs_store.receipted_passages(Capped(), "o", "n", label, ["docs://guide"]))
     assert str(refused.value).endswith(f"narrow it ({narrow})")
 
 
