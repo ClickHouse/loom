@@ -513,7 +513,13 @@ def _same_action(
     for source, obj in ((text, receiver), (example, name)):
         setup = _CHAIN.search(source)
         calls = list(re.finditer(rf"(?<![\w$.]){obj}\.{method}\s*\(", source))
-        if not setup or not 1 <= len(calls) <= _MAX_NAMES or calls[0].start() < setup.end():
+        # A bare call or a differently qualified call can name another overload.
+        if (
+            not setup
+            or not 1 <= len(calls) <= _MAX_NAMES
+            or len(calls) != len(re.findall(rf"\b{method}\s*\(", source))
+            or calls[0].start() < setup.end()
+        ):
             return False
         for call in calls:
             args, close, _ = source[call.end() :].partition(")")

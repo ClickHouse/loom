@@ -249,8 +249,16 @@ async def test_both_passages_must_fit_beside_every_card() -> None:
     assert st.result.units == cards
 
 
-@pytest.mark.parametrize("argument", ["", "true", "1", '"a", "b"', "value()", '"text"'])
-async def test_only_the_matching_overload_gets_the_example(argument: str) -> None:
+@pytest.mark.parametrize(
+    ("argument", "action"),
+    [
+        *((arg, "payload()") for arg in ("", "true", "1", '"a", "b"', "value()", '"text"')),
+        ('"text"', "encode()"),
+        ('"text"', "writer\n .encode()"),
+        ('"text"', "writer. encode()"),
+    ],
+)
+async def test_only_the_matching_overload_gets_the_example(argument: str, action: str) -> None:
     rows = _rows()
     rows[0].body = rows[0].body.replace(
         "    int field0;\n",
@@ -259,11 +267,11 @@ async def test_only_the_matching_overload_gets_the_example(argument: str) -> Non
         + _ELIDE_DEFAULT
         + "    public String encode(String text) {\n",
     )
-    query = _QUERY.replace('"  a  "', argument)
+    query = _QUERY.replace('"  a  "', argument).replace("payload()", action)
     st = _state(1, 2)
     ordered = await _order(st, rows, query)
     await _serve(st, ordered, query, 850)
-    if argument == '"text"':
+    if argument == '"text"' and action == "payload()":
         assert st.result.units[3].body == _EXAMPLE
     else:
         assert not st.body_group
