@@ -56,6 +56,8 @@ def _options(entry: CodeUnit, query: str) -> set[str]:
     if (
         not isinstance(final, ast.Return)
         or not isinstance(final.value, ast.Call)
+        or any(k.arg in fields for k in final.value.keywords)
+        or sum(k.arg is None for k in final.value.keywords) != 1
         or not any(
             k.arg is None and isinstance(k.value, ast.Name) and k.value.id == kwarg
             for k in final.value.keywords
@@ -156,18 +158,12 @@ def select_readers(ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]) -
         and options & _guards(peer)
         and helpers & _calls(peer)
     ]
-    if (
-        len(peers) != 1
-        or ranked[peers[0]].via != "both"
-        or writes_attribute(ast.walk(fn), options)
-        or not (reader := _method(ranked[peers[0]]))
-        or writes_attribute(ast.walk(reader), options)
-    ):
+    if len(peers) != 1 or ranked[peers[0]].via != "both":
         return ()
     pair = (0, peers[0])
     selected = {entry.symbol, root.symbol, ranked[peers[0]].symbol, ranked[init].symbol}
     if any(unnumbered(u.symbol) in selected for u in hidden) or not _consistent(
-        ranked, hidden, pair
+        ranked, hidden, pair, settings=frozenset(options)
     ):
         return ()
     return (*pair, init)

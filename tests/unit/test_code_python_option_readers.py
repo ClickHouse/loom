@@ -127,6 +127,32 @@ def test_another_public_function_with_the_same_spelling_is_ambiguous() -> None:
     assert place_python_operations(st, rows, _QUERY, []) is rows
 
 
+@pytest.mark.parametrize("keyword", ["compact_mode=True", "sort_rows=False", "**defaults"])
+def test_the_forwarded_settings_cannot_collide_with_another_argument(keyword: str) -> None:
+    st, rows = _state(), _rows()
+    rows[1].body = rows[1].body.replace("write(values, ", f"write(values, {keyword}, ")
+    assert place_python_operations(st, rows, _QUERY, []) is rows
+
+
+@pytest.mark.parametrize("field", ["compact_mode", "sort_rows", "unrelated"])
+async def test_a_direct_helper_can_replace_the_supplied_setting(field: str) -> None:
+    st, rows = _state(), _rows()
+    owner = rows[-2]
+    _, helper = _type(
+        "Writer",
+        owner.end_line,
+        ("format_part", f"(self, v):\n        self.{field} = True\n        return str(v)"),
+    )
+    owner.body += helper.body.splitlines()[0] + "\n"
+    owner.end_line = helper.end_line
+    ordered = await _order(st, [*rows, helper], _QUERY)
+    if field == "unrelated":
+        assert ordered[2].unit_id == "Writer.rows"
+        assert st.body_group == ("Writer.records", "Writer.rows")
+    else:
+        assert not st.body_group
+
+
 @pytest.mark.parametrize(
     "q",
     [
