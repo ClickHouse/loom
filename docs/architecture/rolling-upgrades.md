@@ -38043,18 +38043,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       namespace or of its shadow, or cannot be read, N answers in `knowledge.source.list`
       and `knowledge.source.inspect` a shared namespace source's `sync` block with its
       counts, error, held files, block issues and containers at their defaults, its
-      `progress`, `last_good_pass`, extractor, re-derivation and overlap counts left out,
-      and reads no source's mining counts, spend or discovery, whose view answers 0 and
-      false (`sources._withhold_native_turns`, `served_counts.counts_whole`).
+      `progress`, `last_good_pass`, extractor, re-derivation, overlap, team and channel
+      walk counts and inspect's `retirements` left out, and reads no mining counts, spend
+      or discovery for it (`sources._uncounted`, `served_counts.counts_whole`).
       `knowledge.catalog` and `knowledge.source.list_org` decide the same once for each
-      namespace with such a source (`served_counts.rows_whole`) and hold back the
-      request's statement count, rows and bytes read there; N-1 answers every reader those
-      figures and reports its store figures. While both builds serve, the same caller can
-      be answered a source's counts by N-1 and none by N; the dashboard and the CLI show
-      whichever build answered. A rollback needs no step.
-      `tests/unit/test_native_turn_counts_labels.py` and
-      `tests/unit/test_source_duplicates.py` check N's side; the mixed-version gate does
-      not check this rule.
+      namespace with such a source (`source_passes.counted_for`), as do
+      `knowledge.source.sync_now`'s `requeued` and an update's channels
+      (`served_counts.rows_whole`), and each holds back the request's statement count,
+      rows and bytes read there; N-1 answers every reader those figures and reports its
+      store figures. While both builds serve, the same caller can be answered a source's
+      counts by N-1 and none by N; the dashboard and the CLI show whichever build
+      answered. A rollback needs no step. `tests/unit/test_shared_turn_counts_labels.py`,
+      `tests/unit/test_source_duplicates.py` and `tests/unit/test_catalog_cards.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

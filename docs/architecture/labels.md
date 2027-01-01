@@ -6998,17 +6998,23 @@ caller counts every row. Where the caller's label scope cannot be read,
 - A shared namespace source (`domain.served`) records what its turns count over every
   document it lists, a document under a removal entry included, and the mining worker
   keeps its counts over every copy of it. List and inspect answer such a caller none of
-  them, by the same decision (`sources._withhold_native_turns`): its `sync` block reads
-  as of a source that counted nothing (every count 0 or null, `error` `''`, no held file,
-  block issue or container), and its `progress` counts, `last_good_pass` counts,
-  extractor and re-derivation counts, overlaps, mining counts and the mining view's spend
-  and `discovering` are left out. Its `status`, `health`, pause, revocation and the times
-  it was asked for and synced go to every reader, as for a mirrored source: they tell
+  them, by the same decision (`sources._uncounted`, `sources._withhold_shared_turns`):
+  its `sync` block reads as of a source that counted nothing (every count 0 or null,
+  `error` `''`, no held file, block issue or container), and its `progress` counts,
+  `last_good_pass` counts, extractor and re-derivation counts, overlaps, each team's
+  `documents`, each channel's `oldest_seen` and `beyond_api_window`, inspect's
+  `retirements`, its mining counts and its mining view's spend and `discovering` are
+  left out. The mining of a source whose copies live in a mirror is read as before: its
+  own access decides it. The shared source's `status`, `health`, pause, revocation and
+  the times it was asked for and synced go to every reader of the namespace: they tell
   whether a turn failed, not what it counted. `knowledge.catalog` and
   `knowledge.source.list_org` read the label scope once for each namespace with such a
-  source (`served_counts.rows_whole`, which writes no audit row), answer such a caller no
-  progress or pass counts for it, and `list_org` no `detail`, `failed_counts` or
-  `lagging_container`; the request holds its store figures back.
+  source (`source_passes.counted_for`, `served_counts.rows_whole`, which keeps no label
+  state for an audit row), answer such a caller no progress or pass counts for it, and
+  `list_org` no `detail`, `failed_counts` or `lagging_container`. A retry by
+  `knowledge.source.sync_now` answers such a caller no `requeued`, and an update answers
+  its admin no channel's `oldest_seen` or `beyond_api_window`. Each request that withholds
+  holds its store figures back.
 - Every reader of the namespace lists a pending change: in list and inspect, in the
   `change_pending` refusal, in the `pending_change` of an answer that changed nothing,
   and in `rules[].pending_change`. So in an org that may hold a labelled row, or whose

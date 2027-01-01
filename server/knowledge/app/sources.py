@@ -1499,12 +1499,12 @@ def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
 
 
 # What a shared namespace source's sync block keeps for a caller whose label scope may hide
-# one of its documents (`_withhold_native_turns`): when it was asked for and synced, its
+# one of its documents (`_withhold_shared_turns`): when it was asked for and synced, its
 # status and why, what holds, pauses or disables it, its token's revocation clock, when it
 # began rolling, a recording walk's days and users, and its health. Every other field is a
 # count, an address, a text or a time a turn or the mining worker derived from the
 # documents it read, a hidden one's included.
-_NATIVE_UNCOUNTED = frozenset(
+_TURN_FIELDS_KEPT = frozenset(
     {
         "requested_at",
         "last_synced_at",
@@ -1527,25 +1527,32 @@ _NATIVE_UNCOUNTED = frozenset(
 )
 
 
-def _withhold_native_turns(
+def _uncounted(found: Iterable[KnowledgeSource], counted: bool) -> frozenset[str]:
+    """The names of the sources of `found` whose turn and mining counts a read withholds:
+    each shared namespace source (`domain.served`) where the read does not count over every
+    document of the namespace (`counted` False, `served_counts.counts_whole`). A labelled
+    write over the address of such a source's document leaves a removal entry the sync's
+    later writes keep, and its turns and the mining worker count every document once, for
+    every reader."""
+    return frozenset() if counted else frozenset(s.name for s in found if domain.served(s))
+
+
+def _withhold_shared_turns(
     found: Sequence[KnowledgeSource], blocks: Sequence[KnowledgeSourceSync], counted: bool
 ) -> None:
-    """Set every field of the sync block of each shared namespace source of `found` but
-    those `_NATIVE_UNCOUNTED` names back to a block's default, for a read that does not
-    count over every document of the namespace (`counted` False,
-    `served_counts.counts_whole`). A labelled write over the address of such a source's
-    document leaves a removal entry the sync's later writes keep, and a turn recorded its
-    counts, held files, block issues and error once, over every document, so none can be
-    told again for one caller. Runs before the fills a block takes after its turn's fields
-    (revocation, held values, governance), which decide for themselves."""
-    if counted:
-        return
+    """Set every field of the sync block of each source of `found` whose turn counts the
+    read withholds (`_uncounted`) but those `_TURN_FIELDS_KEPT` names back to a block's
+    default: a turn recorded its counts, held files, block issues and error once, over
+    every document, so none can be told again for one caller. Runs before the fills a
+    block takes after its turn's fields (revocation, held values, governance), which
+    decide for themselves."""
+    uncounted = _uncounted(found, counted)
     for src, sync in zip(found, blocks, strict=True):
-        if not domain.served(src):
+        if src.name not in uncounted:
             continue
         blank = KnowledgeSourceSync()
         for key in KnowledgeSourceSync.model_fields:
-            if key not in _NATIVE_UNCOUNTED:
+            if key not in _TURN_FIELDS_KEPT:
                 setattr(sync, key, getattr(blank, key))
 
 
@@ -2510,6 +2517,7 @@ async def handle_knowledge_source_list(
         found,
         admin=lambda s: _channel_admin(s, viewer),
         admin_role=viewer.admin,
+        counted=counted,
         op="knowledge.source.list",
     )
     windows, purge = await _windowed(found, sync_details, cards.contracts)
@@ -2573,7 +2581,7 @@ async def handle_knowledge_source_list(
         )
     _fill_rates(found, entries, await _list_rates(input.org, rated, viewer), sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
-    _withhold_native_turns(found, [e.sync for e in entries], counted)
+    _withhold_shared_turns(found, [e.sync for e in entries], counted)
     await _fill_revocations(
         input.org,
         input.namespace,
@@ -2623,6 +2631,7 @@ async def handle_knowledge_source_list(
         counts,
         mail,
         windows=windows,
+        uncounted=_uncounted(found, counted),
         op="knowledge.source.list",
     )
     applied = await _fill_unresolved(input, found, entries)
@@ -3361,6 +3370,7 @@ async def handle_knowledge_source_inspect(
             admin=lambda s: _channel_admin(s, viewer),
             admin_role=viewer.admin,
             plan=plan,
+            counted=counted,
             op="knowledge.source.inspect",
         )
         # A slack or tracker source answers the items its viewer is shown.
@@ -3444,7 +3454,7 @@ async def handle_knowledge_source_inspect(
             "knowledge.source.inspect", src.org, src.namespace, [(src.name, output.access_rule)]
         )
         await _fill_inspected_sync(src, output, detail)
-        _withhold_native_turns([src], [output.sync], counted)
+        _withhold_shared_turns([src], [output.sync], counted)
         await _fill_revocations(
             src.org,
             src.namespace,
@@ -3470,6 +3480,7 @@ async def handle_knowledge_source_inspect(
                 counts,
                 mail,
                 windows=windows,
+                uncounted=_uncounted([src], counted),
                 op="knowledge.source.inspect",
             )
         await _fill_access_counts(
@@ -3493,7 +3504,7 @@ async def handle_knowledge_source_inspect(
             # current, which its administrators read. After the titles, as an owner's.
             output.permission_evidence = source_access.listing_state(plan, src)
         await _fill_decisions(src, output)
-        await _fill_retirements(src, output, viewer)
+        await _fill_retirements(src, output, viewer, counted=counted)
         await _fill_rate(src, output, viewer, detail, details=details)
         await _fill_inspected_profile(
             src, output, counts=details and domain.served(src) and counted
@@ -3917,14 +3928,20 @@ async def _fill_decisions(src: KnowledgeSource, output: KnowledgeSourceInspectOu
 
 
 async def _fill_retirements(
-    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, viewer: _WorkerViewer
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    viewer: _WorkerViewer,
+    *,
+    counted: bool,
 ) -> None:
     """How the source's documents were retired and removed over the last
     RETIREMENT_WINDOW_DAYS, where they live, for an admin of its namespace (`viewer`'s
     check); never for a mirrored or observed source, whose counts would tell of copies the
-    caller may not read. Anyone else, a read narrowed to an audience and a failed read
-    leave None."""
-    if src.access in domain.MIRROR_ACCESS or not await viewer.admin(src):
+    caller may not read, nor where the read does not count over every document of the
+    namespace (`counted` False): the retirements and the last listing's count and digest
+    take every document the source's turns retired or listed, a hidden one's included.
+    Anyone else, a read narrowed to an audience and a failed read leave None."""
+    if src.access in domain.MIRROR_ACCESS or not counted or not await viewer.admin(src):
         return
     name, days = src.name, RETIREMENT_WINDOW_DAYS
     try:
@@ -7416,17 +7433,15 @@ async def _fill_mining(
     sync block takes and its `mining` view reads (`_fill_mining_views`). None with no such
     entry, and before then: an older process mines in its sync pass, and the counts its
     sync state holds stand, as they do when the read fails ({}). The pass counts every
-    document it mines, so a read that does not count over every document of the namespace
-    (`counted` False) reads none and answers None: the entries keep no count, and the view
-    reads no spend or discovery state."""
+    document it mines, so a source whose counts the read withholds (`_uncounted`) is not
+    read: its entry keeps none, as `_withhold_shared_turns` left its block."""
     from server.knowledge.app import decision_mining  # it imports the sync
 
-    if not counted:
-        return None
+    uncounted = _uncounted(found, counted)
     mined = [
         (s, e)
         for s, e in zip(found, entries, strict=True)
-        if e.mine_decisions and e.sync is not None and s.name in shown
+        if e.mine_decisions and e.sync is not None and s.name in shown and s.name not in uncounted
     ]
     if not mined or not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
         return None
@@ -7457,6 +7472,7 @@ async def _fill_mining_views(
     mail: Mapping[tuple[str, str], str] | None,
     *,
     windows: Mapping[str, rolling.Rolling | None],
+    uncounted: Collection[str],
     op: str,
 ) -> None:
     """The `mining` view of each entry whose sync block the caller is shown (`shown`, by
@@ -7464,7 +7480,9 @@ async def _fill_mining_views(
     `counts` (`_fill_mining`), each selected channel's name and each channel waiting for the
     notice that names mining as the entry shows them, the mail sources among them by the
     page's cards (`mail`, `_mail_cards`, None when unread) and each source's window by name
-    (`windows_shown`; `mining_view.views`). A failed read is noted for `op`."""
+    (`windows_shown`; `mining_view.views`), with no spend or discovery read for the sources
+    whose mining counts the read withholds (`uncounted`, `_uncounted`). A failed read is
+    noted for `op`."""
     picked = [(s, e) for s, e in zip(found, entries, strict=True) if s.name in shown]
     if not picked:
         return
@@ -7481,6 +7499,7 @@ async def _fill_mining_views(
         None if mail is None else {sid for _, sid in mail},
         waiting,
         windows=windows,
+        uncounted=uncounted,
         op=op,
     )
     for s, e in picked:
@@ -8420,6 +8439,11 @@ async def handle_knowledge_source_sync_now(
     await _require_syncable(src)
     _require_supported_recording_provider(src)
     await _require_source_namespace(input.org, input.namespace)
+    # The items given up are counted over every document the source's turns read: decided
+    # from the label state alone, before the count is read (`_requeued`).
+    counted = not (input.retry and domain.served(src)) or await served_counts.rows_whole(
+        input.org, input.namespace, op="knowledge.source.sync_now"
+    )
     async with sources_lease(input.org, input.namespace):
         # A request meant for the source this call read must not be recorded on another
         # source added under the name meanwhile.
@@ -8429,7 +8453,11 @@ async def handle_knowledge_source_sync_now(
         # full pass.
         full = bool(input.full or input.accept_absent)
         starts_after, detail = await _ask(fresh, full=full, retry=input.retry or ())
-        requeued = _requeued(detail, input.retry) if input.retry and domain.served(fresh) else None
+        requeued = (
+            _requeued(detail, input.retry)
+            if input.retry and domain.served(fresh) and counted
+            else None
+        )
     return KnowledgeSourceSyncNowOutput(
         name=src.name,
         enabled=bool(settings.knowledge_source_sync_enabled),
@@ -8461,7 +8489,10 @@ def _requeued(detail: dict[str, Any], retry: Sequence[str]) -> dict[str, int]:
     """A served source's items given up with each class of `retry`, which its next full
     listing tries again: counted from the waits its sync state `detail` holds now. A
     mirrored source answers none, as its `sync` shows no `failed_counts`: its waits are
-    kept under its mirror and describe what the mirror holds (`domain.sync_shown`)."""
+    kept under its mirror and describe what the mirror holds (`domain.sync_shown`). So
+    does a served source to a caller whose label scope may leave out a document of the
+    namespace (`served_counts.rows_whole`), as list shows such a caller no
+    `failed_counts`."""
     waits = detail.get("file_waits")
     counts = failures.failed_counts(waits if isinstance(waits, dict) else {})
     return {c: counts[c] for c in retry}

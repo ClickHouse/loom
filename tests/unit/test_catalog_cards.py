@@ -18,7 +18,7 @@ import pytest
 from server.auth import reach
 from server.auth.jwt import AuthInfo
 from server.code.domain import units
-from server.core import cursor_envelope, gcra
+from server.core import cursor_envelope, gcra, request_work
 from server.core.errors import (
     BackendUnavailableError,
     CursorFiltersChangedError,
@@ -48,6 +48,7 @@ from server.knowledge.app import (
     composites,
     conformance,
     lifecycle,
+    served_counts,
     sync_health,
 )
 from server.knowledge.app.catalog_sets import SetsRead
@@ -72,6 +73,7 @@ from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.test_composite_cards import _row as composite_row
+from tests.unit.test_source_counts_served import _install
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS, OTHER = "acme", "support", "finance"
@@ -2305,3 +2307,53 @@ def test_a_card_carries_its_progress_only_when_fields_names_it(
     card = _card(_ask(fields=["progress"]), "chat")
     assert card.progress is not None and read == [NS]
     assert (card.progress.engine, card.progress.documents_done) == (card.engine, 9)
+
+
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+def test_a_shared_source_s_card_progress_follows_the_caller_s_labels(
+    world: _World, monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A shared source's listing counts every document once, a hidden one's included.
+    Fails when the catalogue answers a caller whose labels may hide a document of the
+    namespace the listing's figures, or keeps the request's store figures, or does not
+    answer them to one served every row."""
+    listing = {"started_at": "2026-03-02T11:00:00+00:00", "base_pages": 2, "base_done": 2}
+    world.states[(NS, "chat")] = {"listing": listing | {"total_estimate": 2}}
+    _install(monkeypatch, partial=partial)
+    work = request_work.RequestWork()
+
+    async def ask() -> KnowledgeCatalogOutput:
+        with request_work.bind(work):
+            return await catalog.handle_catalog(
+                KnowledgeCatalogInput(org=ORG, namespace=NS, fields=["progress"])
+            )
+
+    progress = _card(asyncio.run(ask()), "chat").progress
+    assert progress is not None
+    assert (progress.scope, progress.documents_done) == (
+        ("admitted", None) if partial else ("all", 2)
+    )
+    assert work.store_parts_withheld == partial
+
+
+@pytest.mark.parametrize(
+    ("sources", "asked"),
+    [([PRIVATE], []), ([SHARED, PRIVATE], [NS])],
+    ids=["mirrored_only", "with_a_shared_source"],
+)
+def test_the_catalogue_asks_the_label_scope_only_of_a_namespace_with_a_shared_source(
+    monkeypatch: pytest.MonkeyPatch, sources: list[KnowledgeSource], asked: list[str]
+) -> None:
+    """Fails when a catalogue read of a namespace whose sources are all mirrored reads its
+    label scope for their progress, which no label decision of it withholds, or when one
+    of a namespace with a shared source does not."""
+    _World({NS: sources}, _stats()).install(monkeypatch)
+    seen: list[str] = []
+
+    async def rows_whole(org: str, namespace: str, *, op: str) -> bool:
+        seen.append(namespace)
+        return True
+
+    monkeypatch.setattr(served_counts, "rows_whole", rows_whole)
+    _ask(fields=["progress"])
+    assert seen == asked

@@ -3,19 +3,18 @@ audit row records, and which counts of a label-counted op's audit row a reader i
 (docs/architecture/labels.md#counts-over-every-document): a source removal's, the previews
 of a retention change and of an exclusion rule, and the governance counts a source read
 answers. Each counts every document it reaches, those its caller is not served included,
-since that is what it deletes; so do a native source's turns and the mining worker, which
+since that is what it deletes; so do a shared source's turns and the mining worker, which
 record their counts once for every reader. So the counts go to a caller whose label scope
 keeps every row of the namespace (`counts_whole`, `rows_whole`) and to no other caller in
-part, decided by the label
-state alone before any count is read. A pending change is listed to every reader, so only
-in an org where no reader is hidden a row may what a change finds decide whether it waits
-its hour (`held_back`, `plan_decides`). The audit row records the counts whole, whoever
-sent the op (`answered`, `whole`). Each op counts the source's copies in their home alone,
-never in a derived shadow, so a counted copy carries no label set and is hidden from a
-reader only by a removal entry whose rule lapsed: the row records the keyed hash of each
-lapsed removal entry of the namespace the counts were decided under (`labels`), and each
-reader is served them where its labels hide no row they count (`audit_counts_shown`,
-`served_counts.audit_subject`)."""
+part, decided by the label state alone before any count is read. A pending change is listed
+to every reader, so only in an org where no reader is hidden a row may what a change finds
+decide whether it waits its hour (`held_back`, `plan_decides`). The audit row records the
+counts whole, whoever sent the op (`answered`, `whole`). Each op counts the source's copies
+in their home alone, never in a derived shadow, so a counted copy carries no label set and
+is hidden from a reader only by a removal entry whose rule lapsed: the row records the keyed
+hash of each lapsed removal entry of the namespace the counts were decided under (`labels`),
+and each reader is served them where its labels hide no row they count
+(`audit_counts_shown`, `served_counts.audit_subject`)."""
 
 from __future__ import annotations
 
@@ -81,10 +80,11 @@ async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
 
 
 async def rows_whole(org: str, namespace: str, *, op: str) -> bool:
-    """`counts_whole` for a read that writes no audit row and may ask once for each
-    namespace it reads (`source_passes.coverage` for `knowledge.catalog` and
-    `knowledge.source.list_org`): the same decision and the same hold of the store
-    figures, with no label state kept for an audit row."""
+    """`counts_whole` for an op whose audit row records none of the counts it decides, and
+    which may ask once for each namespace it reads (`source_passes.counted_for` for
+    `knowledge.catalog` and `knowledge.source.list_org`; `knowledge.source.sync_now`'s
+    `requeued`; an update's channel figures): the same decision and the same hold of the
+    store figures, with no label state kept for an audit row."""
     return (await _whole_under(org, namespace, op=op))[0]
 
 

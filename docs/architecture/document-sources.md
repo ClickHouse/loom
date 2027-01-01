@@ -338,9 +338,8 @@ from its card. A shared namespace source's document can carry a removal entry, a
 counts it for every reader, so its counts go only to a caller whose label scope keeps
 every row of the namespace (`source_passes.counts_shown_to`); any other caller gets no
 figure ([counts over every document](labels.md#counts-over-every-document)). A source's
-last good passes go only to a caller shown its `sync` block,
-read from the passes of the last seven days
-([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
+last good passes go only to a caller shown its `sync` block, read from the passes of the
+last seven days ([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
 
 ### What Loom has not read
 
@@ -8039,7 +8038,9 @@ projects only. The turn is `source_sync_linear_teams`.
   streams' stamps and cursors, and `linear_removals` the page each removal reads next.
   `list` and `inspect` answer `teams` (at most 500, in name order) and `teams_total`,
   each team and its item judged as a channel is ([a private container in
-  listings](#a-private-container-in-listings)). A turn logs counts only.
+  listings](#a-private-container-in-listings)). A source with a shared connection
+  answers each team's `documents`, its turn's count over every issue, only to a caller
+  whose labels may hide no document of the namespace. A turn logs counts only.
 - **The probe.** An add or check refuses a team the credential does not see, samples
   one page of issues over the public teams, and answers how many private teams it
   withholds.

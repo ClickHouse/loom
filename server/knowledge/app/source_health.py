@@ -66,13 +66,7 @@ from server.knowledge.api.models_source_health import (
     SourceListOrgInput,
     SourceListOrgOutput,
 )
-from server.knowledge.app import (
-    served_counts,
-    source_covering,
-    source_passes,
-    sources,
-    sync_health,
-)
+from server.knowledge.app import source_covering, source_passes, sources, sync_health
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.store import sources as store
@@ -323,16 +317,14 @@ async def _coverage(
     the ids in `synced`, whose sync block the caller is shown: one
     `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once. And,
     by namespace, whether the counts a shared namespace source's turns made over every
-    document go to the caller there (`served_counts.rows_whole`), read only for a
-    namespace with such a source and taken by its coverage too."""
+    document go to the caller there (`source_passes.counted_for`), which its coverage
+    takes too."""
     spaces: dict[str, list[domain.KnowledgeSource]] = {}
     for s in rows:
         spaces.setdefault(s.namespace, []).append(s)
 
     async def one(namespace: str, srcs: list[domain.KnowledgeSource]) -> _Covered:
-        counted = not any(domain.served(s) for s in srcs) or await served_counts.rows_whole(
-            org, namespace, op=_OP
-        )
+        counted = await source_passes.counted_for(org, namespace, srcs, op=_OP)
         covered = await source_passes.coverage(
             org,
             namespace,

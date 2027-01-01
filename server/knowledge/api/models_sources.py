@@ -451,16 +451,16 @@ _STORE_CHECK = (
 )
 _COUNTS_WITHHELD = (
     "True when your labels may hide a document of the namespace, or could not be read, so "
-    "the counts the source's retention, store check, exclusion rules and turn maps make "
-    "over every document are not answered: retention_pending and retention_unknown_time "
-    "read 0, excluded_items and an inspect's time_precision_counts {}, the store check's "
-    "error '', and each pending change's documents and by_type, each rule's removed, "
-    "excluded and unchecked, the store check's counts and times and "
-    "sync.store_deleted_held are null; absent otherwise. Nor are what a source's turns and "
-    "the mining worker counted: of a source with a shared connection, the sync block keeps "
-    "only its times, status, holds and health, progress has no figure, each last good pass "
-    "counts 0, and the extractors' and re-derivation's counts read 0 or empty; no source's "
-    "mining counts, spend or discovery are read, and its mining view answers 0 and false."
+    "the counts the source's sync turns, decision mining, retention, store check, exclusion "
+    "rules and turn maps make over every document are not answered; absent otherwise. "
+    "retention_pending and retention_unknown_time read 0, excluded_items and an inspect's "
+    "time_precision_counts {}, the store check's error '', and each pending change's "
+    "documents and by_type, each rule's removed, excluded and unchecked, the store check's "
+    "counts and times and sync.store_deleted_held are null. Of a source with a shared "
+    "connection, the sync block keeps only its times, status, holds and health, progress "
+    "has no figure, each last good pass counts 0, the extractors', re-derivation's, teams' "
+    "and channels' counts read 0, null or empty, inspect answers no retirements, and the "
+    "mining view answers 0 and false."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -1145,11 +1145,12 @@ class KnowledgeSourceChannel(BaseModel):
     # never before the source retention's cut-off. '' in a probe's answer.
     read_floor: str = ""
     # The UTC day (YYYY-MM-DD) of the oldest message Slack returned for the channel in its
-    # last completed walk; '' before one, and when that walk returned no message.
+    # last completed walk; '' before one, when that walk returned no message, and on a
+    # shared source to a caller whose labels may hide a document of the namespace.
     oldest_seen: str = ""
     # Stored copies older than oldest_seen that Slack no longer returns and Loom keeps, as
     # the last completed walk counted them: Slack's history stops showing old messages,
-    # which is no evidence that they were deleted.
+    # which is no evidence that they were deleted. 0 where oldest_seen is withheld.
     beyond_api_window: int = 0
     # A channel the follow or propose item found: pending_notice (nothing read until its
     # notice is confirmed), reading, stopped (the app left it, or a pattern no longer
@@ -1290,7 +1291,8 @@ class KnowledgeSourceTeam(BaseModel):
     withheld: int | None = None
     # The copies of the team's issues the caller may read: on a member-access source as
     # the catalogue last counted them, null when not counted; on another source as its
-    # last turn counted them. Null to a caller shown the team's name alone.
+    # last turn counted them, null on a shared source to a caller whose labels may hide a
+    # document of the namespace. Null to a caller shown the team's name alone.
     documents: int | None = None
     # A member-access source's access lists, fresh, stale (its copies admit nobody) or
     # unknown; '' for another source.
@@ -6228,8 +6230,8 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
         description="With `retry`: the items of each class asked for that get one more "
         "try, counted when the request was recorded. A class asked for while a retry "
         "request for another waits joins that request, and a full request already waiting "
-        "tries them too. Null without `retry`, and for a mirrored source, whose `sync` "
-        "shows no counts.",
+        "tries them too. Null without `retry`, for a mirrored source, whose `sync` shows no "
+        "counts, and where your labels may hide a document of the namespace.",
     )
 
 

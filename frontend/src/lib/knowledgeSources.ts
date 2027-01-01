@@ -3345,9 +3345,10 @@ export function previewSentences(
 /** Why a preview gives no count (`counts_withheld`). */
 export const PREVIEW_COUNTS_WITHHELD = "Your labels may hide documents of this namespace, so no count is shown.";
 
-/** Why a source's retention counts are not shown (its `counts_withheld`). */
+/** Why a source's document counts are not shown (its `counts_withheld`): its retention
+ *  counts, and what a shared source's turns counted. */
 export const SOURCE_COUNTS_WITHHELD =
-  "Your labels may hide documents of this namespace, so the counts of its documents past retention or with no date are not shown.";
+  "Your labels may hide documents of this namespace, so this source's document counts are not shown.";
 
 /** Whether a preview asks for the typed confirm: it deletes at least one document, or
  *  older messages of a chat thread, held ones included, or its counts are withheld, which

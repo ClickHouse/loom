@@ -79,6 +79,7 @@ import {
   rateLimitLine,
   retentionLine,
   retentionSummary,
+  takesControls,
   takesRetention,
   takesTermsAttestation,
   termsAttested,
@@ -371,7 +372,10 @@ function SourceRow({
   // Its own rhythm is slower than a copy bound: every copy goes between two turns.
   const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
-  const counts = syncCounts(s.sync);
+  // A shared source's turns count every document of the namespace: to a caller whose labels
+  // may hide one the server withholds their counts, and its zeros are not counts.
+  const turnsWithheld = takesControls(s) && s.counts_withheld === true;
+  const counts = turnsWithheld ? "" : syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   // A recording source read by scope: where its listing stands, in days and users.
   const windowLines = s.kind === "recording" ? recordingWindowLines(s.sync, s.config) : [];
@@ -415,7 +419,7 @@ function SourceRow({
   const undated = daysLine ? (s.retention_unknown_time ?? 0) : 0;
   // The server did not count the source's documents for a caller whose labels may hide
   // one: its 0 is not a count.
-  const uncounted = !!daysLine && s.counts_withheld === true;
+  const uncounted = s.counts_withheld === true && (!!daysLine || turnsWithheld);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
