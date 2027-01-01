@@ -24,18 +24,20 @@ def _qualified(method: CodeUnit, query: str) -> bool:
     if len(parts) > _MAX_NAMES or not name.isidentifier():
         return False
     paths = [p for p in parts if len(p) > 1]
-    if not paths or any(p[-1] != name for p in paths):
+    if len(paths) != 1 or paths[0][-1] != name:
         return False
-    owner = method.symbol.rpartition("::")[0]
-    for path in paths:
-        if path[-2] != bare_name(owner):
-            return False
-        if method.path.endswith(".rs"):
-            if not _scope_matches(list(path[:-2]), method):
-                return False
-        elif re.split(r"\.|::", method.symbol)[-len(path) :] != list(path):
-            return False
-    return True
+    path = paths[0]
+    actual = tuple(re.split(r"\.|::", method.symbol))
+    if actual[-len(path) :] == path:
+        return True
+    # The root crate's external name is not indexed. Accept it only
+    # when the remaining path, including any inline modules, matches.
+    return (
+        method.path.endswith(".rs")
+        and actual[0] == "crate"
+        and path[1:] == actual[1:]
+        and _scope_matches(list(path[:-2]), method)
+    )
 
 
 def _requests(query: str) -> str:

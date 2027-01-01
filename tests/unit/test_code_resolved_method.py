@@ -206,6 +206,21 @@ async def test_a_method_that_cannot_fit_does_not_trade_away_other_bodies() -> No
     assert await _reply(st, page, cap, _ASK) == budget_units(page, cap)[0]
 
 
+@pytest.mark.parametrize(
+    ("prefix", "question"),
+    [
+        ("crate", "I use crate::Queue::take_one. What does other::Queue::take_one return?"),
+        ("crate::old", "I used old::Queue::take_one. What does new::Queue::take_one return?"),
+        ("crate::old", "I use new::Queue::take_one. What does take_one return?"),
+    ],
+)
+async def test_competing_rust_paths_preserve_the_outline(prefix: str, question: str) -> None:
+    st, page, cap = _example()
+    for unit in page:
+        unit.symbol = unit.symbol.replace("crate", prefix)
+    assert await _reply(st, page, cap + 12, question) == budget_units(page, cap + 12)[0]
+
+
 @pytest.mark.parametrize("receiver", ["Queue", "Other"])
 async def test_a_trait_method_can_share_the_inherent_method_scope(receiver: str) -> None:
     source = b"""pub struct Queue {
