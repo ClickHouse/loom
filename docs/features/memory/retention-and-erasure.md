@@ -134,13 +134,16 @@ bound to any of the memory's, the live row's included. A redaction whose scrub f
 not done, and answers an error.
 
 A [change an agent asked for](conflicts-and-refusal.md#asking-for-a-change)
-(`loom.memory_change_requests`) holds the suggested text, the reason, who asked and in which
-session, and once decided who decided, with no TTL: what a person rejected is not filed
-again. An erasure deletes it (`change_requests.delete`): a `namespace` erasure the
-namespace's rows; a `session` erasure the rows on the session's memories and those the
-session asked for; a `user_id` erasure the rows on the user's memories and those the user
-asked for under any of their spellings, and it writes `<erased>` for the user where they
-decided a request on another's memory. `memory.redact` deletes every request on the memory.
+(`loom.memory_change_requests`) holds the suggested text, the reason, who asked, in which
+session and the label of what they read, and once decided who decided, with no TTL: what a
+person rejected is not filed again. An erasure deletes it (`change_requests.delete`): a
+`namespace` erasure the namespace's rows; a `session` erasure the rows on the session's
+memories and those the session asked for; a `user_id` erasure the rows on the user's
+memories and those the user asked for under any of their spellings, or whose label names
+them, and it writes `<erased>` for the user where they decided a request on another's
+memory. The erasure of a label namespace deletes the asks whose label holds it, as it
+deletes a row of that label ([label erasure](../../architecture/labels.md#erasure)).
+`memory.redact` deletes every request on the memory.
 
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's

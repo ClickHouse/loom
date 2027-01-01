@@ -56,18 +56,19 @@ would bring the moved buckets back from the backup in place of the copy a set-ba
 3. Each namespace in turn, smallest first: its writer buckets' batch logs since an hour
    before the backup started, or the flip (`_since`), are replayed a page at a time, every
    bucket's in the order they were logged (`content_replay`), and a user erasure that may
-   have missed a batch of unknown outcome ends its versions again; each bucket gets an epoch
-   above every head replayed; a namespace with a legal hold record gets the hold rule's
-   `erased` heads again, which no batch log carries (`content_holds.rule_after_restore`);
-   its pass watermarks start at the epoch, so the first masking run looks at every head the
-   restore left; its listings are marked stale, and its permission feeds take a gap
-   (`permission_feeds.mark_restored`); its spaces keep their newest complete generation and
-   every vector without a code row gets one; its access bitmaps are rebuilt; its `term_df`
-   is recounted from its postings; its queue rows the drain has nothing to send for are
-   deleted and its counts of chunks without a vector recounted from its chunks; its count of
-   live documents is recounted from its heads; its term statistics are written whole; then
-   it is `active` two generations above the one it was restored at, on the new shard after a
-   whole shard's restore, and its leases go back.
+   have missed a batch of unknown outcome ends its versions again, or waits for the legal
+   holds that name their document; each bucket gets an epoch above every head replayed; a
+   namespace with a legal hold record gets the hold rule's `erased` heads again, which no
+   batch log carries (`content_holds.rule_after_restore`); its pass watermarks start at the
+   epoch, so the first masking run looks at every head the restore left; its listings are
+   marked stale, and its permission feeds take a gap (`permission_feeds.mark_restored`); its
+   spaces keep their newest complete generation and every vector without a code row gets
+   one; its access bitmaps are rebuilt; its `term_df` is recounted from its postings; its
+   queue rows the drain has nothing to send for are deleted and its counts of chunks without
+   a vector recounted from its chunks; its count of live documents is recounted from its
+   heads; its term statistics are written whole; then it is `active` two generations above
+   the one it was restored at, on the new shard after a whole shard's restore, and its
+   leases go back.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
 of them that started before it ended is restored (`content_restores.restores`). A whole
@@ -120,6 +121,7 @@ from server.knowledge.store import (
     embed_queue,
     mirrors,
     permission_feeds,
+    shard_holds,
     shard_writes,
     vector_codes,
 )
@@ -439,17 +441,17 @@ async def _insert_missing(
     return inserted
 
 
-async def _erasures(org: str, since: datetime) -> content_replay.Erased:
-    """The user erasures of `org` that may have run after `since`: not failed, and not
-    completed before it. Each user's spellings as the erasure's step folds them."""
+async def _erasures(org: str, since: datetime) -> list[content_replay.Erasure]:
+    """The user erasures of `org` that may have run after `since`: not completed or failed
+    before it. Each with its user's spellings as the erasure's step folds them."""
     from server.erasure.app.saga_steps import folded_spellings
 
-    users: set[str] = set()
-    names: set[str] = set()
-    for user in await store.erasures_since(ch.get_client(), org, since):
-        users.add(user)
-        names |= {user.lower(), *await folded_spellings(org, user)}
-    return content_replay.Erased(frozenset(users), frozenset(names))
+    found = await store.erasures_since(ch.get_client(), org, since)
+    spellings = {user: await folded_spellings(org, user) for user in {u for _, u in found}}
+    return [
+        content_replay.Erasure(erasure, user, frozenset({user.lower(), *spellings[user]}))
+        for erasure, user in found
+    ]
 
 
 async def _logged(
@@ -654,18 +656,36 @@ async def _end_erased(
 ) -> int:
     """The heads a user erasure would have written over the batches `unknown` of one
     bucket, whose outcome no record names, at the first head version of `epoch`. The
-    erasures read are those not completed before the earliest of them was logged, less the
-    margin of the writers' clocks against the service's, which `completed_at` is on. The
-    rows inserted."""
+    erasures read are those not completed or failed before the earliest of them was logged,
+    less the margin of the writers' clocks against the service's, which `completed_at` is
+    on. As the erasure's step, the run skips a document an active hold names and writes a
+    `hold_waits` row per hold and erasure, which the release leg runs; holds that cannot be
+    read fail the run, which runs again. The rows inserted."""
     logged = content_replay.unknown_since(unknown)
     if logged is None:
         return 0
-    erased = await _erasures(entry.org, logged - LOG_MARGIN)
+    erasures = await _erasures(entry.org, logged - LOG_MARGIN)
     version = cb.head_version(epoch, 0)
-    heads = content_replay.erasure_heads(unknown, erased, version)
-    if not heads:
+    ended = content_replay.erasure_heads(unknown, erasures, version)
+    if not ended:
         return 0
-    return await _insert_missing(c, entry, [content_replay.Batch(version, {"heads": heads})])
+    holds = await content_holds.read(entry)
+    docs = {bytes(head["doc_key"]) for head, _ in ended}
+    named = await shard_holds.named(c, entry.org_id, entry.ns_id, holds.shard, docs)
+    heads: list[dict[str, Any]] = []
+    waits: list[dict[str, Any]] = []
+    for head, by in ended:
+        doc = bytes(head["doc_key"])
+        if doc not in named:
+            heads.append(head)
+            continue
+        waits += [
+            content_holds.wait_row(entry, hold, e.id, doc, e.user, done=False)
+            for hold in named[doc]
+            for e in by
+        ]
+    batch = content_replay.Batch(version, {"hold_waits": waits, "heads": heads})
+    return await _insert_missing(c, entry, [batch])
 
 
 async def _next_epochs(c: ch.ContentShardClient, entry: Entry, replayed: _Replayed) -> None:

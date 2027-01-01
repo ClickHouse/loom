@@ -3740,8 +3740,17 @@ write there under the row's memory id, held to the version the person read: a wr
 delete since, of the tags or the pin alone included, refuses it 503
 (`write._refuse_moved_revision`), which the accept answers as `MEMORY_MOVED` with the
 memory as it is now, or not found for a memory deleted since; a 503 over the version they
-read is passed on, for a resend to read again. What the requesting agent's run read is not
-in the label. `memory.apply_everywhere`, its undo included, writes the row's tags less or
+read is passed on, for a resend to read again. The text carries what the asking agent
+read too: `memory.suggest_change` stores with each ask the label the agent's own
+`memory.update_by_id` of the memory would take (`write.revision_label`), refused as that
+write is and stored before the ask as a write stores its label, and the accept joins the
+label of the last ask, whose text it writes, as a row the text was drawn from. An ask
+stored by a build that records no label is refused 422 `label_not_recorded`, and the
+agent asks again. A reader is shown a change, its count and its history, in
+`memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice, only
+when their label scope admits every ask's label as it admits a row of that label in the
+memory's namespace; any other reader is answered as for a change that nobody asked for.
+`memory.apply_everywhere`, its undo included, writes the row's tags less or
 plus its scope and adds no text of its own: as `memory.lock` does, it keeps the row's
 label where the row is stored and reads no run. The decision miner's tag writes (a
 `source-changed` flag, the repository's tag, a rolling copy's window tag) are revisions
@@ -9960,19 +9969,26 @@ reached version alone would serve an older one again. A draft held in another na
 whose label carries a removal of the erased name stays with its text, which that
 namespace's draft reads serve by the row of its document; its publish stores the removal
 of the erased incarnation, which no reader holds, so the published row is served to no
-reader, and a later erasure of the name reaches it. A skill, whose reads fold every act
-and hide the skill while one act is hidden, goes whole once the plan admits one of its
-acts and leaves none of those the erasure reaches. A key whose latest version the plan
-leaves keeps it: its admitted older versions go from ClickHouse, while a Postgres head
-keeps every revision, which the journal holds until its horizon drops them. Each such
-version carries an entry of the erased name's earlier incarnation, which no reader holds.
-A thread keeps its row: the row carries removals for its title alone, the one text it
-derives from its turns, while its metadata and run are the thread's own. So a reached
-thread's title is blanked with its removals (`steps_labels._untitle_threads`): under the
-ClickHouse authority a newer version with no title is written first, a page of threads at
-a time, then the reached versions go; under the Postgres authority the head is blanked in
-place, in pages, whose publication carries that version, and once every publication that
-may still send a titled version read before the blanking has passed its lease, the reached
+reader, and a later erasure of the name reaches it. A change request's ask goes as a row
+of its label (`steps_labels.requests_reached_where`): it is stored in its memory's
+namespace whatever its label, so a shadow's reach takes the target's asks whose label has
+a set, and a target's those whose label has none; a scoped plan counts those it leaves
+too. A decision move that copies an ask into the other store of its collection records the
+ask's label under that store before the copy, and the label of an ask filed while the copy
+ran, once the copy wrote it (`decision_moves._carry_ask_labels`), so the reach finds each
+copy at the target as it finds the ask. A skill, whose reads fold every act and hide the
+skill while one act is hidden, goes whole once the plan admits one of its acts and leaves
+none of those the erasure reaches. A key whose latest version the plan leaves keeps it:
+its admitted older versions go from ClickHouse, while a Postgres head keeps every
+revision, which the journal holds until its horizon drops them. Each such version carries
+an entry of the erased name's earlier incarnation, which no reader holds. A thread keeps
+its row: the row carries removals for its title alone, the one text it derives from its
+turns, while its metadata and run are the thread's own. So a reached thread's title is
+blanked with its removals (`steps_labels._untitle_threads`): under the ClickHouse
+authority a newer version with no title is written first, a page of threads at a time,
+then the reached versions go; under the Postgres authority the head is blanked in place,
+in pages, whose publication carries that version, and once every publication that may
+still send a titled version read before the blanking has passed its lease, the reached
 versions of the projection go. The titler titles the thread again from the turns left if
 one of them falls within its window (`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough
 of them are live (`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
@@ -10069,7 +10085,8 @@ which store the labels rows carry as they are, and a derivation (an embedding, a
 summary) that read a reached row before the step deleted it and copies the row's label.
 So the namespace's residue census reads the reached rows again as the step reads them and
 counts those the request's plan admits that are still stored (`label_reach.residue`): the
-rows of each table the step erases from (`steps_labels.count_reached`), the document
+rows of each table the step erases from and the change requests' asks it takes as rows of
+their label, read in a statement of their own (`steps_labels.count_reached`), the document
 versions at an address no hold covers, and under the Postgres authority the heads
 (`steps_pg.count_pg_reached`), each as `label_reached:<table>`. A count fails the
 erasure's try and reopens `label_reached.erase`, whose next run erases them. An episode is
@@ -10201,8 +10218,9 @@ state its run recorded shows that no row of them could be hidden from the admin
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
 bot's form, in any case, under any spelling the directory ties to the user that their
 account alone holds (an entry declared under an address too), in both stores; a run's
-read of a person entry names that person among its `subjects`, so the same erasure
-reaches it. A run's item reads go with their mirror's namespace erasure, the user erasure
+read of a person entry names that person among its `subjects`, and a change request's ask
+carries the label of what its agent read, so the same erasure reaches both. A run's item
+reads go with their mirror's namespace erasure, the user erasure
 of a person they were read as or for, their session's erasure, and the person erasure of
 their namespace or mirror when they name its person by an address or chat member id that
 is no Loom account and name no Loom user (`speaker.receipts` for the item rows of
@@ -10430,6 +10448,16 @@ in the derived shadow only once every live process runs it, and stores none of t
 ([outcomes](#outcomes)). `loom doctor --rollback-to` refuses a rollback below it while
 `loom.memory_evidence` holds a row in a derived shadow, or `loom.memory_chunks` a
 capture's raw-turn chunk there (`rollback_capture_turns`).
+
+A build before `change_requests.LABEL_MIGRATION` (migration 558) reads no change request
+ask's label, so it would show an ask's text to every reader of its memory and accept it
+under the deciding person's label alone: an ask whose label names a namespace, a removal
+or an item is refused 503 `OVERLOADED`, reason `rollout_incomplete`, until every live
+process runs it, and nothing is filed. An ask that build stored records no label, and its
+accept is refused 422 `label_not_recorded` ([revisions](#revisions)).
+`loom doctor --rollback-to` refuses a rollback below it while a change request, waiting or
+decided, holds an ask whose label names something (`rollback_change_request_labels`): a
+decision keeps its asks, so only a roll-forward clears the check.
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

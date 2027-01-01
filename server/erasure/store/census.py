@@ -74,6 +74,7 @@ from server.erasure.store.predicates import (
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
     LABEL_ACTOR,
+    LABEL_SET_USER,
     LISTING_PRESENTER,
     MINING_NS_EQ,
     MIRROR_NS_EQ,
@@ -142,7 +143,7 @@ from server.erasure.store.steps_item_links import (
     LINK_USER,
     SPELLED,
 )
-from server.erasure.store.steps_labels import LABEL_SET_USER, REQUEST_USER, REQUEST_USER_BRANCHES
+from server.erasure.store.steps_labels import REQUEST_USER, REQUEST_USER_BRANCHES
 from server.erasure.store.steps_memory import (
     CONTENT_TERM_STATS_TABLE,
     PRINCIPAL_TABLES,
@@ -487,8 +488,9 @@ _CENSUS: tuple[Substrate, ...] = (
         session_step="link_suggestions.delete",
     ),
     # A request holds the text and the reason an agent sent for a memory: erased with the
-    # memory's user, the asker and either session. The user scope also counts the decisions
-    # the user made, until the step replaces their name in them.
+    # memory's user, the asker, a person its asker's label names (a bot read for them) and
+    # either session. The user scope also counts the decisions the user made, until the
+    # step replaces their name in them.
     Substrate(
         "loom.memory_change_requests",
         f"({CHANGE_REQUEST_PERSON} OR {CHANGE_REQUEST_DECIDED})",
