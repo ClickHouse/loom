@@ -13,6 +13,7 @@ from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_context import select_go_context
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
+from server.code.app.search.go_observations import select_go_observations
 from server.code.app.search.java_context import select_java_context
 from server.code.app.search.java_documentation import select_documentation
 from server.code.app.search.java_members import select_java_members
@@ -232,6 +233,15 @@ def _place_path(
     if context := select_go_context(ranked, query, duplicates):
         selected, subject = context
         order = _place(st, ranked, query, duplicates, selected, fixed=3, priority=selected[:2])
+        if order is not ranked:
+            st.group_question = subject
+        return order
+    if _eligible(st, ranked, query, fixed=2) and (
+        observations := select_go_observations(ranked, query, duplicates)
+    ):
+        selected, placement, subject = observations
+        reserved = tuple(i for i in selected if i < _FIRST_PAGE)
+        order = _place(st, ranked, placement, duplicates, selected, fixed=2, reserved=reserved)
         if order is not ranked:
             st.group_question = subject
         return order
