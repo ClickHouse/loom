@@ -214,7 +214,9 @@ def caller_audit_subject(
     decided or taken under. They keep them where `hold_counts` serves the counts over the
     namespace's documents and holds every entry the row names; otherwise each reads null
     beside `counts_withheld`, without those entries (`served_counts.audit_subject`). Each
-    default withholds."""
+    default withholds. An earlier build's exclusion row of a mirrored source loses its
+    `add`, `remove`, `retired` and hash lists for every reader
+    (`served_counts.mirrored_exclusion`)."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
