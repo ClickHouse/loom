@@ -188,13 +188,21 @@ def person_text(identifiers: Mapping[str, Any]) -> str:
 def _waits(row: Mapping[str, Any]) -> str | None:
     """What a legal hold keeps, or that nothing is left once the erasure completed; None
     while it runs, after it failed, or when the answer holds no hold fields (their read
-    failed, or the server predates them)."""
+    failed, or the server predates them). A withheld count (`hold_counts_withheld`) is
+    never printed as nothing."""
     # A user erasure's census covers only what is filed under the user id.
     nothing = (
         "nothing filed under this user id" if row.get("scope_type") == "user_id" else "nothing"
     )
     waiting = row.get("waiting_on_holds")
     readable = " in the namespaces whose holds you can read" if row.get("holds_partial") else ""
+    if row.get("hold_counts_withheld"):
+        if row.get("status") != "completed":
+            return None
+        return (
+            f"Left behind: {nothing} outside legal holds{readable}{_DOT}"
+            "any held documents not counted: labels may hide some from you"
+        )
     if not waiting:
         done = waiting is not None and row.get("status") == "completed"
         return f"Left behind: {nothing}{readable}" if done else None

@@ -8,9 +8,11 @@ names that command there."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 import shlex
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,7 @@ import jwt as pyjwt
 import pytest
 
 import server.cli as cli
+from server.auth import authz
 from server.cli import access
 from server.cli import org as org_cli
 from server.core import org_admins
@@ -108,23 +111,65 @@ def test_a_deployment_that_keeps_no_org_admins_mints_one_audited(
     )
 
 
-def test_the_mint_the_host_refusal_names_makes_the_org_admin(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("kept", "said", "org", "subject"),
+    [
+        (False, functools.partial(org_cli._admin_add_refusal, False), "acme", "ann"),
+        (False, authz.org_admin_how, "acme", "ann"),
+        # Where rows are kept the mint needs the subject's row, which the gate's refusal
+        # says to make first.
+        (True, authz.org_admin_how, "oth", "oz@oth.test"),
+    ],
+    ids=["org-admin-add", "gate-no-rows", "gate-rows-kept"],
+)
+def test_the_mint_a_refusal_names_makes_the_org_admin(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    kept: bool,
+    said: Callable[[], str],
+    org: str,
+    subject: str,
 ) -> None:
-    """Fails when the command `loom org admin add` prints in that mode does not parse, or
-    does not mint the subject an org_admin token of the org."""
+    """Fails when the command `loom org admin add`, or the gate's refusal of an org's own op
+    (`authz.org_admin_how`), prints does not parse, or does not mint the subject an
+    org_admin token of the org."""
     from server.observability import audit
 
     async def emit(event: str, **kw: Any) -> str:
         return "row-hash"
 
-    monkeypatch.setattr(org_admins, "kept", lambda: False)
+    monkeypatch.setattr(org_admins, "kept", lambda: kept)
     monkeypatch.setattr(audit, "emit", emit)
-    [printed] = re.findall(r"`(loom mint-token [^`]*)`", org_cli._admin_add_refusal(False))
-    argv = shlex.split(printed.replace("<org>", "acme").replace("<subject>", "ann"))
+    [printed] = re.findall(r"`(loom mint-token [^`]*)`", said())
+    argv = shlex.split(printed.replace("<org>", org).replace("<subject>", subject))
     assert cli.main(argv[1:]) == 0
     claims = pyjwt.decode(capsys.readouterr().out.strip(), options={"verify_signature": False})
-    assert (claims["org"], claims["sub"], claims["roles"]) == ("acme", "ann", ["org_admin"])
+    assert (claims["org"], claims["sub"], claims["roles"]) == (org, subject, ["org_admin"])
+
+
+def test_the_row_a_refusal_names_is_made_by_loom_org_admin_add(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the `loom org admin add` that the gate's refusal (where rows are kept) or
+    the mint's refusal of a subject with no row prints does not parse, or does not make
+    that subject of that org an org admin. It is the way to an org's first org admin:
+    org.admin.add and the Users page need one already."""
+    made: list[tuple[str, str]] = []
+
+    async def admin_add(args: Any) -> str:
+        made.append((args.org, args.subject))
+        return "made"
+
+    monkeypatch.setattr(org_cli, "run_connected", lambda run, **_k: asyncio.run(run(None)))
+    monkeypatch.setattr(org_cli, "_admin_add", admin_add)
+    assert cli.main([*_MINT, "--org", "acme", "--roles", "org_admin"]) == 1
+    refusal = capsys.readouterr().err
+    subject = "oz@oth.test"
+    for said, org in ((authz.org_admin_how(), "oth"), (refusal, "acme")):
+        [printed] = re.findall(r"`(loom org admin add [^`]*)`", said)
+        argv = shlex.split(printed.replace("<org>", org).replace("<subject>", subject))
+        assert cli.main(argv[1:]) == 0
+        assert made.pop() == (org, subject)
 
 
 def test_an_unrecorded_host_mint_hands_out_no_token(

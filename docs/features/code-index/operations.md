@@ -1426,31 +1426,54 @@ when more than 2,000 lay past the cursor it counts no further, and `remaining_lo
 is true. The index page lists the first 500 modules, each with its first purpose sentence
 or `not drafted yet`, then how many more. Each purpose is read from the module's newest
 open draft from code, else from its live document, so every caller is given the same page.
-The page is stored with the strictest class its purposes are read by. A draft records in
-its metadata where the purpose it prints came from, in the word its row answers
-(`purpose_from`: `docstring`, `readme`, `model` or `none`). A purpose a model wrote for the
-caller's own open draft is read by the class that draft stores. Any other is read as
-`imported`: a purpose quoted from the repository, one whose draft records no origin, and
-one of another caller's draft or of a live document, since the row that states it does not
-show that the caller wrote it. A page that prints no purpose is stored `derived`. A drafts
-cap stops a tree with `stopped` and the rows written so far. A document a person protected
-against agents' writes refuses an agent's call before any model is asked: a tree passes it
-over and reports `protected_skipped` in `degraded`, and a one-path call answers 423. A
-module whose path a document's `paths` entry cannot hold is passed over with
-`paths_refused_skipped`, and a one-path call on it answers 422.
+The page is stored with the strictest class its purposes are read by. A draft records
+in its metadata where the purpose it prints came from, in the word its row answers
+(`purpose_from`: `docstring`, `readme`, `model` or `none`). A purpose a model wrote
+for the caller's own open draft is read by the class that draft stores. Any other is
+read as `imported`: a purpose quoted from the repository, one whose draft records no
+origin, and one of another caller's draft or of a live document, since the row that
+states it does not show that the caller wrote it. A page that prints no purpose is
+stored `derived`. A drafts cap stops a tree with `stopped` and the rows written so
+far. A document a person protected against agents' writes refuses an agent's call
+before any model is asked: a tree passes it over and reports `protected_skipped` in
+`degraded`, and a one-path call answers 423. A document you do not read counts as
+none, its protection too: a draft at an address whose live document you do not read is
+held as at an address that holds nothing and removes that document, as any write of
+yours there does, with a model or without one. Under a protected prefix it is refused
+as at an address that holds nothing, the 423 naming the prefix's setter. The document
+goes when the draft is stored, before anyone reviews it, and rejecting the draft does
+not bring it back. Where a legal hold covers that document, the draft is refused
+before any model is asked: a tree passes it over with `row_key_held_skipped`, and a
+one-path call answers 422 `row_key_held`. A module whose path a document's `paths`
+entry cannot hold is passed over with `paths_refused_skipped`, and a one-path call on
+it answers 422.
 
-Refusals: a repository the caller cannot read answers as missing (404); a path that is not
-indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed paths;
-a repository with no indexed head answers 409 with `reason: index_not_ready`, and one whose
-index could not be read answers a retryable 503 with `reason: index_unread`; a caller who
-may not write the target answers 403 with `reason: namespace_role`, in maintainer words on a
-trunk. Until every replica runs a build that reads drafts of new documents, the op answers
-503 with `retry_after_s` ([rolling upgrades](../../architecture/rolling-upgrades.md), rule
-350). For a repository another Loom instance indexes, a document is drafted only while no
-shipped index is half applied, since the index then holds rows of two commits: the op
-answers 503 with `reason: shipment_unfinished` and `retry_after_s` 60. A shipment whose
-apply failed stays half applied until a complete snapshot is shipped. A shipment applied
-while a document's files and facts are read has them read again.
+Refusals: a repository the caller cannot read answers as missing (404); while the label
+state of the target cannot be read or verified, every call answers a retryable 503 with
+`reason: label_state_unavailable` before it reads a document or asks a model, since it
+could not tell a document you read from one you do not and would remove it, and so it
+does while the org holds more label removals than `label_removals_max`, until the org
+holds fewer or an operator raises it past them. Where the target's derived shadow holds
+more label sets than one read loads (50,000), or more label sets that carry items than
+one request checks (1,000) or item rows (20,000), the label sets of the documents at
+each address are judged by their ids before any model is asked for it, or at its write
+where none is. The call then answers the retryable 503 only where those sets could not
+be read or a document was stored at the address since under another set, and a 503 with
+that reason that is not retryable and carries no `retry_after_s` where those sets
+themselves pass the item bounds: no setting raises them, so the same call is refused
+again, and a tree passes such a module over with `labels_past_bound_skipped`; a path
+that is not indexed answers 404 with `reason: path_not_indexed`, the head and the
+closest indexed paths; a repository with no indexed head answers 409 with
+`reason: index_not_ready`, and one whose index could not be read answers a retryable 503
+with `reason: index_unread`; a caller who may not write the target answers 403 with
+`reason: namespace_role`, in maintainer words on a trunk. Until every replica runs a
+build that reads drafts of new documents, the op answers 503 with `retry_after_s`
+([rolling upgrades](../../architecture/rolling-upgrades.md), rule 350). For a repository
+another Loom instance indexes, a document is drafted only while no shipped index is half
+applied, since the index then holds rows of two commits: the op answers 503 with
+`reason: shipment_unfinished` and `retry_after_s` 60. A shipment whose apply failed
+stays half applied until a complete snapshot is shipped. A shipment applied while a
+document's files and facts are read has them read again.
 
 `code.draft_targets` is the read behind the dashboard's draft buttons: for one indexed
 file of the repository's trunk it lists the file's directory and, when the file sits
