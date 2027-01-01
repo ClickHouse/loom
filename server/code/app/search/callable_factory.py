@@ -50,6 +50,7 @@ def _constructors(unit: CodeUnit) -> list[str]:
         not isinstance(fn, ast.FunctionDef)
         or fn.decorator_list
         or fn.name != bare_name(unit.symbol)
+        or not isinstance(fn.body[-1], ast.Return)
     ):
         return []
     parameters = {p.arg for p in [*fn.args.posonlyargs, *fn.args.args]}
@@ -94,6 +95,8 @@ def _exported(entry: str, owner: str, name: str, tree: ast.Module) -> bool:
         return stmt.names[0].name == name
     # A wildcard alone does not tell us which names the implementation exports.
     uses = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "__all__"]
+    if binding_counts(py_member_reads._binding_nodes(tree))["__all__"] != 1:
+        return False
     return len(uses) == 1 and any(
         isinstance(n, ast.Assign)
         and n.targets == uses
@@ -108,9 +111,13 @@ def _exported(entry: str, owner: str, name: str, tree: ast.Module) -> bool:
 
 def _loads_module(tree: ast.Module, scope: list[ast.AST], module: str) -> bool:
     """An initializer can expose the submodule, or leave it to the loader."""
-    count = binding_counts(scope)[module]
+    bindings = binding_counts(scope)
+    count = bindings[module]
     if not count:
         return True
+    # A package hook can intercept the relative import before the loader runs.
+    if bindings["__getattr__"]:
+        return False
     return count == 1 and any(
         isinstance(stmt, ast.ImportFrom)
         and stmt.level == 1
@@ -126,11 +133,12 @@ def _declares(tree: ast.Module, unit: CodeUnit, source: str) -> bool:
     body = tree.body
     if method:
         classes = [n for n in body if isinstance(n, ast.ClassDef) and n.name == name]
-        if len(classes) != 1 or classes[0].keywords or method != ["__call__"]:
+        if len(classes) != 1 or classes[0].keywords or classes[0].bases or method != ["__call__"]:
             return False
         body = classes[0].body
         scope = py_member_reads._binding_nodes(ast.Module(body=body, type_ignores=[]))
-        if binding_counts(scope)["__call__"] != 1:
+        counts = binding_counts(scope)
+        if counts["__call__"] != 1 or counts["__new__"]:
             return False
     lines = source.split("\n")
     return _source(unit).removesuffix("\n") == "\n".join(
@@ -168,18 +176,24 @@ class _Factory:
             scope = py_member_reads._binding_nodes(tree)
             if _changes_export(tree, names, bindings=scope, related=True):
                 return None
+            if source != self.entry and any(
+                isinstance(n, ast.Attribute) and n.attr == "__all__" for n in ast.walk(tree)
+            ):
+                return None
             if path == self.entry and path != source:
                 continue
             if any(
                 isinstance(n, ast.Return) for n in scope
             ) or "*" in py_member_reads._from_imports(scope):
                 return None
+            module = symtable(text, path, "exec")
+            children = py_member_reads._child_scopes(module)
+            if py_member_reads._global_rebindings(children) & (names | {"__all__"}):
+                return None
             if path.endswith("/__init__.py"):
                 if not _loads_module(tree, scope, module_name):
                     return None
                 continue
-            module = symtable(text, path, "exec")
-            children = py_member_reads._child_scopes(module)
             definitions = py_member_reads._definitions(scope, module, children)
             for unit in [self.root, *self.methods]:
                 if unit.path == path and (
@@ -214,7 +228,12 @@ def _imports(
 
 
 def _target(query: str, ranked: list[CodeUnit]) -> tuple[int, str] | None:
-    from server.code.app.search.function_question import _implementation_request
+    from server.code.app.search.function_question import (
+        _LOOKUP,
+        _OTHER_SUBJECT,
+        _asks_for_its_callers,
+        _implementation_request,
+    )
 
     if "```" in query or "~~~" in query:
         return None
@@ -225,7 +244,9 @@ def _target(query: str, ranked: list[CodeUnit]) -> tuple[int, str] | None:
         or not query.endswith("?")
         or not asks_about_behavior(query)
         or not _implementation_request(query)
-        or re.search(r"\b(?:where|locate|files?|callers?|paths?|references?)\b", query, re.I)
+        or _LOOKUP.search(query)
+        or _OTHER_SUBJECT.search(query)
+        or _asks_for_its_callers(query)
         or spelled_names(query, 2)[0] != calls
     ):
         return None
@@ -321,7 +342,7 @@ async def place_factory(
         *selected,
         *(i for i in range(index + 1, len(ranked)) if i not in selected),
     ]
-    displaced = set(range(_FIRST_PAGE)).difference(order[:_FIRST_PAGE])
+    displaced = (old for new, old in enumerate(order) if old < new and old < _FIRST_PAGE)
     # The qualified call names the factory, not a function with the same
     # spelling in another module. Protect other names in the surrounding text.
     mentioned = set(re.findall(r"\w+", _CALL.sub(" ", query, 1).casefold()))

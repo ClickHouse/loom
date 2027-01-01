@@ -137,6 +137,12 @@ async def test_follow_a_direct_wrapper_without_requiring_a_second_object(
         "empty_export",
         "different_module",
         "package_assignment",
+        "global_import",
+        "lost_wildcard",
+        "remove_export",
+        "redirect_module",
+        "global_call",
+        "custom_new",
         "method_alias",
         "nested_alias",
         "missing_helper",
@@ -186,6 +192,28 @@ async def test_a_missing_ambiguous_or_stale_binding_keeps_the_ordinary_order(
         texts["src/pipes/__init__.py"] = "from other import filters\n"
     if case == "package_assignment":
         texts["src/pipes/__init__.py"] += "filters = replacement\n"
+    if case == "global_import":
+        texts["src/pipes/__init__.py"] += (
+            "def configure():\n    global filters\n    from other import filters\nconfigure()\n"
+        )
+    if case == "lost_wildcard":
+        texts[_API] += "from ._many import __all__\n"
+        texts[_HELPER] += "__all__ = ['Sequence']\n"
+    if case == "remove_export":
+        texts["src/stream/__init__.py"] += "filters.__all__.remove('wrap')\n"
+    if case == "redirect_module":
+        texts["src/pipes/__init__.py"] = (
+            "def __getattr__(name): return alternate\nfrom . import filters\n"
+        )
+    if case in {"global_call", "custom_new"}:
+        extra = (
+            "    global __call__\n"
+            if case == "global_call"
+            else "    def __new__(cls, *args): return None\n"
+        )
+        texts[_HELPER] = texts[_HELPER].replace(_INNER, extra + _INNER)
+        rows[-1].start_line += 1
+        rows[-1].end_line += 1
     if case == "nested_alias":
         texts["src/pipes/__init__.py"] += (
             "def configure():\n    filters.Guard.__call__ = replacement\nconfigure()\n"
@@ -215,6 +243,9 @@ async def test_a_missing_ambiguous_or_stale_binding_keeps_the_ordinary_order(
         "How does pipes.filters.wrap(factory()) handle invalid arguments?",
         "What does an empty input produce in wrap(items)?",
         "How does the finish method handle pipes.filters.wrap(items) and commit?",
+        "I use pipes.filters.wrap(values). What does the start method do?",
+        "How does pipes.filters.wrap(values) work? What calls it?",
+        "How does pipes.filters.wrap(values) work? Which functions change values?",
         "Which callers supply a value to pipes.filters.wrap(items)?",
         "What does `other.helper` do after calling pipes.filters.wrap(items)?",
         "What changes if I pass ```pipes.filters.wrap(items)``` instead?",
@@ -239,6 +270,7 @@ async def test_another_subject_does_not_open_a_source_reader(
         "def wrap(func):\n    return Guard(func)\n    func = other\n",
         "def wrap(func):\n    def make():\n        return Guard(func)\n    return make\n",
         "def wrap(func):\n    if enabled:\n        return Guard(func)\n    return Other(func)\n",
+        "def wrap(func):\n    if func is None:\n        return Guard(func)\n",
         "def wrap(func):\n    return Guard(Sequence(More(func)))\n",
         "def wrap(func):\n    return Guard(self.func)\n",
         "def wrap(func):\n    yield Guard(func)\n    return Guard(func)\n",
