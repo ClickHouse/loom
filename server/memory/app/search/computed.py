@@ -39,14 +39,16 @@ log = logging.getLogger(__package__)
 
 def _read_identity(input: Any) -> dict[str, Any]:
     """The read's identity bound for the derived-fact aggregate, as the fact leg applies it:
-    the agent on a private read (a wildcard reads across agents), the user, the session and
-    the caller's session set. Without it an own_user / own_session read's scalar and items
-    span every user of the namespace."""
+    the agent on a private read (a wildcard reads across agents), the user, the session,
+    the caller's session set and the run. Without it an own_user / own_session read's
+    scalar and items span every user of the namespace, and a read bounded to a run counts
+    the operands of every run's memories."""
     return {
         "agent": input.agent if input.scope == "private" else "*",
         "user_id": input.user_id,
         "session_id": input.session_id,
         "session_ids": list(input.session_ids or []),
+        "run_id": input.run_id,
     }
 
 
