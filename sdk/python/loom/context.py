@@ -227,6 +227,7 @@ class ContextClient:
         include_decisions: bool = True,
         namespace_scope: str | None = None,
         reviewed_only: bool = False,
+        exclude_stale: bool = False,
         include_vocabulary: bool | None = None,
         include_per_item: bool | Literal["own"] | None = None,
         user_id: str | None = None,
@@ -284,6 +285,9 @@ class ContextClient:
             last line of `rendered`. Sent only when true. Raises `LoomError`
             when the server names the field in `ignored_args`: it built the pack
             unfiltered.
+          exclude_stale: leave out the memories whose linked code changed since
+            they were written, whatever policy their namespace has. Sent only
+            when true. Raises `LoomError` when the server ignored the field.
           include_vocabulary: the "Team vocabulary" section, the terms this
             namespace's admins defined that the query names (at startup, an
             index of every term). None serves it in every mode unless
@@ -330,6 +334,8 @@ class ContextClient:
             payload["startup_pins_only"] = True
         if reviewed_only:
             payload["reviewed_only"] = True
+        if exclude_stale:
+            payload["exclude_stale"] = True
         if include_vocabulary is not None:
             payload["include_vocabulary"] = include_vocabulary
         if include_per_item is not None:
@@ -342,6 +348,8 @@ class ContextClient:
                 "this server does not filter context.pack by reviewed_only: "
                 "its pack holds rows nobody reviewed"
             )
+        if exclude_stale and "exclude_stale" in (result.get("ignored_args") or ()):
+            raise LoomError("This server does not support exclude_stale for context.pack")
         return ContextPack(
             rendered=str(result.get("rendered") or ""),
             sections=dict(result.get("sections") or {}),

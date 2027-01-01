@@ -6749,6 +6749,7 @@ type ContextPackInput struct {
 	OnlySections         *[]string         `json:"only_sections,omitempty"`
 	IncludeDecisions     *bool             `json:"include_decisions,omitempty"`
 	ReviewedOnly         *bool             `json:"reviewed_only,omitempty"`
+	ExcludeStale         *bool             `json:"exclude_stale,omitempty"`
 	DeadlineMs           *int64            `json:"deadline_ms,omitempty"`
 	ScopedEndedSince     Optional[string]  `json:"scoped_ended_since,omitempty"`
 	AttentionSlot        *bool             `json:"attention_slot,omitempty"`
@@ -6775,6 +6776,7 @@ type ContextPackOutput struct {
 	SectionMeta           *map[string]map[string]json.RawMessage `json:"section_meta,omitempty"`
 	SectionCount          int64                                  `json:"section_count"`
 	Truncated             *bool                                  `json:"truncated,omitempty"`
+	StaleDropped          *int64                                 `json:"stale_dropped,omitempty"`
 	TokenBudget           int64                                  `json:"token_budget"`
 	Mode                  *string                                `json:"mode,omitempty"`
 	TokensEstimate        *int64                                 `json:"tokens_estimate,omitempty"`
@@ -20241,6 +20243,7 @@ type MemoryForFileInput struct {
 	IncludeConflicted     *bool            `json:"include_conflicted,omitempty"`
 	ExtraNamespaces       *[]string        `json:"extra_namespaces,omitempty"`
 	IncludeTakenUp        *bool            `json:"include_taken_up,omitempty"`
+	ExcludeStale          *bool            `json:"exclude_stale,omitempty"`
 	IncludeDocuments      *bool            `json:"include_documents,omitempty"`
 	DocumentTokenBudget   *int64           `json:"document_token_budget,omitempty"`
 	SessionDocumentTokens *int64           `json:"session_document_tokens,omitempty"`
@@ -22273,6 +22276,7 @@ type MemorySearchInput struct {
 	Since                         Optional[string]   `json:"since,omitempty"`
 	Until                         Optional[string]   `json:"until,omitempty"`
 	EntityType                    Optional[string]   `json:"entity_type,omitempty"`
+	ExcludeStale                  *bool              `json:"exclude_stale,omitempty"`
 	Coverage                      *string            `json:"coverage,omitempty"`
 	SnippetChars                  Optional[int64]    `json:"snippet_chars,omitempty"`
 	IncludePerItem                json.RawMessage    `json:"include_per_item,omitempty"`

@@ -6421,6 +6421,8 @@ pub struct ContextPackOutput {
     pub section_count: Integer,
     #[serde(default = "default_context_pack_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_context_pack_output_stale_dropped")]
+    pub stale_dropped: Integer,
     pub token_budget: Integer,
     #[serde(default = "default_context_pack_output_mode")]
     pub mode: String,
@@ -6753,6 +6755,12 @@ pub struct ContextPackInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub exclude_stale: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub deadline_ms: Option<Integer>,
     #[serde(
         default,
@@ -6843,6 +6851,7 @@ impl ContextPackInput {
             only_sections: None,
             include_decisions: None,
             reviewed_only: None,
+            exclude_stale: None,
             deadline_ms: None,
             scoped_ended_since: None,
             attention_slot: None,
@@ -7006,6 +7015,10 @@ impl ContextPackInput {
     }
     pub fn reviewed_only(mut self, reviewed_only: bool) -> Self {
         self.reviewed_only = Some(reviewed_only);
+        self
+    }
+    pub fn exclude_stale(mut self, exclude_stale: bool) -> Self {
+        self.exclude_stale = Some(exclude_stale);
         self
     }
     pub fn deadline_ms(mut self, deadline_ms: impl Into<Integer>) -> Self {
@@ -14915,6 +14928,12 @@ pub struct MemorySearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub exclude_stale: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub coverage: Option<MemorySearchInputCoverage>,
     #[serde(
         default,
@@ -15019,6 +15038,7 @@ impl MemorySearchInput {
             since: None,
             until: None,
             entity_type: None,
+            exclude_stale: None,
             coverage: None,
             snippet_chars: None,
             include_per_item: None,
@@ -15518,6 +15538,10 @@ impl MemorySearchInput {
     }
     pub fn entity_type_null(mut self) -> Self {
         self.entity_type = Some(None);
+        self
+    }
+    pub fn exclude_stale(mut self, exclude_stale: bool) -> Self {
+        self.exclude_stale = Some(exclude_stale);
         self
     }
     pub fn coverage(mut self, coverage: MemorySearchInputCoverage) -> Self {
@@ -114631,6 +114655,12 @@ pub struct MemoryForFileInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub exclude_stale: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub include_documents: Option<bool>,
     #[serde(
         default,
@@ -114668,6 +114698,7 @@ impl MemoryForFileInput {
             include_conflicted: None,
             extra_namespaces: None,
             include_taken_up: None,
+            exclude_stale: None,
             include_documents: None,
             document_token_budget: None,
             session_document_tokens: None,
@@ -114747,6 +114778,10 @@ impl MemoryForFileInput {
     }
     pub fn include_taken_up(mut self, include_taken_up: bool) -> Self {
         self.include_taken_up = Some(include_taken_up);
+        self
+    }
+    pub fn exclude_stale(mut self, exclude_stale: bool) -> Self {
+        self.exclude_stale = Some(exclude_stale);
         self
     }
     pub fn include_documents(mut self, include_documents: bool) -> Self {
@@ -134211,6 +134246,8 @@ pub enum NamespaceGetOutputCodeChangePolicy {
     Flag,
     #[serde(rename = "revise")]
     Revise,
+    #[serde(rename = "retire_stale")]
+    RetireStale,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138449,6 +138486,8 @@ pub enum NamespaceRegisterInputCodeChangePolicy {
     Flag,
     #[serde(rename = "revise")]
     Revise,
+    #[serde(rename = "retire_stale")]
+    RetireStale,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
