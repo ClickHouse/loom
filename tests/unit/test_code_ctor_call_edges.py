@@ -603,8 +603,11 @@ class _StateApplyRepo(_ApplyRepo):
         batch = {"org": "o", "namespace": "n", "batch_id": "b1", "commit_sha": "c" * 40}
         return [{**batch, "base_sha": "", "total_parts": 1, "producer": "scip_harness@ci"}]
 
-    async def scip_parts(self, org, ns, batch_id):
+    async def scip_parts(self, org, ns, batch_id, total):
         return [{"seq": 0, "payload": self.payload, "payload_hash": ""}]
+
+    async def scip_part_hashes(self, batches):
+        return await self.scip_parts(*batches[0], 1)
 
     async def get_scip_batch(self, org, ns, batch_id):
         return (await self.pending_scip_batches())[0]  # read again after the parts

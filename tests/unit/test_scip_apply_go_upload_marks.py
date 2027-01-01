@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -136,11 +137,20 @@ class _Uploads:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.applying.get(key, "")
 
-    async def scip_parts_received(self, org: str, ns: str, batch_id: str) -> int:
+    async def scip_parts_received(self, org: str, ns: str, batch_id: str, total: int) -> int:
         return 1 if batch_id in self.payloads else 0  # each batch is one part
 
-    async def scip_parts(self, org: str, ns: str, batch_id: str) -> list[dict[str, object]]:
-        return [{"seq": 0, "payload": self.payloads[batch_id], "payload_hash": ""}]
+    async def scip_parts(
+        self, org: str, ns: str, batch_id: str, total: int
+    ) -> list[dict[str, object]]:
+        payload = self.payloads[batch_id]
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        return [{"seq": 0, "payload": payload, "payload_hash": digest}]
+
+    async def scip_part_hashes(
+        self, batches: list[tuple[str, str, str]]
+    ) -> list[dict[str, object]]:
+        return await self.scip_parts(*batches[0], 1)
 
     async def upsert_scip_batch(self, org: str, ns: str, batch_id: str, **kw: object) -> None:
         self.calls.append((f"batch {kw['status']}", self.fenced))

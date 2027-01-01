@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 
 def pending_batch(ns: str, batch_id: str) -> dict:
     """One complete pending batch of a single part, as the poll returns it."""
@@ -37,9 +39,14 @@ class FakeApplyRepo:
         self.polls.append(kw)
         return self.batches
 
-    async def scip_parts(self, org, ns, batch_id):
+    async def scip_parts(self, org, ns, batch_id, total):
         payload = self.payloads.get(batch_id, '{"commit": "' + "c" * 40 + '"}')
-        return [{"seq": 0, "payload": payload, "payload_hash": b""}]
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        return [{"seq": 0, "payload": payload, "payload_hash": digest}]
+
+    async def scip_part_hashes(self, batches):
+        ((org, ns, batch_id),) = batches
+        return await self.scip_parts(org, ns, batch_id, 1)
 
     async def upsert_scip_batch(self, org, ns, batch_id, **kw):
         if kw["status"] == "failed" and batch_id in self.fail_mark:
@@ -63,7 +70,7 @@ class FakeApplyRepo:
         record = polled[0] if polled else {"batch_id": batch_id, "total_parts": 1}
         return {**record, "status": (recorded or ["pending"])[-1]}
 
-    async def scip_parts_received(self, org, ns, batch_id):
+    async def scip_parts_received(self, org, ns, batch_id, total):
         return next((b["total_parts"] for b in self.batches if b["batch_id"] == batch_id), 0)
 
     async def set_state(self, org, ns, key, value, detail="", *, updated_at=None, past=None):

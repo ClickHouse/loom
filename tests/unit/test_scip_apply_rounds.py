@@ -89,6 +89,10 @@ class _RoundRepo:
         self.reads.append(("edges", list(paths)))
         return {}
 
+    async def scip_last_rows(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        self.reads.append(("last", list(paths)))
+        return {}
+
     async def chunk_spans_for_paths(self, org, ns, paths):
         self.reads.append(("spans", list(paths)))
         # f1's edge line sits inside a class skeleton and outside any function → dropped
@@ -114,10 +118,10 @@ def test_a_delta_is_applied_in_rounds_with_one_read_and_one_insert_per_table() -
     repo = _RoundRepo()
     with patch("server.code.domain.index.repos.repo_for_namespace", return_value=_Cfg()):
         stats = asyncio.run(sd.apply_delta(repo, "o", "n", _delta(250), tier="clang"))  # type: ignore[arg-type]
-    # 250 files + 1 deletion = 251 → three rounds of ≤100; three reads each
+    # 250 files + 1 deletion = 251 → three rounds of ≤100
     rounds = [r for r in repo.reads if r[0] == "symbols:scip"]
     assert [len(r[1]) for r in rounds] == [100, 100, 51]
-    assert len(repo.reads) == 12  # four reads a round (the parser tier's included)
+    assert len(repo.reads) == 15  # five reads a round (the parser tier's included)
     # one insert per table per round; the deletion's round still inserts
     assert [t for t, _ in repo.inserts] == ["code_symbols", "code_edges"] * 3
     assert stats.files == 251

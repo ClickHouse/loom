@@ -42,7 +42,7 @@ class _Repo:
         self.upserts.append(kw)
         self.batch = {**kw, "created_at": kw["created_at"] or "t0"}
 
-    async def scip_parts_received(self, org: str, ns: str, batch_id: str) -> int:
+    async def scip_parts_received(self, org: str, ns: str, batch_id: str, total: int) -> int:
         return len(self.parts)
 
 
@@ -95,6 +95,23 @@ def test_a_late_part_never_resets_a_settled_batch_to_pending(repo: _Repo, status
     _ingest(seq=1)
     assert repo.upserts == []
     assert repo.batch["status"] == status
+
+
+@pytest.mark.parametrize("status", ["applied", "failed"])
+def test_a_batch_settled_while_its_part_landed_is_pending_again(repo: _Repo, status: str) -> None:
+    """The apply settles the batch between the upload's read of its record and its part:
+    it may have read the part this one replaces."""
+    repo.batch = {"status": "pending", "created_at": "t0", "total_parts": 2}
+    insert = repo.insert_scip_part
+
+    async def settled(*args: Any) -> None:
+        await insert(*args)
+        repo.batch = {"status": status, "created_at": "t0", "total_parts": 2}
+
+    repo.insert_scip_part = settled  # type: ignore[method-assign]
+    _ingest(seq=1)
+    assert [u["status"] for u in repo.upserts] == ["pending"]
+    assert repo.upserts[0]["created_at"] == "t0"
 
 
 @pytest.mark.parametrize("status", ["pending", "applied"])

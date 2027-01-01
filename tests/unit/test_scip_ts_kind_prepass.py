@@ -203,6 +203,9 @@ class _Repo:
     async def live_edges_for_paths(self, org, ns, paths, tier):
         return {}
 
+    async def scip_last_rows(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        return {}
+
     async def chunk_spans_for_paths(self, org, ns, paths):
         return {}
 

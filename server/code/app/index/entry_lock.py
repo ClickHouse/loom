@@ -634,7 +634,7 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
         if payload is not None and payload.get("parts_in") == "bucket":
             received = await pg_scip_jobs.parts_kept(org, namespace, batch_id, payload)
         else:
-            received = await repo.scip_parts_received(org, namespace, batch_id)
+            received = await repo.scip_parts_received(org, namespace, batch_id, total)
     complete = received and received >= total
     return NamedBatch(batch_id, commit, "pending" if complete else "expired", since, digest)
 

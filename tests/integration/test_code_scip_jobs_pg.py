@@ -143,7 +143,7 @@ class _ClickHouse:
     async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
         self.marks.update(rows)
 
-    async def scip_parts_received(self, org: str, ns: str, batch_id: str) -> int:
+    async def scip_parts_received(self, org: str, ns: str, batch_id: str, total: int) -> int:
         return len({p["seq"] for p in self.parts if (p["ns"], p["batch_id"]) == (ns, batch_id)})
 
     async def scip_paths_written_since(self, *a: Any, **kw: Any) -> list[str]:

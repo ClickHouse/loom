@@ -119,6 +119,7 @@ async def test_missing_source_preserves_calls_until_the_next_complete_conversion
     repo = AsyncMock()
     repo.supports_round_reads = True
     repo.live_symbols_for_paths.return_value = {}
+    repo.scip_last_rows.return_value = {}
     repo.chunk_spans_for_paths.return_value = {}
     repo.scip_stale_marks.return_value = set()
     live: dict[str, list[dict[str, Any]]] = {}
@@ -326,8 +327,15 @@ class _Uploads:
             }
         ]
 
-    async def scip_parts(self, org: str, ns: str, batch_id: str) -> list[dict[str, object]]:
+    async def scip_parts(
+        self, org: str, ns: str, batch_id: str, total: int
+    ) -> list[dict[str, object]]:
         return [{"seq": 0, "payload": self.payload, "payload_hash": ""}]
+
+    async def scip_part_hashes(
+        self, batches: list[tuple[str, str, str]]
+    ) -> list[dict[str, object]]:
+        return await self.scip_parts(*batches[0], 1)
 
     async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, object]:
         return (await self.pending_scip_batches())[0]  # read again after the parts

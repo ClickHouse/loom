@@ -7,7 +7,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, TypedDict, cast
+from typing import Any, NotRequired, TypedDict, cast
 
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.rows import version_now
@@ -39,11 +39,13 @@ class PendingScipBatch(ScipBatch):
 
 
 class ScipPart(TypedDict):
-    """The newest upload of one part of a batch."""
+    """The newest upload of one part of a batch, and when it was stored (absent for a part
+    a job recorded)."""
 
     seq: int
     payload: str
     payload_hash: str | bytes
+    stored_at: NotRequired[datetime]
 
 
 class ScipStagingMixin(CodeRepoBase):
@@ -87,7 +89,10 @@ class ScipStagingMixin(CodeRepoBase):
         producer: str = "",
         applied_at: datetime | None = None,
         created_at: datetime | None = None,
+        past: int | None = None,
     ) -> None:
+        """Write the batch's record: one version past `past`, the version of the record the
+        caller read, so one an upload wrote since stays the newest, or at the clock."""
         await self._ch.insert(
             "loom.code_scip_batches",
             [
@@ -103,7 +108,7 @@ class ScipStagingMixin(CodeRepoBase):
                     "producer": producer,
                     "applied_at": applied_at,
                     "created_at": created_at or _now(),
-                    "version": version_now(),
+                    "version": past + 1 if past else version_now(),
                 }
             ],
         )
@@ -122,9 +127,9 @@ class ScipStagingMixin(CodeRepoBase):
     async def pending_scip_batches(
         self, *, per_namespace: int = 3, namespaces: int = 50, refused: Sequence[str]
     ) -> list[PendingScipBatch]:
-        """Pending batches whose every part has arrived, oldest first, at most
-        `per_namespace` per (org, namespace) and `namespaces` namespaces' worth
-        in one statement — every namespace that holds one, whether or not the
+        """Pending batches whose every part has arrived (`scip_parts_received`), oldest
+        first, at most `per_namespace` per (org, namespace) and `namespaces` namespaces'
+        worth in one statement — every namespace that holds one, whether or not the
         registry lists it (a namespace indexed by the CLI alone, an evaluation
         namespace, a repository registered after its first upload). The `refused`
         orgs' batches wait and take no slot."""
@@ -135,15 +140,15 @@ class ScipStagingMixin(CodeRepoBase):
         left_out = org_registry.ch_refused_sql("b.org", refused, params)
         rows = await self._ch.query_all(
             """
-            SELECT b.*, parts.received AS received_parts
+            SELECT b.*, toUInt32(arrayCount(s -> s < b.total_parts, parts.seqs)) AS received_parts
             FROM loom.code_scip_batches AS b FINAL
             INNER JOIN (
-                SELECT org, namespace, batch_id, toUInt32(countDistinct(seq)) AS received
+                SELECT org, namespace, batch_id, groupUniqArray(seq) AS seqs
                 FROM loom.code_scip_parts
                 GROUP BY org, namespace, batch_id
             ) AS parts ON parts.batch_id = b.batch_id
                 AND parts.org = b.org AND parts.namespace = b.namespace
-            WHERE b.status = 'pending' AND parts.received >= b.total_parts"""
+            WHERE b.status = 'pending' AND received_parts >= b.total_parts"""
             + left_out
             + """
             ORDER BY b.created_at
@@ -163,30 +168,34 @@ class ScipStagingMixin(CodeRepoBase):
             SELECT DISTINCT b.producer AS producer
             FROM loom.code_scip_batches AS b FINAL
             INNER JOIN (
-                SELECT batch_id, toUInt32(countDistinct(seq)) AS received
+                SELECT batch_id, groupUniqArray(seq) AS seqs
                 FROM loom.code_scip_parts
                 WHERE org = {org:String} AND namespace = {ns:String}
                 GROUP BY batch_id
             ) AS parts ON parts.batch_id = b.batch_id
             WHERE b.org = {org:String} AND b.namespace = {ns:String}
-              AND b.status = 'pending' AND parts.received >= b.total_parts
+              AND b.status = 'pending'
+              AND arrayCount(s -> s < b.total_parts, parts.seqs) >= b.total_parts
             """,
             {"org": org, "ns": ns},
         )
         return {str(r["producer"]) for r in rows}
 
-    async def scip_parts(self, org: str, ns: str, batch_id: str) -> list[ScipPart]:
-        """Newest payload per seq (re-uploads supersede by created_at)."""
+    async def scip_parts(self, org: str, ns: str, batch_id: str, total: int) -> list[ScipPart]:
+        """The newest payload of each of the batch's `total` parts stored (re-uploads
+        supersede by created_at): a part past them is one of an earlier upload under the ID,
+        of more parts."""
         rows = await self._ch.query_all(
             """
             SELECT seq, argMax(payload, created_at) AS payload,
-                   argMax(payload_hash, created_at) AS payload_hash
+                   argMax(payload_hash, created_at) AS payload_hash,
+                   max(created_at) AS stored_at
             FROM loom.code_scip_parts
             WHERE org = {org:String} AND namespace = {ns:String}
-              AND batch_id = {bid:UUID}
+              AND batch_id = {bid:UUID} AND seq < {total:UInt32}
             GROUP BY seq ORDER BY seq
             """,
-            {"org": org, "ns": ns, "bid": batch_id},
+            {"org": org, "ns": ns, "bid": batch_id, "total": int(total)},
         )
         return cast(list[ScipPart], rows)
 
@@ -274,13 +283,14 @@ class ScipStagingMixin(CodeRepoBase):
             {"keys": list(batches)},
         )
 
-    async def scip_parts_received(self, org: str, ns: str, batch_id: str) -> int:
+    async def scip_parts_received(self, org: str, ns: str, batch_id: str, total: int) -> int:
+        """How many of the batch's `total` parts are stored, those `scip_parts` reads."""
         row = await self._ch.query_one(
             """
             SELECT toUInt32(countDistinct(seq)) AS n FROM loom.code_scip_parts
             WHERE org = {org:String} AND namespace = {ns:String}
-              AND batch_id = {bid:UUID}
+              AND batch_id = {bid:UUID} AND seq < {total:UInt32}
             """,
-            {"org": org, "ns": ns, "bid": batch_id},
+            {"org": org, "ns": ns, "bid": batch_id, "total": int(total)},
         )
         return int(row["n"]) if row else 0

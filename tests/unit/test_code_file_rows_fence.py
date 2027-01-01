@@ -479,6 +479,9 @@ class _HeldRepo:
     async def live_path_set(self, org: str, ns: str) -> set[str]:
         return set()
 
+    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        return {}
+
 
 async def _a_later_file_takes_the_hold(reads: Any) -> None:
     """`p.py`'s chunk stage reads the live paths, which flushes `a/x.go`'s row while the

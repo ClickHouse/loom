@@ -8,8 +8,9 @@ test failure, not a silently zeroed column under FINAL.
 
 from __future__ import annotations
 
+import itertools
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import datetime
 from typing import Any
 
@@ -468,6 +469,12 @@ VERSION_INVARIANT_COLS: dict[str, frozenset[str]] = {
 
 def version_now() -> int:
     return time.time_ns()
+
+
+def versions_past(newest: int) -> Iterator[int]:
+    """Versions for rows written one after another, each past the one before and all past
+    `newest`, a stored row's, whose writer's clock may run ahead of this one's."""
+    return itertools.count(max(version_now(), newest + 1))
 
 
 def build_row(table: str, **overrides: Any) -> dict[str, Any]:

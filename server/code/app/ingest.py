@@ -378,6 +378,7 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
         return await _ingest_job(repo, org, ns, input, payload_hash, payload_bytes)
     with own_write_reads():  # a record another replica wrote a moment ago counts
         existing = await repo.get_scip_batch(org, ns, input.batch_id)
+    open_before = existing is None or str(existing.get("status")) == "pending"
     if existing is None:
         held, created = await _reserve_batch(repo, org, ns, input)
     else:
@@ -387,14 +388,15 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
     await repo.insert_scip_part(org, ns, input.batch_id, input.seq, input.payload, payload_hash)
     if not created:
         # Upsert the batch bookkeeping row (idempotent re-uploads refresh it), read again
-        # after the part: one the apply recorded applied meanwhile stays so. The record a
-        # first upload reserved names this part's fields already.
+        # after the part. A batch settled before this part stays so; one the apply settled
+        # while the part landed may have been read without it, so it is pending again. The
+        # record a first upload reserved names this part's fields already.
         existing = await repo.get_scip_batch(org, ns, input.batch_id)
-        if existing is None or str(existing.get("status")) == "pending":
+        if open_before or existing is None or str(existing.get("status")) == "pending":
             await _record_batch(
                 repo, org, ns, input, existing.get("created_at") if existing else None
             )
-    received = await repo.scip_parts_received(org, ns, input.batch_id)
+    received = await repo.scip_parts_received(org, ns, input.batch_id, input.total_parts)
     return CodeScipIngestOutput(
         batch_id=input.batch_id,
         parts_received=received,
@@ -576,13 +578,14 @@ async def handle_code_scip_status(input: CodeScipStatusInput) -> CodeScipStatusO
     batch = await repo.get_scip_batch(org, ns, input.batch_id)
     if batch is None:
         raise NotFoundError(f"scip batch not found: {input.batch_id}")
-    received = await repo.scip_parts_received(org, ns, input.batch_id)
+    total = int(batch["total_parts"])
+    received = await repo.scip_parts_received(org, ns, input.batch_id, total)
     set_code_span_attributes(route=str(batch["status"]), results=received)
     return CodeScipStatusOutput(
         batch_id=input.batch_id,
         status=str(batch["status"]),
         parts_received=received,
-        total_parts=int(batch["total_parts"]),
+        total_parts=total,
         # A stored error can carry the driver's text (a statement, an address): the kind.
         error=shown_batch_error(str(batch.get("error") or "")),
         commit_sha=sha_text(batch.get("commit_sha")),

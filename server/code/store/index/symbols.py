@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterator, Sequence
 from datetime import datetime
 from itertools import batched, zip_longest
-from typing import Any
+from typing import Any, NamedTuple
 
 from clickhouse_connect.driver.binding import format_bind_value
 
@@ -42,6 +42,16 @@ from server.core.final_reads import keyed_by_index
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 PendingSymbols = dict[str, list[dict[str, Any]]]
+
+
+class LastRow(NamedTuple):
+    """A file's newest compiler-tier row (`scip_last_rows`): the commit of the build that
+    wrote it, its version, and whether it retires a symbol, whose key holds no path: where
+    the symbol moved to another file, a merge keeps that file's row in its place."""
+
+    commit: str
+    version: int
+    retired: bool
 
 
 class UnorderedSymbols(Exception):
@@ -1206,24 +1216,27 @@ class SymbolsMixin(CodeRepoBase):
                 found[str(r["path"])] = {str(c or "").rstrip("\0") for c in r["commits"]}
         return found
 
-    async def scip_last_commits(self, org: str, ns: str, paths: list[str]) -> dict[str, str]:
-        """Path -> the commit of the newest compiler-tier symbol or edge row at it, live or a
-        tombstone (`scip_row_commits`), for each of `paths` holding one: that of the last
-        build that wrote the file, where the row of a key an earlier build retired still
-        names that build's. The paths travel in lists that each fit one HTTP form field
-        (`chunks`)."""
-        found: dict[str, str] = {}
+    async def scip_last_rows(self, org: str, ns: str, paths: list[str]) -> dict[str, LastRow]:
+        """Path -> the newest compiler-tier symbol or edge row at it, live or a tombstone
+        (`scip_row_commits`), for each of `paths` holding one: a row of the last build that
+        wrote the file, where the row of a key an earlier build retired still names that
+        build's. The paths travel in lists that each fit one HTTP form field (`chunks`)."""
+        found: dict[str, LastRow] = {}
         for part in chunks(list(dict.fromkeys(paths))):
             rows = await self._ch.query_all(
                 """
-                SELECT path, toString(argMax(commit, at)) AS commit FROM (
-                    SELECT path, argMax(indexed_commit, version) AS commit, max(version) AS at
+                SELECT path, toString(argMax(commit, at)) AS commit, max(at) AS version,
+                       argMax(gone, at) AS retired
+                FROM (
+                    SELECT path, argMax(indexed_commit, version) AS commit, max(version) AS at,
+                           argMax(tombstoned_at IS NOT NULL, version) AS gone
                     FROM loom.code_symbols
                     WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
                       AND path IN {paths:Array(String)}
                     GROUP BY path
                     UNION ALL
-                    SELECT path, argMax(indexed_commit, version) AS commit, max(version) AS at
+                    SELECT path, argMax(indexed_commit, version) AS commit, max(version) AS at,
+                           0 AS gone
                     FROM loom.code_edges
                     WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
                       AND path IN {paths:Array(String)}
@@ -1233,7 +1246,9 @@ class SymbolsMixin(CodeRepoBase):
                 """,
                 {"org": org, "ns": ns, "paths": part},
             )
-            found |= {str(r["path"]): str(r["commit"] or "").rstrip("\0") for r in rows}
+            for r in rows:
+                commit = str(r["commit"] or "").rstrip("\0")
+                found[str(r["path"])] = LastRow(commit, int(r["version"]), bool(r["retired"]))
         return found
 
     async def scip_key_commits(

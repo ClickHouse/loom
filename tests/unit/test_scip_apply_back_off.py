@@ -9,6 +9,7 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -50,18 +51,20 @@ def ended(monkeypatch: pytest.MonkeyPatch) -> _Ended:
 async def _run(
     monkeypatch: pytest.MonkeyPatch, error: Exception, runs: int
 ) -> w.CodeScipApplyResult:
-    """One run of a batch claimed for the `runs`th time, whose apply raises `error`."""
+    """One run of a batch claimed for the `runs`th time, whose apply raises `error` and left
+    no rows its tier's key names."""
 
-    async def apply_held(*_: Any) -> None:
+    async def apply_claimed(*_: Any) -> None:
         raise error
 
-    monkeypatch.setattr(w, "_apply_held", apply_held)
+    monkeypatch.setattr(w, "_apply_claimed", apply_claimed)
+    monkeypatch.setattr(w, "_named", AsyncMock(return_value=False))
     job = jobs.Job(
         org="o",
         id=uuid.uuid4(),
         kind=KIND,
         namespace="ns",
-        payload={"batch_id": "b1"},
+        payload={"batch_id": "b1", "total_parts": 1},
         attempts=runs,
         token=1,
         created_at=datetime.now(UTC),

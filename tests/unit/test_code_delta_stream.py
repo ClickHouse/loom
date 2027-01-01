@@ -163,6 +163,9 @@ class _Repo:
     async def live_edges_for_paths(self, *a: Any) -> Any:
         return {}
 
+    async def scip_last_rows(self, *a: Any) -> Any:
+        return {}
+
     async def chunk_spans_for_paths(self, *a: Any) -> Any:
         return {}
 

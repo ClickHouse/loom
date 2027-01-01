@@ -73,7 +73,7 @@ class _Store:
     async def upsert_scip_batch(self, org: str, ns: str, batch_id: str, **kw: Any) -> None:
         self.batch = {**kw, "created_at": "t0"}
 
-    async def scip_parts_received(self, org: str, ns: str, batch_id: str) -> int:
+    async def scip_parts_received(self, org: str, ns: str, batch_id: str, total: int) -> int:
         return len(self.parts)
 
     async def get_paths_batch(self, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:

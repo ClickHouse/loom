@@ -48,6 +48,7 @@ from server.code.store.index.rows import (
     VERSION_INVARIANT_COLS,
     build_row,
     version_now,
+    versions_past,
 )
 from server.code.store.index.sql import (
     is_test_path,
@@ -104,4 +105,5 @@ __all__ = [
     "skip_tests_sql",
     "summary_stamp",
     "version_now",
+    "versions_past",
 ]

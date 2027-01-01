@@ -21,14 +21,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
 import posixpath
 import time
-from collections.abc import AsyncIterator, Callable, Collection, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import pydantic
@@ -47,7 +48,7 @@ from server.code.domain.index.compiler_tiers import (
 from server.code.domain.index.scip_jobs import KIND
 from server.code.domain.index.state import MARKS_PAGE
 from server.core import jobs, org_registry, pg, rmt_carry
-from server.core.ch import LateSendError
+from server.core.ch import LateSendError, own_write_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc
 from server.core.errors import BackendUnavailableError, ValidationError, caller_text
 from server.core.lease_writes import FenceUnavailableError
@@ -62,7 +63,7 @@ if TYPE_CHECKING:
     from server.code.app.index.entry_lock import NamedBatch
     from server.code.app.index.scip_delta import ScipApplyStats, ScipDelta
     from server.code.store.index import CodeRepo, pg_scip_jobs
-    from server.code.store.index.scip_staging import PendingScipBatch, ScipPart
+    from server.code.store.index.scip_staging import PendingScipBatch, ScipBatch, ScipPart
 
 logger = logging.getLogger("loom.workers.code_scip_apply")
 
@@ -176,22 +177,24 @@ async def _run(result: CodeScipApplyResult) -> None:
             continue  # its org is not active on this cell, or it is behind a held batch
         batch_id = str(batch["batch_id"])
         try:
-            parts = await repo.scip_parts(org, ns, batch_id)
-            try:
-                delta = _decode(parts, producer, sha_text(batch.get("commit_sha")))
-            except PartsOfAnotherCommit:
-                if not await _record_moved_on(repo, batch):
-                    raise
-                moved = True
-            else:
-                moved = await _record_moved_on(repo, batch)
-            if moved:
-                # an upload sent the parts again after the poll and its record followed
-                # them, or the record was not read: the next poll reads the two
+            with own_write_reads():  # the parts of an upload the poll saw the record of
+                parts = await repo.scip_parts(org, ns, batch_id, int(batch["total_parts"]))
+            digest = parts_digest(sha_text(p["payload_hash"]) for p in parts)
+            current = await _as_recorded(repo, batch, digest)
+            delta = None
+            if current is not None:
+                try:
+                    delta = _decode(parts, producer, sha_text(batch.get("commit_sha")))
+                except PartsAtOdds:
+                    if not _landing(parts):
+                        raise
+            if current is None or delta is None:
+                # an upload sent the parts again after the poll or sends them now, or the
+                # record was not read: a later poll reads the two
                 held.add(watermark)
                 result.batches_held += 1
                 continue
-            digest = parts_digest(parts)
+            batch = current
             del parts  # freed before the apply
             stats = await _apply_held(
                 repo,
@@ -200,6 +203,7 @@ async def _run(result: CodeScipApplyResult) -> None:
                 tier=tier_for(producer),
                 at=watermark_time(delta.indexed_at),
                 digest=digest,
+                stored=functools.partial(_stored_digest, repo, batch),
             )
             if stats is None:
                 held.add(watermark)
@@ -222,48 +226,79 @@ async def _run(result: CodeScipApplyResult) -> None:
                 await _record_failed(repo, batch, e)
 
 
-def parts_digest(parts: Sequence[ScipPart]) -> str:
-    """The digest of a batch's parts, in seq order, from each part's hash, or its payload's
-    where it holds none: the parts an attempt of the batch read, which an upload may
-    replace under the same ID while the batch is pending (`named_detail`)."""
-    hashes = (
-        sha_text(p.get("payload_hash")) or hashlib.sha256(str(p["payload"]).encode()).hexdigest()
-        for p in parts
-    )
+def parts_digest(hashes: Iterable[str]) -> str:
+    """The digest of a batch's parts from the hash of each, in seq order: the parts an
+    attempt of the batch read, which an upload may replace under the same ID while the
+    batch is pending (`named_detail`)."""
     return hashlib.sha256(" ".join(hashes).encode()).hexdigest()
 
 
-class PartsOfAnotherCommit(ValidationError):
-    """A batch whose parts are a delta of another commit than the one its record names:
-    an upload sent them under its ID after the record was read (`_decode`)."""
+async def _stored_digest(repo: CodeRepo, batch: PendingScipBatch) -> str:
+    """The `parts_digest` of the parts the batch's record declares as they are stored now;
+    no payload is read."""
+    key = (str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"]))
+    with own_write_reads():
+        rows = await repo.scip_part_hashes([key])
+    hashes = {int(r["seq"]): sha_text(r["payload_hash"]) for r in rows}
+    return parts_digest(hashes[seq] for seq in sorted(hashes) if seq < int(batch["total_parts"]))
 
 
-async def _record_moved_on(repo: CodeRepo, batch: PendingScipBatch) -> bool:
-    """Whether the batch's record, read after its parts, names another commit than the
-    poll read, or a producer of another tier, as the upload that sent its parts again
-    writes it after them: the parts name no producer, so the apply would read another
-    tier's as the polled one's. The batch stays pending, and the next poll reads the record
-    and the parts together. True when the record cannot be read."""
-    from server.core.ch import own_write_reads
+class PartsAtOdds(ValidationError):
+    """A batch whose parts are no delta of the commit its record names (`_decode`): broken,
+    or those of two uploads under its ID, one of them still landing (`_landing`)."""
 
+
+class PartsOfAnotherCommit(PartsAtOdds):
+    """The parts are a delta of another commit."""
+
+
+# not a setting: past the 60 s the uploader gives a part's request (`scip_to_delta.py`)
+_PARTS_LAND_S = 120.0
+
+
+def _landing(parts: Sequence[ScipPart]) -> bool:
+    """Whether an upload stored one of the batch's parts within `_PARTS_LAND_S`, so its
+    other parts or its record may follow: parts at odds by then are the uploader's."""
+    stored = max((p["stored_at"] for p in parts if "stored_at" in p), default=None)
+    return stored is not None and naive_utc_now() - stored < timedelta(seconds=_PARTS_LAND_S)
+
+
+async def _as_recorded(
+    repo: CodeRepo, batch: PendingScipBatch, digest: str
+) -> PendingScipBatch | None:
+    """The batch with the version of its record, read after its parts, which the end of its
+    apply writes its own record past (`upsert_scip_batch`'s `past`). None, the batch left
+    pending for a poll that reads the record and the parts together, when an upload sent
+    the batch again since the poll: the record names another commit, part count or tier
+    (the parts name no producer, so the apply would read another tier's as the polled
+    one's), or the parts stored are not those of `digest`. None too when either cannot be
+    read."""
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         with own_write_reads():
             now = await repo.get_scip_batch(org, ns, str(batch["batch_id"]))
-    except Exception as e:  # noqa: BLE001 — unread, the record may have moved on: pending
+        stored = await _stored_digest(repo, batch)
+    except Exception as e:  # noqa: BLE001 — unread, the batch may have moved on: pending
         logger.warning(
             "code_scip_apply: batch %s waits: its record was not read again: %s",
             batch["batch_id"],
             caller_text(e),
         )
-        return True
+        return None
+    if stored != digest:
+        return None
     if now is None:
-        return False
-    if sha_text(now.get("commit_sha")) != sha_text(batch["commit_sha"]):
-        return True
-    return watermark_key_for(str(now.get("producer") or "")) != watermark_key_for(
-        str(batch.get("producer") or "")
-    )
+        return batch
+    if _sent_as(now) != _sent_as(batch):
+        return None
+    return cast("PendingScipBatch", {**batch, "version": now.get("version")})
+
+
+def _sent_as(batch: ScipBatch) -> tuple[str, int, str]:
+    """What an upload's record says of its parts: their commit, their count and the tier
+    their producer applies for."""
+    tier = watermark_key_for(str(batch.get("producer") or ""))
+    return sha_text(batch["commit_sha"]), int(batch["total_parts"]), tier
 
 
 def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
@@ -287,7 +322,7 @@ def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
     except pydantic.ValidationError as e:
         # The uploader reads `code.scip_status`: the first bad field, not its value.
         where = ".".join(str(x) for x in e.errors()[0]["loc"]) or "the top"
-        raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
+        raise PartsAtOdds(f"the batch is not a SCIP delta (at {where})") from e
     if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
         raise ValidationError(f"unsupported delta_version {delta.delta_version}")
     try:
@@ -468,8 +503,12 @@ async def _apply_claimed(
             )
         parts.append(named[seq])
     delta = await asyncio.to_thread(_decode, parts, producer, sha_text(batch.get("commit_sha")))
-    digest = parts_digest(parts)
+    digest = parts_digest(sha_text(p["payload_hash"]) for p in parts)
     del parts, named
+
+    async def stored() -> str:
+        now = await pg_scip_jobs.recorded_parts(job)
+        return parts_digest(now[seq].payload_hash for seq in sorted(now))
 
     @contextlib.asynccontextmanager
     async def leased() -> AsyncIterator[None]:
@@ -484,7 +523,14 @@ async def _apply_claimed(
     at = watermark_time(delta.indexed_at)
     tier = tier_for(producer)
     return await _apply_held(
-        repo, _batch_of(job), delta, tier=tier, at=at, leased=leased, digest=digest
+        repo,
+        _batch_of(job),
+        delta,
+        tier=tier,
+        at=at,
+        leased=leased,
+        digest=digest,
+        stored=stored,
     )
 
 
@@ -526,8 +572,6 @@ async def _named(repo: CodeRepo, batch: PendingScipBatch) -> bool:
     """Whether the batch's tier's `applying_key` names it: an attempt of it, this one or
     an earlier one whose move was held, began its apply, and no marks keep its rows stale
     (`_keep_stale` clears the key once they landed). True when the key cannot be read."""
-    from server.core.ch import own_write_reads
-
     org, ns = str(batch["org"]), str(batch["namespace"])
     key = applying_key(watermark_key_for(str(batch.get("producer") or "")))
     try:
@@ -555,6 +599,7 @@ async def _record_failed(repo: CodeRepo, batch: PendingScipBatch, e: Exception) 
             error=caller_text(e)[:500],
             producer=str(batch.get("producer") or ""),
             created_at=batch.get("created_at"),
+            past=batch.get("version"),
         )
     except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply
         logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
@@ -569,12 +614,14 @@ async def _apply_held(
     at: datetime | None,
     leased: Callable[[], AbstractAsyncContextManager[Any]] = contextlib.nullcontext,
     digest: str,
+    stored: Callable[[], Awaitable[str]],
 ) -> ScipApplyStats | None:
     """Apply the batch's delta and move its watermark (`_publish`, no later than `at`) under
     its tier's rows lease (`batch_held`), so no native pass of the tier, of any process,
     writes the entry's compiler rows between the two. None, the batch left pending, when a
     pass holds the rows, the lease store does not answer, the lease is lost before the batch
-    is recorded applied, a read of the mirror it needs fails (`OrderUnread`), or the move
+    is recorded applied, a read of the mirror it needs fails (`OrderUnread`), the parts
+    `stored` by then are not those of `digest`, as an upload replaced them, or the move
     is held. A batch whose base is not the commit its tier's watermark holds marks the
     files of the window between that it does not list stale (`window_unbuilt`). A batch
     of a commit its tier's watermark follows, or the later commit a late batch's move
@@ -658,6 +705,13 @@ async def _apply_held(
                     late=later,
                     late_base=later_base,
                 )
+                if await stored() != digest:
+                    logger.info(
+                        "code_scip_apply: batch %s waits: an upload replaced its parts while"
+                        " they applied",
+                        batch["batch_id"],
+                    )
+                    return None
                 async with leased():
                     await mark_window_unbuilt(repo, org, ns, tier, unbuilt)
                     attempt = moved_detail(
@@ -753,8 +807,6 @@ async def _moved(
     tier's watermark holds its `commit` and names it and those parts (`moved_detail`), as
     other parts sent under its ID do not. False when the watermark cannot be read, so its
     files are marked."""
-    from server.core.ch import own_write_reads
-
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         with own_write_reads():
@@ -872,6 +924,7 @@ async def _publish(
                     producer=producer,
                     applied_at=naive_utc_now(),
                     created_at=batch.get("created_at"),
+                    past=batch.get("version"),
                 )
     except BackendUnavailableError as e:
         # the fence's deadline, or a write in it that started past its send deadline
@@ -917,7 +970,6 @@ async def _mark_unlisted(
     `MARKS_PAGE` at a time."""
     from server.code.app.index.scip_delta import uncovered_of
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
-    from server.core.ch import own_write_reads
 
     held = {f.path for f in delta.files}
     listed = held | {*delta.deleted_files, *delta.skipped_files}
@@ -1020,7 +1072,6 @@ async def _mark_unbuilt_modules(
     from server.code.domain.index.compiler_tiers import owns_path
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
     from server.code.workers.scip_go_delta import _MODULE_FILES, _WORKSPACE_FILES
-    from server.core.ch import own_write_reads
     from server.core.ch_params import chunks
 
     changed: list[str] = []
@@ -1193,7 +1244,6 @@ async def _built_at(
     ahead of the batch) is a change no such build read, and a file it reaches is not among
     them. None is where no mirror here holds `commit` or a read of it fails."""
     from server.code.app.index.scip_delta import built_against, uncovered_of
-    from server.core.ch import own_write_reads
 
     if not reach:
         return set()
