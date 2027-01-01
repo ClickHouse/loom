@@ -36066,7 +36066,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_people.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1361. **A decision a reader is served goes to the run's record** (no migration, no setting,
+1362. **A decision a reader is served goes to the run's record** (no migration, no setting,
       no stored form, no wire field; `decision_targets.reader_view`). N notes each decision
       view the reader may read beside the rows the reply notes
       (`request_work.note_served_aside`): the rows at the key in its read scope, which N's
