@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.called_helpers import _SCRIPT
+from server.code.app.search.factory_member import select_decorator
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.priors import query_names_file
@@ -109,6 +110,8 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
         return select_go(ranked, query, duplicates)
     if root.path.endswith(_SCRIPT):
         return select_script(ranked, query)
+    if "@" in query:
+        return select_decorator(ranked, query, duplicates)
     return select_receiver(ranked, query, duplicates)
 
 

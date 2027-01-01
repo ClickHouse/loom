@@ -1,0 +1,167 @@
+"""A decorator can be a method on a value returned through a public factory."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.code.app.search.related_methods import place_related
+from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.domain.units import CodeUnit
+
+_QUERY = "I set width = forms.option(check=small) and use @width.check. How does the decorated method receive its input?"
+
+
+def _row(name: str, start: int, body: str, *, module: str = "model") -> CodeUnit:
+    return CodeUnit(
+        path=f"src/forms/{module}.py",
+        symbol=f"src.forms.{module}::{name}",
+        start_line=start,
+        end_line=start + len(body.splitlines()) - 1,
+        unit_id=f"{module}-{start}",
+        kind="function",
+        body=body,
+        via="both",
+    )
+
+
+def _rows() -> tuple[list[CodeUnit], list[CodeUnit]]:
+    return [
+        _row("option", 1, 'def option(check=None):\n    """Create an option.\n', module="api"),
+        _row("describe", 1, "def describe(): pass"),
+        _row("build", 10, "def build(check):\n    return Setting(check=check)"),
+        _row("convert", 20, "def convert(): pass"),
+        _row("remove", 25, "def remove(): pass"),
+        _row(
+            "Setting::check",
+            31,
+            "    def check(self, callback):\n"
+            "        self._check = compose(self._check, callback)\n"
+            "        return callback\n",
+        ),
+        _row("compose", 40, "def compose(*fns):\n    return Check(fns)"),
+        _row(
+            "Check::__call__",
+            52,
+            "    def __call__(self, value):\n        for fn in self.fns:\n            fn(value)",
+        ),
+    ], [
+        _row(
+            "option",
+            3,
+            '# … continued from def option(\n    """\n    return build(check=check)',
+            module="api",
+        )
+    ]
+
+
+def _place(rows: list[CodeUnit], hidden: list[CodeUnit], query: str = _QUERY) -> list[CodeUnit]:
+    st = _SearchState(
+        CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
+    )
+    return place_related(st, rows, query, hidden)
+
+
+def test_a_decorator_can_store_a_callback_in_a_composite() -> None:
+    rows, hidden = _rows()
+    assert _place(rows, hidden) == [rows[0], *rows[5:], *rows[1:5]]
+
+
+def test_a_decorator_can_store_just_the_function() -> None:
+    rows, hidden = _rows()
+    rows[5].body = rows[5].body.replace("compose(self._check, callback)", "callback")
+    assert _place(rows, hidden) == [rows[0], rows[5], *rows[1:5], *rows[6:]]
+
+
+@pytest.mark.parametrize("declaration", ["I declare", "I set"])
+def test_the_leading_factory_can_forward_from_a_generation_module(declaration: str) -> None:
+    rows, hidden = _rows()
+    for u in (rows[0], *hidden):
+        u.path = "src/forms/layout_gen.py"
+        u.symbol = "src.forms.layout_gen::option"
+    query = _QUERY.replace("I set", declaration)
+    assert _place(rows, hidden, query)[1:4] == rows[5:]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("@width", "@height"),
+        _QUERY.replace("forms.", "unrelated."),
+        _QUERY.replace("option(", "other("),
+        _QUERY.replace("width =", "width =="),
+        _QUERY.replace("@width.check", "@width.check()"),
+        _QUERY.replace("@width.check", "@width.other.check"),
+        _QUERY.replace("@width.check", "@width.check and @size.check"),
+        "I set width = forms.option(). Where is @width.check defined?",
+        "I set width = forms.option(). Who calls @width.check?",
+        "I set width = forms.option(). What tests cover @width.check?",
+        "I set width = forms.option(). What does the documentation say about @width.check?",
+        "I set width = forms.option(). width = another(). What does @width.check do?",
+    ],
+)
+def test_only_the_assigned_object_can_supply_a_decorator(query: str) -> None:
+    rows, hidden = _rows()
+    assert _place(rows, hidden, query) is rows
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "gap",
+        "overlap",
+        "no_note",
+        "other_note",
+        "unrelated",
+        "decorated",
+        "missing",
+        "conflicting",
+        "shadow",
+        "different",
+        "not_decorator",
+        "empty",
+        "over_budget",
+        "duplicate",
+        "test",
+        "method_owner",
+        "overloaded",
+    ],
+)
+def test_a_partial_or_ambiguous_return_path_keeps_the_original_order(case: str) -> None:
+    rows, hidden = _rows()
+    if case == "gap":
+        hidden[0].start_line += 1
+    if case == "overlap":
+        hidden[0].start_line -= 1
+    if case == "no_note":
+        hidden[0].body = hidden[0].body.partition("\n")[2]
+    if case == "other_note":
+        hidden[0].body = hidden[0].body.replace("option", "another")
+    if case == "unrelated":
+        rows[2].path = "src/other/model.py"
+        rows[2].symbol = "src.other.model::build"
+    if case == "decorated":
+        rows[2].body = "@replace\n" + rows[2].body
+        rows[2].end_line += 1
+    if case == "missing":
+        hidden.clear()
+    if case == "conflicting":
+        rows.append(_row("build", 60, rows[2].body, module="util"))
+    if case == "shadow":
+        rows[2].body = rows[2].body.replace("build(check)", "build(Setting)")
+    if case == "different":
+        rows[2].body = rows[2].body.replace("Setting", "Other")
+    if case == "not_decorator":
+        rows[5].body = rows[5].body.replace("return callback", "return value")
+    if case == "empty":
+        rows[5].body = ""
+    if case == "over_budget":
+        rows[5].body += " " * 10000
+    if case == "duplicate":
+        hidden.append(rows[5])
+    if case == "test":
+        rows[5].path = "tests/test_form.py"
+    if case == "method_owner":
+        rows[5].symbol = "src.forms.model::Unrelated::check"
+    if case == "overloaded":
+        rows.append(_row("Setting::check#2", 60, rows[5].body))
+    assert _place(rows, hidden) is rows
