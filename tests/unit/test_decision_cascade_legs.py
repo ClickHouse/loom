@@ -1101,28 +1101,32 @@ def _audited(batch: acts.Batch, memory_id: str) -> int:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["moved-since", "served-since", "moved-back"])
+@pytest.mark.parametrize("case", ["moved-since", "served-since", "moved-back", "moved-back-clean"])
 async def test_a_memory_purged_under_both_names_is_audited_once(terms: _Terms, case: str) -> None:
     """One memory holds a row at a derived key under both names, with one id: the
     namespace's row with the tombstone a labelled write left when it moved the row into
     the shadow, both written since the decision (`moved-since`); both served, both
     written since (`served-since`, a supersede that failed); or the shadow's row with the
     tombstone a move back into the namespace's name left, the namespace's row written
-    since (`moved-back`). Both rows go, and the memory gets one audit subject and counts
-    once, by its served row: two served rows in one pass, the second call's not audited
-    again; a move's tombstone on the pass that deletes it with no subject, and its row,
-    which waits until that history reads clean, on the next with one. Fails when each row
-    is audited and counted on its own, a move's tombstone included, or when a move's
-    tombstone written before the decision stays with the memory's history under its id."""
+    since (`moved-back`), that tombstone's history gone already where it reads clean
+    after its call (`moved-back-clean`, one with no version left). Both rows go, and the
+    memory gets one audit subject and counts once, by its served row: two served rows in
+    one pass, the second call's not audited again; a move's tombstone with no subject,
+    and its row, which waits until that history reads clean, on the same pass in a
+    second round where it reads clean after its call, and on the next one otherwise.
+    Fails when each row is audited and counted on its own, a move's tombstone included,
+    or when a move's tombstone written before the decision stays with the memory's
+    history under its id."""
     shadow = shadow_of(NS)
     here = ("acme", NS, "agent-y", "u2", "-", "note:y")
     there = ("acme", shadow, "agent-y", "u2", "-", "note:y")
-    moved = {"moved-since": here, "moved-back": there}.get(case)
+    moved = here if case == "moved-since" else there if case.startswith("moved-back") else None
     served = there if moved == here else here
+    one_pass = case in ("served-since", "moved-back-clean")
     terms.rows |= {here, there}
-    terms.history |= {here, there}
+    terms.history |= {here} if case == "moved-back-clean" else {here, there}
     terms.moved = {moved} if moved else set()
-    if case == "moved-back":
+    if moved == there:
         terms.written = {there: CREATED - timedelta(days=1)}
     terms.edges.append(_into("note:y"))
     for ident in (here, there):
@@ -1135,12 +1139,17 @@ async def test_a_memory_purged_under_both_names_is_audited_once(terms: _Terms, c
         "served-since": [(NS, sorted([*DERIVED, here]), set()), (shadow, [there], set())],
         "moved-since": [(NS, sorted([*DERIVED, here]), set())],
         "moved-back": [(NS, sorted(DERIVED), set()), (shadow, [there], set())],
+        "moved-back-clean": [
+            (NS, sorted(DERIVED), set()),
+            (shadow, [there], set()),
+            (NS, [here], set()),
+        ],
     }[case]
     assert terms.purged_under == calls
     assert terms.order().count("tombstone") == (4 if moved is None else 3)
-    assert _audited(batch, "m-note:y") == (1 if moved is None else 0)
-    assert batch.counts == Counter(derived_deleted=5 if moved is None else 4, derived_groups=6)
-    if moved is not None:
+    assert _audited(batch, "m-note:y") == (1 if one_pass else 0)
+    assert batch.counts == Counter(derived_deleted=5 if one_pass else 4, derived_groups=6)
+    if not one_pass:
         assert served in terms.rows
         batch = await _terms_pass(terms, [KEY])
         assert terms.purged_under == [(served[1], [served], set())]

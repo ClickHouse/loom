@@ -37708,15 +37708,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows in a call of their own, with their copies under that name and their other runs
       and corrections under the namespace's name, keeping what a row kept under either
       name shares; a derived row's identity under the other name whose head there is a
-      move's tombstone, the same memory's history, goes with it in a call before its own,
-      and the memory is audited and counted once. N-1 reads the namespace's name alone:
-      its people clear leaves the person's tags on a row in the shadow, its census passes
-      with them, its judge never finds a decision stored in the shadow, its scrub leaves a
-      kept decision's versions there, and its terms cascade leaves a derived row stored
-      there, with the history its move left under the namespace's name, purges the
-      decision it was derived from, after which no pass on N finds that row through the
-      decision's edges again, and takes a key whole, runs and candidates included, where
-      only a row in the shadow stays. N-1 lists a recorded decision whose row key names
+      move's tombstone, the same memory's history, goes with it first, the row waiting
+      until that history reads clean, and the memory is audited and counted once. N-1
+      reads the namespace's name alone: its people clear leaves the person's tags on a row
+      in the shadow, its census passes with them, its judge never finds a decision stored
+      in the shadow, its scrub leaves a kept decision's versions there, and its terms
+      cascade leaves a derived row stored there, with the history its move left under the
+      namespace's name, purges the decision it was derived from, after which no pass on N
+      finds that row through the decision's edges again, and takes a key whole, runs and
+      candidates included, where only a row in the shadow stays. N-1 lists a recorded decision whose row key names
       the shadow as it lists a shadow row, only where the caller reads its label set, and
       lists and counts apart two records of one decision under both names; a confirmation
       on N-1 that reaches one marks it judged and leaves the decision, as N-1 leaves every
@@ -37749,7 +37749,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `test_a_decision_under_a_name_whose_key_text_escapes_is_listed_once_at_its_key`),
       `tests/unit/test_decision_cascade_legs.py`
       (`test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_name`,
-      `test_a_memory_purged_under_both_names_is_audited_once`) and
+      `test_a_memory_purged_under_both_names_is_audited_once`,
+      `test_a_row_waits_until_its_moves_tombstone_reads_clean`,
+      `test_the_budget_leaves_a_row_out_with_its_moves_tombstone`) and
       `tests/unit/test_decision_purge.py`
       (`test_the_key_tables_go_once_for_both_names_under_the_namespaces_name`,
       `test_a_labelled_captures_chunk_links_go_with_its_row_in_the_shadow`,

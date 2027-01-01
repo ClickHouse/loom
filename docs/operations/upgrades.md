@@ -1082,8 +1082,8 @@ from it before the decision itself: the rows of any writer at a key declared
 `derived_from` the decision since it was mined, written since then, the promoted row at
 the key included ([terms causes](../architecture/decision-lineage.md#terms-causes)). Each
 leaves every read first, is then purged with every version and copy, and cannot be
-restored. Each writes a `decision.cascade` audit subject with reason
-`derived_from:rolling_expired` and counts as `derived_deleted` in
+restored. Each memory writes one `decision.cascade` audit subject, by its served row, with
+reason `derived_from:rolling_expired` and counts once as `derived_deleted` in
 `loom.decision.cascade`. Every other removal cause purges the extractor's decisions only,
 as before.
 

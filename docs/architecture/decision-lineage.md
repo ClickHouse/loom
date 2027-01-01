@@ -815,15 +815,18 @@ The derived rows are read and purged as follows.
   leaves every read: a memory head by the cascade's tombstone; a promoted row by a demote
   under the cascade's actor. The tombstone leaves the key's procedure runs to the purge.
   `decision_purge.purge_derived` then removes them ([the decision
-  purge](#the-decision-purge)), one call for the rows under each name, and a second for
-  the rows that wait for a move's tombstone under a name called after theirs. Every other
-  row found at the keys, under either name, is kept: one not derived, one past the pass's
-  budget, one that did not leave reads. A derived row's identity under the other name
-  whose head there is the tombstone a move left (the history a labelled write left under
-  the namespace's name when it stored the row in the shadow, or a move back left in the
-  shadow) is the same memory under the same id: it is not kept, and it goes with the row
-  whenever it was written, in a call before the row's: the row waits for its deletes, so
-  no later pass finds that history with no derived row to find it by. A write records a
+  purge](#the-decision-purge)), one call for the rows under each name, and a second for a
+  row whose move's tombstone under a name called after its own read clean after its call.
+  Every other row found at the keys, under either name, is kept: one not derived, one past
+  the pass's budget, one that did not leave reads. A derived row's identity under the
+  other name whose head there is the tombstone a move left (the history a labelled write
+  left under the namespace's name when it stored the row in the shadow, or a move back
+  left in the shadow) is the same memory under the same id: it is not kept, it goes with
+  the row whenever it was written, and the pass's budget takes or leaves the two together.
+  It goes first: the row, out of reads, waits until that history reads clean, since the
+  history's mutation runs after its call and may be held back, so that no later pass finds
+  that history with no derived row to find it by. The row goes on the same pass where the
+  history reads clean after its call, and on a later one otherwise. A write records a
   row's procedure runs, learning candidates, suggestions and corrections, and an ask its
   cached answers and precedents, under the namespace's name whichever name holds the row:
   the cached answers and precedents citing the keys, the learning candidates, the runs of
@@ -851,12 +854,14 @@ The derived rows are read and purged as follows.
   finds none, or every row it found read clean after its purge. A row left keeps the
   decision for the next pass, which reads its edges and the history again. A memory gets
   one audit subject, by its served row, on the pass whose purge deleted that row's memory
-  head or promoted row (a tombstone included), counted once in `derived_deleted` however
-  many of its rows under the two names go (a move's tombstone is audited by the row it
-  moved): its `memory_id` (for a promoted row, the id it was promoted from, left out when
-  no source row was read), action `deleted`, reason `derived_from:<cause>`, and the hash
-  of the decision's first gone document. A later pass that finds the row again through its
-  history, while that history's mutation runs, purges it again without a subject.
+  head or promoted row (a tombstone included): its `memory_id` (for a promoted row, the id
+  it was promoted from, left out when no source row was read), action `deleted`, reason
+  `derived_from:<cause>`, and the hash of the decision's first gone document. It counts
+  once in `derived_deleted` where both names hold one of its rows: a move's tombstone is
+  audited by the row it moved, and a served row under the name called second is not
+  audited again. A promoted row and the row it was promoted from, which carry one id, each
+  get their own. A later pass that finds the row again through its history, while that
+  history's mutation runs, purges it again without a subject.
 - **Cost and failures.** A pass purges at most 50 groups of derived rows
   (`DERIVED_GROUPS_PER_PASS`), a group being at most 500 keys of one writer under one
   name, the namespace's groups counted first, so a writer with more keys counts as several
@@ -1029,9 +1034,11 @@ a call in an org that holds no labelled row keeps them.
 ### Metrics
 
 `loom.decision.cascade` counts decisions acted on by action, and under
-`derived_deleted` the rows derived from them that a provider's terms purged
-([terms causes](#terms-causes)). `loom.decision.cascade.lag_s`
-is the oldest of: a gone document a served decision still answers for, a namespace left
+`derived_deleted` the memories derived from them whose served row a provider's terms
+purged: one for a memory with a row under each name, none for the tombstone a move left,
+one each for a promoted row and the row it was promoted from
+([terms causes](#terms-causes)). `loom.decision.cascade.lag_s` is the oldest of: a gone
+document a served decision still answers for, a namespace left
 with work, a namespace no pass reached since its last visit. `loom.decision.purge.lag_s`
 is the longest wait of a decision removed for privacy, or of a version of one a
 removal purges, for its purge. M1, the served
