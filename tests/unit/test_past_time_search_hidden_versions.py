@@ -1028,7 +1028,8 @@ async def test_a_key_hidden_under_both_names_counts_as_the_namespace_without_the
     _, page_without = await _key_and_list(clickhouse, without, world_time=world_time, **asked)
     assert key[0] == answered
     assert key == key_unkept
-    listed = ["a", "m", "z"] if shape == "expired" else ["a", "z"]
+    # With `stated_dates_only` the list withholds `a` and `z`, which state no start.
+    listed = {"expired": ["a", "m", "z"], "unstated": []}.get(shape, ["a", "z"])
     assert [e["memory_key"] for e in page_without["entries"]] == listed
     assert _gap_count(page["coverage"], "retention_window") == counted
     assert _gap_count(page_without["coverage"], "retention_window") == counted
@@ -1169,5 +1170,42 @@ async def test_a_key_another_person_keeps_a_high_version_of_is_listed_under_a_pe
     assert key == key_without
     assert [e["memory_key"] for e in page_without["entries"]] == ["m"]
     assert [e["memory_key"] for e in page["entries"]] == ["m"]
+    assert page == page_without
+    assert sent == sent_without
+
+
+# A label set of the shadow the reader neither reads nor keeps: a version in it stays
+# among the versions a read at a past time reads, and hides the key where it decides.
+_UNREAD = (3, ("group:harbor",))
+
+
+async def test_a_key_another_person_keeps_a_high_version_of_counts_as_without_it_under_a_people_tag(
+    clickhouse: Any,
+) -> None:
+    """Under a tag filter that names a people tag, about the record alone, a key held in
+    the shadow alone whose version at the time asked is hidden in a label set the reader
+    neither reads nor keeps, above the reader's own kept version, which carries the tag,
+    beside another person's kept version after that time that is `high`, with a head
+    today the history lacks. The statement that names the keys leaves the key out for its hidden deciding
+    version, and the list counts it once as `pending`, as in the namespace without the
+    kept version, with the same statements. Fails when the grouping of the keys that
+    statement leaves out for a hidden version (`heads_behind`) reads whether the key is
+    `high` under the shadow over every version there, the other person's kept version
+    too: it leaves the key out, and the page counts no gap."""
+    tags = ("decision:owner:k1",)
+    mine = replace(_MINE, tags=tags)
+    unread = _Version(SHADOW, "m", _UNREAD, _HIDDEN_TEXT, 0.05, at=_BETWEEN, tags=tags)
+    theirs = _Version(SHADOW, "m", THEIRS, _HIDDEN_TEXT, 0.05, at=_LATER, sensitivity="high")
+    heads = (replace(mine, at=_TODAY),)
+    asked = {"world_time": False, "reader": _KEEPER}
+    key = await _read_key(clickhouse, (mine, unread, theirs), heads, **asked)
+    key_without = await _read_key(clickhouse, (mine, unread), heads, **asked)
+    page, sent = await _listed(clickhouse, (mine, unread, theirs), heads, tags=tags, **asked)
+    page_without, sent_without = await _listed(
+        clickhouse, (mine, unread), heads, tags=tags, **asked
+    )
+    assert key == key_without
+    assert page_without["entries"] == []
+    assert _gap_count(page_without["coverage"], "pending") == 1
     assert page == page_without
     assert sent == sent_without

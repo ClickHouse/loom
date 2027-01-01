@@ -3069,18 +3069,18 @@ The other labelled tables follow the same placement:
   time past the end of a `DateTime` column; otherwise, and for every world time before
   1970, it is any live version not below the name's last delete then. It reads the
   versions a read by key reads, another person's kept version left out
-  (`label_scope.unkept_and`), so such a version decides nothing there and leaves no key out
-  as `high`. A bounded correction
-  does not change which: `memory.amend` writes the copy above it with a start no earlier
-  than the span's end, and writes both in one microsecond. Where rows share a version, one
-  the condition admits is enough, and the head the statement tests under a name, whether
-  its rows differ (the page's `below_precision`) and its count of rows are those of the
-  rows the condition admits (`past_time._reduced`). A hidden row of the head's version
-  then neither turns down a head the reader reads nor flags the key. Under a scope that
-  reads no label column the statement tests nothing by label, since the names admit every
-  row it reads. A key left out takes no place among the keys a page names and checks, so
-  the page sends the statements, with their parameters, and answers with the coverage of a
-  namespace without it.
+  (`label_scope.unkept_and`), so such a version decides nothing there and leaves no key
+  out as `high`. A bounded correction does not change which: `memory.amend` writes the
+  copy above it with a start no earlier than the span's end, and writes both in one
+  microsecond. Where rows share a version, one the condition admits is enough, and the
+  head the statement tests under a name, whether its rows differ (the page's
+  `below_precision`) and its count of rows are those of the rows the condition admits
+  (`past_time._reduced`). A hidden row of the head's version then neither turns down a
+  head the reader reads nor flags the key. Under a scope that reads no label column the
+  statement tests nothing by label, since the names admit every row it reads. A key left
+  out takes no place among the keys a page names and checks, so the page sends the
+  statements, with their parameters, and answers with the coverage of a namespace without
+  it.
 - The statement that reads the heads the history holds no row of
   (`past_time.heads_behind`) counts only the history rows the label condition admits under
   the head's name, so a key whose versions there are all hidden, with a readable head
@@ -3130,18 +3130,17 @@ The other labelled tables follow the same placement:
   statement follows the naming statement, which names no key with a `high` version under a
   name under such a filter: it reads no such key, whether that version is hidden or not,
   but for another person's kept version, so the page counts the key in no gap, though a
-  read by key, which takes no tag filter,
-  can answer `pending` for it. The statement returns only a key one of whose heads the
-  check answers for, and its limit takes every head of the last key it returns. Under a
-  user erasure the fence drops such a key when a consolidation wrote a version of it under
-  any name, hidden or not, but for another person's kept version, judging every version at
-  or below the bound, where a read by key judges its 256 newest under each name
-  (`past_time.Head.consolidated`); that namespace drops it only for a readable one, so the
-  page then counts the key in no gap where that namespace counts it. The statement runs
-  with the query condition cache off, since it reads the rows the condition refuses to
-  find these keys. Only a key with a hidden version counted at the bound, other than
-  another person's kept version, can be such a key, so the statement groups by name and
-  key those keys alone, found in the partitions
+  read by key, which takes no tag filter, can answer `pending` for it. The statement
+  returns only a key one of whose heads the check answers for, and its limit takes every
+  head of the last key it returns. Under a user erasure the fence drops such a key when a
+  consolidation wrote a version of it under any name, hidden or not, but for another
+  person's kept version, judging every version at or below the bound, where a read by key
+  judges its 256 newest under each name (`past_time.Head.consolidated`); that namespace
+  drops it only for a readable one, so the page then counts the key in no gap where that
+  namespace counts it. The statement runs with the query condition cache off, since it
+  reads the rows the condition refuses to find these keys. Only a key with a hidden
+  version counted at the bound, other than another person's kept version, can be such a
+  key, so the statement groups by name and key those keys alone, found in the partitions
   written by the settle window after the bound. It reads the history's range three times,
   the second time only the granules of those keys where the range holds at most 10,000 of
   them, the third time only those partitions, and the heads twice: the heads of the
@@ -3177,8 +3176,8 @@ The other labelled tables follow the same placement:
   past its expiry at the bound, the page counts the name whose answer the list picks, as
   that namespace does, and a read by key can answer for another. Under a tag filter that
   names a people tag, a key whose `high` version is a hidden one, but for another person's
-  kept version, counts in no gap, where that namespace names the key and counts it. Under
-  a per-item scope the statement keeps
+  kept version, which it leaves out as a read by key does, counts in no gap, where that
+  namespace names the key and counts it. Under a per-item scope the statement keeps
   each head by its label columns (`keeps`) before the page picks the one a read by key
   serves today, where that namespace's page judges the key by its newest readable version
   at the bound (`lists`), which differ when the key's label set changed between the two. A
