@@ -313,7 +313,12 @@ string labels a document no tested set holds, and the field takes an `AS` alias.
 the counts sum to the documents of `docs_incidents`. When a tested set is cut
 (`truncated`), each document of `docs_incidents` that the tested set lost is counted
 under a later label, so each tested set here repeats the filters of `docs_incidents` and
-spends its cap (below) on those documents.
+spends its cap (below) on those documents. A cut tested set can leave a later label's
+count too high, so no count of that answer is a lower bound; a cut `docs_incidents`, or
+a cut set of a comparison, makes each count a lower bound. A count is a column the
+answer's `columns` mark `counts: true`: `count()`, `countDistinct` or `uniqExact`
+outermost, or a comparison's count. Any other value over a cut set, such as a sum, an
+average, a minimum or a maximum, covers only the documents the set kept and is no bound.
 
 A set's titles and tags, and those of `loom.documents`, are served as stored. So where
 the namespace has a facet field of a [field class](../architecture/sharing.md#field-classes)
@@ -338,7 +343,8 @@ are checked against the fields the namespace's sources declare, those its `sourc
 the word `ui`.
 
 The answer's `doc_sets` reports each set: `documents`, its rows; `from_mirrors`, the
-members only a mirror holds; `form` (below); and `resolve_ms`. A set holds at most
+members only a mirror holds; `form` (below); `tested`, true for a set a categorisation
+tests other than the one after `FROM`; and `resolve_ms`. A set holds at most
 `insights_doc_set_max_documents` documents (10,000 by default) and an equal share of
 64 MiB across the call's sets; a set cut there answers `truncated: true` and
 `cut.reason: "cap"`. The sets resolve within `insights_doc_set_resolve_timeout_s`
