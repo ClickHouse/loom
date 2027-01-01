@@ -4400,8 +4400,14 @@ def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
         assert names == ["r"]
         return {"other": labels.Reached((), ("r#5:everyone",))}
 
-    async def erase(
-        org: str, erasure_id: str, n: str, r: Any, admitted: Any, *, reference: str
+    async def heads(org: str, n: str, r: Any, admitted: Any) -> int:
+        return 0
+
+    async def rows(org: str, n: str, r: Any, admitted: Any, *, taken_rows: int) -> int:
+        return taken_rows
+
+    async def documents(
+        org: str, erasure_id: str, n: str, r: Any, admitted: Any, reference: str
     ) -> Any:
         erased.append((n, admitted, reference))
         return 1, {}
@@ -4416,7 +4422,9 @@ def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
         return set()
 
     monkeypatch.setattr(labels, "label_reached_rows", reached)
-    monkeypatch.setattr(label_reach, "_erase", erase)
+    monkeypatch.setattr(label_reach, "_erase_heads", heads)
+    monkeypatch.setattr(label_reach, "_erase_rows", rows)
+    monkeypatch.setattr(label_reach, "_erase_documents_of", documents)
     monkeypatch.setattr(steps_labels, "count_outside", counted)
     monkeypatch.setattr(pg_ledger, "record", none)
     monkeypatch.setattr(pg_ledger, "pg_steps", unmarked)

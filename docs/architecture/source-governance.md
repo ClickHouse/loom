@@ -684,13 +684,15 @@ person who sent it reads it as removed.
 
 A namespace source's `document` rule is judged under the caller's label scope, its store
 figures held back first (`request_work.scope_and_withhold`): a copy whose newest row
-carries a removal entry the caller does not hold is no document of the namespace, so its
-rule is refused as `unknown_document`, as one on an address that holds nothing, before
-any copy is read, counted, sampled or deleted (`sources.document_addresses_in` with
-`scope`, through `documents.label_hidden`). A form of a Drive or Slack link that names
-such a copy is passed over for the next form, as a form with no copy is. The same holds
-when a stored rule is sent again to finish its removal: the governance pass, which reads
-every copy, still sweeps it ([labels](labels.md#reading-a-shadow)).
+carries a removal entry the caller does not hold is no document of the namespace, and
+neither is the tombstone a labelled write left when it moved the copy into the derived
+shadow under a set the caller does not read. Its rule is refused as `unknown_document`,
+as one on an address that holds nothing, before any copy is read, counted, sampled or
+deleted (`sources.document_addresses_in` with `scope`, through `documents.label_hidden`
+with `deleted_heads`). A form of a Drive or Slack link that names such a copy is passed
+over for the next form, as a form with no copy is. The same holds when a stored rule is
+sent again to finish its removal: the governance pass, which reads every copy, still
+sweeps it ([labels](labels.md#reading-a-shadow)).
 
 From the moment a rule is saved the sync never fetches what it matches, and never writes
 what a length rule matches:

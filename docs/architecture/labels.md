@@ -816,8 +816,15 @@ and a namespace read through its clusters is scanned, named `filtered`, until th
 can be read again. A failed read is logged once until a read succeeds, and tried again a
 watermark poll interval later rather than on every request. A request with no caller (a
 worker, auth off) has no reader to hide a row from and reads the plain filter; so does a
-process with no loader, such as the CLI. A serving replica reports not ready until the
-loader is installed.
+process with no loader, such as the CLI. Two writes that run in no request, the replay of
+a queued `memory.set_from_messages` and the observe worker's distillation of a session
+(its facts, transition events, hint and procedure), read in the scope of no principal
+whoever asked for them, in the workers process too (`label_scope.judged_as`,
+`namespace_labels.unattended_loader`, [deferred and ambient
+extraction](memory-architecture.md#deferred-and-ambient-extraction)): only the rows every
+reader of the namespace reads. A read there whose scope was never loaded is refused, as
+under an installed loader (`label_scope.scoped`). A serving replica reports not ready
+until the loader is installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
 fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or
@@ -1600,28 +1607,40 @@ served sum (`served.read_sum`, under the condition it sums by, with no requested
 their own as well, as do the served figures of `namespace.summary` and the sharing summary
 (`read_sum`, `read_sums`). The review queue's key pages (`review_queue.queue_keys`, which the
 worklist's decision kind also reads, and `review_queue.marked_keys`) decide before their statement.
-Every vector leg of a search, the main one of each namespace, a sub-query's, a set phrase's and the
-reads of other namespaces, loads its scope through `retrieval.label.labelled`, which decides for
-each statement of the leg: the fact, chunk, lexical, record and recency reads and the index,
-statistics and count reads beside them. The legs that load their own scope decide where they load
-it: the anchor pool, the key match, the digest descent, the query's spelling, the session and entity
-summaries and the summaries' entity list, the current-state observation, a date difference's
-operand, the derived aggregate, the recent graph seeds, the tiers that list the namespace first, a
-search at a past time with its shared vector leg. Two reads take namespaces the legs may never reach
-and decide under their scope: the read of the spellings a search's names add, over every namespace
-of the search (`entities.held_entity_spellings`), and, under an audience, the read of whether a
-namespace of the search or one the audience cut holds a row of one user (`audience_count._reads`),
-which also decides under the scope of the label sets the audience withheld there. The entity-vector
-boost, the graph stages and the identity maps skip a namespace whose rows the scope leaves out
+`context.pack`'s sections that read beside its search decide too, each in ClickHouse under either
+memory authority: a startup pack's count of the caller's session and branch rows that ended
+(`scope_ended.own_scoped_rows`), which selects them by their writer, no part of the sort key, so it
+reads every row at the names, as `scoped_lines` does; the profile sections (`profile.render`, which
+a pack's `profile` section, `memory.stack` and the MCP primer call), whose read of the label sets of
+the shadow's profile rows (`profile._section_sets`) takes every set there before the scope loads and
+holds by the org check; and the runs manifest (`runs_manifest.fetch_manifest_rows`), which reads the
+episodic rows and the session digests by the names. `memory.stack`, and a pack's `memory_stack`
+section through it, decides for its pinned and recent sections (`stack._stack_pinned`,
+`_stack_recent`) too, whatever its profile render held. Every vector leg of a search, the main one
+of each namespace, a sub-query's, a set phrase's and the reads of other namespaces, loads its scope
+through `retrieval.label.labelled`, which decides for each statement of the leg: the fact, chunk,
+lexical, record and recency reads and the index, statistics and count reads beside them. The legs
+that load their own scope decide where they load it: the anchor pool, the key match, the digest
+descent, the query's spelling, the session and entity summaries and the summaries' entity list, the
+current-state observation, a date difference's operand, the derived aggregate, the recent graph
+seeds, the tiers that list the namespace first, a search at a past time with its shared vector leg.
+Two reads take namespaces the legs may never reach and decide under their scope: the read of the
+spellings a search's names add, over every namespace of the search
+(`entities.held_entity_spellings`), and, under an audience, the read of whether a namespace of the
+search or one the audience cut holds a row of one user (`audience_count._reads`), which also decides
+under the scope of the label sets the audience withheld there. The entity-vector boost, the graph
+stages and the identity maps skip a namespace whose rows the scope leaves out
 (`graph_support.withheld`). Two reads take every namespace they are given by its name with no label
 condition and load no scope, and a search can end after either without a leg: the overlay's gap read
 under the Postgres memory authority (`overlay.admit`) and, under `entity_type`, the read of each
 namespace's entity names of the type (`type_check.settle`, and `widen` for the namespaces read
 beside the search). Each holds the figures back where the org may hold a labelled row
 (`request_work.withhold_store_parts_in`). A scan under the plain filter of its target holds them
-back there too, as a read at keys does: the granule that holds the target's last rows holds its
-shadow's first rows once their parts merge. In an org that holds no labelled row it keeps its
-figures, unless its request is narrowed to a user or a session ([the request
+back there too, as a read at keys does: once their parts merge, the granule that holds the target's
+last rows can hold its shadow's first rows. While each part holds rows of one namespace, the scan
+reads the same rows whatever the shadow holds; after the merge, a hidden row among the shadow's
+first rows can add a row, and its bytes, to what the scan reads. In an org that holds no labelled
+row it keeps its figures, unless its request is narrowed to a user or a session ([the request
 ledger](#the-request-ledger-of-labelled-rows)).
 
 The reports and passes that scan a namespace decide the same way, before their first
@@ -5271,6 +5290,37 @@ same way (`sources.document_address` with `scope`): a form the caller's scope le
 holds nothing, so a message link whose thread the caller does not read names its
 channel-day, as when no thread is stored, and the request is filed or refused as on that
 day ([removal requests](knowledge-reports.md#removal-requests)).
+
+A labelled write over a document of the namespace stores it in the derived shadow and
+leaves a tombstone under the namespace that carries no label. Judged by its removal
+entries alone, that tombstone is a deleted document in its restore window, which would
+tell a reader who does not read the shadow row's set that the address holds a document.
+The live row in the shadow outranks it, as a keyed read judges a key
+(`label_scope.judged_rows`). So the following reads, which answer from a deleted head,
+judge an address by its newest row there and by its rows under both names, and leave it
+out when either judgement hides it (`documents.label_hidden` with `deleted_heads`): a
+`document` rule's address and a removal request's link
+(`sources.document_addresses_in`), `knowledge.source.locate`'s heads, the addresses a
+report's targets and a worklist know (`documents.known_uris`), the facts a decision's
+other documents are counted by (`document_state.admitted_head_facts`), a held item's
+release or purge, a links read's replacers and the email thread parts an exclusion
+retires. For such a reader a form whose document was moved holds nothing, as a form that
+never held one, and a link moves on to its next form. A reader of the set still finds
+the tombstone. A person's kept version the reader does not read decides nothing, as a
+restore judges it: a shared document deleted beside another person's kept version is
+still a deleted document to that reader, as when no one kept a version. Each of those
+reads sends the label read under the namespace and under its shadow whatever the
+addresses hold, the shadow's uncounted in the request. In an org that holds no labelled
+row no shadow row can outrank a tombstone: such a read sends neither while the scope
+leaves no row of the namespace out, and the namespace's alone while it leaves rows out.
+A read of live heads alone needs none of this: the tombstone serves it nothing. Other
+reads that answer from a deleted head still answer the tombstone as a deleted document
+to a reader who does not read the set: `knowledge.get` and `knowledge.list` with
+`include_superseded` (`source_claims.served_document`,
+`documents.list_with_chunk_counts`), `knowledge.inspect`'s document
+(`inspect.one_document`), a write's judgement of the head it lands over
+(`writes._seen`), a legal hold's document target, and a decision sample's item check
+(`documents.admitted_at`).
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled
@@ -9622,29 +9672,33 @@ target or a set because a read failed. Postgres's ledger row keeps the request r
 runs the step again with the same plan, and the reached rows the restore brought back go
 again; the step marks nothing in the ledger row, since its Postgres and ClickHouse deletes
 are one step. The step `label_reached.erase`, right after `namespace_incarnations.bump`,
-first deletes the admitted Postgres heads under its authority, each with every revision
-(`steps_pg.delete_pg_reached`), whose delete waits out every publisher that may still land
-a copy in ClickHouse. It then deletes the admitted rows from every table that carries the
-label columns but the document drafts (`steps_labels.REACH_TABLES`), and a key whose
-latest version is admitted goes whole, every version in its head, history and dependent
-tables (`steps_labels.FAMILIES`), as the Postgres head does: deleting the reached version
-alone would serve an older one again. A draft held in another namespace whose label
-carries a removal of the erased name stays with its text, which that namespace's draft
-reads serve by the row of its document; its publish stores the removal of the erased
-incarnation, which no reader holds, so the published row is served to no reader, and a
-later erasure of the name reaches it. A skill, whose reads fold every act and hide the
-skill while one act is hidden, goes whole once the plan admits one of its acts and leaves
-none of those the erasure reaches. A key whose latest version the plan leaves keeps it:
-its admitted older versions go from ClickHouse, while a Postgres head keeps every
-revision, which the journal holds until its horizon drops them. Each such version carries
-an entry of the erased name's earlier incarnation, which no reader holds. A thread keeps
-its row: the row carries removals for its title alone, the one text it derives from its
-turns, while its metadata and run are the thread's own. So a reached thread's title is
-blanked with its removals (`steps_labels._untitle_threads`): under the ClickHouse
-authority a newer version with no title is written first, a page of threads at a time,
-then the reached versions go; under the Postgres authority the head is blanked in place,
-in pages, whose publication carries that version, and once every publication that may
-still send a titled version read before the blanking has passed its lease, the reached
+first deletes the admitted Postgres heads of every namespace it reaches under its
+authority, each with every revision (`steps_pg.delete_pg_reached`), whose delete waits out
+every publisher that may still land a copy in ClickHouse. It then takes one namespace at a
+time, a derived shadow right before its target: in a shadow it deletes the turns a capture
+stored apart there beside the facts it takes, as told below, and then, in every namespace,
+the admitted rows from every table that carries the label columns but the document drafts
+(`steps_labels.REACH_TABLES`). The documents of each namespace go only after that. A key
+whose latest version is admitted goes whole, as the Postgres head does: every version in
+its head and history, and in its dependent tables the admitted rows, or every row once the
+key also holds a version the plan does not take (`steps_labels.FAMILIES`). Deleting the
+reached version alone would serve an older one again. A draft held in another namespace
+whose label carries a removal of the erased name stays with its text, which that
+namespace's draft reads serve by the row of its document; its publish stores the removal
+of the erased incarnation, which no reader holds, so the published row is served to no
+reader, and a later erasure of the name reaches it. A skill, whose reads fold every act
+and hide the skill while one act is hidden, goes whole once the plan admits one of its
+acts and leaves none of those the erasure reaches. A key whose latest version the plan
+leaves keeps it: its admitted older versions go from ClickHouse, while a Postgres head
+keeps every revision, which the journal holds until its horizon drops them. Each such
+version carries an entry of the erased name's earlier incarnation, which no reader holds.
+A thread keeps its row: the row carries removals for its title alone, the one text it
+derives from its turns, while its metadata and run are the thread's own. So a reached
+thread's title is blanked with its removals (`steps_labels._untitle_threads`): under the
+ClickHouse authority a newer version with no title is written first, a page of threads at
+a time, then the reached versions go; under the Postgres authority the head is blanked in
+place, in pages, whose publication carries that version, and once every publication that
+may still send a titled version read before the blanking has passed its lease, the reached
 versions of the projection go. The titler titles the thread again from the turns left if
 one of them falls within its window (`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough
 of them are live (`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
@@ -9766,12 +9820,93 @@ and document keys ([content shards](content-shards.md)), which an erasure of ano
 namespace does not take. Such a document stays, served to no one once the incarnation
 moved, until an erasure of its own namespace drops it.
 
-A capture's turns stored apart stay too: their evidence rows (`loom.memory_evidence`)
-carry no label column and are not among the tables the step reaches
-(`steps_labels.REACH_TABLES`), so an erasure of a name their label names erases the facts
-and the raw-turn chunks that copy them and leaves the turns, which no read serves once
-those facts are gone, until an erasure of the target's namespace, the session or the
-person.
+A capture's turns stored apart go with the facts it stored beside them. Their evidence
+rows (`loom.memory_evidence`) carry no label column, so in a derived shadow the step finds
+them through the rows it takes, before it takes them, in one statement
+(`steps_labels.reached_turns`): the turns that the links of a memory key it takes name
+(`loom.memory_belief_sources`, by every memory id the key's versions hold in its
+namespace, the taken ids, each link in any version, a retired one too), and those that a
+reached raw-turn chunk copies (`loom.memory_chunk_sources`, under the chunk's agent) whose
+evidence row the chunk's user holds. So the turn of another capture that chunked the same
+text under another user or agent stays; two captures of one user and agent in a session
+that chunk the same text share a chunk row, and a reached one names the turns of both. A
+capture links the facts it stores in the target to the turns it stores apart as well, so
+under an org-wide plan the links of a key of the target that the plan takes name turns
+too. Those links tell nothing of a turn's label, which is that of its capture's rows in
+the shadow, so a plan that admits some of the shadow's label sets leaves a turn that only
+the target's keys it takes link, and so does a plan that admits none of the shadow's rows,
+which reads none of its turns.
+
+A named turn stays while a row the step leaves names it, so the step takes no turn that a
+memory that stays may cite. The step tells a memory by its namespace and id: a person's
+kept version in the shadow and the shared row in its target can hold one id, and each
+keeps only the turns its own links name. A restore of a namespace into itself under
+another agent (`rebind_agent`) keeps each memory's id under that agent's key beside the
+first, in the target and in its shadow, and a link names no agent, so a memory that a key
+the step takes holds stays while a key the step leaves holds it too: under the ClickHouse
+authority the step reads, once for each namespace whose ids the turns it would take carry,
+the taken ids that a row of `loom.memory` under a key it leaves holds
+(`steps_labels.shared_ids`), and keeps a turn a live link of such a memory names. A link
+keeps a turn only while its newest version is live: a write that stores a memory's id
+under a label that reads its links wider than the label their turns were read under
+retires them (`apart_turns.retire_links_of`), and no reader follows a retired link, so it
+keeps no turn. A row the step leaves is a live link of the shadow or its target by a
+memory that is not a taken one: a fact of the same capture whose label settled otherwise,
+a key whose newest version the plan leaves, a memory of the target, or a memory whose copy
+has not reached ClickHouse, which under the Postgres authority is published after the
+commit. The taken ids count the keys of the target that the plan takes, since the step
+reads a shadow's turns before it deletes a row of the shadow or its target. It is a
+raw-turn chunk the step leaves, under the turn's own user and agent: one neither reached
+and admitted nor a dependent the step takes with its key, which it does only for a key
+that also holds a version the plan does not take, such as a chunk of a set the plan
+leaves. And it is a link held for retry (`projection_failures.held_link_turns`), every
+active failure of the evidence links of the shadow and of its target read before the links
+are: one of the target's own rows, whose retry links whatever row each of its keys then
+holds, and one of rows stored apart that names a memory that stays, whose retry links that
+memory. A memory stays while the authority holds it, a tombstoned one too, and the step
+does not take it: under the ClickHouse authority a row of `loom.memory` in its namespace
+under a key the step does not take (`steps_labels.staying_ids`), under the Postgres
+authority a head. One the authority no longer holds is gone, and the retry gives it up.
+
+Under the Postgres authority a memory stays while it has a head, whatever its ClickHouse
+copy says. The step deletes the heads of every namespace of the plan before it reads any
+turn, and a link or held failure of a memory whose head is left keeps its turn
+(`derived_erasure.live_ids`, which asks each namespace for the ids its own links and
+failures name): one whose copy still reads as a version the step takes is kept too, as
+when a revision, which keeps the memory id, moved the head off the reach and its copy has
+not landed. A write that revises a head the step deleted starts over as a new memory, with
+a new id. Under the ClickHouse authority the rows are the memories, and a version a write
+lands on a taken key between the step's read of the turns and its delete of the key's rows
+keeps the key while the turns only its links named are gone: the step deletes a shadow's
+rows right after its turns, then its target's, before it reads another shadow's turns or
+deletes any document, so that span holds the turns' deletes and the rows' deletes of the
+shadow alone, and of its target for a target key.
+
+When in doubt the step leaves the turn. A turn that a link names by a memory id that never
+lands, or of a memory deleted since, whose links outlive it, stays, which no read serves,
+and the census does not count it. So does a turn that a held failure names whose retry,
+once the erasure ends, gives up: one of the target's own rows that finds no row at its
+keys, and one of rows stored apart whose memory is tombstoned, which the retry does not
+link. So does a turn that only the target's keys the step takes link, under a plan that is
+not org-wide.
+
+The step deletes the turns as a person erasure deletes the turns of a fact it erases
+(`derived_erasure.shadow_turns`): the chunks that copy them first, each bound to the agent
+of its link to the turn and the user of the turn's evidence row, then the evidence rows, a
+slice of the turns at a time with the sessions they are in. A reached raw-turn chunk stays
+for the step's delete of the reached rows, which comes next. Every row that names a turn
+so goes after it: a rerun of a run cut off part way finds each turn left again, and a
+person erasure that runs in between still finds each chunk's user through its turn. The
+census counts the turns that the reached rows of the shadow and its target the plan admits
+still name, read as the step reads them, as `label_reached:loom.memory_evidence`, and the
+chunks that copy them as `label_reached:loom.memory_chunks`, beside the reached chunks: a
+reached fact or chunk a late write stored after the step's read fails the try with its
+turns, and the step's next run takes them. A turn that no reached row names when the step
+reads stays: one of a capture whose links land after the step took its facts, which needs
+its label check and the insert of its links further apart than the bump and the step's
+read, and one that only the links of a reached head whose copy never reached ClickHouse
+name. Such turns stay until an erasure of the target's namespace, of the session or of the
+user they are stored under.
 
 An erasure's counts take rows no reader is served whole: the shadow's rows of every label
 set, which each namespace and user step deletes and each census counts, the reached rows
@@ -9947,12 +10082,14 @@ label columns of a derived row it rewrites: an entity summary, a community, a th
 link, a facet or a derivation record. Until every live build runs the migration, a
 derivation leaves out every row that carries removals, so no derived row needs them. Such
 a build has no `label_reached.erase` step, and a namespace saga it resumed would complete
-without it, as one a build before `label_scope.EPISODE_LABEL_MIGRATION` resumed would
-complete leaving a derived shadow's reached episodes: until every live build runs that
-later migration, a `namespace` or `namespace_list` erasure whose reach names another
-namespace answers 503 `OVERLOADED`, reason `rollout_incomplete`, and starts no saga; one
-that reaches none runs at once. The reach is read from the label state, which outlives the
-rows an earlier erasure deleted, so such a name waits for the rollout too.
+without it, as one a build before migration 539 (`539_document_mark_labels.sql`) resumed
+would complete leaving a derived shadow's reached episodes, and one a build before
+`label_scope.LABEL_REACH_TURNS_MIGRATION` resumed would complete leaving the turns a
+capture stored apart there, which no census finds once their facts are gone: until every
+live build runs that last migration, a `namespace` or `namespace_list` erasure whose reach
+names another namespace answers 503 `OVERLOADED`, reason `rollout_incomplete`, and starts
+no saga; one that reaches none runs at once. The reach is read from the label state, which
+outlives the rows an earlier erasure deleted, so such a name waits for the rollout too.
 
 The build before this one stores a write whose label names an earlier incarnation of a
 namespace, and its census does not count the reached rows, so while it serves a namespace

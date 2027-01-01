@@ -43,6 +43,7 @@ from server.core.datetimes import (
 from server.core.errors import caller_text
 from server.core.hashing import hash_text
 from server.core.key_range import after_key_params, after_key_sql
+from server.core.naming import target_of
 from server.identity.domain.read_scope import (
     READ_SCOPE_KEY,
     WHOLE_NAMESPACE,
@@ -72,8 +73,9 @@ from server.memory.domain import probation
 from server.memory.domain.graph_quality import IntervalRepair
 from server.memory.domain.labels import LabelIds, stands_for
 from server.memory.domain.trust import subject_of
+from server.memory.store import apart_turns
 from server.memory.store import pg_projection_repairs as pg_repairs
-from server.memory.store.rows import IdentityKey, MemoryRow
+from server.memory.store.rows import IdentityKey, MemoryRow, as_uuid
 from server.observability import degradations
 from server.settings import settings
 
@@ -569,6 +571,32 @@ async def list_projection_failures(
         params=params,
     )
     return [_row_from_ch(dict(row)) for row in rows]
+
+
+async def held_link_turns(org: str, shadow: str) -> dict[str, frozenset[str] | None]:
+    """The turns the evidence links held for retry name in the derived shadow `shadow` and
+    its target, each with the memories the retry links it to, whose retry writes once no
+    erasure runs in the org (`_retry`): the ids the active failures of the links of rows a
+    capture stored apart name (`BELIEF_SOURCES_APART`, recorded under the shadow), which
+    the retry links alone, a row deleted since given up; None for a turn an active failure
+    of the capture's own and adopted rows names (`memory_belief_sources`, under the
+    target), whose retry links whatever live row each of its keys then holds. Every one,
+    in one read: under the Postgres authority of their jobs (`pg_repairs.held_turns`),
+    else of the ClickHouse table (`apart_turns.held_turns`), where a failure resolved since
+    may still read as active, which keeps its turns."""
+    held = [(shadow, BELIEF_SOURCES_APART), (target_of(shadow), "memory_belief_sources")]
+    if pg.enabled():
+        rows = await pg_repairs.held_turns(org, held)
+    else:
+        rows = await apart_turns.held_turns(org, held)
+    out: dict[str, frozenset[str] | None] = {}
+    for r in rows:
+        eid, ids = str(r["eid"]), out.get(str(r["eid"]), frozenset())
+        if ids is not None:
+            apart = r["projection"] == BELIEF_SOURCES_APART
+            named = {str(u) for i in r["ids"] or () if (u := as_uuid(str(i))) is not None}
+            out[eid] = ids | named if apart else None
+    return out
 
 
 async def mark_projection_failures_resolved(

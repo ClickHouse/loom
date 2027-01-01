@@ -2289,12 +2289,14 @@ def _copy_pair(source_uri: str, copy: str) -> tuple[str, str]:
 async def known_documents(
     org: str, namespace: str, targets: list[tuple[str, str]], *, publish: bool
 ) -> set[tuple[str, str]]:
-    """The (source URI, copy) pairs among `targets`, copies named as `document_copy` names
-    them, that the caller may know of: the namespace's own document, deleted ones included,
-    as `knowledge.get` serves them to every reader, and a mirrored copy the caller's access
-    list admits now, read once for all of them (`source_documents.admitted_copies`). No
-    text is read or served. `publish` retains the admitted copies' proofs for a response
-    that serves their addresses, so access that ends before it is sent refuses it."""
+    """The (source URI, copy) pairs among `targets`, copies named as `document_copy`
+    names them, that the caller may know of: the namespace's own document, deleted ones
+    included, judged across the namespace and its derived shadow as `knowledge.list`
+    with `deleted_only` lists them (`documents.known_uris`), and a mirrored copy the
+    caller's access list admits now, read once for all of them
+    (`source_documents.admitted_copies`). No text is read or served. `publish` retains
+    the admitted copies' proofs for a response that serves their addresses, so access
+    that ends before it is sent refuses it."""
     from server.knowledge.app import source_access, source_documents
     from server.knowledge.store import documents as documents_repo
 
