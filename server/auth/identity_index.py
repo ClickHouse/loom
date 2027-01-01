@@ -134,8 +134,7 @@ async def invited(email: str, org: str) -> None:
 
 async def removed(email: str, org: str, *, settled: bool = False) -> None:
     """`email`'s row of `org` (best effort; the reconcile deletes what this misses). With
-    `settled` the router keeps a row an add refreshed within the reconcile's grace
-    (`identity.RECONCILE_GRACE_S`), as the reconcile keeps it."""
+    `settled` the router keeps a row an add refreshed within `identity.SETTLED_GRACE_S`."""
     if on() and email:
         body: dict[str, Any] = {"email": index_email(email), "org": org}
         if settled:
@@ -145,35 +144,26 @@ async def removed(email: str, org: str, *, settled: bool = False) -> None:
 
 async def named(org: str, email: str) -> bool:
     """Whether an active account of `org` names `email`, as the router keys an address
-    (`hashing.index_email`), read past every write that landed. Private work inside a
-    request (`ch.uncounted_in_request`): under ClickHouse-only the read takes in every
-    account of the org, `loom.namespaces` being sorted by `(org, namespace)`, and under
-    Postgres other active accounts of the org too."""
-    from server.core.ch import get_client, own_write_reads, uncounted_in_request
+    (`hashing.index_email`), read past every write that landed. Only a cell keeps the index
+    (`on`), and a cell runs under the Postgres authority (`cell.settings_problem`), so this
+    and `granted` read the heads alone. Private work inside a request
+    (`ch.uncounted_in_request`): the read takes in other active accounts of the org too."""
+    from server.core.ch import uncounted_in_request
 
     key = index_email(email)
+    # Compared here, as the router keys an address: Postgres's lower() folds by the
+    # database's locale. Every write that takes an address off an account or a grant asks,
+    # so the head narrows the rows first: after NFKC only an ASCII character lower-cases to
+    # ASCII, so an ASCII key is part of every address it matches once that is NFKC'd with
+    # its ASCII letters lowered.
+    where, args = "org = $1 AND active AND contact_email <> ''", [org]
+    if key.isascii():
+        address = pg_registry.folded("normalize(contact_email, NFKC)")
+        where += f" AND strpos({address}, $2) > 0"
+        args.append(key)
     with uncounted_in_request():
-        if pg.enabled():
-            # Compared here, as the router keys an address: Postgres's lower() folds by the
-            # database's locale. Every write that takes an address off an account or a grant
-            # asks, so the head narrows the rows first: after NFKC only an ASCII character
-            # lower-cases to ASCII, so an ASCII key is part of every address it matches once
-            # that is NFKC'd with its ASCII letters lowered.
-            where, args = "org = $1 AND active AND contact_email <> ''", [org]
-            if key.isascii():
-                address = pg_registry.folded("normalize(contact_email, NFKC)")
-                where += f" AND strpos({address}, $2) > 0"
-                args.append(key)
-            rows = await pg_registry.select(("contact_email",), where, *args)
-            return any(index_email(str(r["contact_email"])) == key for r in rows)
-        with own_write_reads():
-            row = await get_client().query_one(
-                "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
-                "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(contact_email))) = {email:String} "
-                "AND active = 1 LIMIT 1",
-                params={"org": org, "email": key},
-            )
-    return row is not None
+        rows = await pg_registry.select(("contact_email",), where, *args)
+    return any(index_email(str(r["contact_email"])) == key for r in rows)
 
 
 async def holds_registry_rows(org: str) -> bool:
@@ -195,32 +185,20 @@ async def holds_registry_rows(org: str) -> bool:
 
 
 async def granted(org: str, email: str) -> bool:
-    """Whether a live grant of `org` is stored under `email`, as the router keys an address,
-    read past every write that landed. Private work inside a request, as `named` is: the
-    read takes in every live grant of the org, `loom.namespace_grants` being sorted by
-    `(org, namespace, subject)`, under Postgres narrowed as `named` narrows its accounts."""
+    """Whether a live grant of `org` is stored under `email`, read past every write that
+    landed. A subject of ASCII alone is compared by its lower(), as the grant reads compare
+    one (`namespace_grants_by_subject`); a subject past ASCII is read back, from every grant
+    row of the org that holds one (`namespace_grants_wide_subjects`), and compared as the
+    router keys an address. Private work inside a request, as `named` is."""
     from server.core import pg_grants
-    from server.core.ch import get_client, own_write_reads, uncounted_in_request
+    from server.core.ch import uncounted_in_request
     from server.core.grant_sql import LIVE_GRANT
 
     key = index_email(email)
+    where = f"org = $1 AND {LIVE_GRANT} AND {pg_registry.folded_or_wide('subject', '$2')}"
     with uncounted_in_request():
-        if pg.enabled():
-            where, args = f"org = $1 AND {LIVE_GRANT}", [org]
-            if key.isascii():
-                subject = pg_registry.folded("normalize(subject, NFKC)")
-                where += f" AND strpos({subject}, $2) > 0"
-                args.append(key)
-            subjects = await pg_grants.subjects(where, *args)
-            return any(index_email(s) == key for s in subjects)
-        with own_write_reads():
-            row = await get_client().query_one(
-                "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-                "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(subject))) = {email:String} "
-                f"AND {LIVE_GRANT} LIMIT 1",
-                params={"org": org, "email": key},
-            )
-    return row is not None
+        subjects = await pg_grants.subjects(where, org, key)
+    return any(index_email(s) == key for s in subjects)
 
 
 async def account_gone(email: str, org: str) -> None:
@@ -230,7 +208,7 @@ async def account_gone(email: str, org: str) -> None:
     writes it (an add never lowers a row). Another writer's add of `email` may land before
     the remove while its account write, which these reads did not see, is in flight. That
     write lands within CLAIM_TTL_S of its add (`bounded`), so the remove is `settled`: the
-    router keeps a row seen within the reconcile's grace, ten times that."""
+    router keeps a row seen within twice that (`identity.SETTLED_GRACE_S`)."""
     if not on() or not email:
         return
     try:

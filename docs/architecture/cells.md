@@ -613,8 +613,9 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   still land. The owner's next sign-in finds the account that landed and writes any owner
   grant it lacks, or makes it under the same name and row: a live admin row does not stop an
   account that becomes the org's admin anyway from taking its name. A sign-in nothing admits
-  removes its row, so a stale row misroutes once. An org's own sign-in connection provisions
-  anyone it admits, with no index admission.
+  removes its row, so a stale row misroutes once; one refused because an account naming the
+  email was revoked leaves the row to the reconcile. An org's own sign-in connection
+  provisions anyone it admits, with no index admission.
 - **Personal orgs.** One router transaction, under a lock of the email's key taken before
   the name and placement locks, answers the email's personal org or makes one: a name of
   `u-` and 12 random base32 characters, display name `Personal`, origin `jit`, placed where
@@ -632,18 +633,21 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   address off an account removes its row unless another active account of the org names it,
   and posts it back invited while a live grant of the org is stored under it; the retry of a
   claim release cut off after it cleared the account does so for each address the account
-  keeps in `released_aliases`. The cell compares each address, and each grant's subject, as
-  the router keys an address (NFKC, trimmed, lowercased). Such a removal keeps a row an add
-  refreshed within the reconcile's grace: under `personal` another writer's add of the
-  address may land after the removal's read found no account naming it, and that writer's
-  account write lands within `CLAIM_TTL_S` of its add, a tenth of the grace. A row so kept
-  that should go is left to the reconcile. The removal that follows a revoked grant, or an
-  unlink, takes the row at once. Under `personal` a writer that gives an account its row
-  posts it before the write and runs both within `CLAIM_TTL_S`, so a failure leaves at most
-  a row with no account. Only an add posted before its account write fails that write; every
-  post that follows a write already stored is best effort. An owner claim's redeem posts the
-  owner's row before it spends the claim. Under `fixed` every post is best effort and runs
-  on its own, so no write waits for the router; a failed one is counted on
+  keeps in `released_aliases`. The cell compares each address as the router keys it (NFKC,
+  trimmed, lowercased), and a grant's subject the same way once it holds a character past
+  ASCII; an ASCII subject is compared by its lower case, as the grant reads compare it. Such
+  a removal keeps a row an add refreshed within twice `CLAIM_TTL_S`: under `personal`
+  another writer's add of the address may land after the removal's read found no account
+  naming it, and that writer's account write lands within `CLAIM_TTL_S` of its add. The
+  reconcile's adds refresh every row they write, so for that long after an org's pass, or
+  after any add of the address, such a removal takes nothing and the row stays until the
+  next reconcile. The removal that follows a revoked grant, or an unlink, takes the row at
+  once. Under `personal` a writer that gives an account its row posts it before the write
+  and runs both within `CLAIM_TTL_S`, so a failure leaves at most a row with no account.
+  Only an add posted before its account write fails that write; every post that follows a
+  write already stored is best effort. An owner claim's redeem posts the owner's row before
+  it spends the claim. Under `fixed` every post is best effort and runs on its own, so no
+  write waits for the router; a failed one is counted on
   `loom.identity_index.posts_skipped`. A deleted org's rows and verified domains go with its
   deleted post. The router holds a keyed hash of each account's contact email, deleted with
   the account, at the latest by the next daily reconcile, and every row of an org at its

@@ -7,14 +7,15 @@ body for the named cell's own credential, so no email is ever in a URL:
   email's personal org;
 - `.../identity/add` {rows: [{email, org, role, verified}], t0?}, `.../identity/remove`
   {email, org, settled?} and `.../identity/check` {email, org}: an org's own cell writes its
-  rows, a settled remove keeping a row an add refreshed within the reconcile's grace, and
-  asks what admits an email to the org (`owner`, the owner row of a personal org; `domain`,
-  a domain the org verified);
+  rows and asks what admits an email to the org (`owner`, the owner row of a personal org;
+  `domain`, a domain the org verified);
 - `.../identity/reconcile_begin` {org} and `.../identity/reconcile_finish` {org, t0,
   keep_owner}: a cell's reconcile pass over one of its orgs;
 - `.../identity/domain_claim` {org, domain}, `.../identity/domains` {org} and
   `.../identity/domain_release` {org, domain}: an org's own cell records a mail domain the
   org verified, lists the org's, or releases one.
+
+A settled remove keeps a row an add refreshed within `identity.SETTLED_GRACE_S`.
 
 Each is under `/cells/v1/cells/<cell>`. A router of an earlier build answers them 404 with
 no code, which the cell answers as for an unreachable router. Each path's check of its body

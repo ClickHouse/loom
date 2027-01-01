@@ -9,7 +9,6 @@ import contextlib
 import json
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -21,19 +20,19 @@ from server.core import (
     org_admins,
     org_names,
     org_registry,
-    pg,
     pg_grants,
     pg_registry,
     request_work,
     shielded,
 )
 from server.core.errors import BackendUnavailableError
+from server.core.grant_sql import LIVE_GRANT
 from server.identity.workers import identity_index_reconcile
 from server.observability import metrics
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.claims_fake import memory_claims
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, rows_read, run
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 
 @pytest.fixture(autouse=True)
@@ -257,63 +256,6 @@ async def test_an_unreadable_holder_leaves_the_row_to_the_reconcile(
     assert router == [] and skipped == [1, 1]
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_live_email_grant_is_read_from_clickhouse(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    grants = (
-        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_by,"
-        " revoked_at, version, status, expires_at) VALUES"
-        " ('acme', 'docs', 'Inv@x.com', 'viewer', 'op', NULL, 1, 'active', NULL),"
-        " ('acme', 'docs', 'gone@x.com', 'viewer', 'op', now(), 1, 'active', NULL),"
-        " ('acme', 'docs', 'old@x.com', 'viewer', 'op', NULL, 1, 'active', now() - 60),"
-        " ('acme', 'docs', 'asked@x.com', 'viewer', 'op', NULL, 1, 'pending', NULL),"
-        " ('acme', 'docs', '\uff41\uff4e\uff4e@x.com', 'viewer', 'op', NULL, 1, 'active', NULL)"
-    )
-    client = LocalCH(ddl("namespace_grants"), grants)
-    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
-    assert await identity_index.granted("acme", " inv@X.com ")
-    # Under a spelling only NFKC folds, which the router keys as ann@x.com.
-    assert await identity_index.granted("acme", "Ann@x.com")
-    assert not await identity_index.granted("other", "inv@x.com")
-    for ended in ("gone@x.com", "old@x.com", "asked@x.com"):
-        assert not await identity_index.granted("acme", ended)
-
-
-# The address's one grant, revoked, so that `account_gone` and `grant_gone` each read who
-# still holds it in both tables.
-_REVOKED = (
-    "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_by,"
-    " revoked_at, version) VALUES ('o', 'docs', 'inv@x.com', 'viewer', 'op', now(), 1)"
-)
-# Other principals' grants and accounts.
-_OTHERS = (
-    "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_by, version)"
-    " SELECT 'o', 'docs', concat('member', toString(number)), 'viewer', 'op', 1"
-    " FROM numbers(500)",
-    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)"
-    " SELECT 'o', concat('home-member', toString(number)), concat('member', toString(number)),"
-    " concat('member', toString(number), '@x.com') FROM numbers(300)",
-)
-
-
-class _Counting:
-    """A client over the store kept under `path` that notes each statement's rows read on
-    the bound work, as the client notes a statement's summary (64 bytes a row)."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self.statements = 0
-
-    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
-        self.statements += 1
-        rows, read = rows_read(sql, params, path=self.path)
-        request_work.note_ch_summary(
-            {"read_rows": read, "read_bytes": 64 * read, "elapsed_ns": 1_000_000}
-        )
-        return rows[0] if rows else None
-
-
 async def _in_request(gone: Callable[[str, str], Awaitable[None]]) -> request_work.RequestWork:
     """The work `gone` of inv@x.com in org `o` counts on the HTTP request it runs in."""
     bag = request_work.RequestWork()
@@ -330,46 +272,17 @@ _GONE = [
 ]
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize(("gone", "removed"), _GONE)
-async def test_other_principals_rows_count_no_work_on_the_request(
-    monkeypatch: pytest.MonkeyPatch,
-    router: list[tuple[str, dict[str, Any]]],
-    tmp_path: Path,
-    gone: Callable[[str, str], Awaitable[None]],
-    removed: dict[str, Any],
-) -> None:
-    """Fails when the reads of who still holds an address count on the request that took it
-    off: under ClickHouse-only each takes in every account or every grant row of the org, so
-    its rows and bytes, and the `ch` part of `Server-Timing`, would tell the caller how many
-    other principals the org holds."""
-
-    async def counted(world: str, *others: str) -> tuple[tuple[int, int, int], int]:
-        """The request's statements, rows and bytes, and the statements the client ran."""
-        path = tmp_path / world
-        run([ddl("namespaces"), ddl("namespace_grants"), _REVOKED, *others], "SELECT 1", path=path)
-        client = _Counting(path)
-        monkeypatch.setattr("server.core.ch.get_client", lambda: client)
-        bag = await _in_request(gone)
-        return (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes), client.statements
-
-    alone, alone_statements = await counted("alone")
-    crowded, crowded_statements = await counted("crowded", *_OTHERS)
-    assert crowded == alone
-    # Both reads ran in each world.
-    assert alone_statements == crowded_statements == 2
-    assert router == [("remove", removed)] * 2
-
-
-@pytest.mark.parametrize(("gone", "removed"), _GONE)
-async def test_under_postgres_the_holders_reads_count_no_work_on_the_request(
+async def test_the_holders_reads_count_no_work_on_the_request(
     monkeypatch: pytest.MonkeyPatch,
     router: list[tuple[str, dict[str, Any]]],
     gone: Callable[[str, str], Awaitable[None]],
     removed: dict[str, Any],
 ) -> None:
-    """Under Postgres the reads run as private work too: the account read's rows are every
-    active account of the org whose address holds the key."""
+    """Fails when the reads of who still holds an address count on the request that took
+    it off: the account read's rows are every active account of the org whose address
+    holds the key, and the grant read's every grant of the org past ASCII, so the request's
+    figures would tell the caller about other principals of the org."""
     reads: list[Any] = []
 
     def noted(answer: Any) -> Callable[..., Awaitable[Any]]:
@@ -380,7 +293,6 @@ async def test_under_postgres_the_holders_reads_count_no_work_on_the_request(
 
         return read
 
-    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_grants, "subjects", noted([]))
     monkeypatch.setattr(pg_registry, "select", noted([]))
     bag = await _in_request(gone)
@@ -390,30 +302,32 @@ async def test_under_postgres_the_holders_reads_count_no_work_on_the_request(
 
 
 @pytest.mark.parametrize(
-    ("email", "narrowed"),
-    [("ann@x.com", True), ("\u00e5sa@x.com", False)],  # an ASCII address, and one past it
+    ("email", "match"),
+    # An ASCII address and one past it, each with a subject that keys as it.
+    [("ann@x.com", "\uff21NN@x.com"), ("\u00e5sa@x.com", " \u00c5SA@x.com ")],
 )
-async def test_under_postgres_a_grant_is_found_as_the_router_keys_its_subject(
-    monkeypatch: pytest.MonkeyPatch, email: str, narrowed: bool
+async def test_a_grant_is_found_as_the_router_keys_its_subject(
+    monkeypatch: pytest.MonkeyPatch, email: str, match: str
 ) -> None:
-    """The org's live grants are read, narrowed for an ASCII address to the subjects that
-    hold it once NFKC'd and ASCII-lowered, and each is compared as the router keys it, so a
-    spelling only NFKC folds still matches."""
+    """The org's live grants under the key's lower case, and those whose subject is past
+    ASCII, are read back, and each is compared as the router keys it: a spelling only NFKC
+    folds matches, and a subject that holds the key inside it does not."""
     asked: list[tuple[str, tuple[Any, ...]]] = []
-    stored = ["annie@x.com", "\uff21NN@x.com", " \u00c5SA@x.com "]
+    stored = ["\uff4a\uff4f\uff41\uff4e\uff4e@x.com"]  # joann@x.com once NFKC'd
 
     async def subjects(where: str, *args: Any) -> list[str]:
         asked.append((where, args))
         return stored
 
-    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_grants, "subjects", subjects)
+    assert not await identity_index.granted("acme", email.upper())
+    stored.append(match)
     assert await identity_index.granted("acme", email.upper())
-    stored.pop(1 if narrowed else 2)
-    assert not await identity_index.granted("acme", email)
     where, args = asked[0]
-    assert "org = $1" in where and "status = 'active'" in where
-    assert ("strpos(" in where, args) == (narrowed, ("acme", email) if narrowed else ("acme",))
+    assert where.startswith("org = $1 AND ")
+    assert LIVE_GRANT in where
+    assert pg_registry.folded_or_wide("subject", "$2") in where
+    assert args == ("acme", email)
 
 
 async def test_a_reactivated_account_posts_a_member_row_verified_when_linked(

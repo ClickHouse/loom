@@ -3,17 +3,17 @@
 replaces, and moves the org's grants generation; a versioned write keeps its version and
 yields to a newer row; the reads end a grant at its expiry; the in-use reads see a live
 grant, and an org whose only rows are grants; the email-to-org index sees a live grant
-stored under an address; SCIM's search of every org reads the indexes the migration made;
-the reader counts leave out a service account, an operator and, unless asked for, the
-public; the failover check counts the grant and registry rows naming a user written after an
-erasure; and, with the test ClickHouse (LOOM_CH_*), a user erasure deletes the user's rows
-with its step's mark, blanks the rows the user issued and deletes the frozen ClickHouse rows
-naming the user, a revoke another process writes is refused here within a second with no
-ClickHouse statement on the grants, the boot copy takes every ClickHouse row, revoked and
-pending ones too, skips a subject Postgres cannot store and leaves the ClickHouse rows,
-which a copy after a Postgres restore to before it takes again, a person's membership rows
-and the rows it owns are read from the heads, and so are the requests the approvals list
-reads, a restricted namespace's included."""
+stored under an address, on the subject indexes; SCIM's search of every org reads the
+indexes the migration made; the reader counts leave out a service account, an operator and,
+unless asked for, the public; the failover check counts the grant and registry rows naming a
+user written after an erasure; and, with the test ClickHouse (LOOM_CH_*), a user erasure
+deletes the user's rows with its step's mark, blanks the rows the user issued and deletes
+the frozen ClickHouse rows naming the user, a revoke another process writes is refused here
+within a second with no ClickHouse statement on the grants, the boot copy takes every
+ClickHouse row, revoked and pending ones too, skips a subject Postgres cannot store and
+leaves the ClickHouse rows, which a copy after a Postgres restore to before it takes again,
+a person's membership rows and the rows it owns are read from the heads, and so are the
+requests the approvals list reads, a restricted namespace's included."""
 
 from __future__ import annotations
 
@@ -243,6 +243,43 @@ async def test_the_index_reads_a_live_grant_stored_under_an_address(dsn: str) ->
     assert not await identity_index.granted(unique_org("grants-none"), "ann@example.com")
     for subject in ("gone@example.com", "ended@example.com", "asked@example.com"):
         assert not await identity_index.granted(ORG, subject)
+
+
+async def test_the_index_read_of_a_grant_takes_the_address_and_wide_subject_indexes(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read finds an ASCII subject on `namespace_grants_by_subject` and the org's
+    subjects past ASCII on `namespace_grants_wide_subjects`, in a custom plan and in the
+    generic one a cached statement may take, never by reading every row of the org."""
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+    subjects = pg_grants.subjects
+
+    async def noted(where: str, *args: Any) -> list[str]:
+        asked.append((where, args))
+        return await subjects(where, *args)
+
+    monkeypatch.setattr(pg_grants, "subjects", noted)
+    assert not await identity_index.granted(ORG, "ann@example.com")
+    [(where, args)] = asked
+    assert args == (ORG, "ann@example.com")
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute(
+            "INSERT INTO loom.namespace_grants (org, namespace, subject) SELECT $1, 'ns' || g,"
+            " 'user' || g || '@example.com' FROM generate_series(1, 2000) AS g",
+            ORG,
+        )
+        await conn.execute("ANALYZE loom.namespace_grants")
+        read = f"SELECT subject FROM loom.namespace_grants WHERE {where}"
+        await conn.execute(f"PREPARE granted(text, text) AS {read}")
+        for mode in ("force_custom_plan", "force_generic_plan"):
+            await conn.execute(f"SET plan_cache_mode = {mode}")
+            explained = await conn.fetch(f"EXPLAIN EXECUTE granted('{ORG}', 'ann@example.com')")
+            plan = "\n".join(r[0] for r in explained)
+            assert "namespace_grants_by_subject" in plan, plan
+            assert "namespace_grants_wide_subjects" in plan, plan
+    finally:
+        await conn.close()
 
 
 async def test_the_reader_counts_take_the_public_only_while_asked_for(dsn: str) -> None:
