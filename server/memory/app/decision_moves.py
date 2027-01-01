@@ -64,15 +64,20 @@ none, and a key whose request the target lacks stays `purging`. A move of a key 
 `purging` while the source's head stands, over the copy the earlier move landed, keeps that
 stamp, copies the requests above it alone, as a carry does, and then raises it
 (`_move_stamps`): a request the target lacks at or below it was deleted there since, as a
-redaction of the copy deletes them. An ask or a person's
-decision reads the memory's head again and draws its version once its write holds its place
-(`change_requests.suggest`), which the purge's delete of the head comes before or waits for,
-so none lands in the source once the deletes ran. A decision's address names the store that
-holds it and its key, so the purge sends each link another decision holds to the decision's
-source address with its target address (`purge_keys`'s `moved_to` and `renamed`), whichever
-store that decision is in and whenever it moves. A confirmed move leaves a hash-only
-`decision.version` audit row (action `moved`). `MOVE_TABLES` says what becomes of each table
-the purge deletes from.
+redaction of the copy deletes them. Its other copies count from the same stamp
+(`_write_target`): a search document, proposal or code link the target lacks is copied only
+when the source wrote it since, a record only when the source first wrote it since, a
+chunk, which carries no version, only while live and created since, and one the target
+holds takes the source's later state of it, except a code link, whose suggestion a
+redaction blanks in place at the link's version; so nothing a redaction of the copy
+removed comes back. An ask or a person's decision reads the memory's head again and draws
+its version once its write holds its place (`change_requests.suggest`), which the purge's
+delete of the head comes before or waits for, so none lands in the source once the deletes
+ran. A decision's address names the store that holds it and its key, so the purge sends
+each link another decision holds to the decision's source address with its target address
+(`purge_keys`'s `moved_to` and `renamed`), whichever store that decision is in and whenever
+it moves. A confirmed move leaves a hash-only `decision.version` audit row (action
+`moved`). `MOVE_TABLES` says what becomes of each table the purge deletes from.
 
 A move that stops after its copy began and before the source's deletes ran removes what it
 copied under the same leases (`_remove_held_strays`), a link to the copy naming the
@@ -84,7 +89,8 @@ none where none is stored: a copy holding one the source lacks is then left.
 Each removal is purged again while it is not confirmed, and one left unconfirmed is found
 again by its rows or its edges. A repeat runs every copy again, each landing on what the
 target holds (the versions and records copy only what it lacks or the source wrote
-since), so a move stopped between its copies and its purge completes with no duplicate;
+since, and over a landed copy every copy only what the source wrote since), so a move
+stopped between its copies and its purge completes with no duplicate;
 a widening also purges a move whose source rows are already gone. A widening starts new
 retires and moves for `SWITCH_BUDGET_S` and leaves the rest to the next assignment.
 """
@@ -97,6 +103,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
@@ -105,7 +112,9 @@ from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import control_state, label_scope, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client, own_write_reads
+from server.core.datetimes import as_aware_utc
 from server.core.errors import OverloadedError
+from server.core.hashing import hash_text
 from server.core.naming import shadow_of
 from server.knowledge.app import document_state
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, mirror_uri_suffix
@@ -1151,16 +1160,27 @@ async def require_delivered(
 
 
 async def _copy_search(
-    org: str, memory_key: str, *, from_store: str, to_store: str, to_key: str
+    org: str,
+    memory_key: str,
+    *,
+    from_store: str,
+    to_store: str,
+    to_key: str,
+    since: int | None = None,
 ) -> None:
     """The key's search documents and a long value's chunks, again in the target at
     `to_key` through the paths that write their index copies with them; the chunks under
     the session that key derives (`set_chunk_session_id`). A search document keeps the
     vector of the key it was embedded at: a decision's key is a digest, read by no
-    reader."""
+    reader. With `since`, the stamp before the copy an earlier move landed, only those the
+    source wrote since (`_written_since`, `_chunks_since`)."""
     with decision_reads(), own_write_reads():
         documents = await store.embedding_rows(org, from_store, memory_key)
         chunks = await store.chunk_rows(org, from_store, memory_key)
+        if since is not None:
+            there = await store.embedding_rows(org, to_store, to_key)
+            documents = _written_since(documents, there, since, key=_document)
+            chunks = _chunks_since(chunks, await store.chunk_rows(org, to_store, to_key), since)
     if documents:
         await insert_embedding_rows(
             [{**r, "namespace": to_store, "memory_key": to_key} for r in documents]
@@ -1183,6 +1203,65 @@ async def _copy_search(
         )
 
 
+def _document(row: Mapping[str, Any]) -> tuple[str, str]:
+    """A search document's place at its key: its scope and its model."""
+    return str(row["scope"]), str(row["embedding_model"])
+
+
+def _proposal(row: Mapping[str, Any]) -> str:
+    return str(row["proposal_id"])
+
+
+def _written_since[R: Mapping[str, Any], K](
+    rows: Iterable[R],
+    there: Iterable[Mapping[str, Any]],
+    since: int,
+    *,
+    key: Callable[[Mapping[str, Any]], K],
+) -> list[R]:
+    """The source's `rows` a copy over the copy an earlier move landed writes: each written
+    at a version above `since`, that move's stamp, and each the target holds (`there`, by
+    `key`) at an older version, the source's later state of a row the target holds, such as
+    a proposal a person decided since, written at the version read + 1. One the source held
+    at or below the stamp that the target lacks was in the target once that copy landed,
+    and a write there, such as a redaction, deleted it since."""
+    held = {key(r): int(r["version"]) for r in there}
+
+    def wanted(row: R) -> bool:
+        version, at = int(row["version"]), key(row)
+        return version > since or (at in held and held[at] < version)
+
+    return [r for r in rows if wanted(r)]
+
+
+def _chunks_since[R: Mapping[str, Any]](
+    rows: Iterable[R], there: Iterable[Mapping[str, Any]], since: int
+) -> list[R]:
+    """The source's chunks `rows` a copy over the copy an earlier move landed writes. A
+    chunk carries no version, but its key holds the hash of its text: one the target holds
+    at the same index and hash (`there`) holds no text the target lacks, so the source's
+    state of it is written, such as the tombstone a later value's write left; one the
+    target lacks is written only while live and created in a later second than `since`,
+    that move's stamp, as a value written since leaves its chunks. Any other, an earlier
+    value's chunk a redaction there deleted among them, is not."""
+
+    def place(row: Mapping[str, Any]) -> tuple[int, str]:
+        return int(row["chunk_index"]), hash_text(row["content_sha256"])
+
+    held = {place(r) for r in there}
+    after = datetime.fromtimestamp(since // 1_000_000_000 + 1, UTC)
+    return [
+        r
+        for r in rows
+        if place(r) in held
+        or (
+            r["tombstoned_at"] is None
+            and (created := as_aware_utc(r["created_at"])) is not None
+            and created >= after
+        )
+    ]
+
+
 async def _copy_proposals(
     org: str,
     memory_key: str,
@@ -1191,9 +1270,16 @@ async def _copy_proposals(
     to_store: str,
     to_key: str,
     set_keys: Mapping[str, Any],
+    since: int | None = None,
 ) -> None:
+    """The key's proposals, again in the target at `to_key`, each record JSON's scope keys
+    set as the records' (`set_keys`); with `since`, the stamp before the copy an earlier
+    move landed, only those the source wrote since (`_written_since`)."""
     with decision_reads(), own_write_reads():
         rows = await store.proposal_rows(org, from_store, memory_key)
+        if since is not None:
+            there = await store.proposal_rows(org, to_store, to_key)
+            rows = _written_since(rows, there, since, key=_proposal)
     await store.insert_proposals(
         [
             {
@@ -1219,20 +1305,26 @@ async def _copy_keyed(
     to_key: str,
     scope: str,
     stamp: int,
-    asks_since: int | None = None,
+    landed: int | None = None,
 ) -> None:
     """The keyed copies of the key at `to_key`, its change requests last among them, those
     at a version no newer than the move's `stamp` and, over a copy an earlier move landed,
-    newer than `asks_since`, the stamp that move stored for the source's checks, as a carry
-    copies them (`_carry_key`), with their asks' labels (`_with_ask_labels`), then the
-    edges, only once every other one wrote whole (`store.copy_rows`): RuntimeError naming
-    what wrote short, so no edge stands at the target beside rows written short. A request
-    above the stamp is left to the purge's check, which finds the target lacks it and
-    carries it (`_carry_asks`)."""
+    newer than `landed`, the stamp that move stored for the source's checks, as a carry
+    copies them (`_carry_key`), with their asks' labels (`_with_ask_labels`), and there its
+    code links written since that stamp alone, then the edges, only once every other one
+    wrote whole (`store.copy_rows`): RuntimeError naming what wrote short, so no edge
+    stands at the target beside rows written short. A request above the stamp is left to
+    the purge's check, which finds the target lacks it and carries it (`_carry_asks`)."""
 
     async def rows() -> None:
         short = await store.copy_rows(
-            org, memory_key, ids, from_namespace=from_store, to_namespace=to_store, to_key=to_key
+            org,
+            memory_key,
+            ids,
+            from_namespace=from_store,
+            to_namespace=to_store,
+            to_key=to_key,
+            since=landed,
         )
         if not await store.copy_change_requests(
             org,
@@ -1240,7 +1332,7 @@ async def _copy_keyed(
             from_namespace=from_store,
             to_namespace=to_store,
             to_key=to_key,
-            since=asks_since,
+            since=landed,
             until=stamp,
         ):
             short.append("loom.memory_change_requests")
@@ -1471,16 +1563,21 @@ async def _write_target(
     to_key: str,
     set_keys: Mapping[str, Any],
     stamp: int,
-    asks_since: int | None = None,
+    landed: int | None = None,
 ) -> _Copied:
     """Steps one to three of a move of the decision `head` heads to `to_key`, under its
     review lease, which the caller holds: unless refused, every memory version, its search
     documents, its proposals, the keyed rows, the change requests at or below the move's
-    `stamp` among them (over a landed copy, those above `asks_since` alone: `_copy_keyed`),
-    its edges and, last, its records, with the scope links it holds at the source. The
-    records go last so that a move stopped before them holds none at the target: an older
-    build takes records stating a part's versions at their times for its own copy of that
-    part, and would purge the collection's decision onto it (rolling-upgrade rule 1124).
+    `stamp` among them, its edges and, last, its records, with the scope links it holds at
+    the source. Over the copy an earlier move landed, `landed` is that move's stamp for the
+    source's checks (`_move_stamps`), and the search documents, chunks, proposals, code
+    links, change requests and records are those the source wrote since alone: one the
+    source held then that the target lacks was deleted there since, as a redaction of the
+    copy deletes them (the versions copy only what the target lacks, the edges and the
+    review records only where it holds none). The records go last so that a move stopped
+    before them holds none at the target: an older build takes records stating a part's
+    versions at their times for its own copy of that part, and would purge the
+    collection's decision onto it (rolling-upgrade rule 1124).
     Their checks run first (`records.check_copy`), as the versions' reads and the
     authority's delivery check do (`_versions_to_copy`), so a target another decision's
     active record holds is refused, and a version the journal has not delivered answers
@@ -1518,7 +1615,9 @@ async def _write_target(
         # One insert each, through the authority's own path.
         for copy in versions.rows:
             await insert_memory_versions([copy])
-        await _copy_search(org, memory_key, from_store=from_store, to_store=to_store, to_key=to_key)
+        await _copy_search(
+            org, memory_key, from_store=from_store, to_store=to_store, to_key=to_key, since=landed
+        )
         await _copy_proposals(
             org,
             memory_key,
@@ -1526,6 +1625,7 @@ async def _write_target(
             to_store=to_store,
             to_key=to_key,
             set_keys=set_keys,
+            since=landed,
         )
         scope = str(set_keys.get("scope") or "")
         await _copy_keyed(
@@ -1537,7 +1637,7 @@ async def _write_target(
             to_key=to_key,
             scope=scope,
             stamp=stamp,
-            asks_since=asks_since,
+            landed=landed,
         )
         await records.copy_records(
             org,
@@ -1546,6 +1646,7 @@ async def _write_target(
             to_namespace=to_store,
             to_key=to_key,
             set_keys=set_keys,
+            since=landed,
         )
     except records.CopyRefused:
         return _Copied("refused", wrote=True)
@@ -1904,7 +2005,7 @@ async def _move_held(
                 to_key=at[k],
                 set_keys=set_keys,
                 stamp=since,
-                asks_since=over.get(k),
+                landed=over.get(k),
             )
             for k, row in todo.items()
         ),

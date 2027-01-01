@@ -2855,9 +2855,10 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     whether a kept decision's documents have a copy in the mirror or the collection, a key
     with no row at the source and no copy at the target, the keys whose copy landed,
     the copies a stopped move left, by their rows and their edges, the key's memory
-    versions, every keyed copy's count, the count of the change requests a move carries
-    once its purge found the target lacks them, and the records a copy reads at both
-    ends."""
+    versions, every keyed copy's count, over a landed copy too, the count of the change
+    requests a move carries once its purge found the target lacks them, the search
+    documents, chunks and proposals a copy over a landed copy reads at both ends, and the
+    records a copy reads at both ends."""
     m = decision_moves
     stores = {"from_store": "team-items", "to_store": "team"}
     record_id = "00000000-0000-4000-8000-00000000000b"
@@ -2893,9 +2894,12 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         patch.setattr(lease_writes, "fenced_many", open_fence)
         patch.setattr(m, "_raise_stamps", unraised)
         await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="", stamp=1)
+        await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="", stamp=1, landed=1)
         stamps = m._Stamps.held("team-items", {mid: m._Stamp(1)}, {"k": mid})
         carried = await m._carry_asks("acme", {"k": [mid]}, **stores, renamed={}, stamps=stamps)
     assert carried == {"k"}
+    await m._copy_search("acme", "k", **stores, to_key="k", since=1)
+    await m._copy_proposals("acme", "k", **stores, to_key="k", set_keys=m.WIDENED, since=1)
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any

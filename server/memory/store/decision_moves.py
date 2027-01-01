@@ -16,12 +16,14 @@ the stored one in its filter, and is counted first: a copy whose insert wrote fe
 than the count is named, and the move stops before the source is purged. Each copy is keyed:
 the `ReplacingMergeTree` tables keep one row a key and version, so a repeat lands on the
 rows it wrote, and the review records, a plain `MergeTree`, are copied only where the target
-holds no review of that id. The edges are copied after every other keyed row, in one
-statement, and before the records, which a move copies last: a target that holds the
-decision's edges holds every copied row but the records, and one that holds its records
-too holds the whole copy. A `deleted` edge is not copied: it records what left the source
-at the key, a decision purged for good there or one that moved away, and counts, if at
-all, only there."""
+holds no review of that id. Over a copy an earlier move landed, the code links are copied
+only where written since that move's stamp: a redaction there blanks a link's suggestion in
+place, at the link's version, which the source's row at that version would win over. The
+edges are copied after every other keyed row, in one statement, and before the records,
+which a move copies last: a target that holds the decision's edges holds every copied row
+but the records, and one that holds its records too holds the whole copy. A `deleted` edge
+is not copied: it records what left the source at the key, a decision purged for good there
+or one that moved away, and counts, if at all, only there."""
 
 from __future__ import annotations
 
@@ -171,14 +173,21 @@ _BY_KEY: Final = (
     _Copy("loom.decision_rederivations", f"{_OWN_KEY} AND state = '{REDERIVE_PENDING}'"),
 )
 # The reference rows copied by every memory id the key held.
-_BY_IDS: Final = tuple(
+_CODE_LINKS: Final = _Copy("loom.memory_code_links", _OF_IDS)
+_REFS: Final = tuple(
     _Copy(table, _OF_IDS)
     for table in (
-        "loom.memory_code_links",
         "loom.memory_event_refs",
         "loom.memory_instruction_refs",
         "loom.memory_belief_sources",
     )
+)
+_BY_IDS: Final = (_CODE_LINKS, *_REFS)
+# Over a copy an earlier move landed, the code links written since its stamp alone: a
+# redaction there blanks a link's suggestion in place, at the link's version, and the
+# source's row at that version would win over the blanked one.
+_CODE_LINKS_SINCE: Final = _Copy(
+    "loom.memory_code_links", f"{_OF_IDS} AND version > {{since:UInt64}}"
 )
 # Each change request of the ids as it stood at a stamp ({until}): the newest row at or
 # below it of each memory id, change and requester, as the table keeps them. Read without
@@ -451,19 +460,27 @@ async def copy_rows(
     from_namespace: str,
     to_namespace: str,
     to_key: str,
+    since: int | None = None,
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The rows of the key no writer's own path copies, again in `to_namespace` at
     `to_key`: its review records, lexical statistics, folded rows, pending re-derivations
     and the reference rows of every id in `memory_ids` but their change requests, which
-    `copy_change_requests` copies. The tables whose copy wrote fewer rows than the source
-    holds."""
+    `copy_change_requests` copies; with `since`, the stamp before the copy an earlier move
+    landed, the code links written above it alone (`_CODE_LINKS_SINCE`). The tables whose
+    copy wrote fewer rows than the source holds."""
     client = ch or _default_client()
     params = _params(org, from_namespace, memory_key) | {"to": to_namespace, "to_key": to_key}
     ids = sorted(set(memory_ids))
     copies = [(c, params) for c in _BY_KEY]
     if ids:
-        copies += [(c, params | {"ids": ids}) for c in (*_BY_IDS, _REVIEWS)]
+        of_ids = params | {"ids": ids}
+        links = (
+            (_CODE_LINKS, of_ids)
+            if since is None
+            else (_CODE_LINKS_SINCE, of_ids | {"since": since})
+        )
+        copies += [links, *((c, of_ids) for c in (*_REFS, _REVIEWS))]
     return [c.table for c, p in copies if not await _whole(client, c, p)]
 
 

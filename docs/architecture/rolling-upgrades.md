@@ -38822,6 +38822,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_org_deletion.py` and `tests/unit/test_cell_move_remove.py` check N's
       side; the mixed-version gate does not check this rule.
 
+1443. **A decision move over the copy an earlier move landed writes nothing a redaction of
+      that copy removed** (no migration, no setting, no wire field, no stored field). On N a
+      move of a key left `purging` while its source's head stands, over the copy an earlier
+      move landed, bounds every copy by the stamp it keeps (rule 1442): a search document,
+      proposal, code link or change request the target lacks is copied only when the
+      source wrote it above the stamp, a record only when the source first wrote it since
+      (above the stamp, and created no earlier than the stamp's second), a chunk only while
+      live and created in a later second than the stamp, and a search document, proposal or
+      chunk the target holds takes the source's later state of it. So a row a redaction of
+      the copy deleted in the target, or a code link's suggestion it blanked in place, is
+      not written back from the source. N-1's move over a landed copy copies the source's
+      search documents, chunks, proposals, code links and records whole, so while N-1
+      serves, a repeat an N-1 process runs writes them back. Both builds hold the decision's
+      review lease through a move, so no N-1 and N move of one decision overlap; the rows N
+      writes are rows N-1 writes, the stamp is the one rule 1442 stores, and a rollback
+      needs no step. `tests/unit/test_decision_moves.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
