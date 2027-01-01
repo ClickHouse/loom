@@ -37380,7 +37380,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reliance_keys.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1395. **A `repo` list of `knowledge.list` takes a derived shadow's name among its
+1402. **A `repo` list of `knowledge.list` takes a derived shadow's name among its
       candidates for the shadow's target, and places a namespace at the first of its
       names that holds a mark the caller is served** (no migration, no setting, no stored
       form, no wire field; `marks_read._readable_namespaces` gates a page's names by
