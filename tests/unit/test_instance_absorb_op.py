@@ -2542,10 +2542,10 @@ class _GoesOn(Exception):
 
 
 class _PostgresSide:
-    """A Postgres side whose copy committed `copied` orgs, or none."""
+    """A Postgres side whose copy committed `orgs`, or none."""
 
-    def __init__(self, copied: list[str] | None = None) -> None:
-        self.orgs = copied
+    def __init__(self, orgs: list[str] | None = None) -> None:
+        self.orgs = orgs
 
     def copied(self, absorb_id: str) -> bool:
         return self.orgs is not None
@@ -2556,16 +2556,16 @@ class _PostgresSide:
 
 # The refusal of the org a call naming none acts in (`ia._refuse_default_org`), 'acme'.
 _DEFAULT_ORG_REFUSAL = (
-    "every call that names no org acts in org 'acme' here (self_signup_org: with auth off "
-    "each call without a token, with auth on a `*` token's), and an absorb lands orgs that "
-    "are new here: set self_signup_org on every process here to a name no org uses and keep "
-    "it until the absorb lands"
+    "every call that names no org acts in org 'acme' here (LOOM_SELF_SIGNUP_ORG: with auth "
+    "off each call without a token, with auth on a `*` token's), and an absorb lands orgs "
+    "that are new here: set it on every process here to a name no org uses and keep it until "
+    "the absorb's orgs are served here"
 )
 
 
 def _absorb_of_the_default_org(
-    monkeypatch: pytest.MonkeyPatch, side: Any, auth_on: bool
-) -> tuple[Callable[..., None], dict[str, list[str]], dict[str, dict[str, Any]]]:
+    monkeypatch: pytest.MonkeyPatch, side: _PostgresSide | None, auth_on: bool = False
+) -> tuple[Callable[..., None], dict[str, list[str]], dict[str, dict[tuple[str, str], cc.Done]]]:
     """An `absorb` of a source holding acme and sandbox where self_signup_org is acme, whose
     pass raises `_GoesOn` past its refusals; with the claims and records it reads."""
 
@@ -2573,7 +2573,7 @@ def _absorb_of_the_default_org(
         raise _GoesOn
 
     begun: dict[str, list[str]] = {}
-    records: dict[str, dict[str, Any]] = {}
+    records: dict[str, dict[tuple[str, str], cc.Done]] = {}
     monkeypatch.setattr(settings, "self_signup_org", "acme")
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: auth_on)
     checked = _checked(side, held=("acme", "sandbox"))
@@ -2636,33 +2636,26 @@ def test_every_pass_refuses_the_org_a_call_naming_none_acts_in_whatever_auth_say
         assert str(refused.value) == first
 
 
-@pytest.mark.parametrize("auth_on", [False, True])
-def test_a_refused_pass_of_an_absorb_served_here_offers_no_abandon_and_no_rename(
-    monkeypatch: pytest.MonkeyPatch, auth_on: bool
+def test_a_pass_of_an_absorb_whose_postgres_copy_committed_is_not_refused(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the refusal of `self_signup_org` offers a way no pass can take once the
-    absorb's Postgres copy committed and its orgs are served here: no abandon lets it go,
-    and `--as-org` is ClickHouse's alone. It waits for the setting alone."""
+    """Fails when a pass refuses `self_signup_org` once the absorb's Postgres copy committed:
+    its orgs are served here from then on, and no pass deletes a row of theirs here."""
     absorb, begun, records = _absorb_of_the_default_org(
-        monkeypatch, _PostgresSide(["acme", "sandbox"]), auth_on
+        monkeypatch, _PostgresSide(["acme", "sandbox"])
     )
     key = "absorb:d:acme,sandbox"
     records[key] = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme", "sandbox"]), 1, 0)}
     begun[key] = ["acme", "sandbox"]
-    with pytest.raises(ia.AbsorbRefused) as refused:
+    with pytest.raises(_GoesOn):
         absorb("acme", "sandbox")
-    assert str(refused.value) == _DEFAULT_ORG_REFUSAL
 
 
-@pytest.mark.parametrize("auth_on", [False, True])
-def test_a_pass_of_a_landed_absorb_is_not_refused_whatever_auth_says(
-    monkeypatch: pytest.MonkeyPatch, auth_on: bool
-) -> None:
+def test_a_pass_of_a_landed_absorb_is_not_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a pass of an absorb that landed `self_signup_org` is refused: it only
     finishes its fence and deletes nothing here."""
     key = "absorb:d:acme"
     monkeypatch.setattr(settings, "self_signup_org", "acme")
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: auth_on)
     monkeypatch.setattr(ia, "_checked", lambda request, say: _checked())
     monkeypatch.setattr(
         cc,
