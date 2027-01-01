@@ -35413,7 +35413,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_same_key_label_scope.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1338. **A batch's audit row names no merge or refusal that turns on a peer some reader of its
+1341. **A batch's audit row names no merge or refusal that turns on a peer some reader of its
       namespace may not read** (no migration, setting, stored form or wire field;
       `ConflictResult.unlabelled` in `conflicts.check_on_commit`, `BulkVerdictPlan.file`,
       `bulk_set._audit_bulk_write`). The audit row of a `memory.bulk_set`, `memory.import`
