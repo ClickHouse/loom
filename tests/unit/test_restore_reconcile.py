@@ -70,7 +70,6 @@ from tests.unit.test_redact_anonymized_version import (
     _ready,
     _redact_versions,
     _StatefulLocalCH,
-    _under,
 )
 from tests.unit.test_redact_anonymized_version import _held as _versions_held
 
@@ -1903,9 +1902,9 @@ def test_a_replayed_redaction_of_a_version_an_expiry_stamped_names_no_reason_and
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_redactions_clickhouse_lists_hold_an_expirys_version_only_where_a_redaction_scrubbed_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_the_redactions_clickhouse_lists_hold_an_expirys_version_only_where_a_redaction_scrubbed_it() -> (
+    None
+):
     """`redaction.redacted_since` over a key that holds the version an `anonymize` expiry
     wrote, the tombstone a delete wrote over it, which carries the expiry's stamp, and a
     later copy a redaction scrubbed: it lists the copy alone. Once a redaction scrubbed
@@ -1926,7 +1925,6 @@ async def test_the_redactions_clickhouse_lists_hold_an_expirys_version_only_wher
     copy = ("o", _MID, 4, _FIRST_REASON)
     assert await listed() == [copy]
 
-    _under(monkeypatch, "clickhouse", copies=[3, 4])
     assert await _redact_versions(ch, 2, head=None) == [3, 4]
 
     assert await listed() == [copy, ("o", _MID, 2, stamped), ("o", _MID, 3, stamped)]
