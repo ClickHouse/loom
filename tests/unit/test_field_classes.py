@@ -1255,9 +1255,8 @@ def test_a_heading_line_begins_with_one_to_six_hashes_and_a_blank_or_a_tab(
     assert m.classes == ({"customer_id"} if masked else set())
 
 
-# How a line of a text starts, with whether that makes it a heading line, and how it goes
-# on: a value with letters written after it, before it, on both sides and on neither, and
-# two values, each inside a longer word.
+# How a line of a text starts, with whether that makes it a heading line, and how it
+# goes on.
 _LINE_STARTS = [
     ("# ", True),
     ("## ", True),
