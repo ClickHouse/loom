@@ -1436,6 +1436,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the mirror cites, whatever its labels, which tells a mining's review records from a "
         "copy's: it serves no row"
     ),
+    "server.memory.store.decision_sources:shadow_keys": (
+        "the lineage worker's read of the extractor's keys under a namespace's derived shadow "
+        "with their edges under the namespace, whatever their labels: a worker's read with no "
+        "caller, which finds the rows a purge of the namespace's name alone left there; it "
+        "returns keys, memory ids, versions and edge causes, never text, and a key it left "
+        "out would keep a purged decision's text in the shadow"
+    ),
     "server.memory.store.decision_purge:versions_stating": (
         "the decision cascade's read of the memory versions of an extractor's decision key "
         "under the namespace's derived shadow that state a text a privacy removal takes, "

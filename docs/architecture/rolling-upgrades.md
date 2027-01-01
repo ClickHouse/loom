@@ -38485,34 +38485,95 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_residue.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1434. **A decision move's purge of its source takes the decision's rows under the source's
+1434. **The lineage worker purges the rows a purge of the namespace's name alone left in
+      its derived shadow, and a purge that keeps a restored row there marks its edges**
+      (no migration, no setting, no wire field; `decision_residue.sweep`,
+      `decision_sources.shadow_keys`, `decision_purge.purge_decisions`' `kept_there` and
+      `restored`, `decision_purge.purge_other_name`'s `held_at`,
+      `decision_cascade._residue_leg`).
+      This rule lands in the same release as rule 1433, so the build before N has
+      neither. N's lineage worker reads each namespace's derived shadow, a page of 2,000
+      of the extractor's keys a turn, at a process's first turn of the namespace, at each
+      turn while the last one cut its page or left a key, and every six hours; a cut page
+      marks the pass behind, so a shadow of n extractor keys is read in n / 2,000 passes,
+      rounded up, at the worker's behind interval, a key left on the last page reads that
+      page again at the next turn, and a restart reads the shadow again from its first
+      key. It purges there each key every edge of which under the namespace reads
+      `deleted`, one of them naming the memory id of its newest version there, none a
+      decision move's and none marked kept by a restore, whose newest version there is
+      over an hour old and whose head stands at that version, unless a person or a process
+      stands behind its served row there and the cause is neither a provider's terms nor
+      the orphaned purge; such a row stays, and under a privacy cause its history there
+      loses the texts the extractor wrote, its own text kept as decided and as proposed.
+      Under a provider's terms the rows derived from the decision go first. Each head it
+      takes is audited `deleted` under its row's label and counted in the pass's
+      `deleted`. N's cascade and expiry, where they keep the row a person stands behind
+      there and purge the namespace's name alone (rule 1433), write a restore the row's
+      own `kept` edge records, whatever reason comes first, to `kept_by` of the edges
+      they write `deleted`, since the row cannot show it; any other row they keep is
+      judged from the row at each turn and goes once nothing freezes it. N-1 keeps no row beside a purge and writes no `kept_by` on a
+      `deleted` edge, so every row a restore keeps there carries its mark when N reads it.
+      N-1 reads no shadow, and its purges take the namespace's name alone, so while both
+      builds serve, a decision an N-1 replica purged stays served to the shadow's readers,
+      with its text in the shadow's history, until N's worker next reads the namespace: at
+      most six hours after its last reading, and the passes its pages take. N reads at its
+      first turn of each namespace what every purge before the upgrade left there; such a
+      row carries no restore the pass can read, so a pin, an attestation, an edit or an
+      outcome on the row keeps it. A speaker erasure that completes in that time can be
+      reported clean while such a row quotes the person: it finds a decision through the
+      edges that serve it, and a `deleted` edge keeps no address. Neither build finds the
+      rows a purge under an erasure cause left there, since such a purge deletes every
+      edge of its keys. A turn an N-1 worker takes of a namespace reads no page, and N
+      reads the namespace at its own next turn. A rollback needs no step: N-1 leaves the
+      rows its purges leave, reads no `kept_by` of a `deleted` edge, and N purges those
+      rows once it serves again.
+      `tests/unit/test_decision_shadow_residue.py`,
+      `tests/unit/test_decision_cascade_backfill.py`
+      (`test_the_cascade_sweeps_when_its_documents_or_mark_move`),
+      `tests/unit/test_decision_cascade_legs.py`
+      (`test_a_decision_stored_in_the_shadow_is_judged_by_its_row_there`),
+      `tests/unit/test_decision_rederive.py`
+      (`test_an_expiry_leaves_the_row_under_the_other_name_a_person_stands_behind`) and
+      `tests/unit/test_decision_purge.py`
+      (`test_a_purge_under_the_other_name_over_a_head_written_since_deletes_nothing`) check
+      N's side; the mixed-version gate does not check this rule.
+
+1435. **A decision move's purge of its source takes the decision's rows under the source's
       derived shadow, all but a served row there a person or a process stands behind** (no
       migration, no setting, no wire field; `decision_moves._apart`,
       `decision_moves._redacted_there`, `decision_moves._purge`,
-      `decision_moves.purge_moved`, `decision_purge.purge_keys`,
-      `decision_purge._purge_other_name`). A labelled write of an earlier build stored some
-      decisions in the namespace's derived shadow with their identity and id. On N, the
-      purge a move runs at its source after its copy, the one a later call finishes once
-      the source's rows are gone (`decision_moves._finish_gone`), and a narrowing's purge of
-      a decision it split take each key's rows under the source's shadow's name too: the
-      history under a move back's tombstone, another hand's tombstone, a row in a status no
-      verdict judges, and a served row no one stands behind. Before its deletes N reads each
-      key's newest row there, one statement a purge, and for a served one the key's edges
-      and the author of its content, and it keeps a served row a person or a process stands
-      behind, as the cascade's delete keeps one, with the key confirmed; each purge call
-      then runs a residue check there too. Under a row it keeps, N first redacts from that
-      row's history the memory versions that state a text of the decision's records or of
-      its memory versions under the source's name, the row's own text kept, as the
-      cascade's delete does: a read of the decision's records and versions, one of the
-      versions there, the redaction's mutations and the read again. While a version is
-      left it deletes nothing of the key and leaves it unconfirmed. The deletes there run
-      only while the row there stands at the version read, so a pin written since keeps
-      the row and leaves the key unconfirmed with its edges standing. N-1 purges the
-      source's name alone and confirms the key, so a decision N-1 moves keeps its rows
-      under the source's shadow, its edges written `deleted`, and a kept row's history
-      keeps the decision's texts, where no later pass on N finds them; the same holds for
-      every decision moved before the upgrade. A move N-1 left unconfirmed that N finishes takes
-      both names; one N left unconfirmed that N-1 finishes takes the source's name alone and
+      `decision_moves.purge_moved`, `decision_purge.purge_keys`' `kept_there` and
+      `restored`, `decision_purge._purge_other_name`). A labelled write of an earlier build
+      stored some decisions in the namespace's derived shadow with their identity and id.
+      On N, the purge a move runs at its source after its copy, the one a later call
+      finishes once the source's rows are gone (`decision_moves._finish_gone`), and a
+      narrowing's purge of a decision it split take each key's rows under the source's
+      shadow's name too: the history under a move back's tombstone, another hand's
+      tombstone, a row in a status no verdict judges, and a served row no one stands behind.
+      Before its deletes N reads each key's newest row there, one statement a purge, and for
+      a served one the key's edges and the author of its content, and it keeps a served row
+      a person or a process stands behind, as the cascade's delete keeps one, with the key
+      confirmed; each purge call then runs a residue check there too. Under a row it keeps,
+      N first redacts from that row's history the memory versions that state a text of the
+      decision's records or of its memory versions under the source's name, the row's own
+      text kept, as the cascade's delete does: a read of the decision's records and
+      versions, one of the versions there, the redaction's mutations and the read again.
+      While a version is left it deletes nothing of the key and leaves it unconfirmed. When
+      the kept row's own `kept` edge records a restore, N writes `kept_by = 'restored'` on
+      the key's `deleted` edges, as N's cascade does, and a later call that judges the row
+      reads a restore from such an edge too, so a confirm that stopped partway, its `kept`
+      edge deleted, keeps the row at the next call. The deletes there run only while
+      the row there stands at the version read, checked again inside the fence there: a move
+      reads the row under the decision's review lease, and the purge `_finish_gone` finishes
+      holds no lease, so that check is what guards it. A pin written since keeps the row and
+      leaves the key unconfirmed with its edges standing. N-1 purges the source's name alone
+      and confirms the key, so a decision N-1 moves keeps its rows under the source's shadow,
+      its edges written `deleted`, and a kept row's history keeps the decision's texts; the
+      same holds for every decision moved before the upgrade. The lineage worker's residue
+      pass leaves every key a move wrote `deleted`, so N leaves those rows where they are,
+      and a row N's move keeps is not judged again after the move. A move N-1 left
+      unconfirmed that N finishes takes both names; one N left unconfirmed that N-1
+      finishes takes the source's name alone, reads no restore on a `deleted` edge, and
       leaves the rows under the shadow's name. Both builds write the same rows otherwise,
       and a rollback needs no step. `tests/unit/test_decision_moves.py`
       (`test_a_moves_purge_takes_the_sources_rows_under_its_derived_shadow`,
@@ -38523,7 +38584,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`test_a_moves_purge_takes_the_decisions_rows_under_the_source_s_shadow`,
       `test_a_served_row_a_person_stands_behind_under_the_shadow_stays_through_a_move`,
       `test_a_kept_row_whose_history_still_states_a_text_of_the_decision_holds_the_purge`,
-      `test_a_row_written_under_the_shadow_since_the_moves_read_keeps_the_key_unconfirmed`)
+      `test_a_row_a_person_restored_under_the_shadow_stays_and_its_edges_keep_the_restore`,
+      `test_a_rerun_after_a_confirm_cut_short_keeps_a_row_kept_for_a_restore_alone`,
+      `test_a_pinned_row_under_the_shadow_goes_with_a_decision_the_orphaned_purge_marked`,
+      `test_a_row_written_under_the_shadow_since_the_moves_read_keeps_the_key_unconfirmed`,
+      `test_a_row_under_the_shadow_written_since_the_read_names_no_key_stale`,
+      `test_a_row_written_since_the_read_leaves_the_group_and_the_other_keys_rows_go`)
       check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them

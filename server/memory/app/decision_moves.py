@@ -44,10 +44,10 @@ decision's new owner, with the scope links it held, and the decision purge remov
 row of the key in the source namespace, under its derived shadow's name too (where a
 labelled write of an earlier build stored a decision), all but a served row there a person
 or a process stands behind, which stays, as the cascade's delete leaves one (`_apart`),
-once its history there lost the decision's texts but its own (`_redacted_there`); a
-row there written since the move read it stays too, the key `purging` with its edges
-standing until a later call judges it again (`_finish_gone`). Its deletes run only while
-the source's head
+once its history there lost the decision's texts but its own (`_redacted_there`); a row
+there written since the move read it stays too, the key `purging` with its edges standing
+until a later call judges it again (`_finish_gone`, which holds no review lease: the
+version check inside the fence guards it). Its deletes run only while the source's head
 stands at the newest version the copy read, checked inside the fence that holds the key's
 writes back (`decision_purge.purge_keys`'s `held_at`), so a pin or an outcome, which take
 no review lease, written since the copy leaves the key `busy`. A decision's address names
@@ -103,6 +103,7 @@ from server.memory.app.decision_lineage import (
     decision_frozen_reason,
     frozen_by,
     memory_key_of,
+    restore_recorded,
     served,
 )
 from server.memory.app.decision_review import review_lease
@@ -117,6 +118,7 @@ from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
     MOVED_CAUSE,
+    RESTORED,
     SUPPORTING_STATES,
     LineageEdge,
     MemoryKey,
@@ -1310,10 +1312,12 @@ async def _link(
 
 class _Apart(NamedTuple):
     """What the derived shadow of a move's source holds of its keys (`_apart`): the version
-    of each key's newest row there, and the row there that stays, by its key."""
+    of each key's newest row there, the row there that stays, by its key, and the keys of
+    those whose edges record a person's restore."""
 
     held: dict[str, int]
     kept: dict[str, MemoryRow]
+    restored: set[str]
 
 
 async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apart:
@@ -1323,11 +1327,15 @@ async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apa
     keys whose row there is served with a person or a process behind it, judged as the
     cascade judges the row beside a head (`frozen_by` over the row, its own kept edge and
     the author of its content, an author not read keeping it and the orphaned purge's mark
-    keeping none). Read before any of the purge's deletes: the author is read from the
-    versions under `namespace` first. A move's purge takes every other row there, as the
-    cascade's delete of a decision takes both names, and the history of a row it keeps
-    loses the decision's texts first (`_redacted_there`), so no text of the decision but
-    the words a person stands behind stays where no later erasure of it, which works on
+    keeping none). A restore is read from the row's own `kept` edge, whatever reason comes
+    first (`restore_recorded`), or from its own `deleted` edge's `kept_by`, where the
+    purge's confirm writes it (`decision_purge.purge_keys`' `restored`): a confirm that
+    stopped partway deleted the `kept` edge and left the key unconfirmed, and a later call
+    reads the restore there. Read before any of the purge's deletes: the author is read
+    from the versions under `namespace` first. A move's purge takes every other row there,
+    as the cascade's delete of a decision takes both names, and the history of a row it
+    keeps loses the decision's texts first (`_redacted_there`), so no text of the decision
+    but the words a person stands behind stays where no later erasure of it, which works on
     its key at the target, reaches."""
     keys = {(org, *extractor_key(namespace, k)): k for k in memory_keys}
     found = {
@@ -1335,6 +1343,7 @@ async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apa
     }
     standing = {k: row for k, row in found.items() if served(row)}
     kept: dict[str, MemoryRow] = {}
+    restored: set[str] = set()
     if standing:
         with decision_reads(), own_write_reads():
             edges = await decision_sources.edges_of_decisions(
@@ -1347,10 +1356,14 @@ async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apa
                 continue
             own = own_edges(str(row.memory_id), held)
             edge = next((e for e in own if e.state == "kept"), None)
+            if restore_recorded(row, edge) or any(
+                e.state == "deleted" and e.kept_by == RESTORED for e in own
+            ):
+                restored.add(k)
             author = authors.get(k)
-            if author is None or frozen_by(row, edge, content_author=author):
+            if k in restored or author is None or frozen_by(row, edge, content_author=author):
                 kept[k] = row
-    return _Apart({k: int(row.version) for k, row in found.items()}, kept)
+    return _Apart({k: int(row.version) for k, row in found.items()}, kept, restored)
 
 
 async def _redacted_there(org: str, namespace: str, memory_key: str, row: MemoryRow) -> bool:
@@ -1412,7 +1425,7 @@ async def _purge(
     confirmed, and those whose head moved before any of their deletes ran: a write since
     the read."""
     left = sorted(memory_keys)
-    apart = _Apart({}, {})
+    apart = _Apart({}, {}, set())
     if both_names and left:
         apart = await _apart(org, namespace, left)
         # A key whose kept row there still states a text the move takes waits for a later
@@ -1445,6 +1458,7 @@ async def _purge(
                 both_names=both_names,
                 held_there=apart.held,
                 kept_there=apart.kept,
+                restored=apart.restored,
             )
         except decision_purge.HeadsMoved as e:
             if not deleting:
@@ -1636,7 +1650,10 @@ async def _finish_gone(
     the document it was mined from states, has edges that name none: its copy stopped
     before its records, whose source's records a purge took with its rows, reads as one
     of a decision with none and is kept, its move finished, by choice, since a copy is
-    deleted only where the stores show what it lacks."""
+    deleted only where the stores show what it lacks. The finished purge takes the rows
+    under the source's derived shadow too, judged again (`_apart`) with no review lease
+    held: every reason to keep a row there writes a version, so the version check inside
+    the fence there (`decision_purge.purge_keys`' `held_there`) is what guards the read."""
     if not memory_keys:
         return {}
     at = {k: _at(renamed, k) for k in memory_keys}

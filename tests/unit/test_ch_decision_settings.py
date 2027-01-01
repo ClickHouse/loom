@@ -2787,8 +2787,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     """The decision purge's reads: the rows derived from a decision a provider's terms
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
     stops it there), what its mutations take, the ids it skips that a row at another key
-    holds, its residue check, by id too, the keys' rows under their other name, and the
-    versions there that state a text a version plan purges or scrubs."""
+    holds, its residue check, by id too, the keys' rows under their other name, the
+    versions there that state a text a version plan purges or scrubs, and the page of the
+    shadow's keys whose rows a purge of the namespace's name alone left there."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2829,7 +2830,8 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge.stated_by_key("acme", ("team", "agent-x", "u1", "s1", "k"))
     # The versions stating a text a version plan purges there, or that of a memory
     # version it scrubs under the namespace's name, which the redaction reads again to
-    # tell whether it landed.
+    # tell whether it landed; and those stating a text the extractor wrote there, which
+    # the lineage worker's residue pass redacts from the history of a row it keeps.
     await decision_purge_store.versions_stating(
         "acme",
         ("team~derived", "agent-x", "u1", "s1", "k"),
@@ -2839,6 +2841,18 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         keeping=["sha-b"],
         ch=c,
     )
+    await decision_purge_store.versions_stating(
+        "acme",
+        ("team~derived", "agent-x", "u1", "s1", "k"),
+        [],
+        keeping=["sha-b"],
+        written_by=["worker:knowledge-source-sync"],
+        ch=c,
+    )
+    # The page of the shadow's keys the lineage worker reads, and the page's edges, whose
+    # residue a purge of the namespace's name alone left there.
+    await decision_sources.shadow_keys("acme", "team", 10, after="k", ch=c)
+    await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:
@@ -2892,7 +2906,9 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(decision_purge, "rows_under_other_name", under_other_name)
         # No author read: the frozen rule is never guessed, so the row stays.
-        assert await m._apart("acme", "team-items", ["k"]) == m._Apart({"k": 3}, {"k": there})
+        assert await m._apart("acme", "team-items", ["k"]) == m._Apart(
+            {"k": 3}, {"k": there}, set()
+        )
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any

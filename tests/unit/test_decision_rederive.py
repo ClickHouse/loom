@@ -1312,18 +1312,34 @@ async def test_an_expiry_whose_row_cannot_move_to_the_version_left_purges_it_who
 
 
 @pytest.mark.parametrize(
-    ("there", "author", "cause", "other_name"),
+    ("there", "author", "cause", "restore", "kept_there"),
     [
-        (dict(pinned=True), "worker:knowledge-source-sync", "privacy_request", False),
-        (dict(), "user:u-1", "privacy_request", False),
-        (dict(pinned=True), "worker:knowledge-source-sync", "rolling_expired", True),
-        (dict(), "worker:knowledge-source-sync", "privacy_request", True),
-        (dict(pinned=True, tombstoned_at=T0), "user:u-1", "privacy_request", True),
-        (None, "user:u-1", "privacy_request", True),
-        (dict(), None, "privacy_request", None),
+        (
+            dict(pinned=True),
+            "worker:knowledge-source-sync",
+            "privacy_request",
+            False,
+            ("pinned", False),
+        ),
+        (
+            dict(pinned=True),
+            "worker:knowledge-source-sync",
+            "privacy_request",
+            True,
+            ("pinned", True),
+        ),
+        (dict(), "worker:knowledge-source-sync", "privacy_request", True, ("restored", True)),
+        (dict(), "user:u-1", "privacy_request", False, ("edited", False)),
+        (dict(pinned=True), "worker:knowledge-source-sync", "rolling_expired", True, ("", False)),
+        (dict(), "worker:knowledge-source-sync", "privacy_request", False, ("", False)),
+        (dict(pinned=True, tombstoned_at=T0), "user:u-1", "privacy_request", True, ("", False)),
+        (None, "user:u-1", "privacy_request", False, ("", False)),
+        (dict(), None, "privacy_request", False, None),
     ],
     ids=[
         "pinned",
+        "restored, then pinned",
+        "restored",
         "edited",
         "terms",
         "no one behind it",
@@ -1338,16 +1354,19 @@ async def test_an_expiry_leaves_the_row_under_the_other_name_a_person_stands_beh
     there: dict[str, Any] | None,
     author: str | None,
     cause: str,
-    other_name: bool | None,
+    restore: bool,
+    kept_there: tuple[str, bool] | None,
 ) -> None:
     """The decision is served under both names of its key (a supersede that failed), and
     the expiry leaves it no version, from rows a plan queued that read the namespace's row
-    alone. A pin on the row under the other name, or a text a person wrote there, keeps
-    that row from the whole purge, which takes the namespace's name alone; a provider's
-    terms, a row no one stands behind, a tombstone or no row there take both. With the
-    author of the row there not read, nothing is purged and a later pass tries again.
-    Fails when the purge takes a row a person stood behind, or reads no row under the
-    other name."""
+    alone. A pin on the row under the other name, a text a person wrote there, or a
+    restore its own `kept` edge records keeps that row from the whole purge, which takes
+    the namespace's name alone and writes a restore, whatever reason comes first, to the
+    key's `deleted` edges; a provider's terms, a row no one stands behind, a tombstone or
+    no row there take both. With the author of the row there not read, nothing is purged
+    and a later pass tries again. Fails when the purge takes a row a person stood behind,
+    reads no row under the other name, or passes no restore a pin comes before (the
+    lineage worker's residue pass would take the restored row once the pin is removed)."""
     head = SimpleNamespace(memory_id=MID, value="", tags=[])
     purges: list[dict[str, Any]] = []
     rows: dict[Any, Any] = {}
@@ -1379,7 +1398,8 @@ async def test_an_expiry_leaves_the_row_under_the_other_name_a_person_stands_beh
     monkeypatch.setattr(app, "review_lease", _lease)
     monkeypatch.setattr(app, "expiry_plan", lambda *_a, **_k: SimpleNamespace(current=None))
     monkeypatch.setattr(decision_versions_read, "versions", _async({}))
-    monkeypatch.setattr(decision_current, "key_edges", _async([]))
+    kept = replace(_edge(TICKET, ("v2",)), state="kept", kept_by="restored")
+    monkeypatch.setattr(decision_current, "key_edges", _async([kept] if restore else []))
     monkeypatch.setattr(decision_purge, "heads_under_other_name", _async(rows))
     monkeypatch.setattr(decision_sources, "content_authors", content_authors)
     monkeypatch.setattr(decision_purge, "purge_decisions", purge_decisions)
@@ -1388,8 +1408,14 @@ async def test_an_expiry_leaves_the_row_under_the_other_name_a_person_stands_beh
     monkeypatch.setattr(decision_purge, "stating_under_other_name", _async({}))
     late = [_row(cause=cause)]
     written["stored"] = late
-    assert await app._expire_key(ORG, KEY, late) == (0 if other_name is None else 1)
-    assert [kw["other_name"] for kw in purges] == ([] if other_name is None else [other_name])
+    assert await app._expire_key(ORG, KEY, late) == (0 if kept_there is None else 1)
+    # Why the row there stays ('' for none) keeps the key's row there, and a restore is
+    # written to its `deleted` edges.
+    expected = [
+        ([KEY[4]] if why else [], [KEY[4]] if restored else [])
+        for why, restored in ([] if kept_there is None else [kept_there])
+    ]
+    assert [(list(kw["kept_there"]), list(kw["restored"])) for kw in purges] == expected
 
 
 @pytest.mark.parametrize("case", ["redacted", "left", "refused"])
@@ -1433,7 +1459,7 @@ async def test_an_expiry_under_a_kept_row_redacts_its_history_before_the_purge(
         return decision_purge.Redaction(left=case == "left", refused=int(case == "refused"))
 
     async def purge_decisions(org: str, keys: Any, **kw: Any) -> int:
-        calls.append(("purge", kw["other_name"]))
+        calls.append(("purge", list(kw["kept_there"])))
         written["stored"] = []
         return 1
 
@@ -1464,7 +1490,7 @@ async def test_an_expiry_under_a_kept_row_redacts_its_history_before_the_purge(
     if case == "left":
         assert got == 0 and calls[2:] == [] and written["rows"] == []
     else:
-        assert got == 1 and calls[2:] == [("purge", False)]
+        assert got == 1 and calls[2:] == [("purge", [KEY[4]])]
     assert failures == (["redact_other_name"] if case == "refused" else [])
 
 

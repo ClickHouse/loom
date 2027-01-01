@@ -39,7 +39,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import httpx
 from fastapi import HTTPException
@@ -925,9 +925,11 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
     gone meanwhile ends them `GONE`. A decision left with no version, or whose row cannot
     move to the version left (`_settled`), is purged whole, under both names of its key
     unless a person or a process stands behind its row under the other name
-    (`_kept_under_other_name`), whose history first loses the decision's texts as before
-    the cascade's delete under such a row (`_redacted_there`); once that purge deleted its
-    pending rows, they are written again `purged`, so the removal's counts keep them."""
+    (`_kept_under_other_name`; `decision_purge.purge_decisions`' `kept_there`, and
+    `restored`, which writes a restore the row's `kept` edge records to the key's `deleted`
+    edges), whose history first loses the decision's texts as before the cascade's delete
+    under such a row (`_redacted_there`); once that purge deleted its pending rows, they
+    are written again `purged`, so the removal's counts keep them."""
     from server.memory.app import decision_versions_read
 
     namespace, memory_key = key[0], key[4]
@@ -955,10 +957,10 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
         )
         if plan.current is not None and await _settled(org, key, head, plan):
             return await _purged(org, key, left)
-    kept, there = await _kept_under_other_name(org, key, left[0].cause)
+    kept = await _kept_under_other_name(org, key, left[0].cause)
     if kept is None:
         return 0  # the author of the row under the other name not read: a later pass
-    if there is not None and not await _redacted_there(org, key, there):
+    if kept.row is not None and not await _redacted_there(org, key, kept.row):
         return 0  # a version of the kept row's history left: tried again by a later pass
     await decision_purge.purge_decisions(
         org,
@@ -966,37 +968,48 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
         cause=left[0].cause,
         pass_id=f"{WORKER}:{left[0].removal_id}",
         vectors="now",
-        other_name=not kept,
+        kept_there=[memory_key] if kept.reason else (),
+        restored=[memory_key] if kept.restored else (),
     )
     if await _unmoved(org, key, left):
         return 0  # the purge did not reach the rows yet: tried again by a later pass
     return await _purged(org, key, left)
 
 
-async def _kept_under_other_name(
-    org: str, key: MemoryKey, cause: str
-) -> tuple[bool | None, MemoryRow | None]:
-    """Whether a person or a process stands behind the served row of the decision `key`
-    under the key's other name, where a labelled write stored it (`frozen_by`), for a
-    removal whose `cause` is not a provider's terms, with that row when one does. The plan
-    the expiry's rows came from may have read the namespace's row alone (a build that read
-    no other name, or a freeze written since), so the expiry's purge leaves that row, as
-    the cascade keeps it (R8). None when the author of the row's content was not read: the
-    frozen rule is never guessed."""
+class _KeptThere(NamedTuple):
+    """Why a purge leaves the decision's row under its key's other name ('' for none),
+    whether that row's own `kept` edge records a person's restore, and the row when one
+    stays."""
+
+    reason: str
+    restored: bool = False
+    row: MemoryRow | None = None
+
+
+async def _kept_under_other_name(org: str, key: MemoryKey, cause: str) -> _KeptThere | None:
+    """Why a person or a process stands behind the served row of the decision `key` under
+    the key's other name, where a labelled write stored it (`frozen_by`; '' for none), for
+    a removal whose `cause` is not a provider's terms, whether its own `kept` edge records
+    a restore, whatever reason comes first (`restore_recorded`), and that row when one
+    does. The plan the expiry's rows came from may have read the namespace's row alone (a
+    build that read no other name, or a freeze written since), so the expiry's purge leaves
+    that row, as the cascade keeps it (R8). None when the author of the row's content was
+    not read: the frozen rule is never guessed."""
     if cause in TERMS_CAUSES:
-        return False, None
+        return _KeptThere("")
     ident = (org, *key)
     row = (await decision_purge.heads_under_other_name([ident])).get(ident)
     if row is None or not decision_lineage.served(row):
-        return False, None
+        return _KeptThere("")
     author = (await decision_lineage.content_authors_of(org, key[0], [row])).get(key[4])
     if author is None:
-        return None, None
+        return None
     edges = await decision_current.key_edges(org, key, str(row.memory_id))
     kept = next((e for e in edges if e.state == "kept"), None)
-    if decision_lineage.frozen_by(row, kept, content_author=author) == "":
-        return False, None
-    return True, row
+    reason = decision_lineage.frozen_by(row, kept, content_author=author)
+    if not reason:
+        return _KeptThere("")
+    return _KeptThere(reason, decision_lineage.restore_recorded(row, kept), row)
 
 
 async def _redacted_there(org: str, key: MemoryKey, row: MemoryRow) -> bool:

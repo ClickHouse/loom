@@ -30,7 +30,14 @@ from server.memory.app import decision, decision_lineage, decision_moves, decisi
 from server.memory.domain.change_requests import AskLabel
 from server.memory.domain.decision_lineage_links import ScopeLink, merged
 from server.memory.domain.labels import SUPERSEDED_TRACE
-from server.memory.domain.lineage import EXTRACTOR_AGENT, SUPPORTING_STATES, LineageEdge
+from server.memory.domain.lineage import (
+    EXTRACTOR_AGENT,
+    MOVED_CAUSE,
+    ORPHANED_CAUSE,
+    RESTORED,
+    SUPPORTING_STATES,
+    LineageEdge,
+)
 from server.memory.store import decision_moves as move_store
 from server.memory.store.redaction import Version
 from server.observability import audit
@@ -162,9 +169,13 @@ class _World:
     # author of its content (None: not read).
     apart: Any = None
     apart_author: str | None = SYNC_WORKER_ACTOR
+    # The state, cause and `kept_by` of the key's one edge under the mirror beside it.
+    apart_edge: tuple[str, str, str] = ("live", "", "")
     # What each purge call asked of the rows under its keys' other name: its namespaces,
-    # `both_names`, `held_there` and `kept_there`.
-    asked: list[tuple[list[str], bool, dict[str, int], set[str]]] = field(default_factory=list)
+    # `both_names`, `held_there`, `kept_there` and `restored`.
+    asked: list[tuple[list[str], bool, dict[str, int], set[str], set[str]]] = field(
+        default_factory=list
+    )
     # Each redaction of a kept row's history there, by the key and the row's version, and
     # whether a version it was to redact is still left.
     redacted: list[tuple[str, int]] = field(default_factory=list)
@@ -325,7 +336,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
         namespaces = sorted({k[0] for k in keys})
         held_there, kept_there = kw.get("held_there") or {}, kw.get("kept_there") or ()
-        w.asked.append((namespaces, kw.get("both_names", False), dict(held_there), set(kept_there)))
+        w.asked.append(
+            (
+                namespaces,
+                kw.get("both_names", False),
+                dict(held_there),
+                set(kept_there),
+                set(kw.get("restored") or ()),
+            )
+        )
         if namespaces == [COLLECTION]:
             w.undos += 1
             w.log.append(("undo", [k[4] for k in keys]))
@@ -355,7 +374,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         if {k[0] for k in keys} == {MIRROR}:
             # The mirror's edges of a key whose row under the shadow a move judges.
             w.read.append(("edges", MIRROR, [k[4] for k in keys]))
-            return {k: [_edge(_row())] for k in keys}
+            state, cause, kept_by = w.apart_edge
+            return {k: [_edge(_row(), state=state, cause=cause, kept_by=kept_by)] for k in keys}
         assert {k[0] for k in keys} == {COLLECTION}
         w.read.append(("edges", COLLECTION, [k[4] for k in keys]))
         there = _row(namespace=COLLECTION)
@@ -432,7 +452,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(m.decision_sources, "set_edge_state", set_edge_state)
     monkeypatch.setattr(m.asyncio, "sleep", no_sleep)
     monkeypatch.setattr(m.decision_purge, "rows_under_other_name", under_other_name)
-    monkeypatch.setattr(m, "content_authors_of", authors, raising=False)
+    monkeypatch.setattr(m, "content_authors_of", authors)
     monkeypatch.setattr(m.decision_purge, "whole_texts", whole_texts)
     monkeypatch.setattr(m.decision_purge, "stating_under_other_name", stating)
     monkeypatch.setattr(m.decision_purge, "redact_other_name", redact)
@@ -515,16 +535,23 @@ APART = shadow_of(MIRROR)
 MOVED_BACK = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
 
 
+LIVE = ("live", "", "")
+
+
 @pytest.mark.parametrize(
-    ("there", "author", "kept"),
+    ("there", "author", "edge", "kept", "restored"),
     [
-        (None, SYNC_WORKER_ACTOR, set()),
-        (MOVED_BACK, SYNC_WORKER_ACTOR, set()),
-        ({}, SYNC_WORKER_ACTOR, set()),
-        ({"status": "rejected"}, "alice", set()),
-        ({"pinned": True}, SYNC_WORKER_ACTOR, {KEY}),
-        ({}, "alice", {KEY}),
-        ({}, None, {KEY}),
+        (None, SYNC_WORKER_ACTOR, LIVE, set(), set()),
+        (MOVED_BACK, SYNC_WORKER_ACTOR, LIVE, set(), set()),
+        ({}, SYNC_WORKER_ACTOR, LIVE, set(), set()),
+        ({"status": "rejected"}, "alice", LIVE, set(), set()),
+        ({"pinned": True}, SYNC_WORKER_ACTOR, LIVE, {KEY}, set()),
+        ({}, "alice", LIVE, {KEY}, set()),
+        ({}, None, LIVE, {KEY}, set()),
+        ({}, SYNC_WORKER_ACTOR, ("kept", "", RESTORED), {KEY}, {KEY}),
+        ({"pinned": True}, SYNC_WORKER_ACTOR, ("kept", "", RESTORED), {KEY}, {KEY}),
+        ({}, SYNC_WORKER_ACTOR, ("deleted", MOVED_CAUSE, RESTORED), {KEY}, {KEY}),
+        ({"pinned": True}, SYNC_WORKER_ACTOR, ("live", ORPHANED_CAUSE, ""), set(), set()),
     ],
     ids=[
         "nothing there",
@@ -534,10 +561,19 @@ MOVED_BACK = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace":
         "a pinned row",
         "a person's edit",
         "a row whose author was not read",
+        "a restored row",
+        "a restored row pinned since",
+        "a restore a confirm cut short left on a deleted edge",
+        "a pinned row the orphaned purge marked",
     ],
 )
 def test_a_moves_purge_takes_the_sources_rows_under_its_derived_shadow(
-    world: _World, there: dict[str, Any] | None, author: str | None, kept: set[str]
+    world: _World,
+    there: dict[str, Any] | None,
+    author: str | None,
+    edge: tuple[str, str, str],
+    kept: set[str],
+    restored: set[str],
 ) -> None:
     """A labelled write of an earlier build stored the decision under the mirror's derived
     shadow with its identity and id, and the move copies the rows under the mirror's name
@@ -549,13 +585,19 @@ def test_a_moves_purge_takes_the_sources_rows_under_its_derived_shadow(
     when it takes a served row there a person or a process stands behind (a pin, an edit,
     an author not read, which the frozen rule never guesses), which stays, as the cascade's
     delete leaves such a row, once its history there lost the decision's texts; a row in a
-    status no verdict judges has no one behind it."""
+    status no verdict judges has no one behind it, nor does a row the orphaned purge
+    marked, whatever freezes it. Fails too when a restore the row's own edge records,
+    whatever reason comes first, is not passed for the confirm to write to `kept_by` of the
+    key's `deleted` edges (`purge_keys`' `restored`), or when a restore a confirm that
+    stopped partway left there, its `kept` edge deleted, is not read back: the row it keeps
+    would go at the next call, which no longer sees the `kept` edge."""
     if there is not None:
         world.apart = _row(namespace=APART, version=9, **there)
     world.apart_author = author
+    world.apart_edge = edge
     assert _move() == decision_moves.Moved(KEY, "")
     held = {} if there is None else {KEY: 9}
-    assert world.asked == [([MIRROR], True, held, kept)]
+    assert world.asked == [([MIRROR], True, held, kept, restored)]
     assert world.redacted == ([(KEY, 9)] if kept else [])
 
 
@@ -584,7 +626,7 @@ def test_a_finished_move_purges_the_rows_under_the_sources_shadow_too(world: _Wo
     world.head, world.target_edges, world.there = None, True, _row(namespace=COLLECTION)
     world.records_there = True
     assert _move() == decision_moves.Moved(KEY, "")
-    assert world.asked == [([MIRROR], True, {KEY: 9}, set())]
+    assert world.asked == [([MIRROR], True, {KEY: 9}, set(), set())]
 
 
 def test_a_copys_removal_takes_the_collections_name_alone(world: _World) -> None:
@@ -596,8 +638,8 @@ def test_a_copys_removal_takes_the_collections_name_alone(world: _World) -> None
     world.moved_first = {KEY}
     assert _move() == decision_moves.Moved(KEY, "busy")
     assert world.asked == [
-        ([MIRROR], True, {KEY: 9}, set()),
-        ([COLLECTION], False, {}, set()),
+        ([MIRROR], True, {KEY: 9}, set(), set()),
+        ([COLLECTION], False, {}, set(), set()),
     ]
 
 
@@ -1012,27 +1054,6 @@ def left_copy(monkeypatch: pytest.MonkeyPatch) -> _LeftCopy:
     async def no_sleep(_: float) -> None:
         return None
 
-    async def under_other_name(idents: list[Any]) -> dict[Any, Any]:
-        assert {i[1] for i in idents} == {MIRROR}
-        return {i: w.apart for i in idents if w.apart is not None}
-
-    async def authors(org: str, namespace: str, rows: list[Any]) -> dict[str, str]:
-        assert namespace == MIRROR
-        return {r.memory_key: w.apart_author for r in rows if w.apart_author is not None}
-
-    async def whole_texts(org: str, key: Any, row: Any) -> Any:
-        assert key == (MIRROR, EXTRACTOR_AGENT, "-", "-", KEY)
-        w.redacted.append((key[4], int(row.version)))
-        return decision_purge.WholeTexts({"sha-old"}, {"sha-now"}, [40, 41])
-
-    async def stating(org: str, key: Any, texts: Any, **kw: Any) -> dict[int, str]:
-        assert set(texts) == {"sha-old"} and kw == {"scrubbed": [40, 41], "keeping": {"sha-now"}}
-        return {3: "sha-old"}
-
-    async def redact(org: str, key: Any, texts: Any, **kw: Any) -> Any:
-        assert kw["found"] == {3: "sha-old"}
-        return decision_purge.Redaction(left=w.redaction_left, refused=0)
-
     monkeypatch.setattr(m, "review_lease", lease)
     monkeypatch.setattr(m, "extractor_heads", heads)
     monkeypatch.setattr(m.decision_sources, "edges_of_decisions", edges_of)
@@ -1042,11 +1063,6 @@ def left_copy(monkeypatch: pytest.MonkeyPatch) -> _LeftCopy:
     monkeypatch.setattr(m.store, "memory_versions", memory_versions)
     monkeypatch.setattr(m.decision_purge, "purge_keys", purge_keys)
     monkeypatch.setattr(m.asyncio, "sleep", no_sleep)
-    monkeypatch.setattr(m.decision_purge, "rows_under_other_name", under_other_name)
-    monkeypatch.setattr(m, "content_authors_of", authors, raising=False)
-    monkeypatch.setattr(m.decision_purge, "whole_texts", whole_texts)
-    monkeypatch.setattr(m.decision_purge, "stating_under_other_name", stating)
-    monkeypatch.setattr(m.decision_purge, "redact_other_name", redact)
     return w
 
 

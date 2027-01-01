@@ -197,7 +197,14 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   document within 14 days brings it back; `memory.restore` brings it back alone, and it
   then stays while its document is gone. A decision whose document was removed for
   privacy is purged, every version and copy, and cannot be restored
-  ([decision lineage](../../architecture/decision-lineage.md#the-cascade)).
+  ([decision lineage](../../architecture/decision-lineage.md#the-cascade)). That includes
+  the copy a labelled write stored in the namespace's derived shadow; the decision
+  cascade also finds and purges the copies a purge that took the namespace's name alone
+  left there. Such a copy stays while a person stands behind it and loses from its
+  history the other texts the extractor wrote, unless a provider's terms removed the
+  document, which takes a pinned copy too. It cannot find the copies a purge under an
+  `erasure` cause left there, since that purge deletes the decision's lineage outright
+  ([residue in the derived shadow](../../architecture/decision-lineage.md#residue-in-the-derived-shadow)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of
   every read, then purged the same way before the decision itself, the promoted row at
