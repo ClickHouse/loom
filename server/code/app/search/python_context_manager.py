@@ -295,7 +295,11 @@ def select_context_manager(
         or (
             pos and (ranked[0].kind != "class_skeleton" or ranked[0].symbol != f"{module}::{owner}")
         )
-        or re.search(rf"\b{owner}\b\s*(?:\.\s*\w+\s*)?=(?!=)|\bas\s+{owner}\b", query)
+        or re.search(
+            rf"\b{owner}\b\s*(?:\.\s*\w+\s*)?(?::[^;={{}}\n]{{0,160}})?[+*/|&^%@-]?=(?!=)"
+            rf"|\b(?:as|del|class|def)\s+{owner}\b",
+            query,
+        )
         or _competing_import(query, module, owner)
         or not (parsed := decorator_call(query, match))
         or not (alias := re.match(r"\s+as\s+(\w+)\s*:", query[parsed[1] :]))
