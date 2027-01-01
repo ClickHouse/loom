@@ -1932,8 +1932,7 @@ between cells](../operations/cell-move.md).
   out of its reads and of the day's delete, which also leaves out an org fenced since, so
   the delete removes only rows the check read. The redacted operand sweep reads each
   namespace once, so it passes by a `moved` org alone and holds at an org listed `moving`,
-  `sealed` or `incoming` until its move has ended. A `memory.redact` of a version deletes
-  that version's operands on the cell that holds the org.
+  `sealed` or `incoming` until its move has ended.
 - **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
   sent again one org at a time, so the other orgs' rows land. The insert then raises 503
   `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after

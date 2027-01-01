@@ -768,6 +768,30 @@ async def test_a_folded_profile_version_a_redaction_stamped_names_no_operand(
     assert store.tables_named() == {"derived_facts", "memory_versions"}
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_page_starts_only_with_its_room_left_in_the_pass(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass starts a page only with more than a page's room left in it. With exactly
+    that much left it reads no table, leaves the cursor at the walk's start and the table
+    holds every operand; with a moment more it reads one page. Fails when a pass starts a
+    page it has no room for."""
+    await _erased_key(store)
+    everything = await store.operands()
+    left = [redacted_operands._PAGE_ROOM_S]
+    monkeypatch.setattr(pass_context, "time_left", lambda: left.pop(0) if left else 0.0)
+
+    assert await store.run_pass() == {}
+    assert (store.read, store.written) == ([], [])
+    assert Cursor.parse(store.cursor) == Cursor(10_000_000)
+    assert await store.operands() == everything
+
+    left[:] = [redacted_operands._PAGE_ROOM_S + 0.5]
+    assert await store.run_pass() == {"namespaces": 1, "keys_checked": 1, "operands_deleted": 1}
+    assert await store.operands() == _LEFT
+    assert redacted_operands._PAGE_ROOM_S == 120.0
+
+
 def test_the_walk_runs_as_the_worker_the_registry_names() -> None:
     """The supervisor runs the walk as `redacted_operand_sweep`: the name its status rows,
     its query tag and its lease carry."""
@@ -919,9 +943,9 @@ def test_a_key_loses_what_a_redaction_of_each_stamped_version_deletes(
 def test_a_stored_cursor_names_the_agent_the_walk_reached_and_no_user_session_or_key() -> None:
     """Inside a namespace the stored cursor holds the walk's start, the org, the namespace
     and the agent, and is read back before that agent's first key: a status row names no
-    user, session or memory key. A cursor between namespaces is read back as it was left. One whose agent outgrows the status
-    row's column is stored at the namespace's first key, so the next pass reads that
-    namespace again and no earlier one."""
+    user, session or memory key. A cursor between namespaces is read back as it was left.
+    One whose agent outgrows the status row's column is stored at the namespace's first
+    key, so the next pass reads that namespace again and no earlier one."""
     inside = Cursor(7, ("o", "n", "a", "u1", "s1", "spend"))
     assert json.loads(inside.text()) == {"since": 7, "after": ["o", "n", "a"], "passed": False}
     assert Cursor.parse(inside.text()) == Cursor(7, ("o", "n", "a", "", "", ""))
