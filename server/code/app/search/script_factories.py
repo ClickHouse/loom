@@ -164,6 +164,27 @@ def _populates(factory: _Function, name: str) -> bool:
     return bool(obj and not _children(obj) and not factory.other_returns(direct))
 
 
+def _signature(outline: CodeUnit, method: str) -> bool:
+    # A short method body can survive in a class outline. Only a direct
+    # interface signature leaves the implementation to another result.
+    tree = parse_script(outline.path, _code(outline).encode())
+    if not tree or tree.root_node.has_error or not (node := _only(tree.root_node)):
+        return False
+    if node.type == "export_statement":
+        node = node.child_by_field_name("declaration")
+    if not node or node.type != "interface_declaration":
+        return False
+    name = node.child_by_field_name("name")
+    if not name or name.text != bare_name(outline.symbol).encode():
+        return False
+    members = [
+        child
+        for child in _children(node.child_by_field_name("body"))
+        if (key := child.child_by_field_name("name")) and key.text == method.encode()
+    ]
+    return len(members) == 1 and members[0].type == "method_signature"
+
+
 def _method(factory: _Function, unit: CodeUnit, owner: str, method: str) -> bool:
     """The ranked part must include the whole function used by the shorthand property."""
     result = factory.result()
@@ -345,7 +366,7 @@ async def select_factory(
         if not factory:
             return False
         if method:
-            return _method(factory, unit, *method)
+            return _signature(ranked[0], method[1]) and _method(factory, unit, *method)
         helper = ranked[selected[1]]
         if not _populates(factory, bare_name(helper.symbol)) or deadline and not deadline.left_ms():
             return False

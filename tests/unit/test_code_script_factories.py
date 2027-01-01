@@ -349,17 +349,47 @@ async def test_a_second_object_can_bind_the_requested_method(kind: str, ext: str
     assert not st.body_group
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "export class Canvas { refreshView(frame) { return this.onRefresh(frame); } }",
+        "class Canvas { refreshView(frame) {} }",
+        "interface Canvas { panel: { refreshView(frame: Frame): void } }",
+        "interface Canvas { refreshView(): string; refreshView(x: Frame): void; }",
+    ],
+)
+async def test_a_class_or_an_unrelated_signature_keeps_the_outline(source: str) -> None:
+    rows, duplicates = _canvas()
+    rows[0].body = rows[0].body.splitlines()[0] + "\n" + source
+    state = _state()
+    assert await place_related(state, rows, _VIEW_QUERY, duplicates) is rows
+    assert not state.body_group
+    cap = budget_units(rows, 0)[1] - 1
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        state,
+        rows,
+        top_k=2,
+        token_budget=cap,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=_VIEW_QUERY,
+    )
+    assert state.result.units[0].body == rows[0].body
+    assert state.result.units[1].elided
+
+
 @pytest.mark.parametrize("typed", [False, True])
 async def test_a_tight_page_prefers_the_implementation_inside_the_factory(typed: bool) -> None:
     rows, duplicates = _canvas()
     if typed:
         rows[1].body = rows[1].body.replace("refreshView };", "refreshView } as unknown as Canvas;")
     else:
-        rows[0].body = rows[0].body.replace(
-            "interface Canvas { refreshView(frame: Frame): void; }",
-            "class Canvas { refreshView(frame) {} }",
-        )
-        for row in [*rows, *duplicates]:
+        rows[0].path = "src/menu.d.ts"
+        for row in [*rows[1:], *duplicates]:
             row.path = "src/menu.js"
     state = _state()
     ranked = await place_related(state, rows, _VIEW_QUERY, duplicates)
