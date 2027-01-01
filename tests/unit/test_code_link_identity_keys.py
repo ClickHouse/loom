@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -188,6 +189,15 @@ def _live(table: str, place: str) -> str:
     )
 
 
+def _tombstones(table: str, place: str) -> str:
+    """Each tombstone `table` stores, merged or not, by memory id, place, agent and
+    version."""
+    return (
+        f"SELECT toString(memory_id) AS mid, {place} AS place, agent, version "
+        f"FROM loom.{table} WHERE tombstoned_at IS NOT NULL"
+    )
+
+
 def _layouts(table: str) -> tuple[str, str, str]:
     """`table`'s step, its target, and its old layout, whose parts each process that opens
     the store leaves unmerged, and which stores an insert that repeats an earlier one (p7)."""
@@ -204,6 +214,10 @@ def _layouts(table: str) -> tuple[str, str, str]:
     return step, target, old
 
 
+def _at(row: dict[str, Any]) -> tuple[str, str, str, int]:
+    return (row["mid"][-1], row["place"], row["agent"], int(row["version"]))
+
+
 # each live row the old key reads, by memory id, place and agent
 _OLD_READ = [("1", "p1", "b"), ("1", "p2", "b"), ("1", "p3", "a"), ("1", "p5", "a")] + [
     ("1", "p6", "b"),
@@ -211,6 +225,17 @@ _OLD_READ = [("1", "p1", "b"), ("1", "p2", "b"), ("1", "p3", "a"), ("1", "p5", "
     ("1", "p8", "b"),
     ("1", "p9", "c"),
     ("2", "p1", "a"),
+]
+# each tombstone the step writes, by memory id, place, agent and version: one version
+# below its place's newest, one for each row of its writer at the version it retracts
+_STEP_WROTE = [("1", "p1", "a", 19), ("1", "p3", "b", 29), ("1", "p4", "a", 19)] + [
+    ("1", "p6", "a", 19),
+    ("1", "p6", "a", 19),
+    ("1", "p7", "a", 19),
+    ("1", "p7", "a", 19),
+    ("1", "p8", "a", 19),
+    ("1", "p9", "a", 19),
+    ("1", "p9", "b", 19),
 ]
 
 
@@ -221,7 +246,8 @@ def test_the_step_keeps_each_place_reading_as_the_old_key_read_it(
     """Rows of two identities at one place, in parts not merged, copied to the new key: with
     the step first, each place reads as the old key read it; without it, the older
     identity's row would read live again. At p6 the copy keeps either of the original's
-    two rows at its newest version, so the step tombstones the live one. At p8 the step's
+    two rows at its newest version, so the step ranks the live one first and tombstones
+    it, joined back to both rows at that version. At p8 the step's
     tombstone ties with the original's row, one version below the copy's, and ranks above
     it on a rerun. At p9 the tombstones of `a` and `b` share the old key and a version, and
     each is written. The step changes no read under the old key, and a rerun writes
@@ -235,9 +261,15 @@ def test_the_step_keeps_each_place_reading_as_the_old_key_read_it(
     copy = f"INSERT INTO loom.{table}{tr.TWIN_SUFFIX} SELECT * FROM loom.{table}"
     unstepped = run([copy], _live(f"{table}{tr.TWIN_SUFFIX}", place), path=tmp_path)
     count = f"SELECT count() AS n FROM loom.{table}"
-    run([f"TRUNCATE TABLE loom.{table}{tr.TWIN_SUFFIX}", step], "SELECT 1", path=tmp_path)
+    gone = run(
+        [f"TRUNCATE TABLE loom.{table}{tr.TWIN_SUFFIX}"], _tombstones(table, place), path=tmp_path
+    )
+    run([step], "SELECT 1", path=tmp_path)
+    wrote = Counter(map(_at, run([], _tombstones(table, place), path=tmp_path)))
+    assert sorted((wrote - Counter(map(_at, gone))).elements()) == _STEP_WROTE
     assert run([], _live(table, place), path=tmp_path) == before
     written = run([], count, path=tmp_path)
+    assert written == [{"n": len(_PARTS) + len(_STEP_WROTE)}]
     assert run([step], count, path=tmp_path) == written
     stepped = run([copy], _live(f"{table}{tr.TWIN_SUFFIX}", place), path=tmp_path)
     assert [(r["mid"][-1], r["place"], r["agent"]) for r in before] == _OLD_READ

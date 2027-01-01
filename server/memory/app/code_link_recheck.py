@@ -251,7 +251,7 @@ async def _file_links_beside(org: str, cns: str, moves: list[Move[LinkRow]]) -> 
     at = {(store.stored_at(m.row), m.link.path) for m in moves if m.link and m.link.qualified_name}
     if not at:
         return []
-    rows = await store.for_memories(org, sorted({stored[-1] for stored, _ in at}))
+    rows = await store.for_memories(org, sorted({stored.memory_id for stored, _ in at}))
     return [
         Move(a, None)
         for a in rows
@@ -370,7 +370,7 @@ async def _shown(
     stored = sorted({store.stored_at(r) for r, _ in back})
     existing = store.by_stored(
         a
-        for a in await store.for_memories(org, sorted({p[-1] for p in stored}))
+        for a in await store.for_memories(org, sorted({p.memory_id for p in stored}))
         if a["code_namespace"] == cns
     )
     before = {p for p in stored if links.change_shown(held[p], existing.get(p, []))}
@@ -409,7 +409,7 @@ async def _clause_files(
         return []
     of_row = {store.stored_at(m): m for m in memories}
     finer = {(store.stored_at(m.row), m.link.path) for m in moves if m.link}
-    ids = sorted({at[-1] for at in of_row})
+    ids = sorted({at.memory_id for at in of_row})
     cited = await links.cited(org, ids)
     out: list[Move[LinkRow]] = []
     for a in await store.for_memories(org, ids):

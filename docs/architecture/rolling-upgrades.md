@@ -37700,22 +37700,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       one writer's link at a place is a tombstone older than seven days it deletes the
       other writer's versions up to that tombstone too, a row the old key merged away as
       well. N-1's pages end at a page's size, so a page can pass over another writer's
-      row at its last place and memory until its next round. Nothing N-1 writes differs
-      in shape, so nothing is left to do once every replica runs N. **Rollback**: N-1
-      runs on the rebuilt tables as above, or the tool's `--rollback` puts the old keys
-      back while `loom.memory_code_links_pre_rebuild` and
-      `loom.memory_event_refs_pre_rebuild` exist, with the rows written since; the old
-      keys merge the writers of a place again, as N-1 reads them. The erasure step
-      `code_links.delete` deletes by org, namespace and memory and does not reach the
-      rollback copies, which hold link anchors and the PRs and issues a memory's text
-      names: drop each with `--drop-pre-rebuild` once the result is checked, before an
-      erasure runs. A link or a ref a merge dropped before the rebuild comes back at its
-      row's next write. `tests/unit/test_code_link_identity_keys.py` checks the merge,
-      the refs pass, the steps and the pages, `tests/unit/test_migrations_additive.py`
-      the targets, `tests/unit/test_code_links_own_row.py` and
-      `tests/unit/test_code_state_page.py` N's reads and pass,
-      `tests/unit/test_memory_for_file.py` N's file answer; the mixed-version gate does
-      not check this rule.
+      row at its last place and memory until its next round. N-1 follows a changed file's
+      links by place and memory id (`store.for_paths` and the follow engine's key), so on
+      a file that changes while it runs the pass on the rebuilt table it rechecks one
+      writer's link of a place and id, and another writer's link there keeps the checked
+      commit, state and cover of its last check. N serves that link as it stands until
+      its file changes again or a write of its row links it anew: N follows the commits
+      after its cursor and covers only the links no pass covered (`catch_up`), so it does
+      not go back for it. Nothing N-1 writes differs in shape. **Rollback**: N-1 runs on
+      the rebuilt tables as above, or the tool's `--rollback` puts the old keys back
+      while `loom.memory_code_links_pre_rebuild` and `loom.memory_event_refs_pre_rebuild`
+      exist, with the rows written since; the old keys merge the writers of a place
+      again, as N-1 reads them. The erasure step `code_links.delete` deletes by org,
+      namespace and memory and does not reach the rollback copies, which hold link
+      anchors and the PRs and issues a memory's text names: drop each with
+      `--drop-pre-rebuild` once the result is checked, before an erasure runs. A link or
+      a ref a merge dropped before the rebuild comes back at its row's next write.
+      `tests/unit/test_code_link_identity_keys.py` checks the merge, the refs pass, the
+      steps and the pages, `tests/unit/test_migrations_additive.py` the targets,
+      `tests/unit/test_code_links_own_row.py` and `tests/unit/test_code_state_page.py`
+      N's reads and pass, `tests/unit/test_memory_for_file.py` N's file answer; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

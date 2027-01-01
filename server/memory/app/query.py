@@ -2031,7 +2031,6 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
     # answers under that alias, never under its own key unless that was asked too.
     results: dict[str, MemoryGetOutput] = {}
     answered: dict[str, MemoryRow] = {}
-    row_of: dict[str, MemoryRow] = {}  # each answer's row, by the key asked
     for k in input.memory_keys:
         if k in fetched:
             row, served = fetched[k]
@@ -2049,7 +2048,6 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
         else:
             continue
         answered[str(row.memory_id)] = row
-        row_of[k] = row
     high = [
         {"memory_key": r.memory_key, "memory_id": mid, **audit_label.subject_field(r)}
         for mid, r in answered.items()
@@ -2074,7 +2072,9 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
         note_row(r)
     if wants_states(input.fields):
         states = await read_states("memory.bulk_get", input.org, list(answered.values()))
-        set_states([(out, row_of[k]) for k, out in results.items()], states)
+        # each answer takes the state of the row it serves, its own or its parent's
+        served_by = {k: fetched[k if k in fetched else parent_of[k]][0] for k in results}
+        set_states([(out, served_by[k]) for k, out in results.items()], states)
     missing = [k for k in input.memory_keys if k not in results]
     return MemoryBulkGetOutput(results=results, missing=missing)
 

@@ -147,7 +147,9 @@ async def _link_org(
     existing = store.by_stored(await store.for_memories(org, [r["mid"] for r in rows]))
     sort = _sort_out(org, rows, existing)
     others = sort.other_names()
-    heads = await store.memory_heads(org, sorted({m for *_, m in others})) if others else []
+    heads = (
+        await store.memory_heads(org, sorted({at.memory_id for _, at in others})) if others else []
+    )
     copies, copied = sort.settle(_moved(heads))
     out = store.tombstones(sort.stale) + copies
     result.unlinked += len(sort.stale)
@@ -196,10 +198,10 @@ class _Sorted:
     stale: list[LinkRow] = field(default_factory=list)
     across: list[tuple[str, dict[str, Any], list[LinkRow]]] = field(default_factory=list)
 
-    def other_names(self) -> set[tuple[str, ...]]:
+    def other_names(self) -> set[tuple[str, StoredAt]]:
         """The org and where each row the copies of `across` come from is stored: the same
         writer and id under the other name."""
-        return {(self.org, *store.other_name(store.stored_at(r))) for _, r, _ in self.across}
+        return {(self.org, store.other_name(store.stored_at(r))) for _, r, _ in self.across}
 
     def settle(
         self, moved: Collection[tuple[str, ...]]
@@ -404,7 +406,7 @@ async def _relink_rewritten(
 ) -> None:
     """Relink those of `linked` rewritten since they were read with inputs `read`: a
     writer of the newer value may have linked it before this one replaced its links."""
-    heads = await store.memory_heads(org, sorted({at[-1] for at in linked}))
+    heads = await store.memory_heads(org, sorted({at.memory_id for at in linked}))
     newer: list[dict[str, Any]] = []
     for h in heads:
         was = read.get(store.stored_at(h))
@@ -471,7 +473,7 @@ async def _link_page(
     for h in heads:
         by_org[str(h["org"])].append(h)
     sorts = [_sort_out(org, org_heads, existing[org]) for org, org_heads in by_org.items()]
-    others = sorted({(o, ns, mid) for s in sorts for o, ns, *_, mid in s.other_names()})
+    others = sorted({(o, at.namespace, at.memory_id) for s in sorts for o, at in s.other_names()})
     moved = _moved(await store.memory_heads_in(others) if others else [])
     rows: list[LinkRow] = []
     todo: dict[tuple[str, str], list[dict[str, Any]]] = {}

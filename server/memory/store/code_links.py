@@ -9,7 +9,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
-from typing import Any, TypedDict, cast, get_origin, get_type_hints
+from typing import Any, NamedTuple, TypedDict, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
 from server.core import governance_journal, label_scope, naming, pg, pg_registry, request_work
@@ -461,7 +461,7 @@ async def path_hint_heads(
     if not candidates:
         return []
     params: dict[str, Any] = {"org": org}
-    names = await _held_heads_condition(params, org, [c[0] for c in candidates])
+    names = await _held_heads_condition(params, org, [c.namespace for c in candidates])
     sql = f"""
         SELECT namespace, agent, user_id, session_id, memory_key, toString(memory_id) AS mid,
                toString(content_sha256) AS sha, tags, files,
@@ -1130,18 +1130,25 @@ async def revision_page(shares: Sequence[pg_memory.LinkShare]) -> pg_memory.Link
     return replace(page, heads=[_pg_head(h) for h in page.heads])
 
 
-# The stored memory row a link or a ref was made from, as the sort keys of the links and
-# the refs tell it apart: the name it is stored under, its writer (agent, user_id,
-# session_id, memory_key), then its id. A person's kept version in the derived shadow and
-# a copy restored into the namespace under another agent keep the memory's id, and each
-# holds links and refs of its own.
-StoredAt = tuple[str, str, str, str, str, str]
+class StoredAt(NamedTuple):
+    """The stored memory row a link or a ref was made from, as the sort keys of the links
+    and the refs tell it apart: the name it is stored under, its writer, then its id. A
+    person's kept version in the derived shadow and a copy restored into the namespace
+    under another agent keep the memory's id, and each holds links and refs of its own.
+    Bound as a tuple in that order."""
+
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    memory_key: str
+    memory_id: str
 
 
 def stored_at(row: Mapping[str, Any]) -> StoredAt:
-    """The (namespace, agent, user_id, session_id, memory_key, memory id) a link or a ref
-    (its `memory_id`), or a stored row (its `mid`, else its `memory_id`), is stored at."""
-    return (
+    """Where a link or a ref (its `memory_id`), or a stored row (its `mid`, else its
+    `memory_id`), is stored."""
+    return StoredAt(
         str(row["namespace"]),
         str(row["agent"]),
         str(row["user_id"]),
@@ -1162,9 +1169,8 @@ def by_stored[R: Mapping[str, Any]](rows: Iterable[R]) -> dict[StoredAt, list[R]
 def other_name(at: StoredAt) -> StoredAt:
     """The same writer and id under the other name of its namespace: a target's derived
     shadow, or a shadow's target."""
-    namespace, agent, user_id, session_id, memory_key, mid = at
-    [other] = (n for n in naming.key_names(namespace) if n != namespace)
-    return other, agent, user_id, session_id, memory_key, mid
+    [other] = (n for n in naming.key_names(at.namespace) if n != at.namespace)
+    return at._replace(namespace=other)
 
 
 async def heads_by_identity(
@@ -1184,7 +1190,7 @@ async def heads_by_identity(
     if not memories:
         return []
     params: dict[str, Any] = {"org": org, "memories": sorted(set(memories))}
-    names = await _held_heads_condition(params, org, [m[0] for m in memories])
+    names = await _held_heads_condition(params, org, [m.namespace for m in memories])
     return await query_all_sliced(
         ch or _default_client(),
         _HEADS + f"WHERE org = {{org:String}} AND {names} "

@@ -462,6 +462,29 @@ async def test_lesson_excerpts_are_read_only_from_the_lesson_namespaces() -> Non
     assert len(ch.sql) == 1
 
 
+@pytest.mark.asyncio
+async def test_a_slice_of_lesson_excerpts_binds_the_changed_rows_of_that_slice_alone() -> None:
+    """512 of 640 linked stored rows, each with a UUID user and session, have changed code:
+    one parameter of the changed rows would pass the field cap, so each slice of the rows
+    binds the changed rows among them, a part of the slice, and every bound list fits."""
+    from server.core import ch_params
+    from server.memory.store import code_plane_reads
+
+    def at(i: int) -> tuple[str, ...]:
+        user, session, mid = (str(uuid.UUID(int=n * 10**6 + i)) for n in range(3))
+        return ("me", "a", user, session, f"rule/{i}", mid)
+
+    memories = [at(i) for i in range(640)]
+    changed = [m for i, m in enumerate(memories) if i % 5]
+    ch = _CH()
+    await code_plane_reads.served_excerpts("o", ["me"], memories, limit=3, changed=changed, ch=ch)
+    bound = [params for _, params in ch.sql]
+    assert not ch_params.fits(sorted(changed)) and len(bound) > 1
+    assert all(ch_params.fits(p["memories"]) and ch_params.fits(p["changed"]) for p in bound)
+    assert all(p["changed"] == [m for m in p["memories"] if m in changed] for p in bound)
+    assert sorted(m for p in bound for m in p["changed"]) == sorted(changed)
+
+
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_the_drop_takes_the_links_of_a_raw_tool_observation_and_of_a_memory_gone(
