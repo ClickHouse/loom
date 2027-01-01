@@ -771,12 +771,14 @@ async def record_labels(
 ) -> None:
     """Store, before a restore's rows, each label set they carry (`stored`, a row's each)
     under the target's shadow and each removal entry in the target's summary
-    (`labels.record_write`), and before those the item set of a label whose `item_set_id`
-    is in `new_items`, the sets a seal brought: a row whose entry the summary lacks would
-    be served to the readers its removal leaves out. A labelled row waits for every live
-    build to store labelled rows, a removal for every build to apply removals, and a row
-    carrying items or a kept entry for every build to read them (`labels.per_item_ready`):
-    503 `rollout_incomplete` until then, with nothing written."""
+    (`labels.record_write`, as stored rows carry them: an entry of an earlier incarnation
+    is stored as it is, and its row is read by no one), and before those the item set of
+    a label whose `item_set_id` is in `new_items`, the sets a seal brought: a row whose
+    entry the summary lacks would be served to the readers its removal leaves out. A
+    labelled row waits for every live build to store labelled rows, a removal for every
+    build to apply removals, and a row carrying items or a kept entry for every build to
+    read them (`labels.per_item_ready`): 503 `rollout_incomplete` until then, with nothing
+    written."""
     found: dict[tuple[Any, ...], LabelSet] = {}
     for label in stored:
         found.setdefault((label.entries, label.reach_removed, label.item_set_id), label)
@@ -793,7 +795,7 @@ async def record_labels(
     for label in carried:
         if label.item_set_id in new_items:
             await labels.record_item_set(org, label.items)
-        await labels.record_write(org, target, label, actor=actor)
+        await labels.record_write(org, target, label, actor=actor, as_stored=True)
 
 
 def _kept_label(label: LabelSet) -> bool:

@@ -762,7 +762,10 @@ async def last_pass(run: Run) -> None:
     while pending := await fence.mutations(run.c1, run.c1_databases(), run.org):
         run.pause.require(f"the last pass ({len(pending)} mutations naming the org at C1)")
         await asyncio.sleep(POLL_S)
-    await run.cells.source_ch.execute(f"SYSTEM FLUSH ASYNC INSERT QUEUE{run.c1.on_cluster()}")
+    await run.cells.source_ch.execute(
+        f"SYSTEM FLUSH ASYNC INSERT QUEUE{run.c1.on_cluster()}",
+        settings=ch_errors.DDL_FAIL_WITHOUT_ROWS,
+    )
     try:
         await fence.sync(run.c1, run.fenced, run.pause.left())
     except Exception as e:  # noqa: BLE001 — a replica that cannot sync lifts the run

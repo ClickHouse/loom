@@ -78,7 +78,11 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast,
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
-from server.auth.namespace_labels import LabelSetsPastBound, LabelStateUnavailable
+from server.auth.namespace_labels import (
+    LabelSetsPastBound,
+    LabelStateUnavailable,
+    NamespaceLabelFacts,
+)
 from server.core import (
     audit_label,
     grant_cache,
@@ -120,6 +124,7 @@ from server.core.logging_config import log_value
 from server.core.per_item_scope import Rows
 from server.core.principals import PUBLIC
 from server.core.read_envelope import Applied
+from server.core.set_ids import u64
 from server.core.ttl_cache import TtlCache
 from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.identity.app import readers
@@ -151,6 +156,7 @@ from server.memory.domain.labels import (
     TargetFacts,
     WriterRule,
     is_person_entry,
+    stale_entry,
 )
 from server.memory.domain.memory_import import ALONE_OVER_LIMIT
 from server.memory.domain.memory_types import KIND_TYPES
@@ -279,6 +285,13 @@ DERIVATION_PENDING_TEXT: Final = (
 )
 LABEL_STATE_TEXT: Final = (
     "The label state this write needs could not be read or stored, so nothing was stored. Retry."
+)
+# A label computed before an erasure of a namespace it names gave that namespace a new
+# incarnation: no reader holds the earlier one, and the erasure may have read what its name
+# reaches before the row lands (`_fenced`, `erased_since`).
+LABEL_ERASED_TEXT: Final = (
+    "This write's label was computed before an erasure of a namespace it names, so its row "
+    "would be read by no one; nothing was stored. Retry."
 )
 # A write for a person whose login handle the directory's read did not answer
 # (`aliases.TooManySpellings`). It names no retry: the same write is refused until
@@ -3274,7 +3287,9 @@ def label_columns(label: LabelSet) -> dict[str, Any]:
     }
 
 
-async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+async def record_write(
+    org: str, target: str, label: LabelSet, *, actor: str, as_stored: bool = False
+) -> None:
     """Store what a row of `label` written into `target` needs before the row: its label
     set under the target's shadow and each removal entry in the target's summary, by
     waited inserts (Postgres under its authority). A row is never stored without its
@@ -3285,11 +3300,19 @@ async def record_write(org: str, target: str, label: LabelSet, *, actor: str) ->
     and a removal entry stored, or held live where this process's summary lacks it, moves
     its removal watermark, so every process reads them again. Raises
     `DerivationPendingError` when the target's label state cannot be read or a write
-    fails: nothing of the write is stored, and the caller retries. A label this write's
-    per-item reads settled stores its item set before anything else (`record_items`)."""
+    fails, and before anything is stored when an entry or removal names a namespace at
+    another incarnation than its current one (`_fenced`): nothing of the write is stored,
+    and the caller retries. `as_stored`: the label of rows as they were stored, which a
+    restore, an import, a declassification or a reconcile writes again, is stored whatever
+    incarnation it names. A label this write's per-item reads settled stores its item set
+    before anything else (`record_items`)."""
+    incarnation = await _fenced(org, target, label, with_set=True, as_stored=as_stored)
     if label.attributed:
         await record_items(org, label)
-    await _record_entries(org, target, label, actor=actor, with_set=True)
+    if incarnation is not None:
+        await _record_entries(
+            org, target, label, incarnation=incarnation, actor=actor, with_set=True
+        )
 
 
 async def record_carried(org: str, target: str, label: LabelSet, *, actor: str) -> None:
@@ -3297,29 +3320,124 @@ async def record_carried(org: str, target: str, label: LabelSet, *, actor: str) 
     set, label set and removal entries are stored the same way, and its outcome is counted
     nowhere, since no per-item read of the write settled it
     (`loom.write.derived_from_mirror`)."""
+    incarnation = await _fenced(org, target, label, with_set=True)
     if label.attributed:
         await record_items(org, label, counted=False)
-    await _record_entries(org, target, label, actor=actor, with_set=True)
+    if incarnation is not None:
+        await _record_entries(
+            org, target, label, incarnation=incarnation, actor=actor, with_set=True
+        )
 
 
 async def record_removals(org: str, target: str, label: LabelSet, *, actor: str) -> None:
-    """The removal entries of `label` alone, stored as `record_write` stores them, for a
-    write whose own transaction stores the label set with its row (a Postgres
-    working-memory write). Raises `DerivationPendingError` as `record_write` does."""
-    await _record_entries(org, target, label, actor=actor, with_set=False)
+    """The item set of `label` when its per-item reads settled it, and its removal entries,
+    stored as `record_write` stores them, for a write whose own transaction stores the
+    label set with its row (a Postgres working-memory write). Raises
+    `DerivationPendingError` as `record_write` does."""
+    incarnation = await _fenced(org, target, label, with_set=False)
+    if label.attributed:
+        await record_items(org, label)
+    if incarnation is not None:
+        await _record_entries(
+            org, target, label, incarnation=incarnation, actor=actor, with_set=False
+        )
+
+
+async def _fenced(
+    org: str, target: str, label: LabelSet, *, with_set: bool, as_stored: bool = False
+) -> int | None:
+    """The target's incarnation, for a write that stores label state (its set when
+    `with_set`, its removal entries); None for one that stores none. Unless `as_stored`,
+    read in one statement with the incarnation of every namespace the label's entries and
+    removals name, the label state the row needs too: one that names an earlier
+    incarnation, of a label computed before an erasure of that namespace, refuses the write
+    with `LABEL_ERASED_TEXT`, whether this process stored its set before or not. No reader
+    holds that incarnation, and the erasure's step reads what the name reaches once, after
+    it gives the name its new incarnation (`label_reach.erase_label_reached`), so a row
+    stored now would stay after the erasure."""
+    stores = (with_set and label.stored_apart) or bool(label.reach_removed)
+    entries = () if as_stored else (*label.entries, *label.reach_removed)
+    if not stores and not _entry_namespaces(entries):
+        return None
+    facts, stale = await _current(org, entries, target)
+    if stale:
+        raise DerivationPendingError(LABEL_ERASED_TEXT)
+    return facts[target].incarnation if stores else None
+
+
+class LabelErased(Exception):
+    """A row about to be stored whose label names an incarnation an erasure replaced since
+    the label was computed, or a label set its shadow holds no more: no reader holds it,
+    so the row is not stored."""
+
+
+async def erased_since(org: str, entries: Iterable[str]) -> bool:
+    """Whether a label or removal entry of `entries` names an incarnation an erasure
+    replaced (`domain.labels.stale_entry`), read in one statement; False when none names a
+    namespace. A writer whose insert comes long after its label was computed and checked
+    (`record_write`), past a model call, page fetches or an embedding call, or in a retry,
+    asks again right before it. DerivationPendingError (`LABEL_STATE_TEXT`) when the
+    incarnations cannot be read."""
+    named = tuple(entries)
+    if not _entry_namespaces(named):
+        return False
+    return (await _current(org, named))[1]
+
+
+async def set_erased_since(org: str, shadow: str, columns: Mapping[str, Any]) -> bool:
+    """`erased_since` for a dependent row of `shadow` with the label `columns`
+    (`label_scope.DEPENDENT_COLUMNS`): its removal entries and the entries of its label
+    set, as this process's copy of the shadow's live sets holds them
+    (`namespace_labels.shadow_sets`), or else as that one set read by id
+    (`namespace_labels.live_sets_by_id`), for a set stored since the copy was read or past
+    those a read loads. True too when the shadow holds the set no more, since no read
+    serves its rows then. DerivationPendingError (`LABEL_STATE_TEXT`) when the sets cannot
+    be read."""
+    set_id = u64(int(columns.get("label_set_id") or 0))
+    entries: tuple[str, ...] = ()
+    if set_id:
+        try:
+            held = (await namespace_labels.shadow_sets(org, [shadow]))[shadow]
+            found = next((s for s in held.sets if s.label_set_id == set_id), None)
+            if found is None:
+                read = await namespace_labels.live_sets_by_id(org, shadow, [set_id])
+                found = next((s for s in read if s.label_set_id == set_id), None)
+        except Exception as e:  # any failure: a row whose label is unknown is not stored
+            raise DerivationPendingError(LABEL_STATE_TEXT) from e
+        if found is None:
+            return True
+        entries = found.entries
+    return await erased_since(org, (*entries, *(columns.get("reach_removed") or ())))
+
+
+def _entry_namespaces(entries: Iterable[str]) -> list[str]:
+    """The namespaces label or removal `entries` name, sorted, each once."""
+    return sorted({label_scope.removal_parts(e)[0] for e in entries if not is_person_entry(e)})
+
+
+async def _current(
+    org: str, entries: Sequence[str], *also: str
+) -> tuple[Mapping[str, NamespaceLabelFacts], bool]:
+    """The label facts of `also` and of each namespace `entries` name, read in one
+    statement (`namespace_labels.facts`), and whether an entry names an incarnation other
+    than its namespace's current one. DerivationPendingError (`LABEL_STATE_TEXT`) when
+    unread."""
+    named = _entry_namespaces(entries)
+    try:
+        facts = await namespace_labels.facts(org, [*also, *named])
+    except LabelStateUnavailable as e:
+        raise DerivationPendingError(LABEL_STATE_TEXT) from e
+    return facts, bool(stale_entry(entries, {n: facts[n].incarnation for n in named}))
 
 
 async def _record_entries(
-    org: str, target: str, label: LabelSet, *, actor: str, with_set: bool
+    org: str, target: str, label: LabelSet, *, incarnation: int, actor: str, with_set: bool
 ) -> None:
-    """`record_write` past the item set: the label set (when `with_set`) and the removal
-    entries."""
-    if not (with_set and label.stored_apart) and not label.reach_removed:
-        return
+    """`record_write` past the item set, under the target's `incarnation`: the label set
+    (when `with_set`) and the removal entries."""
     shadow = naming.shadow_of(target)
     keys = [label_scope.removal_parts(e) for e in label.reach_removed]
     try:
-        incarnation = (await namespace_labels.facts(org, [target]))[target].incarnation
         live = await namespace_labels.live_removals(org, target) if keys else None
     except LabelStateUnavailable as e:
         raise DerivationPendingError(LABEL_STATE_TEXT) from e

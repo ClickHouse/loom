@@ -175,7 +175,9 @@ class RetentionByType(BaseModel):
 
 class StoreCheck(BaseModel):
     """A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
-    evidence follow-the-store is turned on against."""
+    evidence follow-the-store is turned on against. Its counts are null in a
+    `knowledge.source.set_retention` answer to a caller whose labels may hide a document of
+    the namespace: they count every transcript."""
 
     state: Literal["none", "running", "done", "failed", "stale"] = Field(
         ...,
@@ -187,11 +189,16 @@ class StoreCheck(BaseModel):
         description="The check's id, as the next.check_id of the store_check change confirmed "
         "against it names it; '' when no check ran.",
     )
-    checked: int = Field(0, description="Transcripts the check has asked Zoom about.")
-    total: int = Field(0, description="Transcripts Loom held when the check started.")
-    missing_at_store: int = Field(
+    checked: int | None = Field(
+        0, description="Transcripts the check has asked Zoom about; null when withheld."
+    )
+    total: int | None = Field(
+        0, description="Transcripts Loom held when the check started; null when withheld."
+    )
+    missing_at_store: int | None = Field(
         0,
-        description="Transcripts Zoom answered it no longer has, while it still shows the meeting.",
+        description="Transcripts Zoom answered it no longer has, while it still shows the "
+        "meeting; null when withheld.",
     )
     started_at: AwareDatetime | None = Field(None, description="When the check started, UTC.")
     finished_at: AwareDatetime | None = Field(None, description="When it finished, UTC.")
@@ -202,49 +209,64 @@ class StoreCheck(BaseModel):
 
 
 class WouldDelete(BaseModel):
-    """What a retention change deletes for good when it applies, counted as of `as_of`."""
+    """What a retention change deletes for good when it applies, counted as of `as_of`.
+    Each count is null, and `counts_withheld` true, for a caller whose labels may hide a
+    document of the namespace: the change deletes every document it reaches, those the
+    caller is not served included."""
 
-    documents: int = Field(
+    documents: int | None = Field(
         ...,
         description="Documents the change deletes for good when it applies; held documents "
-        "are counted in documents_on_hold instead.",
+        "are counted in documents_on_hold instead. Null when counts_withheld.",
     )
-    by_type: RetentionByType = Field(..., description="documents by item type.")
-    decisions_deleted: int = Field(
-        ..., description="Mined decisions deleted with them, those no person kept."
+    by_type: RetentionByType | None = Field(
+        ..., description="documents by item type; null when counts_withheld."
+    )
+    decisions_deleted: int | None = Field(
+        ...,
+        description="Mined decisions deleted with them, those no person kept; null when "
+        "counts_withheld.",
     )
     restorable: Literal[False] = Field(
         False, description="Always false: these deletions cannot be restored."
     )
-    decisions_kept: int = Field(
+    decisions_kept: int | None = Field(
         ...,
         description="Mined decisions a person kept (pinned, confirmed, edited or with an "
-        "outcome), which stay and read 'source gone'.",
+        "outcome), which stay and read 'source gone'; null when counts_withheld.",
     )
-    decisions_exact: bool = Field(
+    decisions_exact: bool | None = Field(
         True,
         description="False when the change deletes more than 5,000 documents: "
         "decisions_deleted and decisions_kept then count the decisions of the first 5,000 "
-        "only and are lower bounds.",
+        "only and are lower bounds. Null when counts_withheld.",
     )
     documents_on_hold: int | None = Field(
         None,
         description="Counted documents under a legal hold, deleted when the hold is "
         "released; namespace admins only.",
     )
-    unknown_time: int = Field(
-        ..., description="Documents in scope with no item time, which retention never deletes."
+    unknown_time: int | None = Field(
+        ...,
+        description="Documents in scope with no item time, which retention never deletes; "
+        "null when counts_withheld.",
     )
-    shortened: int = Field(
+    shortened: int | None = Field(
         0,
         description="Chat threads kept with their newer messages that lose those past "
         "retention when the change applies, every earlier version included; held threads "
-        "are counted in shortened_on_hold instead.",
+        "are counted in shortened_on_hold instead. Null when counts_withheld.",
     )
     shortened_on_hold: int | None = Field(
         None,
         description="Chat threads under a legal hold that lose their messages past "
         "retention when the hold is released; namespace admins only.",
+    )
+    counts_withheld: bool = Field(
+        False,
+        description="True when the caller's labels may hide a document of the namespace: "
+        "every count is null, the hash binds the change alone, and the change takes the "
+        "dry run's confirm.",
     )
     as_of: AwareDatetime = Field(..., description="The moment the counts describe, UTC.")
     expires_at: AwareDatetime = Field(
@@ -261,7 +283,10 @@ class WouldDelete(BaseModel):
 
 
 class PendingChange(BaseModel):
-    """A confirmed change that deletes a source's documents when its hour has passed."""
+    """A confirmed change that deletes a source's documents when its hour has passed.
+    In an answer of `knowledge.source.set_retention` or `knowledge.source.set_rules` to a
+    caller whose labels may hide a document of the namespace, its count and types are
+    null: it deletes every document it reaches."""
 
     id: str = Field(..., description="The change's id, as `cancel_pending` names it.")
     cause: str = Field(
@@ -271,8 +296,13 @@ class PendingChange(BaseModel):
     deletes_at: AwareDatetime = Field(
         ..., description="When the change applies and its documents are deleted, UTC."
     )
-    documents: int = Field(..., description="Documents it deletes then, never counting a held one.")
-    by_type: RetentionByType = Field(..., description="documents by item type.")
+    documents: int | None = Field(
+        ...,
+        description="Documents it deletes then, never counting a held one; null when withheld.",
+    )
+    by_type: RetentionByType | None = Field(
+        ..., description="documents by item type; null when withheld."
+    )
     previous: dict[str, Any] | None = Field(
         None, description="The values a cancel keeps; namespace admins only."
     )
@@ -324,7 +354,11 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
     equal to the source's name and the `preview_sha256` of an unexpired dry run, and waits
     one hour as a pending change that `cancel_pending` cancels. Turning `follow_store` on
     takes two steps: `start_store_check` first, then, once the check is done, a dry run and
-    a confirm of the transcripts it found Zoom deleted. Namespace admin; not served on MCP."""
+    a confirm of the transcripts it found Zoom deleted. A caller whose labels may hide a
+    document of the namespace is answered no count (`counts_withheld`), and a change that
+    may delete, as its values alone tell (a retention where none was, a shorter one or one
+    over more item types, or follow_store on), takes the confirm and always waits its hour.
+    Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -352,7 +386,8 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
         "",
         max_length=64,
         description="The source's name; needed when the change deletes at least one document "
-        "or older messages of a chat thread.",
+        "or older messages of a chat thread, and for every change that may delete when the "
+        "caller's labels may hide a document of the namespace.",
     )
     preview_sha256: str = Field(
         "", max_length=64, description="The hash of an unexpired dry run of the same values."
@@ -908,19 +943,23 @@ class RulePreview(BaseModel):
     kind: str = Field(
         default="", description="The rule's kind; '' for a rule this server cannot read."
     )
-    matches: int = Field(..., description="Stored items the rule deletes whole.")
-    partial: int = Field(
+    matches: int | None = Field(
+        ..., description="Stored items the rule deletes whole; null when counts_withheld."
+    )
+    partial: int | None = Field(
         default=0,
         description="Stored items some, not all, of whose messages the rule matches: the "
         "sync removes those messages from each an hour after the confirm and keeps the rest "
-        "(Slack channel-days).",
+        "(Slack channel-days). Null when counts_withheld.",
     )
     sample: list[RuleSample] = Field(
-        default_factory=list, description="The first 20 matches, in address order."
+        default_factory=list,
+        description="The first 20 matches, in address order; none when counts_withheld.",
     )
-    unchecked: RuleUnchecked = Field(
+    unchecked: RuleUnchecked | None = Field(
         default_factory=RuleUnchecked,
-        description="Stored items the rule cannot be decided on; they stay.",
+        description="Stored items the rule cannot be decided on; they stay. Null when "
+        "counts_withheld.",
     )
     warnings: list[Literal["name_only", "over_half"]] = Field(
         default_factory=list,
@@ -932,6 +971,13 @@ class RulePreview(BaseModel):
         description="For a document rule on a recording source's transcript: the meeting id "
         "of its series (from the transcript's metadata or title), so a client can offer a "
         "meeting rule for the whole series; '' otherwise.",
+    )
+    counts_withheld: bool = Field(
+        default=False,
+        description="True for an added rule when the caller's labels may hide a document of "
+        "the namespace: the rule deletes every stored item it matches, those the caller is "
+        "not served included, so no count, sample, over_half warning or meeting id is "
+        "answered.",
     )
 
 
@@ -952,12 +998,19 @@ class RuleOut(BaseModel):
     )
     created_by: str = Field(default="", description="Who added it.")
     created_at: AwareDatetime | None = Field(default=None, description="When it was added, UTC.")
-    removed: int = Field(default=0, description="Stored items the rule deleted.")
-    excluded: int = Field(
-        default=0, description="Items it kept out of the store's current listing window."
+    removed: int | None = Field(
+        default=0,
+        description="Stored items the rule deleted; null in a `knowledge.source.set_rules` "
+        "answer to a caller whose labels may hide a document of the namespace.",
     )
-    unchecked: int = Field(
-        default=0, description="Items the last listing could not check against it."
+    excluded: int | None = Field(
+        default=0,
+        description="Items it kept out of the store's current listing window; null when "
+        "removed is.",
+    )
+    unchecked: int | None = Field(
+        default=0,
+        description="Items the last listing could not check against it; null when removed is.",
     )
     pending_change: str = Field(
         default="", description="The id of its pending change; '' when none."
@@ -972,7 +1025,10 @@ class KnowledgeSourceSetRulesInput(PerItemInput, AudienceInput):
     the source's name; adding one that deletes also needs the `preview_sha256` of an
     unexpired dry run. Sending a stored `document` rule again removes its copy when an
     earlier confirm stopped before it did. A mirrored source takes `document` rules alone,
-    and its answers name no copy's title. Namespace admin; not served on MCP."""
+    and its answers name no copy's title. A caller whose labels may hide a document of the
+    namespace is answered no count, sample or rule tally (`counts_withheld`); adding any
+    rule takes the name and the hash, and each but a `document` rule opens a pending
+    change. Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -997,8 +1053,9 @@ class KnowledgeSourceSetRulesInput(PerItemInput, AudienceInput):
     confirm: str = Field(
         default="",
         max_length=64,
-        description="The source's name; needed to remove a rule or to add one that deletes "
-        "stored items.",
+        description="The source's name; needed to remove a rule, to add one that deletes "
+        "stored items, and to add any rule when the caller's labels may hide a document of "
+        "the namespace.",
     )
     preview_sha256: str = Field(
         default="", max_length=64, description="The hash of an unexpired dry run of the same call."
@@ -1026,15 +1083,16 @@ class KnowledgeSourceSetRulesOutput(AudienceEcho):
         description="A dry run's counts over every added rule; on a call that added a "
         "document rule, what it deleted at once, without a hash; null otherwise.",
     )
-    returns_now: int = Field(
+    returns_now: int | None = Field(
         default=0,
         description="Items a removed rule excluded that the store still lists inside "
-        "retention, read again at the next sync pass.",
+        "retention, read again at the next sync pass; null when the caller's labels may "
+        "hide a document of the namespace.",
     )
     returns_now_exact: bool = Field(
         default=True,
         description="False when a removed rule excluded more items than Loom records per "
-        "rule (500): returns_now is then a lower bound.",
+        "rule (500): returns_now is then a lower bound; true when returns_now is null.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list, description="The changes this call opened."
@@ -5927,26 +5985,26 @@ class KnowledgeSourceRemoveInput(BaseModel):
     `delete_documents` true every copy of the source's documents is removed for good and
     cannot be restored: the call records `reason` and `requester` on the source's change
     row, removes copies for up to 20 seconds, answers how many are still live in
-    `documents_pending`, and the sync worker removes the rest. A person gives it, so MCP
-    refuses it, and it waits until every live server runs the version that records them (503
-    OVERLOADED, reason rollout_incomplete). With it the call also takes a source already
-    retired (removed keeping its documents, or retired with its namespace), so those
-    documents can still go; without it such a source answers SOURCE_NOT_FOUND. A namespace
-    admin may, a connected or worker source's owner with writer, and for a crawl source only
-    an admin who also holds the org-wide role; `confirm` must equal the name. A worker
-    source keeps its stored registration. A mirrored source, a worker source included,
-    always queues retirement of its own copies and answers no document count. A crawl source
-    an offline restore retired answers CREDENTIAL_REFUSED: the restore already queued its
-    copies. A source assigned to a worker subject is removed only by the subject that
-    assigned it or by an org admin of the org (SOURCE_MANAGED_BY_REGISTRANT for anyone else,
-    a namespace administrator included). Its copies always go: the call retires them for up
-    to 20 seconds, answers how many are still live in `documents_pending`, and the
+    `documents_pending` (no count for a caller whose labels may hide a document of the
+    namespace: `documents_withheld`), and the sync worker removes the rest. A person gives
+    it, so MCP refuses it, and it waits until every live server runs the version that
+    records them (503 OVERLOADED, reason rollout_incomplete). With it the call also takes a
+    source already retired (removed keeping its documents, or retired with its namespace),
+    so those documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
+    namespace admin may, a connected or worker source's owner with writer, and for a crawl
+    source only an admin who also holds the org-wide role; `confirm` must equal the name. A
+    worker source keeps its stored registration. A mirrored source, a worker source
+    included, always queues retirement of its own copies and answers no document count. A
+    crawl source an offline restore retired answers CREDENTIAL_REFUSED: the restore already
+    queued its copies. A source assigned to a worker subject is removed only by the subject
+    that assigned it or by an org admin of the org (SOURCE_MANAGED_BY_REGISTRANT for anyone
+    else, a namespace administrator included). Its copies always go: the call retires them
+    for up to 20 seconds, answers how many are still live in `documents_pending`, and the
     retirement worker retires the rest. Removing a rolling Drive source (`removal_purges` on
     its entry) deletes every copy it wrote for good whatever `delete_documents` says, as its
-    terms keep no copy once it is removed: the call queues their purge, answered
-    `copies: purging`, and the governance worker finishes it within
-    LOOM_ROLLING_REVOCATION_PURGE_S, filing its receipt (`knowledge.source.copies_purged`) in
-    the namespace's audit log."""
+    terms keep no copy once it is removed: the call queues their purge, answered `copies:
+    purging`, and the governance worker finishes it within LOOM_ROLLING_REVOCATION_PURGE_S,
+    filing its receipt (`knowledge.source.copies_purged`) in the namespace's audit log."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -5967,15 +6025,18 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     name: str
     # Live documents still to go that the call did not remove or retire itself: a
     # namespace source's with `delete_documents` (zero without it), and an assigned
-    # source's copies; always zero for a mirrored source because its counts are withheld.
-    # That includes a worker source in a mirror.
-    documents_pending: int = 0
+    # source's copies; zero for a mirrored source that keeps its documents, a worker source
+    # in a mirror included. Null when `documents_withheld`.
+    documents_pending: int | None = 0
     # With `delete_documents`: the source's live documents a legal hold preserves. They
-    # stay until the hold is released, then are removed. Zero without it.
-    documents_on_hold: int = 0
+    # stay until the hold is released, then are removed. Zero without it, null when
+    # `documents_withheld`.
+    documents_on_hold: int | None = 0
     copies: str = Field(default="", description=_COPIES)
-    # True when a removal for good of a mirrored source's documents answers no count: a
-    # mirror's counts are withheld, and the change row keeps it.
+    # True when the answer counts no document: a removal for good of a mirrored source's
+    # documents, whose counts are withheld, or a caller whose labels may hide a document
+    # of the namespace, since the removal reaches every copy, those the caller is not
+    # served included. The change row keeps what the removal found.
     documents_withheld: bool = False
     # With `delete_documents`: the source's change that records the removal, with its
     # reason, requester and the copies it found. '' without it.
