@@ -119,8 +119,8 @@ async def test_a_report_at_a_moved_address_is_the_report_of_an_empty_one(
         out, timing = await _report(**fields)
         # Each read the report sent, by how many times: its arguments hold the run's objects.
         reports.append((out, timing, {name: len(sent) for name, sent in stubs.calls.items()}))
-        assert owed is None or owed == [naming.shadow_of("ns")]
     assert reports[0] == reports[1]
+    assert owed is None or owed == [naming.shadow_of("ns")]
     _, timing, calls = reports[0]
     assert timing == "app;dur=0"
     assert ("one_document" in calls) is one
