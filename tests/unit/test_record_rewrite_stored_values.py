@@ -19,8 +19,11 @@ A rewrite that is no erasure judges a required field it leaves empty by the reco
 stored text: it is refused while that text holds a value of the field, and writes the
 field `absent` while the text holds none beside a field row that holds one, which a
 rewrite whose field rows are not written, or a record write sent an empty text, leaves.
+It is refused too while the text reads as no object with a member, cut short or empty:
+the field rows are then the only copy of the record's values.
 A defect these fail on: a rewrite refused for a required field its record's text already
-holds empty, and one that empties a required field whose value the text holds.
+holds empty, one that empties a required field whose value the text holds, and one that
+writes `absent` over the field rows of a record whose text reads as no object.
 """
 
 from __future__ import annotations
@@ -481,6 +484,44 @@ async def test_a_rewrite_that_is_no_erasure_writes_a_required_field_its_text_hol
     assert written["decision_maker_basis"] == ("value", "reviewed", 0.0, False)
     assert sorted(written) == sorted({*SAID, "decision_maker_basis"})
     assert held.deleted == []
+
+
+# A stored record's text that reads as no object with a member: one cut short, an empty
+# object, and a value that is no object.
+UNREAD = [
+    pytest.param('{"category": "deploy", "outcome": "sh', id="cut-short"),
+    pytest.param("{}", id="empty-object"),
+    pytest.param('["ship"]', id="a-list"),
+]
+
+
+@pytest.mark.parametrize("text", UNREAD)
+async def test_a_rewrite_that_is_no_erasure_is_refused_over_a_text_that_reads_as_no_object(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """A record's text reads as no object with a member (cut short, an empty object, a
+    list) beside a `value` row for each field the key's records hold. A rewrite that is
+    no erasure of both records of the key, that record's change built from what its text
+    reads as, no member, with the revision set, is refused 400 naming the first required
+    field a row holds, and nothing of the call is written, the other record's change
+    included. Fails when a rewrite that is no erasure writes `absent` over the values the
+    field rows of such a record hold: its text says nothing of what the record holds, so
+    the rows are the only copy of its values."""
+    held = _install(monkeypatch, SAID, _field_rows(SAID))
+    held.texts[OTHER] = text
+    changes = {
+        GOOD: _reviewed(held, GOOD),
+        OTHER: record_app.RecordChange({"revision": 2}, read_version=2),
+    }
+    with pytest.raises(HTTPException) as refused:
+        await record_app.restamp_records(ORG, NS, "decision", KEY, changes)
+    assert refused.value.status_code == 400
+    assert refused.value.detail == {
+        "code": "MISSING_REQUIRED_FIELD",
+        "message": "required field 'category' emptied",
+        "fields": ["category"],
+    }
+    assert held.restamped == {} and held.field_rows == [] and held.deleted == []
 
 
 async def test_the_postgres_step_is_given_the_rows_of_a_rewrite_over_stored_values(
