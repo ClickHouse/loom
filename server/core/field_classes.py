@@ -44,6 +44,10 @@ FIELD_CLASSES_MIGRATION: Final = 393
 # The prefix of a person facet value, and the scheme of an address value.
 _PERSON: Final = "entity:person/"
 _ENTITY: Final = "entity:"
+# A heading line of a text: one to six `#` and a blank or a tab, after any blanks and
+# tabs (the file hook indents the section text it prints). A text rendered from a file's
+# blocks writes each heading in such a line as it is cleaned.
+_HEADING_LINE: Final = re.compile(r"^[ \t]*#{1,6}[ \t].*", re.MULTILINE)
 
 
 def defined() -> frozenset[str]:
@@ -297,15 +301,19 @@ class Terms:
         a word. A whole value (a title, a tag, a cell) has no cut side, so a short word
         that happens to start or end a value is left in it. `cleaned` for a text that
         spells headings as they are cleaned, where a letter can stand beside a value: no
-        word edge is required of a spelling or of a fragment. Each range replaced is
-        widened on each side while that end is inside a word as written (`_in_words`,
+        word edge is required of a spelling or of a fragment. In any other text each
+        heading line (`_HEADING_LINE`: one to six `#` and a blank or a tab, after any
+        blanks and tabs) is read once more as a `cleaned` text, with the side of `cut` it
+        begins or ends the text on, as a text rendered from a file's blocks writes each
+        heading in such a line as it is cleaned (`_in_heading_lines`). Each range replaced
+        is widened on each side while that end is inside a word as written (`_in_words`,
         `_edges`): in a `cleaned` text over each word a spelling or a fragment stands in,
         and in any text, where a combining mark or a character drawn as nothing that is
-        written between the letters of a word (`server.core.word_edges`) stands on one
-        side of the end and a word character or another of them on the other, over the
-        letters, digits, underscores, marks and such characters of that word. Occurrences
-        and fragments that share a character are replaced as one range (`_merged`). A text
-        that holds a spelling longer than SCANNED_SPELLING_CHARS_MAX, or one that is not
+        written between the letters of a word (`server.core.word_edges`) stands on one side
+        of the end and a word character or another of them on the other, over the letters,
+        digits, underscores, marks and such characters of that word. Occurrences and
+        fragments that share a character are replaced as one range (`_merged`). A text that
+        holds a spelling longer than SCANNED_SPELLING_CHARS_MAX, or one that is not
         `cleaned` and holds a spelling and more characters of scripts written without
         spaces between words than can be set aside, is replaced whole (`_occurrences`)."""
         cuts = self.replaced(text, cut=cut, cleaned=cleaned)
@@ -326,8 +334,9 @@ class Terms:
         self, text: str, *, cut: Cut = Cut.NONE, cleaned: bool = False
     ) -> list[tuple[int, int, frozenset[str]]]:
         """The ranges of `text` that `mask` replaces under the same `cut` and `cleaned`,
-        in order and sharing no character, each with the classes of the values that
-        widened it (`_merged`): for a reader that replaces only a part of a range."""
+        those its heading lines hold among them (`_in_heading_lines`), in order and
+        sharing no character, each with the classes of the values that widened it
+        (`_merged`): for a reader that replaces only a part of a range."""
         if not text:
             return []
         if self.whole:
@@ -336,9 +345,32 @@ class Terms:
             return []
         lowered = _lower(text)
         found = self._occurrences(text, lowered, cleaned=cleaned)
+        if not cleaned:
+            found += self._in_heading_lines(text, lowered, cut)
         if cut:
             found += self._edges(text, lowered, cut, cleaned=cleaned)
         return _merged(found)
+
+    def _in_heading_lines(self, text: str, lowered: str, cut: Cut) -> list[tuple[int, int, str]]:
+        """The ranges of `text` its heading lines hold (`_HEADING_LINE`), each line read
+        as a text that spells cleaned headings, with the side of `cut` the line begins or
+        ends the text on."""
+        found: list[tuple[int, int, str]] = []
+        if "#" not in text:
+            return found
+        for line in _HEADING_LINE.finditer(text):
+            start, stop = line.span()
+            part, low = text[start:stop], lowered[start:stop]
+            ranges = self._occurrences(part, low, cleaned=True)
+            sides = Cut.NONE
+            if start == 0:
+                sides |= cut & Cut.START
+            if stop == len(text):
+                sides |= cut & Cut.END
+            if sides:
+                ranges += self._edges(part, low, sides, cleaned=True)
+            found += [(start + a, start + b, cls) for a, b, cls in ranges]
+        return found
 
     def _occurrences(
         self, text: str, lowered: str, *, cleaned: bool = False

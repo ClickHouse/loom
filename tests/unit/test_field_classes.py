@@ -917,6 +917,47 @@ async def test_a_read_finds_a_value_in_a_passage_whose_compared_form_put_letters
     assert world.counted[1:] == [("customer_id", "corrections", 1)]
 
 
+async def test_a_read_finds_a_value_in_a_passage_that_begins_with_a_heading_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A compared text holds no line feed, so a passage that begins with a `#` run and a
+    blank is one heading line to its end. Fails when such a passage, as its own stored
+    words or cut from other stored words, does not read `masked` in place of the word a
+    value stands in with the rest of the passage as it is; when a passage whose stored
+    words begin with the run, where its part of the text does not, is served and not
+    read `masked` whole, as its stored words are read by the rule a served text is; or
+    when one of the three is not counted once."""
+    world = classed_world(
+        monkeypatch,
+        [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
+    )
+    item = ("a", "doc://made-up/one")
+    world.value(item[1], "ACME Corp", ns="a")
+    own = "## ACME CorpTM renewal The plan is the annual one."
+    masked = f"## {MASKED} renewal The plan is the annual one."
+
+    (m,) = await field_masking.masked_texts(
+        "org-a", [(item, own)], "corrections", cut_from=[[(0, len(own), own)]]
+    )
+
+    assert (m.text, m.cuts) == (masked, ((3, 14),))
+    (m,) = await field_masking.masked_texts(
+        "org-a",
+        [(item, f"{own} A")],
+        "corrections",
+        cut_from=[[(0, len(own) + 2, f"{own} \uff21")]],
+    )
+    assert (m.text, m.cuts) == (f"{masked} A", ((3, 14),))
+    # The second passage begins after one blank, inside the line the text is.
+    text = "Opening words ## ACME CorpTM renewal The plan A"
+    passages = [(0, 13, "Opening words"), (14, 47, "## ACME CorpTM renewal The plan \uff21")]
+    (m,) = await field_masking.masked_texts(
+        "org-a", [(item, text)], "corrections", cut_from=[passages]
+    )
+    assert m == MaskedText(MASKED, ((0, len(text)),), frozenset({"customer_id"}))
+    assert world.counted == [("customer_id", "corrections", 1)] * 3
+
+
 @pytest.mark.parametrize(
     ("stored", "line", "title"),
     [
@@ -1103,10 +1144,37 @@ async def test_a_text_that_is_no_heading_keeps_whole_words(
     assert m.text == (path if whole is None else f"Plans > {whole}")
 
 
+@pytest.mark.parametrize(("stored", "heading", "cleaned", "whole"), _INSIDE_A_LONGER_WORD)
+async def test_a_heading_line_of_a_text_masks_each_word_a_spelling_stands_in(
+    monkeypatch: pytest.MonkeyPatch, stored: str, heading: str, cleaned: str, whole: str | None
+) -> None:
+    """A text rendered from a file's blocks writes each heading in a line of its own, as
+    it is cleaned. Fails when the heading line of such a text, the third line of a text
+    read by whole words, does not read `masked` in place of each word a spelling of the
+    value stands in, as the path of the heading does read as a text that spells cleaned
+    headings, or when the text is not counted once."""
+    world = classed_world(
+        monkeypatch,
+        [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
+    )
+    item = ("a", "doc://made-up/one")
+    world.value(item[1], stored, ns="a")
+    title = _path_of(heading).removeprefix("Plans > ")
+    text = f"# Plans\n\n## {title}\n\nThe plan is the annual one."
+
+    (m,) = await field_masking.masked_texts("org-a", [(item, text)], "fetch")
+
+    assert m.text == f"# Plans\n\n## {cleaned}\n\nThe plan is the annual one."
+    assert world.counted == [("customer_id", "fetch", 1)]
+
+
 def test_a_cleaned_text_cut_at_a_side_masks_the_part_of_a_spelling_inside_a_word() -> None:
     """Fails when a text that spells cleaned headings and is cut at a side does not read
     `masked` in place of the word that holds the part of a spelling it begins or ends
-    with there, or when a text that spells none does at a part inside a word."""
+    with there, or when a text that spells none does at a part inside a word; when a
+    heading line that ends a text cut at its end does not read so at the part it ends
+    with; or when one reads so in a text that is not cut, or where the line does not end
+    the text."""
     terms = _terms("ACME Corp")
     at_end, at_start = "Plans > xACME Co", "me CorpTM renewal"
 
@@ -1114,11 +1182,18 @@ def test_a_cleaned_text_cut_at_a_side_masks_the_part_of_a_spelling_inside_a_word
     assert terms.mask(at_start, cut=Cut.START, cleaned=True).text == f"{MASKED} renewal"
     assert terms.mask(at_end, cut=Cut.END).text == at_end
     assert terms.mask(at_start, cut=Cut.START).text == at_start
+    last_line, first_line = "# Plans\n\n## RenewalACME Co", "## xACME Co\n\nThe plan."
+    assert terms.mask(last_line, cut=Cut.END).text == f"# Plans\n\n## {MASKED}"
+    assert terms.mask(last_line).text == last_line
+    assert terms.mask(first_line, cut=Cut.END).text == first_line
 
 
 def test_a_spelling_widened_over_the_word_it_stands_in_keeps_its_class() -> None:
     """Fails when a text that spells cleaned headings and holds a value of each of two
-    classes, each inside a longer word of its own, is not counted under both classes."""
+    classes, each inside a longer word of its own, is not counted under both classes;
+    when a range of a heading line of a text read by whole words is not placed in the
+    text or loses its class; or when a spelling such a line holds on whole words is two
+    ranges."""
     terms = Terms.of([("customer_id", "ACME Corp"), ("contact", "low")])
 
     m = terms.mask("Plans > Overflow of ACME Corporation", cleaned=True)
@@ -1128,6 +1203,44 @@ def test_a_spelling_widened_over_the_word_it_stands_in_keeps_its_class() -> None
     m = terms.mask("Plans > lowland of reACME Corp", cleaned=True)
 
     assert (m.text, m.classes) == (f"Plans > {MASKED} of {MASKED}", {"contact", "customer_id"})
+
+    m = terms.mask("# Overflow\n\nCall ACME Corp.")
+
+    assert (m.text, m.cuts) == (f"# {MASKED}\n\nCall {MASKED}.", ((2, 10), (17, 26)))
+    assert m.classes == {"contact", "customer_id"}
+    assert terms.mask("## ACME Corp renewal").cuts == ((3, 12),)
+
+
+# A line of a text read by whole words that holds a value with letters written after it,
+# and the line as it reads: a heading line reads `masked` in place of that word.
+_LINES = [
+    pytest.param("# ACME CorpTM", "# masked", id="one #"),
+    pytest.param("###### ACME CorpTM", "###### masked", id="six #"),
+    pytest.param("#\tACME CorpTM", "#\tmasked", id="a tab after the run"),
+    pytest.param("   ## ACME CorpTM", "   ## masked", id="three blanks before"),
+    pytest.param("    ### ACME CorpTM", "    ### masked", id="four blanks before"),
+    pytest.param("\t## ACME CorpTM", "\t## masked", id="a tab before"),
+    pytest.param("#ACME CorpTM", None, id="no blank after the run"),
+    pytest.param("####### ACME CorpTM", None, id="seven #"),
+    pytest.param("Plans ## ACME CorpTM", None, id="the run inside the line"),
+    pytest.param("> ## ACME CorpTM", None, id="a quote mark before"),
+    pytest.param("ACME CorpTM\n=====", None, id="underlined"),
+    pytest.param("<h2>ACME CorpTM</h2>", None, id="heading tag"),
+]
+
+
+@pytest.mark.parametrize(("line", "masked"), _LINES)
+def test_a_heading_line_begins_with_one_to_six_hashes_and_a_blank_or_a_tab(
+    line: str, masked: str | None
+) -> None:
+    """Fails when a line that begins, after any blanks and tabs, with one to six `#` and
+    a blank or a tab does not read `masked` in place of the word a spelling stands in;
+    or when a line with no blank or tab after the run, with a run of seven, with the run
+    after other characters, or with no run reads `masked` there."""
+    m = _terms("ACME Corp").mask(line)
+
+    assert m.text == (masked or line)
+    assert m.classes == ({"customer_id"} if masked else set())
 
 
 _SIGN_WORD = f"{_L1}{_SIGN}{_L2}"
@@ -1642,6 +1755,37 @@ def test_a_spelling_that_holds_no_bracket_is_cleaned_once_for_each_heading_text(
         "b>c",
     ]
     assert len(cleaned) == 32
+
+
+def test_a_text_is_read_once_and_each_heading_line_of_it_once_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a text with no `#` is read more than once; when a text is read a line
+    at a time, and not once whole and once more for each heading line it holds; or when
+    a text that spells cleaned headings reads its heading lines again."""
+    occurrences = Terms._occurrences
+    reads: list[bool] = []
+
+    def counted(
+        terms: Terms, text: str, lowered: str, *, cleaned: bool = False
+    ) -> list[tuple[int, int, str]]:
+        reads.append(cleaned)
+        return occurrences(terms, text, lowered, cleaned=cleaned)
+
+    monkeypatch.setattr(Terms, "_occurrences", counted)
+    terms = _terms("ACME Corp")
+    lines = [f"## Part {n}" if n % 10 == 0 else f"Line {n} of the plan." for n in range(200)]
+    text = "\n".join(lines)
+
+    terms.mask("The plan is the annual one.\nCall ACME Corp.")
+
+    assert reads == [False]
+    reads.clear()
+    terms.mask(text)
+    assert reads == [False, *[True] * 20]
+    reads.clear()
+    terms.mask(text, cleaned=True)
+    assert reads == [True]
 
 
 def test_a_spelling_that_holds_a_character_that_renders_as_nothing_adds_its_escaped_form() -> None:

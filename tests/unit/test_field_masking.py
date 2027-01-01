@@ -1402,6 +1402,77 @@ async def test_a_hit_masks_a_value_inside_a_longer_word_of_its_section(
     assert hit.content == f"ACME Corporation and {MASKED}"
 
 
+async def test_a_fetch_masks_a_value_inside_a_longer_word_of_a_heading_line(
+    world: ClassedWorld,
+) -> None:
+    """A text rendered from a file's blocks writes each heading in a line of its own, as
+    it is cleaned. Fails when the heading line of a fetched text holds a value of a class
+    the caller lacks inside a longer word and does not read `masked` in place of that
+    word, when the paragraph that holds the value on whole words does not read `masked`
+    at it, or when the answer is not counted as a fetch of that text is."""
+    world.value("t/1", "ACME Corp")
+    out = _fetched(f"Customer: ACME Corp\n\n## {_JOINED}\n\nThe plan is the annual one.")
+
+    await field_masking.mask_document(ORG, out, ("support", "t/1"))
+
+    assert out.content == (
+        f"Customer: {MASKED}\n\n## {_JOINED_MASKED}\n\nThe plan is the annual one."
+    )
+    assert out._served is not None and out._served.text == out.content
+    assert (out.body_total, out.content_sha256) == (len(out.content), None)
+    # The content, and the hidden field's cell in `metadata`, in `properties` and, once
+    # for `facets` and its explanation, there.
+    assert world.counted == [("customer_id", "fetch", 4)]
+
+
+async def test_a_grep_line_masks_a_value_inside_a_longer_word_of_a_heading_line(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a matched line or a context line of a grep that is a heading line holds
+    a value of a class the caller lacks inside a longer word and does not read `masked`
+    in place of that word, or when the two are not counted."""
+    world.value("t/1", "ACME Corp")
+    line = GrepLine(
+        namespace="support",
+        source_uri="t/1",
+        line=3,
+        text=f"## {_JOINED}",
+        context_before=[f"## {_JOINED}"],
+        context_after=["Nothing here"],
+    )
+
+    await field_masking.mask_grep_lines(ORG, [line])
+
+    assert (line.text, line.context_before) == (f"## {_JOINED_MASKED}", [f"## {_JOINED_MASKED}"])
+    assert line.context_after == ["Nothing here"]
+    assert world.counted == [("customer_id", "grep", 2)]
+
+
+async def test_a_list_preview_cut_inside_a_heading_line_masks_a_value_inside_a_longer_word(
+    world: ClassedWorld,
+) -> None:
+    """Fails when the preview of a list row ends inside a heading line, its third line,
+    that holds a value of a class the caller lacks inside a longer word, and does not
+    read `masked` in place of that word, or is not counted once."""
+    world.value("t/1", "ACME Corp")
+    row = _KnowledgeListEntry(
+        namespace="support",
+        source_uri="t/1",
+        title="Plans",
+        content_preview=f"# Plans\n\n## {_JOINED[:-4]}",
+        tags=[],
+        ingested_at=datetime(2030, 1, 2, tzinfo=UTC),
+        chunk_count=1,
+        superseded=False,
+    )
+    assert row.content_preview == "# Plans\n\n## ACME CorpTM ren"
+
+    await field_masking.mask_list_rows(ORG, [row])
+
+    assert row.content_preview == f"# Plans\n\n## {MASKED} ren"
+    assert world.counted == [("customer_id", "list", 1)]
+
+
 async def test_a_request_that_reads_the_class_reads_a_cleaned_heading_as_stored(
     world: ClassedWorld,
 ) -> None:
