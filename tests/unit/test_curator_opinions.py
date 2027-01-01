@@ -1809,6 +1809,29 @@ async def test_a_copy_whose_text_is_never_sent_lists_no_changed_proposal_to_its_
 
 
 @pytest.mark.asyncio
+async def test_the_opinions_section_alone_lists_no_changed_proposal_to_an_unserved_caller(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `curator.status` asked for the `opinions` section alone, as the
+    dashboard's proposals tab asks, lists an id as `proposal_changed` to a caller not
+    served the pass's figures, whose label scope leaves the newer copy of the id out,
+    or drops that entry for a caller who reads every row of the same proposal."""
+    _serving(assist, monkeypatch)
+    older = {**_proposal(1), "text": ""}
+    assist.proposals = [_two_copies()[0], older]
+    await assist.tick()
+    assert assist.model.asked() == [11]
+    assist.proposals = [older]
+    # Read under the plain filter, the caller reads every row and is served the entry.
+    assert _lists(await _status(sections=["opinions"])) == (
+        [],
+        [_withheld(1, "proposal_changed")],
+    )
+    _reads_the_older_copy(monkeypatch)
+    assert _lists(await _status(sections=["opinions"])) == ([], [])
+
+
+@pytest.mark.asyncio
 async def test_a_proposal_asked_again_is_served_and_no_longer_withheld(
     assist: _Assist, monkeypatch: pytest.MonkeyPatch
 ) -> None:
