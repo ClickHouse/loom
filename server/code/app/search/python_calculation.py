@@ -1,0 +1,202 @@
+"""Find one value-producing call in a leading Python method."""
+
+from __future__ import annotations
+
+import ast
+import re
+from dataclasses import dataclass
+
+from server.code.app.search.python_bindings import (
+    binding_counts,
+    namespace_access,
+    writes_attribute,
+)
+from server.code.app.search.ranked_python import production_source, source_lines
+from server.code.app.search.state import _FIRST_PAGE, _SearchState
+from server.code.domain.anchor import unnumbered
+from server.code.domain.symbol_body import python_function
+from server.code.domain.units import CodeUnit
+
+_CALL = re.compile(r"(?<![\w.])(\w+)\.(\w+)\s*\(")
+CALLER_LIMIT = 4096
+
+
+@dataclass(frozen=True, slots=True)
+class Calculation:
+    site: tuple[str, int, str]
+    subject: str
+    after: int
+
+
+def _subject(query: str, calls: list[tuple[str, str]]) -> str:
+    # The operation in "I have an object and call x.f()" is an input.
+    owner, name = calls[0]
+    target = re.escape(f"{owner}.{name}")
+    query = re.sub(
+        r"\b((?:I|we) (?:have|create|make|use) [^.!?;]{1,96}? and) "
+        rf"(?:call|invoke) (?={target}\s*\()",
+        r"\1 run ",
+        query,
+        flags=re.I,
+    )
+    if len(calls) == 2:
+        # A count during this call asks about execution of the given input.
+        other = re.escape(f"{owner}.{calls[1][1]}")
+        query = re.sub(
+            rf"\b(how many times does (?:this call|it)) (?:call|invoke) (?={other}\s*\()",
+            r"\1 run ",
+            query,
+            flags=re.I,
+        )
+    return query
+
+
+def _receiver(node: ast.expr) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+    )
+
+
+def _result(fn: ast.FunctionDef) -> ast.Attribute | None:
+    # A call that only logs or refreshes the result need not compute the value.
+    produced: set[ast.expr] = set()
+    assignments = []
+    nodes = list(ast.walk(fn))
+    bindings = binding_counts(nodes)
+    if bindings["self"] != 1:
+        return None
+    fields = set()
+    for node in nodes:
+        if (
+            namespace_access(node)
+            or isinstance(
+                node, (ast.ClassDef, ast.AsyncFunctionDef, ast.Lambda, ast.Yield, ast.YieldFrom)
+            )
+            or isinstance(node, ast.FunctionDef)
+            and node is not fn
+        ):
+            return None
+        if isinstance(node, ast.Return) and node.value:
+            produced.add(node.value)
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if isinstance(target, ast.Attribute) and _receiver(target):
+                if target.attr in fields:
+                    return None
+                fields.add(target.attr)
+                produced.add(node.value)
+            else:
+                assignments.append((target, node.value))
+    # One intermediate value may be read through an expression or a container.
+    uses = {
+        (n.id, n.lineno)
+        for expr in produced
+        for n in ast.walk(expr)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    }
+    for target, value in assignments:
+        key = target.value if isinstance(target, ast.Subscript) else target
+        if (
+            isinstance(key, ast.Name)
+            and key.id != "self"
+            and bindings[key.id] == 1
+            and any(name == key.id and line > key.lineno for name, line in uses)
+        ):
+            produced.add(value)
+    methods = [
+        expr.func
+        for expr in produced
+        if isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Attribute)
+        and _receiver(expr.func)
+    ]
+    if len(methods) != 1:
+        return None
+    call = methods[0]
+    if call.attr == fn.name or call.attr.startswith("__") or writes_attribute(nodes, {call.attr}):
+        return None
+    return call
+
+
+def calculation_site(st: _SearchState, ranked: list[CodeUnit], query: str) -> Calculation | None:
+    """Only consider a leading method on the class specified in the question."""
+    if (
+        not ranked
+        or not ranked[0].path.endswith(".py")
+        or len(query) > 2048
+        or not query.endswith("?")
+        or st.definition_rows
+        or "called_helpers_ms" in st.work
+        or len(st.ranked_symbols.get(ranked[0].unit_id, ())) != 1
+    ):
+        return None
+    from server.code.app.search.function_question import asks_for_behavior_source, group_subject
+    from server.code.app.search.related_methods import _eligible
+
+    root = ranked[0]
+    scope, _, name = root.symbol.rpartition("::")
+    owner = scope.rpartition("::")[-1]
+    if (
+        root.kind != "function"
+        or scope.count("::") != 1
+        or not owner.isidentifier()
+        or not name.isidentifier()
+        or len(root.body) > CALLER_LIMIT
+        or not re.search(rf"\b{re.escape(owner)}\b", query)
+        or not production_source(root, methods=True)
+        or not _eligible(st, ranked, query)
+        or not asks_for_behavior_source(query)
+    ):
+        return None
+    calls = _CALL.findall(query)
+    if (
+        not 1 <= len(calls) <= 2
+        or len(calls) != query.count("(")
+        or calls[0][1] != name
+        or len({receiver for receiver, _ in calls}) != 1
+    ):
+        return None
+    receiver = calls[0][0]
+    if receiver != owner and not re.search(
+        rf"\b{re.escape(owner)}\s+{re.escape(receiver)}\b", query
+    ):
+        return None
+    fn = python_function("".join(source_lines(root)))
+    if not isinstance(fn, ast.FunctionDef) or fn.name != name or fn.decorator_list:
+        return None
+    args = fn.args.posonlyargs or fn.args.args
+    if not args or args[0].arg != "self" or not (call := _result(fn)):
+        return None
+    if any(
+        unnumbered(u.symbol).endswith(f"::{owner}::{name}")
+        or unnumbered(u.symbol) == f"{scope}::{call.attr}"
+        for u in ranked[1:]
+    ):
+        return None
+    # Preserve the second requested operation if it is already on the first page.
+    subjects = [root.unit_id]
+    after = 0
+    if len(calls) == 2:
+        other = calls[1][1]
+        targets = [
+            i
+            for i, u in enumerate(ranked[1 : _FIRST_PAGE - 1], 1)
+            if u.symbol == f"{scope}::{other}" and u.path == root.path
+        ]
+        if len(targets) != 1 or not any(
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and _receiver(n.func)
+            and n.func.attr == other
+            for n in ast.walk(fn)
+        ):
+            return None
+        after = targets[0]
+        subjects.append(ranked[after].unit_id)
+    subject = _subject(query, calls)
+    if not group_subject(subject, ranked[:_FIRST_PAGE], tuple(subjects)):
+        return None
+    site = root.symbol, root.start_line + call.lineno - 1, call.attr
+    return Calculation(site, subject, after)
