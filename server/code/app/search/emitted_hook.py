@@ -68,6 +68,29 @@ def _hook(query: str, leader: CodeUnit) -> tuple[str, str] | None:
     return name, owner
 
 
+def _separator(fn: ast.FunctionDef, value: ast.expr) -> bool:
+    """A custom join can transform the lines or comment out the next call."""
+    if isinstance(value, ast.Name):
+        name = value.id
+        if binding_counts(ast.walk(fn))[name] != 1:
+            return False
+        for stmt in fn.body:
+            match stmt:
+                case ast.Assign(targets=[ast.Name(id=target)], value=expr) if target == name:
+                    value = expr
+                    break
+                case ast.AnnAssign(target=ast.Name(id=target), value=ast.expr() as expr) if (
+                    target == name
+                ):
+                    value = expr
+                    break
+    return (
+        isinstance(value, ast.Constant)
+        and isinstance(value.value, str)
+        and bool(re.fullmatch(r"[ \t]*(?:(?:\r?\n)+[ \t]+|;[ \t]*)", value.value))
+    )
+
+
 def _returns_method(fn: ast.FunctionDef, parts: str) -> bool:
     last = fn.body[-1]
     if not isinstance(last, ast.Return):
@@ -94,8 +117,10 @@ def _returns_method(fn: ast.FunctionDef, parts: str) -> bool:
             return False
         body = body.body
     match body:
-        case ast.Call(func=ast.Attribute(attr="join"), args=[ast.Name(id=name)], keywords=[]):
-            return name == parts
+        case ast.Call(
+            func=ast.Attribute(value=separator, attr="join"), args=[ast.Name(id=name)], keywords=[]
+        ):
+            return name == parts and _separator(fn, separator)
     return False
 
 
