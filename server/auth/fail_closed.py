@@ -75,7 +75,9 @@ async def noting_unverified[T](read: Awaitable[T], *, apart: bool = False) -> tu
     not a request bag is bound: for a caller that must not pass such an answer on as whole.
     An enclosing `noting_unverified` hears it too. With `apart`, neither it nor the request
     hears it, from `read` or any read nested in it: for a read that answers none of the
-    request's rows (a count), whose caller refuses its answer for itself."""
+    request's rows (a count), whose caller refuses its answer for itself, or a check whose
+    refusal only narrows the answer, whose caller decides what the request's answer says
+    of it."""
     with _hearing(apart=apart) as own:
         return await read, own.noted
 
