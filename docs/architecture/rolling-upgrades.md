@@ -36497,7 +36497,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_list_deleted.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1374. **`memory.backlinks` sends the reads of a key nothing names for a key its caller is
+1376. **`memory.backlinks` sends the reads of a key nothing names for a key its caller is
       not served** (no migration, no setting, no stored form, no wire field;
       `curation.handle_memory_backlinks`, `curation._FindsNothing`,
       `curation._dependents_alone`, `upstream_worklist.dependents_total`,
