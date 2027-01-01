@@ -27,6 +27,7 @@ from server.code.app.search.receiver_methods import (
 )
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
 from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.extract.lang_python import module_files
 from server.code.domain.extract.py_member_reads import _binding_nodes
 from server.code.domain.units import CodeUnit
 
@@ -35,22 +36,20 @@ def _exported(
     root: CodeUnit, rows: list[CodeUnit], package: str, name: str, related: frozenset[str]
 ) -> bool:
     directory, _, file = root.path.rpartition("/")
-    if package != directory.rpartition("/")[2]:
-        # A separate package or module in the pool can own the same short name.
-        return package == file.removesuffix(".py") and not any(
-            u.path != root.path
-            and (
-                u.path.rpartition("/")[2] == file
-                or ("/" + u.path).endswith(f"/{package}/__init__.py")
-            )
-            for u in rows
-        )
-    # When a package contains a namesake module, the initializer decides
-    # which definition is visible through the package.
-    shadow = root.path.removesuffix(".py") + "/__init__.py"
-    if any(u.path == shadow for u in rows):
-        return False
     path = directory + "/__init__.py"
+    # A second source root can expose the same short module or package name.
+    others = {u.path for u in rows if u.path.endswith(".py")} - {root.path, path}
+    spellings = tuple("/" + p for p in module_files(package))
+    if any(("/" + other).endswith(spellings) for other in others):
+        return False
+    if package != directory.rpartition("/")[2]:
+        return package == file.removesuffix(".py")
+    # A package can shadow the module, and importing a submodule can
+    # replace an earlier export even without a visible assignment.
+    if root.path.removesuffix(".py") + "/__init__.py" in others or others.intersection(
+        module_files(f"{directory}/{name}")
+    ):
+        return False
     parts = sorted((u for u in rows if u.path == path), key=lambda u: u.start_line)
     if not parts or parts[0].start_line != 1 or sum(len(u.body) for u in parts) > MAX_BODY_CHARS:
         return False
@@ -118,12 +117,7 @@ def _callback(fn: ast.FunctionDef, supplied: set[str]) -> str:
     return targets[0] if len(targets) == 1 else ""
 
 
-def _local_method(unit: CodeUnit, hidden: list[CodeUnit] | None = None) -> ast.FunctionDef | None:
-    if not (method := plain_function(unit, hidden or [])):
-        return None
-    args = method.args.posonlyargs or method.args.args
-    if not args or args[0].arg != "self" or binding_counts(ast.walk(method))["self"] != 1:
-        return None
+def _changes_instance(method: ast.FunctionDef) -> bool:
     for node in ast.walk(method):
         match node:
             case ast.Attribute(attr="__class__", ctx=ast.Load(), value=ast.Name(id=other)) if (
@@ -131,7 +125,21 @@ def _local_method(unit: CodeUnit, hidden: list[CodeUnit] | None = None) -> ast.F
             ):
                 continue
         if _changes_receiver(node):
-            return None
+            return True
+    return False
+
+
+def _local_method(unit: CodeUnit, hidden: list[CodeUnit] | None = None) -> ast.FunctionDef | None:
+    if not (method := plain_function(unit, hidden or [])):
+        return None
+    args = method.args.posonlyargs or method.args.args
+    if (
+        not args
+        or args[0].arg != "self"
+        or binding_counts(ast.walk(method))["self"] != 1
+        or _changes_instance(method)
+    ):
+        return None
     return method
 
 
@@ -175,7 +183,7 @@ def _receiver(
     root = ranked[0]
     scope = root.symbol.rpartition("::")[0]
     calls = _calls(fn)
-    if len(calls) != 1 or fn.name in calls or any(map(_changes_receiver, ast.walk(fn))):
+    if len(calls) != 1 or fn.name in calls or _changes_instance(fn):
         return ()
     name = calls.pop()
     target = _callee(ranked, root, f"{scope}::{name}")

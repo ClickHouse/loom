@@ -314,3 +314,71 @@ async def test_only_a_visible_field_assignment_adds_the_constructor(
     expected = ("Writer::render", "Writer::_format")
     assert state.body_group == ((*expected, visible.unit_id) if include_init else expected)
     assert (visible.unit_id in {u.unit_id for u in result[:5]}) == include_init
+
+
+@pytest.mark.parametrize("method", [False, True])
+@pytest.mark.parametrize(
+    "shadow",
+    [
+        "packets/__init__.py",
+        "other/packets/__init__.py",
+        "packets.py",
+        "src/packets.py",
+        "src/packets/{name}.py",
+        "src/packets/{name}/__init__.py",
+    ],
+)
+async def test_another_source_root_or_import_can_replace_the_export(
+    method: bool, shadow: str
+) -> None:
+    rows, state = _case(method), _state()
+    name = "Writer" if method else "describe"
+    if "{name}" in shadow:
+        export = next(u for u in rows if u.unit_id == "exports")
+        export.body += f"from .{name} import demo\n"
+        export.end_line += 1
+        body = "demo = 1\n"
+    else:
+        body = "from .other import describe, Writer\n"
+    rows.append(
+        _unit("shadow", 1, body).model_copy(
+            update={"path": shadow.format(name=name), "symbol": "", "kind": "file_header"}
+        )
+    )
+    query = _METHOD if method else _DEFAULT
+    assert await place_related(state, rows, query, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("method", [False, True])
+async def test_the_export_can_come_from_a_module_of_the_same_name(method: bool) -> None:
+    rows, state = _case(method), _state()
+    name = "Writer" if method else "describe"
+    for u in rows:
+        u.path = u.path.replace("codec.py", f"{name}.py")
+        u.symbol = u.symbol.replace("packets.codec::", f"packets.{name}::")
+        u.body = u.body.replace("from .codec import", f"from .{name} import")
+    await place_related(state, rows, _METHOD if method else _DEFAULT, [])
+    assert rows[-1].unit_id in state.body_group
+
+
+@pytest.mark.parametrize(
+    "statement,allow",
+    [
+        ("kind = value.__class__", True),
+        ("kind = self.__class__", False),
+        ("kind = value.item.__class__", False),
+        ("self.__class__ = Other", False),
+        ("value.__class__ = Other", False),
+        ("del value.__class__", False),
+    ],
+)
+async def test_an_input_type_read_preserves_the_receiver(statement: str, allow: bool) -> None:
+    rows, state = _case(True), _state()
+    rows[0].body = rows[0].body.replace("return self.", f"{statement}\n        return self.")
+    rows[0].end_line += 1
+    result = await place_related(state, rows, _METHOD, [])
+    if allow:
+        assert state.body_group == ("Writer::render", "Writer::_format", "Writer::__init__")
+    else:
+        assert result is rows and not state.body_group
