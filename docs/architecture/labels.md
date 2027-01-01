@@ -2835,9 +2835,48 @@ The other labelled tables follow the same placement:
   in the shadow, never hides or cuts the row the reader reads under the other, nor ends its
   line there, nor changes which statements the read sends. Another person's kept version is
   left out before a list is judged (`label_scope.unkept_and`), beside the shared one or
-  stored over the shared line under the shadow, so it ends no list; under the Postgres
-  authority the heads read beside the ladder are read under the whole condition, so such a
-  kept version stored as an identity's head under the shadow is a hidden head there. A
+  stored over the shared line under the shadow, so it ends no list. Under the Postgres
+  authority such a kept version stored as an identity's head under the shadow is no head
+  of the ladder either. In its place stands the newer of two versions of its row key, each
+  under no set the request leaves out: the newest revision the history lacks, which a
+  statement of its own reads from their deliveries (`pg_memory.kept_heads_at_keys`), and
+  the history's newest version, which the ladder's statement reads
+  (`upstream_reads.heads_beside`). It is the head a namespace that never held the kept
+  version holds: the identity's list under the shadow reads as lagging where the request
+  may read it and the history lacks it, and as missing where it may not, and with neither,
+  the shared versions there stand, whether the kept head's own delivery is owed or not.
+  Each head is checked under its own name, so a namespace head the history lacks reads as
+  lagging beside it. A request that reads a set of the shadow sends that statement before
+  the ladder, so a revision delivered between the two reads is in the ladder, and reads
+  the other heads beside the ladder: a kept head among them that the statement did not
+  see, or saw at another version, was written between the two and cuts the identity.
+  Whenever the request has a kept set of the shadow it does not read, whatever the asked
+  keys hold, the statement reads the journal rows of the asked keys inside the read scope,
+  by the journal's row key index (`memory_journal_by_key`), and the delivery of each by
+  its primary key, keeping the revisions an owed or parked delivery still owes. Neither
+  read is driven by the kept heads it found, so a key reads the same rows whether or not
+  it holds a kept head, and neither reads another key's deliveries, so the shadow's
+  delivery backlog, which grows while ClickHouse refuses inserts, does not set its time. A
+  statement names at most `pg_memory.KEPT_KEYS_MAX` (512) keys, and more keys take one
+  statement for each 512: how many statements a request sends follows from its asked keys
+  alone. A statement descends the index once a key in each journal partition whose hour
+  starts before an hour past its start, the horizon's and the current and next hours',
+  not those starting an hour or more past the statement's start, so a request's descents
+  are its asked keys times those partitions. No narrower bound is both sound and
+  independent of other people's deliveries: an owed or parked delivery's row stays in its
+  commit's hour until a drop at the horizon carries it forward, so any partition of the
+  horizon may hold one, and the commit time of the namespace's oldest unsettled delivery,
+  the one narrower bound, would make the partitions a statement reads depend on other
+  people's pending deliveries. A statement tests every revision it read against those
+  heads by a hashed sub-select, which no plan skips as it can a join, and whose table
+  holds a row that matches none beside them, so every row is hashed and looked up whether
+  or not a head was found. Only the revisions of the kept heads' row keys are parsed and
+  returned. Beyond the request's scope and those reads, what a kept head among the asked
+  keys adds to the statement's work is its own row key's revisions, which are parsed and
+  aggregated, the count over the row keys that hold them, and the hash table's build and
+  the join that returns them, each O(K) for K kept heads. Such a request reads the shadow
+  by its names, so it holds its store figures back
+  (`request_work.withhold_store_parts_under`), the statement's time with them. A
   hidden version with nothing readable below it under its name cuts nothing: its
   name held no head the reader may read at its time, so the live read then served the other
   name's head, and another writer's older own row in the shadow leaves the identity's list
@@ -3132,9 +3171,35 @@ The other labelled tables follow the same placement:
   holds no version at or above its stored head gives no head, and the key is dropped under
   that name, as for a version the history does not hold yet, which may be a delete. Under
   the Postgres authority the heads `memory.get`, `memory.list`, `memory.search` and the
-  guards of `memory.history` check are the authority's, read under the whole condition:
-  where one is another person's kept version, that name adds nothing to the key, and a key
-  held under that name alone answers as one that never existed at every bound. A search
+  guards of `memory.history` check are the authority's, read under the whole condition,
+  and where one is another person's kept version under the shadow, the head there is taken
+  from the history as above, in a leg of the bounds statement
+  (`store.past_time._authority_heads_taken`). A statement sent before it, for a request
+  that reads a set of the shadow, reads the shadow's heads of the asked keys inside the
+  read scope under the kept sets the request does not read, with each revision of their
+  row keys whose memory row an unsettled delivery still owes, owed or parked
+  (`pg_memory.heads_with_undelivered`). Like the ladder's statement above, it reads the
+  journal rows at the asked keys by the journal's row key index and the delivery of each by
+  its primary key, whenever the request has such a set, whatever the asked keys hold, at
+  most 512 asked keys a statement, with every asked identity of each. A past-time read
+  waits only for its target namespace's deliveries, so a shadow revision can still be owed
+  when the kept version over it has landed. Of the revisions of a kept row key that the
+  history lacks and the request does not leave out, the newest is the row key's head where
+  it is newer than the history's head, whether the request may read the history's head or
+  not, as it is where the kept version was never written: a delete drops the key, a write
+  answers that the history is behind, and one the request may not read leaves the row key
+  no head. The kept head's own delivery may still be owed: the history's head then stands
+  for the row key, or that newer revision does, and a row key whose history holds no
+  version the request does not leave out takes that revision as its head, or has none. A
+  row key whose history holds no version at or above its stored head while no delivery
+  owes that head, so that what the history lacks is not known, gives no head, whatever
+  revision below it the history lacks, and a kept head whose set the loader did not reach
+  stays a hidden head: each way the key is dropped under the shadow. The change statement
+  of `memory.changes` and `namespace.history_coverage` reads ClickHouse's heads, a kept
+  one's from its history as above, and a page's keys are then judged against the
+  authority's heads as a read by key judges them (`app.changes._served`), so a page lists
+  what a read by key serves, and the counts agree with it unless the authority's head is
+  ahead of ClickHouse's. A search
   ranks the key by the as-of head the term leaves it, and then judges it under each name
   (`app.past_time.read_ranked`). A kept version under another name than the shared one
   leaves the shared one's head as it is. A holder whose past-time read reads the kept set
@@ -9556,11 +9621,9 @@ test fails any function under `server/` that calls `pair_of` without either.
   does not read the kept set reads the key's other versions alone: the kept version is
   left out of its versions, its bounds, the keys a list or a search names and the changes
   `memory.changes` lists. A kept version stored as a key's head under its name is no
-  head either: on ClickHouse, and for `memory.changes` under either authority, that
-  name's head is taken from its history, its newest version the reader does not leave
-  out. Under the Postgres authority the other reads check the authority's heads under the
-  whole condition, where such a kept head is hidden, so that name adds nothing to the key
-  for such a reader. A document read
+  head either: that name's head is taken from its history, its newest version the reader
+  does not leave out, or, where a read checks the Postgres authority's heads, a newer
+  revision of it that the history still lacks. A document read
   at a past time, by time or by revision, and the ingestions a search at a past time
   judges its hits by, find a document's newest ingestion without another person's kept
   revision. Both planes leave each such version or revision out, save one whose set the

@@ -497,8 +497,19 @@ async def test_under_the_postgres_authority_a_key_answers_as_on_clickhouse(
         assert (org, list(keys)) == (ORG, ids)
         return {(str(r["namespace"]), KEY_ID): r for r in held}
 
+    async def kept_heads(
+        org: str, shadow: str, keys: Any, kept_sets: Any, **_: Any
+    ) -> list[dict[str, Any]]:
+        # The shadow's heads under a kept set the reader does not read, none owing a revision.
+        return [
+            {**r, "undelivered": []}
+            for r in held
+            if r["namespace"] == shadow and int(r["label_set_id"] or 0) in kept_sets
+        ]
+
     monkeypatch.setattr(store, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr(store.pg_memory, "key_heads_by_name", authority)
+    monkeypatch.setattr(store.pg_memory, "heads_with_undelivered", kept_heads)
     bounds, heads, _ = await store.bounds_and_heads(
         ORG, NS, ids, V4 + 1, scope=WHOLE_NAMESPACE, ch=ch
     )

@@ -430,7 +430,7 @@ def _ladder(
 
     async def ladder_versions(
         org: str, namespace: str, keys: list[str], *, label: Any, **_: Any
-    ) -> tuple[dict[str, list[Version]], set[Any]]:
+    ) -> upstream_reads.Ladder:
         assert namespace == NS
         if reads is not None:
             reads.append((label, diagnostics.codes_only()))
@@ -454,7 +454,7 @@ def _ladder(
                 cut.add(key_id)
                 continue
             versions[r["memory_key"]].append(_version(r))
-        return versions, cut
+        return upstream_reads.Ladder(versions, cut, {})
 
     return ladder_versions
 
@@ -957,9 +957,9 @@ async def test_a_move_reads_no_shadow_its_request_reads_no_set_of(
     monkeypatch.setattr(label_scope, "_loader", loader)
     heads: list[Any] = []
 
-    async def pg_head_versions(*_a: Any, label: Any, **_kw: Any) -> tuple[dict[Any, Any], set[Any]]:
+    async def pg_head_versions(*_a: Any, label: Any, **_kw: Any) -> upstream_reads.PgHeads:
         heads.append(label)
-        return {}, set()
+        return upstream_reads.PgHeads({}, set(), {})
 
     reads: list[tuple[Any, bool]] = []
     links = _edge_reads(monkeypatch, store, reads)
@@ -1758,7 +1758,7 @@ async def test_a_move_beside_a_kept_version_leaves_what_rests_on_its_row_on_the_
     # The rows the edge rests on, and their changes, as the rule reads them for the
     # dependent: the new row, whose text has not changed.
     label = await label_scope.scope(ORG, [NS])
-    versions, _ = await _ladder(store)(ORG, NS, [OLD, NEW], label=label)
+    versions, _, _ = await _ladder(store)(ORG, NS, [OLD, NEW], label=label)
     # Each version stamped at its write, so the edge's reference time falls between them.
     stamped = {
         key: [dataclasses.replace(v, stamped_at=as_aware_utc(version_time(v.version))) for v in vs]
@@ -1800,7 +1800,7 @@ async def test_a_move_redirected_from_the_shadow_leaves_what_rests_on_its_row_on
     (dest,) = _live(store, NEW).values()
     _redirected_apart(store, source, dest, out.memory_id)
     label = await label_scope.scope(ORG, [NS])
-    versions, _ = await _ladder(store)(ORG, NS, [OLD, NEW], label=label)
+    versions, _, _ = await _ladder(store)(ORG, NS, [OLD, NEW], label=label)
     stamped = {
         key: [dataclasses.replace(v, stamped_at=as_aware_utc(version_time(v.version))) for v in vs]
         for key, vs in versions.items()
@@ -3080,7 +3080,9 @@ def _head(store: MemoryStore, memory_id: str, namespace: str = "") -> dict[str, 
 @dataclasses.dataclass
 class PgHeads:
     """The heads `pg_memory.head_versions_at_keys` reads under the Postgres authority, by
-    the names of the label it is passed, and each label it was passed."""
+    the names of the label it is passed, and each label it was passed; the kept heads
+    `pg_memory.kept_heads_at_keys` reads are those of the shadow under the kept sets it is
+    passed."""
 
     heads: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     labels: list[label_scope.LabelScope] = dataclasses.field(default_factory=list)
@@ -3097,7 +3099,20 @@ def pg_heads(store: MemoryStore, monkeypatch: pytest.MonkeyPatch) -> PgHeads:
         names = set(label_scope.read_names(label))
         return [h for h in out.heads if h["memory_key"] in memory_keys and h["namespace"] in names]
 
+    async def kept_heads_at_keys(
+        org: str, shadow: str, memory_keys: Any, kept_sets: Any, *, scope: Any
+    ) -> list[dict[str, Any]]:
+        # The shadow's heads under a kept set the reader does not read, none owing a revision.
+        return [
+            {**h, "undelivered": []}
+            for h in out.heads
+            if h["memory_key"] in memory_keys
+            and h["namespace"] == shadow
+            and int(h.get("label_set_id") or 0) in kept_sets
+        ]
+
     monkeypatch.setattr(pg_memory, "head_versions_at_keys", head_versions_at_keys)
+    monkeypatch.setattr(pg_memory, "kept_heads_at_keys", kept_heads_at_keys)
     return out
 
 
@@ -3122,7 +3137,7 @@ async def test_postgres_heads_read_by_the_plain_filter_hide_none(
     pg_heads.heads.extend([seen, hidden])
     _postgres(monkeypatch)
     every = label_scope.every_row(NS, SHADOW)
-    heads, hid = await upstream_reads.pg_head_versions(
+    heads, hid, _ = await upstream_reads.pg_head_versions(
         ORG, NS, [OLD], scope=WHOLE_NAMESPACE, label=every
     )
     # The heads are kept by name and identity, so a lag of either name's head shows.
@@ -3133,7 +3148,7 @@ async def test_postgres_heads_read_by_the_plain_filter_hide_none(
         },
         set(),
     )
-    heads, hid = await upstream_reads.pg_head_versions(ORG, NS, [OLD], scope=WHOLE_NAMESPACE)
+    heads, hid, _ = await upstream_reads.pg_head_versions(ORG, NS, [OLD], scope=WHOLE_NAMESPACE)
     assert (heads, hid) == (
         {(seen["namespace"], _key_id(seen)): (seen["memory_id"], seen["version"])},
         {(hidden["namespace"], _key_id(hidden))},
@@ -3157,8 +3172,8 @@ async def test_under_postgres_a_hidden_head_the_history_lacks_keeps_the_old_keys
     source = await store.get_by_id(source_id, org=ORG, namespace=NS)
     assert source is not None
 
-    async def no_history(*_a: Any, **_kw: Any) -> tuple[dict[str, list[Version]], set[Any]]:
-        return {OLD: []}, set()
+    async def no_history(*_a: Any, **_kw: Any) -> upstream_reads.Ladder:
+        return upstream_reads.Ladder({OLD: []}, set(), {})
 
     monkeypatch.setattr(upstream_reads, "ladder_versions", no_history)
     _postgres(monkeypatch)

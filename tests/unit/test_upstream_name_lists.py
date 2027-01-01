@@ -231,7 +231,7 @@ async def test_a_hidden_kept_version_leaves_the_shared_rows_list_as_it_reads_alo
     it lies between the shared row's write and its delete."""
     _read_as(monkeypatch, read)
     ch = LocalCH(*_setup(*_kept_at(kept_at)))
-    versions, cut = await upstream_reads.ladder_versions(
+    versions, cut, _ = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
     )
     assert [(v.namespace, v.version) for v in versions[KEY]] == [
@@ -285,7 +285,7 @@ async def test_a_target_head_hidden_while_the_removals_are_unread_leaves_no_vers
     to a request that read the removals, and the key reads as never written."""
     _read_as(monkeypatch, "summary_unread")
     ch = _dependent(_row(NS, V1, "A"), _row(NS, V2, "B", removed=(ENTRY,)))
-    versions, cut = await upstream_reads.ladder_versions(
+    versions, cut, _ = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
     )
     assert versions[KEY] == [] and cut == set()
@@ -307,7 +307,7 @@ async def test_a_hidden_version_with_nothing_readable_below_it_cuts_no_list(
     )
     found = []
     for history in (rows, (*rows, _row(SHADOW, V1, "B"))):
-        versions, cut = await upstream_reads.ladder_versions(
+        versions, cut, _ = await upstream_reads.ladder_versions(
             ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=LocalCH(*_setup(*history))
         )
         found.append(([(v.namespace, v.version) for v in versions[KEY]], cut))
@@ -332,7 +332,7 @@ async def test_a_list_read_to_its_limit_with_hidden_rows_below_its_end_is_cut(
     )
     found = []
     for history in (rows, (*rows, _row(SHADOW, V1, "E"))):
-        versions, cut = await upstream_reads.ladder_versions(
+        versions, cut, _ = await upstream_reads.ladder_versions(
             ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=LocalCH(*_setup(*history))
         )
         found.append(([(v.namespace, v.version) for v in versions[KEY]], cut))
@@ -354,7 +354,7 @@ async def test_a_hidden_version_above_a_readable_one_cuts_the_identity_under_bot
         _row(SHADOW, V2, "C", label_set=READ_SET),
         _row(NS, V3, "D"),
     )
-    versions, cut = await upstream_reads.ladder_versions(
+    versions, cut, _ = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=LocalCH(*_setup(*rows))
     )
     assert [(v.namespace, v.version) for v in versions[KEY]] == [(NS, V3), (SHADOW, V2)]
@@ -370,7 +370,7 @@ async def test_a_hidden_kept_version_changes_no_statement_the_reader_sends(reade
     sent = []
     for history in (shared, (*shared, _row(SHADOW, V2, "K", memory_type="requirement"))):
         ch = RecordedCH(*_setup(*history))
-        versions, cut = await upstream_reads.ladder_versions(
+        versions, cut, _ = await upstream_reads.ladder_versions(
             ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
         )
         assert [(v.namespace, v.version) for v in versions[KEY]] == [(NS, V1)] and cut == set()
@@ -381,13 +381,26 @@ async def test_a_hidden_kept_version_changes_no_statement_the_reader_sends(reade
 
 
 def _postgres(monkeypatch: pytest.MonkeyPatch, heads: list[dict[str, Any]]) -> None:
-    """The Postgres authority, holding `heads`."""
+    """The Postgres authority, holding `heads`, whose history lacks no revision."""
 
     async def head_versions_at_keys(org: str, namespace: str, keys: Any, **_: Any) -> Any:
         return [dict(h) for h in heads if h["memory_key"] in keys]
 
+    async def kept_heads_at_keys(
+        org: str, shadow: str, keys: Any, kept_sets: Any, **_: Any
+    ) -> list[dict[str, Any]]:
+        # The shadow's heads under a kept set the reader does not read, none owing a revision.
+        return [
+            {**h, "undelivered": []}
+            for h in heads
+            if h["memory_key"] in keys
+            and h["namespace"] == shadow
+            and int(h["label_set_id"] or 0) in kept_sets
+        ]
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(upstream_reads.pg_memory, "head_versions_at_keys", head_versions_at_keys)
+    monkeypatch.setattr(upstream_reads.pg_memory, "kept_heads_at_keys", kept_heads_at_keys)
 
 
 def _head(
@@ -426,7 +439,7 @@ async def test_under_postgres_a_hidden_kept_head_leaves_the_shared_row_as_it_rea
     named with the name it is under."""
     _read_as(monkeypatch, read)
     _postgres(monkeypatch, _kept_heads("newer"))
-    heads, hidden = await upstream_reads.pg_head_versions(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+    heads, hidden, _ = await upstream_reads.pg_head_versions(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
     assert heads == {(NS, SHARED): (SHARED_ID, V2)} and hidden == {(SHADOW, SHARED)}
     ch = _dependent(_row(NS, V1, "A"), _row(NS, V2, "A", deleted=True))
     _on(monkeypatch, ch, _INTO_KEY)
@@ -445,7 +458,7 @@ async def test_under_postgres_a_target_head_hidden_while_the_removals_are_unread
     head is named under the target, whose list keeps no version."""
     _read_as(monkeypatch, "summary_unread")
     _postgres(monkeypatch, [_head(NS, V2, 0, removed=(ENTRY,))])
-    heads, hidden = await upstream_reads.pg_head_versions(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+    heads, hidden, _ = await upstream_reads.pg_head_versions(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
     assert heads == {} and hidden == {(NS, SHARED)}
     _on(monkeypatch, _dependent(_row(NS, V1, "A")), _INTO_KEY)
     found = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)

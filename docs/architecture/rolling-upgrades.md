@@ -37690,6 +37690,48 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       same rows, so a rollback needs no step. `tests/unit/test_past_time_kept_heads.py`
       checks N's side; the mixed-version gate does not check this rule.
 
+1413. **Under the Postgres authority a read at a past time and the upstream ladder take the
+      head of a row key whose stored head is another person's kept version from its history,
+      or from a newer revision the history lacks** (Postgres migration
+      `218_memory_journal_by_key.sql`, an index; no setting, no wire field, no stored form;
+      `past_time._authority_kept`, `past_time._authority_heads_taken`,
+      `pg_memory.heads_with_undelivered`, `pg_memory.kept_heads_at_keys`,
+      `upstream_reads.heads_beside`). For a request that reads a set of the shadow and not
+      the kept set, N sends one more Postgres statement for each 512 asked keys before the
+      bounds statement of `bounds_and_heads`, behind a read by key, a list, the guards of
+      `memory.history`, `read_versions`, `served_lives` and the past-time `memory.search`:
+      it reads the shadow's heads of those keys under a kept set the request does not read,
+      with the revisions their history lacks, owed or parked, the kept head's own included.
+      The bounds statement takes the history's head of each such row key, and the newest
+      such revision the request does not leave out is the row key's head where it is newer,
+      and none where the request may not read it. N's change statement, behind
+      `memory.changes`, its counts and `namespace.history_coverage`, takes such a row key's
+      head from its history as on ClickHouse, and a page's keys are then judged against the
+      heads above, so a change of the key is listed and counted where a read by key serves
+      it. N's upstream ladder reads those heads and revisions in one more Postgres statement
+      for each 512 asked keys before the ladder, and the other heads beside it. A kept head
+      is no head: the newer of the newest revision of its row key that the history lacks and
+      the history's newest version of it, each one the request does not leave out, stands in
+      its place under the shadow, which reports the identity as lagging where the history
+      lacks it and leaves the identity's list under the shadow missing where the request may
+      not read it, and a kept head the first statement did not see cuts the identity. N-1
+      reads the authority's head under the whole condition, finds none under the shadow, and
+      drops the key there at every bound, and its change statement reads that head under the
+      whole condition too, so it lists and counts no change of the key; its ladder answers
+      the identity's list under the shadow as missing. While both serve, one request can get
+      either answer: N serves the shared version or its delete where N-1 answers the key as
+      missing under the shadow, N lists and counts a change of the key where N-1 has none,
+      and N's ladder lists the shared versions under the shadow, or reports the identity as
+      lagging or cut, where N-1's lists none of them. Neither build serves a version the
+      reader does not read, and nothing is stored, so a rollback restores N-1's answers and
+      needs no step. N's two kinds of Postgres statement read the revisions of at most 512
+      asked keys each by the journal's row key index that migration 218 builds online, each
+      partition's first and then the table's, in the partitions whose hour starts before an
+      hour past the statement's start, and each one's delivery by its primary key; N-1 reads
+      no such index, each build's commits maintain it, and a rollback leaves it in place.
+      `tests/unit/test_past_time_kept_heads_pg.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
