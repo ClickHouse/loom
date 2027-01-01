@@ -153,6 +153,7 @@ class _Planes:
                 memory_id=f"id-{key}",
                 pinned=row.pop("pinned", False),
                 status=row.pop("status", "active"),
+                tombstoned_at=row.pop("tombstoned_at", None),
                 reach_removed=row.pop("reach_removed", []),
                 tags=["decision"],
                 files=[],
@@ -907,23 +908,62 @@ async def test_a_change_from_one_of_its_sources_is_placed_with_no_search_or_call
 
 
 @pytest.mark.parametrize(
-    "stored", [{"cause": "erasure"}, {"state": "refused"}, {"state": "kept", "kept_by": "pinned"}]
+    ("stored", "retry"),
+    [
+        ({"cause": "erasure"}, ""),
+        ({"state": "refused"}, ""),
+        ({"state": "kept", "kept_by": "pinned"}, ""),
+        ({"state": "retired", "cause": "deleted"}, placing._RESTORING),
+    ],
 )
 async def test_a_change_onto_an_edge_the_write_may_not_replace_defers_before_any_write(
-    planes: _Planes, stored: dict[str, str]
+    planes: _Planes, stored: dict[str, str], retry: str
 ) -> None:
     """Fails when a placement writes a version onto a decision whose edge of this document
-    a fresh edge never replaces (erasure-stamped, refused or kept): no edge of the
+    a fresh edge never replaces (erasure-stamped, refused or kept), or is `retired` on the
+    served row as its only own edge, which marks a person's restore: no edge of the
     document would name the version, so its next mining would judge the old statement
     again and write yet another version from a source an erasure stamped or a person
-    kept; or when such a deferral asks for a mining of the same revision, which finds
-    the same edge."""
+    kept or restored. Fails too when a deferral at an edge that stays asks for a mining
+    of the same revision, which finds the same edge, or one at a restore the cascade's
+    next pass keeps on the edges asks for none."""
     planes.add("decision:other", said=1)
     authored = replace(_author_edge("thread.md"), record_ids=("rid-decision:other",))
     planes.edges["decision:other"] = [replace(authored, stance="restates", **stored)]
     row = planes.decisions["decision:other"]["row"]
     placed = await placing.place_change(planes.ctx(), row, _inp("Spill at half"), _quotes(5), None)
-    assert placed == placing.Placed("deferred", "decision:other")
+    assert placed == placing.Placed("deferred", "decision:other", retry)
+    assert planes.writes == [] and planes.inserted == [] and planes.mined == []
+    assert planes.pinned == [] and planes.audits == []
+
+
+@pytest.mark.parametrize(
+    "own",
+    [
+        [{"source_uri": "a.md", "state": "retired", "cause": "deleted"}],
+        [
+            {"source_uri": "a.md", "state": "kept", "cause": "deleted", "kept_by": "restored"},
+            {"source_uri": "thread.md", "state": "retired", "cause": "deleted"},
+        ],
+    ],
+)
+async def test_a_change_onto_a_decision_a_person_restored_waits_for_the_next_pass(
+    planes: _Planes, own: list[dict[str, str]]
+) -> None:
+    """A person restored a decision while a.md is gone, and this document states it too.
+    Fails when the placement writes before the cascade's next pass keeps the restore on
+    the edges: with every own edge `retired` the row reads as unfrozen, so a change writes
+    a version over the text the person restored, and the `live` edge it adds at this
+    document leaves the own edges marking no restore, so a later pass retires or purges
+    the row; this document's own `retired` edge, which the pass turns live, would stay
+    `retired` under the version. Fails too when the deferral asks for no mining of the
+    same revision, which places it once the pass has run."""
+    planes.add("decision:other", said=1)
+    authored = replace(_author_edge(), record_ids=("rid-decision:other",), stance="restates")
+    planes.edges["decision:other"] = [replace(authored, **e) for e in own]
+    row = planes.decisions["decision:other"]["row"]
+    placed = await placing.place_change(planes.ctx(), row, _inp("Spill at half"), _quotes(5), None)
+    assert placed == placing.Placed("deferred", "decision:other", placing._RESTORING)
     assert planes.writes == [] and planes.inserted == [] and planes.mined == []
     assert planes.pinned == [] and planes.audits == []
 

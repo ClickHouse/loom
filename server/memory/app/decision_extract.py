@@ -4591,8 +4591,13 @@ async def _retire_gone(
             return
         # Replaced: no longer stated, and this run wrote the decision under another key in
         # its place. A row with a recorded outcome is kept: deleting it would lose the
-        # outcome, and so is one a person stands behind.
-        keep = _frozen(row, record, state) or svc.has_outcome(record)
+        # outcome, and so is one a person stands behind, a person's restore its own edges
+        # mark included, which the cascade's next pass keeps on them (R8).
+        keep = (
+            _frozen(row, record, state)
+            or svc.has_outcome(record)
+            or decision_lineage.restore_marked_by(row, edges)
+        )
         if heir in state.recorded and not keep:
             if await _delete_row(report, row, edges, window=window):
                 report.replaced.append(f"{key} -> {heir}")

@@ -921,6 +921,7 @@ async def test_a_restore_holds_when_a_document_restore_comes_before_the_next_pas
     restore, and R10 retires the row a person restored."""
     head = _frozen_head(pinned=False)
     edges = _retired_twice()
+    fake.stored = {edges[0].key: edges}
     restored: list[str] = []
 
     async def edges_of_documents(org: str, dns: str, uris: Any, **kw: Any) -> Any:

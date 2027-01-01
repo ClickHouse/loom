@@ -589,6 +589,32 @@ async def test_a_restore_leaves_a_decision_a_person_restored_and_counts_it_in_no
     assert await decision_lineage.restorable_counts("o", "docs", deleted) == {}
 
 
+async def test_a_restore_brings_back_the_edge_of_a_decision_another_document_s_restore_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision of a.md, b.md and c.md came back through a.md's restore, which turned
+    a.md's edge live, while b.md and c.md are still gone. Fails when the restore of b.md
+    leaves b.md's edge `retired`, reading the served row as one a person restored: the
+    decision then counts no source at b.md while c.md is gone, so a mining of a.md that
+    no longer states it finds no other source and deletes what b.md still states; or
+    when the preview leaves it out of what the restore of b.md brings back."""
+    now = datetime.now(UTC)
+    row = _row("decision:back", memory_id=M3)
+    edges = [
+        _edge(row, "a.md", changed_at=now),
+        _edge(row, "b.md", state="retired", changed_at=now),
+        _edge(row, "c.md", state="retired", changed_at=now),
+    ]
+    fake = _Restore(monkeypatch, edges, [row])
+    deleted = {"b.md": now.replace(tzinfo=None) - timedelta(days=1)}
+    got = (await decision_lineage.restorable_counts("o", "docs", deleted))["b.md"]
+    assert (got.retired, got.restorable, got.ids) == (1, 1, (M3,))
+    assert await decision_lineage.restore_for_document("o", "docs", "b.md") == (1, 0, 0)
+    key = decision_lineage.memory_key_of(row)
+    assert fake.written == [([M3], {"state": "live", "judged_version": {key: 43}})]
+    assert fake.restored == ["decision:back"]
+
+
 async def test_a_restore_leaves_a_decision_another_writer_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -178,18 +178,19 @@ it keeps, and a version plan every edge it keeps for the active version,
 pass and the restore from any own edge kept for it (`lineage.restore_edge`), whichever
 edges come first, so an unpin leaves the row kept by the restore. A person's
 `memory.restore` of a row R10 retired writes no edge, so every own edge stays `retired`,
-which marks the restore too (`lineage.restore_marked`). While an own document is gone, R8
-keeps such a row on the first pass after the restore, even with no reason on the row and
-with no mark: it writes the edges at gone documents `kept` with `kept_by = restored` and
-turns those at live documents `live`. Neither a mining nor a document's restore rewrites a
-`kept` edge, so the restore holds when a document that is back is mined again, or
-restored, and then deleted again. Before that pass neither turns the edges of a person's
-restore live: a mining leaves a row's own `retired` edge while its own edges mark a
-restore (`decision_lineage.left_as_stored`), and a `knowledge.restore` leaves a row that
-is served already as it is, its edge `retired` (`restore_for_document`). A `knowledge.restore` of one document of a
-retired row turns that document's edges live, so a row it brought back marks no restore:
-with another document still gone the mark purges it (R9), and once that document is gone
-again R10 retires it.
+which marks the restore too (`lineage.restore_marked`). While an own document is gone,
+R8 keeps such a row on the first pass after the restore, even with no reason on the row
+and with no mark: it writes the edges at gone documents `kept` with `kept_by = restored`
+and turns those at live documents `live`. Neither a mining nor a document's restore
+rewrites a `kept` edge, so the restore holds when a document that is back is mined
+again, or restored, and then deleted again. Before that pass neither turns the edges of
+a person's restore live: a mining leaves a row's own `retired` edge while its own edges
+mark a restore (`decision_lineage.left_as_stored`), a placement onto such a row waits
+for the pass, the retire step keeps it when the document no longer states it, and a
+`knowledge.restore` leaves it as it is, its edge `retired` (`restore_for_document`). A
+`knowledge.restore` of one document of a retired row turns that document's edges live,
+so a row it brought back marks no restore: with another document still gone the mark
+purges it (R9), and once that document is gone again R10 retires it.
 
 The extractor reports a frozen row the document contradicts: it tags it
 `source-changed`, counts it `flagged_pinned` and prints the body a maintainer may record,
@@ -990,11 +991,14 @@ since). A restore that fails counts in neither and notes the degradation
 while `decision_cascade_enabled` is on (R3). An earlier incarnation's edge restores
 nothing, and a privacy-marked edge is never restored. A decision restored on its own
 (`memory.restore`) while its document is gone is kept with `kept_by = restored`. A
-decision whose row is served already when the restore reads it (a person's
-`memory.restore`, or a restore of another of its documents) is left as it is, its edge
-`retired`, and counted in neither, nor in `knowledge.list`'s counts: the cascade's next
-pass keeps a person's restore on the edges (R8), and releases them once every document
-is back (R11).
+decision whose row is served already while its own edges mark a person's restore (every
+one `retired`, as `memory.restore` leaves them, or one kept for it) is left as it is,
+its edge `retired`, and counted in neither, nor in `knowledge.list`'s counts: the
+cascade's next pass keeps the restore on the edges (R8), and releases them once every
+document is back (R11). One read of the edges of the served rows a `retired` edge at the
+document names tells them apart (`_restored_rows`). A row a restore of another of its
+documents brought back marks no restore: its edge at this document is turned live, and
+it counts as restored.
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the decisions mined from it alone whose row the caller is served that a
@@ -2151,18 +2155,23 @@ neither refreshed nor given a change.
    short of a removal it owes or holding another active record than the one the model
    judged since the search defers the candidate, and so does a busy lease. So does a
    stored edge of this document that a fresh edge never replaces (refused, erasure-stamped
-   or kept), before anything is written. A history version or a proposal whose record the
-   blacklist refuses is refused as its current version's memory row would be, and one
-   whose record holds a value a field refuses as that version's record would be, before
-   anything is written. A history version lands only once the version said before it is
-   closed at its said time, over the version read. The edge is written last, with the
-   check flags a mined edge of its origin gets, found in the record it supports, and read
-   back: one that did not land (this document's stored edge moved since its read) defers
-   the candidate. A version or proposal is audited once written either way, the audit row
-   saying whether its edge landed. A deferral that a mining of the same revision may
-   settle (a reply that cannot be read, a busy lease, a target or this document's edge
-   that moved since its read) is reported as a transient refusal too (a `dropped` line),
-   so the mining worker mines the document again rather than waiting for a new revision.
+   or kept), before anything is written, and so does a served target whose own edges mark
+   a person's restore the cascade has yet to keep on them (every one `retired`, or this
+   document's among them: `decision_lineage_write._restore_unkept`): a version would write
+   over the text the person restored, and the edge here would take the restore with it. A
+   history version or a proposal whose record the blacklist refuses is refused as its
+   current version's memory row would be, and one whose record holds a value a field
+   refuses as that version's record would be, before anything is written. A history
+   version lands only once the version said before it is closed at its said time, over the
+   version read. The edge is written last, with the check flags a mined edge of its origin
+   gets, found in the record it supports, and read back: one that did not land (this
+   document's stored edge moved since its read) defers the candidate. A version or
+   proposal is audited once written either way, the audit row saying whether its edge
+   landed. A deferral that a mining of the same revision may settle (a reply that cannot
+   be read, a busy lease, a target or this document's edge that moved since its read, a
+   restore the cascade's next pass keeps) is reported as a transient refusal too (a
+   `dropped` line), so the mining worker mines the document again rather than waiting for
+   a new revision.
 
 | Verdict, target                                                               | What the extractor writes                                                                                                                                                                                                                    | Report action |
 | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
@@ -3392,18 +3401,19 @@ record with the next ordinal, the memory row moves to it, and the intervals tile
 It then drops this document's edge, last, so a run after a failed retire finds the edge
 again, and waits for the delete to apply before it lets the lease go, so the next run on
 the decision does not count the dropped edge among its sources; the decision stays
-(`retired_sources` in the report). A version a person or
-process stands behind, or one with a recorded outcome, stays, and the row is tagged
-`source-changed`; with no version left the row is deleted. With no other source that
-supports a held version, the decision goes as it always did: deleted, replaced by its
-heir, or tagged `source-changed` when it is frozen. A delete first drops every live edge
-of the decision read under the lease, this document's and another's that names a
-proposal or no held version alike, since a tombstone under a live edge reads as a
-person's delete to that edge's document; once the tombstone lands, the key's pending
-proposals turn `superseded`. The step settles the versions even when none is to be
-retired, and a settle moves the memory row whenever it states another version than the
-active record, so a row write that failed after its restamp is made by the next run; a
-row a person or process stands behind keeps its text.
+(`retired_sources` in the report). A version a person or process stands behind, or one
+with a recorded outcome, stays, and the row is tagged `source-changed`; with no version
+left the row is deleted. With no other source that supports a held version, the decision
+goes as it always did: deleted, replaced by its heir, or tagged `source-changed` when it
+is frozen or its own edges mark a person's restore
+(`decision_lineage.restore_marked_by`), which the cascade's next pass keeps on them
+(R8). A delete first drops every live edge of the decision read under the lease, this
+document's and another's that names a proposal or no held version alike, since a
+tombstone under a live edge reads as a person's delete to that edge's document; once the
+tombstone lands, the key's pending proposals turn `superseded`. The step settles the
+versions even when none is to be retired, and a settle moves the memory row whenever it
+states another version than the active record, so a row write that failed after its
+restamp is made by the next run; a row a person or process stands behind keeps its text.
 
 The rolling leg finds the decisions resting on a rolling copy by their edges alone
 ([rolling sources](source-governance.md#rolling-sources)), so the step never drops such
