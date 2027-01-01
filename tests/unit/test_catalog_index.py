@@ -53,7 +53,7 @@ class _IndexCH(RecordingCH):
     stored: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.on("length(embedding) AS dim", self._final)
+        self.on("embedding.size0 AS dim", self._final)
         self.on("GROUP BY line_sha256", self._vectors)
         self.on("GROUP BY org, namespace", self._namespaces)
 
@@ -421,7 +421,7 @@ async def test_an_old_tombstone_is_purged_by_its_key_and_the_cutoff(
 
 async def test_the_lines_read_and_written_are_the_namespaces_own(world: _World) -> None:
     await _refresh()
-    [read] = world.ch.statements("length(embedding) AS dim")
+    [read] = world.ch.statements("embedding.size0 AS dim")
     assert "FINAL" in read.sql and read.params["org"] == ORG and read.params["ns"] == NS
     assert {(r["org"], r["namespace"]) for r in world.ch.rows()} == {(ORG, NS)}
 
@@ -536,7 +536,7 @@ async def test_a_namespace_whose_cards_cannot_be_read_waits_its_turn(
     world.ch.calls.clear()
     await _refresh()
     [read] = world.ch.calls
-    assert "length(embedding) AS dim" in read.sql
+    assert "embedding.size0 AS dim" in read.sql
 
 
 async def test_the_refresh_a_change_starts_waits_for_a_refresh_holding_the_lease(
@@ -598,6 +598,36 @@ async def test_the_refresh_a_write_starts_reads_with_sequential_consistency(
     assert await background.drain_task_sets(timeout_s=5)
     assert sequential == [("index", True), ("cards", True)]
     assert world.ch.markers()[-1]["name"] == ""
+
+
+async def test_the_refresh_a_write_starts_reads_as_the_orgs_own_and_not_the_writers(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refresh a card write starts belongs to no request, so its statements carry their
+    own tag and the org's tenant key, and the write keeps its own. Its quota key is the one
+    `customer.for_org` gives a job: the org's under the Postgres authority, none here, under
+    ClickHouse alone. Fails when the refresh counts under the `-` tenant key: the refreshes
+    of every org would then share the slots the tenant reserve leaves one key."""
+    from server.core import ch, tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    readable = catalog.index_lines
+
+    async def index_lines(org: str, namespace: str) -> list[IndexLine]:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        return await readable(org, namespace)
+
+    monkeypatch.setattr(catalog, "index_lines", index_lines)
+
+    async def write() -> tuple[str, str, str]:
+        ch.set_query_tag("knowledge.catalog.set req-1")
+        ch.set_quota_key(f"{ORG}:alice")
+        catalog_section.start_refresh(ORG, NS)
+        assert await background.drain_task_sets(timeout_s=5)
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(write()) == ("knowledge.catalog.set req-1", "acme:alice", "-")
+    assert seen == [(catalog_section.ROUTE, "", ORG)]
 
 
 async def test_a_failed_index_read_leaves_an_incomplete_marker(

@@ -187,7 +187,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
     for name in ("pending_page", "pending_count", "pending_for_keys"):
         monkeypatch.setattr(store, name, getattr(w, name))
-    monkeypatch.setattr(reads, "heads_by_ids", w.heads_by_ids)
+    monkeypatch.setattr(reads, "own_heads_by_ids", w.heads_by_ids)
     monkeypatch.setattr(reads, "get_many_by_keys", w.get_many_by_keys)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(link_suggestions, "session_owner", lambda: ANA)

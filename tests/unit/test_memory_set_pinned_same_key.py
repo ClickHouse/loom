@@ -72,7 +72,9 @@ def _set(value: str, **kw: Any) -> MemorySetInput:
 @pytest.mark.asyncio
 async def test_a_changed_value_over_a_pinned_row_is_a_409() -> None:
     with pytest.raises(HTTPException) as e:
-        await _mw._guard_existing_row(_row(), _set("Release branches are cut on Fridays"), "")
+        await _mw._guard_existing_row(
+            _row(), _set("Release branches are cut on Fridays"), "", label=None
+        )
     assert e.value.status_code == 409
     assert e.value.detail["code"] == "PINNED_CONFLICT"
     assert e.value.detail["pinned_blocker_id"] == _ID
@@ -84,21 +86,23 @@ async def test_a_dry_run_answers_rejected_instead_of_raising() -> None:
     """Fails when the dry run raises, or answers without the detail of the 409 its write
     raises, which a bulk entry written alone answers as that write's refusal."""
     restated, out = await _mw._guard_existing_row(
-        _row(), _set("Release branches are cut on Fridays", dry_run=True), ""
+        _row(), _set("Release branches are cut on Fridays", dry_run=True), "", label=None
     )
     assert restated is False
     assert out is not None
     assert out.conflict_verdict == "rejected" and out.dry_run and out.noop
     assert out.version == 0 and out.memory_id == _ID
     with pytest.raises(HTTPException) as e:
-        await _mw._guard_existing_row(_row(), _set("Release branches are cut on Fridays"), "")
+        await _mw._guard_existing_row(
+            _row(), _set("Release branches are cut on Fridays"), "", label=None
+        )
     assert out._refusal == e.value.detail
 
 
 @pytest.mark.asyncio
 async def test_a_restatement_keeps_the_pin() -> None:
     inp = _set(_OLD)
-    restated, out = await _mw._guard_existing_row(_row(), inp, "")
+    restated, out = await _mw._guard_existing_row(_row(), inp, "", label=None)
     assert restated is True and out is None
     assert inp.pinned is True, "a restated pinned row is written pinned again"
 
@@ -106,26 +110,28 @@ async def test_a_restatement_keeps_the_pin() -> None:
 @pytest.mark.asyncio
 async def test_a_pinning_write_replaces_a_pinned_value() -> None:
     inp = _set("Release branches are cut on Fridays", pinned=True)
-    assert await _mw._guard_existing_row(_row(), inp, "") == (False, None)
+    assert await _mw._guard_existing_row(_row(), inp, "", label=None) == (False, None)
 
 
 @pytest.mark.asyncio
 async def test_an_unpinned_row_takes_the_new_value() -> None:
     inp = _set("Release branches are cut on Fridays")
-    assert await _mw._guard_existing_row(_row(pinned=False), inp, "") == (False, None)
+    assert await _mw._guard_existing_row(_row(pinned=False), inp, "", label=None) == (False, None)
     assert inp.pinned is False
 
 
 @pytest.mark.asyncio
 async def test_no_live_row_is_a_first_write() -> None:
-    assert await _mw._guard_existing_row(None, _set("x"), "") == (False, None)
+    assert await _mw._guard_existing_row(None, _set("x"), "", label=None) == (False, None)
 
 
 @pytest.mark.asyncio
 async def test_the_lock_is_still_met_before_the_pin() -> None:
     locked = _row(lock_mode="read_only", lock_reason="freeze", locked_by="human:a")
     with pytest.raises(HTTPException) as e:
-        await _mw._guard_existing_row(locked, _set("Release branches are cut on Fridays"), "")
+        await _mw._guard_existing_row(
+            locked, _set("Release branches are cut on Fridays"), "", label=None
+        )
     assert e.value.status_code == 423
 
 

@@ -36,6 +36,7 @@ from server.core.errors import SchemaPendingError
 from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR
 from server.core.schema.status import created_tables
 from server.settings import settings
+from tests._inner_run import run_inner
 from tests.unit.schema_ddl import columns, ddl, engine, schema_text, tables
 
 
@@ -2573,7 +2574,6 @@ def test_an_abandon_deletes_the_rows_on_a_loom_lite_store(tmp_path: Path) -> Non
     """On a chDB store, as Loom Lite's abandon runs it: the lightweight delete with its
     parameter and setting removes the moves named, and leaves the others. Run in a child,
     since one process holds one chDB engine."""
-    import subprocess
     import sys
     import textwrap
 
@@ -2605,14 +2605,7 @@ def test_an_abandon_deletes_the_rows_on_a_loom_lite_store(tmp_path: Path) -> Non
         "LOOM_CHDB_PATH": str(tmp_path / "lite"),
         "PYTHONPATH": os.pathsep.join(sys.path),
     }
-    done = subprocess.run(
-        [sys.executable, "-P", "-c", script, str(tmp_path / "lite")],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-    )
+    done = run_inner([sys.executable, "-P", "-c", script, str(tmp_path / "lite")], env=env)
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.strip().splitlines()[-1] == "['m2']"
 
@@ -2871,6 +2864,23 @@ def test_a_503_that_committed_nothing_is_still_an_error(monkeypatch: pytest.Monk
     _answering(monkeypatch, 503, {"code": "NOT_READY", "retryable": True})
     with pytest.raises(deployment_scenario.ApiError, match="HTTP 503"):
         deployment_scenario.Api("http://loom.test", "").call("memory.get", {})
+
+
+def test_the_history_merge_maps_every_user_seeded_with_the_same_issuer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import yaml
+
+    from scripts.gates import deployment_moves as gate
+
+    monkeypatch.setitem(gate.VOLUME, "users", 3)
+    mapping = yaml.safe_load(gate._history_map("team"))
+    assert mapping["subjects"] == {
+        "team/moves-gate": "drop",
+        "team/viewer-m": "drop",
+        "team/user:reader": "user:reader-west",
+        **{f"team/user:{deployment_scenario.vol_user('m', u)}": "keep" for u in range(3)},
+    }
 
 
 def test_the_scenario_reads_back_every_seeded_item_under_the_org_a_merge_renamed() -> None:
@@ -3217,6 +3227,222 @@ def test_the_gate_retries_the_status_read_without_starting_another_absorb(
     assert gate._absorb_api(central, {}, apply=True)["status"] == "done"
     assert submits == ["instance.absorb"]
     assert reads == ["one", "one"]
+
+
+class _Upgraded:
+    """Stores a release served, as the gate upgrades them: the commands it runs, and a
+    strict dry run that refuses, with the runner's own refusal, at the first pending file
+    that declares a rebuild of a table holding rows the tool has not moved."""
+
+    def __init__(self, work: Path, rows: dict[str, int], files: list[Path]) -> None:
+        self.name, self.work, self.env = "team", work, {"LOOM_CH_PORT": "8123"}
+        self.rows, self.files, self.moved = rows, files, set[str]()
+        self.ran: list[tuple[str, ...]] = []
+
+    def loom(self, *args: str, extra: Any = None, tree: Any = None, module: str = "") -> str:
+        from scripts.gates import deployment_moves as gate
+        from server.core.schema import table_rebuild
+
+        self.ran.append((module.rsplit(".", 1)[-1], *args) if module else args)
+        if module == "scripts.ops.table_rebuild" and "--yes" in args:
+            self.moved.add(args[1])
+        if args != ("migrate", "--dry-run", "--strict"):
+            return ""
+        for f in self.files:
+            sql = f.read_text()
+            if any(self.rows.get(t) for t in set(table_rebuild.declared_tables(sql)) - self.moved):
+                # The runner's preflight on stores whose declared tables hold old rows.
+                old = SimpleNamespace(
+                    query=lambda q, **kw: SimpleNamespace(
+                        result_rows=[("org", "")] if "system.tables" in q else [(40,)]
+                    )
+                )
+                try:
+                    table_rebuild.preflight(old, sql)
+                except table_rebuild.RebuildBlocked as e:
+                    raise gate.GateFailed(str(e)) from None
+        return ""
+
+    def serve(self) -> None:
+        self.ran.append(("serve",))
+
+
+def _upgraded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rows: dict[str, int], *declared: str
+) -> _Upgraded:
+    """A release's stores whose ClickHouse holds `rows` by table, under a build whose
+    migrations the release lacks declare a rebuild of each of `declared`, a file each, then
+    a file that declares none."""
+    from scripts.gates import deployment_moves as gate
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    files = []
+    for n, table in enumerate([*declared, ""]):
+        path = tmp_path / f"{900 + n}_step.sql"
+        head = f"-- loom: rebuild-if-empty {table}\nCREATE TABLE loom.{table}\n" if table else ""
+        path.write_text(head + "(\n    `k` String\n)\nENGINE = MergeTree\nORDER BY k;\n")
+        files.append(path)
+    monkeypatch.setattr(gate, "pending_files", lambda d: files)
+
+    def ch_sql(port: int, query: str) -> str:
+        assert port == 8123
+        table = query.rsplit("loom.", 1)[1]
+        if query.startswith("EXISTS TABLE "):
+            return "1" if table in rows else "0"
+        assert query == f"SELECT count() FROM loom.{table}" and table in rows
+        return str(rows[table])
+
+    monkeypatch.setattr(gate, "ch_sql", ch_sql)
+    return _Upgraded(tmp_path, rows, files)
+
+
+_STRICT = ("migrate", "--dry-run", "--strict")
+
+
+def test_an_upgrade_with_no_rebuild_due_expects_the_strict_dry_run_to_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A release that already carries the rebuild of every table its seed filled: the
+    migrations it lacks declare a rebuild only of an empty table and of one it does not
+    hold, which the runner rebuilds itself. The strict dry run passes, the tool does not
+    run, and the log says so."""
+    from scripts.gates import deployment_moves as gate
+
+    rows = {"code_chunks": 40, "memory_chunks": 0}
+    d = _upgraded(monkeypatch, tmp_path, rows, "memory_chunks", "operator_edges")
+    gate.upgrade_in_place(d, "base")  # type: ignore[arg-type]
+    assert d.ran == [_STRICT, ("serve",)]
+    out = capsys.readouterr().out
+    assert "team: no migration base lacks rebuilds a table that holds rows" in out
+    assert "✓ the strict dry run on team's stores passes" in out
+
+
+def test_an_upgrade_rebuilds_each_table_a_pending_migration_declares_that_holds_rows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The strict dry run refuses, naming the tool; the tool moves each table that holds
+    rows, in the order the files run, and none that is empty; then the strict dry run
+    passes and this build serves."""
+    from scripts.gates import deployment_moves as gate
+
+    rows = {"code_chunks": 40, "operator_edges": 7, "memory_chunks": 0}
+    d = _upgraded(monkeypatch, tmp_path, rows, "code_chunks", "memory_chunks", "operator_edges")
+    gate.upgrade_in_place(d, "base")  # type: ignore[arg-type]
+    tool = [
+        ("table_rebuild", "--table", table, step)
+        for table in ("code_chunks", "operator_edges")
+        for step in ("--dry-run", "--yes")
+    ]
+    assert d.ran == [_STRICT, *tool, _STRICT, ("serve",)]
+
+
+def _release_stores(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ch: list[str], pg: list[str] | None = None
+) -> Any:
+    """A deployment's stores whose ClickHouse ledger records `ch` and, with `pg`, under the
+    Postgres authority, whose Postgres ledger records `pg`."""
+    from scripts.gates import deployment_moves as gate
+
+    def ch_sql(port: int, query: str) -> str:
+        assert (port, query) == (8123, "SELECT filename FROM `loom`._migrations FINAL")
+        return "\n".join(ch)
+
+    class _Ledger:
+        async def fetch(self, sql: str) -> list[dict[str, str]]:
+            assert sql == "SELECT filename FROM loom.pg_migrations"
+            return [{"filename": n} for n in pg or []]
+
+        async def close(self) -> None:
+            pass
+
+    async def connect(dsn: str, *, password: str | None = None) -> _Ledger:
+        assert dsn == "postgres://team"
+        return _Ledger()
+
+    monkeypatch.setattr(gate, "ch_sql", ch_sql)
+    monkeypatch.setattr(move_pg, "connect", connect)
+    env = {"LOOM_CH_PORT": "8123"} | ({"LOOM_PG_DSN": "postgres://team"} if pg is not None else {})
+    return gate.Deployment("team", tmp_path, env)
+
+
+def _journal(here: Path) -> list[str]:
+    from server.core.schema.journal import sorted_migrations
+
+    return [p.name for p in sorted_migrations(here.glob("*.sql"))]
+
+
+def test_the_files_a_store_has_yet_to_apply_are_read_from_its_ledger_as_a_move_reads_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The files its ledger lacks, in the order they run. A baseline is not one of them
+    when the ledger holds the files it replaced, as on stores that ran them before a squash
+    added the baseline: the runner records it without running it, and a move reads the
+    stores as current."""
+    from scripts.gates import deployment_moves as gate
+    from server.core.schema import status
+
+    repo = _journal(MIGRATIONS_DIR)
+    d = _release_stores(monkeypatch, tmp_path, repo[:-2])
+    assert [f.name for f in gate.pending_files(d)] == repo[-2:]
+
+    baselines = status.repo_baselines()
+    assert baselines, "the journal holds a baseline"
+    replaced = [f"{n:03d}_replaced.sql" for n in baselines.values()]
+    d = _release_stores(
+        monkeypatch, tmp_path, [*replaced, *(n for n in repo if n not in baselines)]
+    )
+    assert gate.pending_files(d) == []
+    assert all(s.current for s in gate.standings(d))
+    gate.refused_behind(d, "base", lambda: pytest.fail("ran"), gate.UPGRADE_FIRST, "a move")
+    assert "a move: no refusal expected, base lacks no ClickHouse migration of this build" in (
+        capsys.readouterr().out
+    )
+
+
+def test_the_gate_expects_the_refusals_a_move_and_an_absorb_answer() -> None:
+    from scripts.gates import deployment_moves as gate
+    from server.identity.domain import deployment_versions
+
+    behind = [deployment_versions.Standing("ClickHouse", pending=("999_x.sql",))]
+    assert gate.UPGRADE_FIRST in str(deployment_versions.move_refusal(behind))
+    assert gate.SOURCE_OLDER in str(deployment_versions.source_refusal(behind))
+
+
+def test_a_release_at_this_build_s_version_is_not_refused_a_move_or_an_absorb(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A move and an absorb refuse a deployment a release left only while its stores lack a
+    migration this build carries: of ClickHouse, or of Postgres for a deployment under the
+    Postgres authority. With none, the gate expects no refusal and says so."""
+    from scripts.gates import deployment_moves as gate
+    from server.identity.domain import deployment_versions
+
+    ch, pg = _journal(MIGRATIONS_DIR), _journal(PG_MIGRATIONS_DIR)
+
+    def absorb(d: Any) -> Callable[[], None]:
+        def run() -> None:
+            raise gate.GateFailed(str(deployment_versions.source_refusal(gate.standings(d))))
+
+        return run
+
+    current = _release_stores(monkeypatch, tmp_path, ch)
+    gate.refused_behind(current, "base", absorb(current), gate.SOURCE_OLDER, "an absorb")
+    assert "an absorb: no refusal expected, base lacks no ClickHouse migration" in (
+        capsys.readouterr().out
+    )
+    # Only the Postgres ledger lacks a file: a deployment under the Postgres authority is
+    # refused.
+    team = _release_stores(monkeypatch, tmp_path, ch, pg[:-1])
+    gate.refused_behind(team, "base", absorb(team), gate.SOURCE_OLDER, "an absorb")
+    assert f"✓ an absorb refuses: {gate.SOURCE_OLDER}" in capsys.readouterr().out
+    team = _release_stores(monkeypatch, tmp_path, ch, pg)
+    gate.refused_behind(team, "base", absorb(team), gate.SOURCE_OLDER, "an absorb")
+    assert "no refusal expected, base lacks no ClickHouse or Postgres migration" in (
+        capsys.readouterr().out
+    )
+    behind = _release_stores(monkeypatch, tmp_path, ch[:-1])
+    with pytest.raises(gate.GateFailed, match="a move ran"):
+        gate.refused_behind(behind, "base", lambda: None, gate.UPGRADE_FIRST, "a move")
 
 
 def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(

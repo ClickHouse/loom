@@ -810,3 +810,23 @@ async def test_a_discarded_mirrored_stack_leaves_no_note_beside_the_ordinary_pas
     assert receipts(rr.stack_items(asked, output), bag.paired()) == [
         (passage, Noted(4, "", stored))
     ]
+
+
+async def test_a_label_condition_that_could_not_verify_marks_a_stack_whose_plan_binds_a_mirror(
+    world, monkeypatch
+):
+    """Fails when the private work a stack whose plan binds a mirror builds in drops the
+    mark of a layer's label condition that rests on a gate read that could not verify,
+    which keeps no mark of its own (`namespace_labels._scope`): the rows it covers are left
+    out, and the request counted as answered."""
+    from tests.unit._unverified_label import unverified_label_condition
+
+    unverified = unverified_label_condition(monkeypatch)
+
+    async def section(_input, fill):
+        await unverified()
+
+    monkeypatch.setattr(stack, "_stack_profile", section)
+    await stack.handle_memory_stack(request())
+    bag = request_work.current()
+    assert world.plan.marked and bag is not None and bag.answered_unverified

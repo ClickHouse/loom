@@ -286,16 +286,17 @@ async def _live_operands(
 ) -> tuple[str, str]:
     """The liveness test of the operands `matched` selects: the memory at the operand's
     key, judged at its newest version (FINAL) under the namespace condition of the
-    request's scope (`label_scope.namespaces_sql`), with a pack's `rule` one the pack would
-    serve, and with `probation` not one that is `external` and unattested; and the classes
-    of those memories, a scalar the aggregate selects, which its items' text is served
-    under. Each reads loom.memory at the matched operands' keys alone, which is a range of
-    its sort key, never the namespace. The aggregate's scan of loom.derived_facts reads the
-    facts of a memory the condition leaves out too, so a scope that can leave one out holds
-    the request's store figures back (`request_work.withhold_store_parts_under`)."""
-    label = await label_scope.scope(org, [namespace])
+    request's scope with no requested version (`label_scope.without_requested`,
+    `label_scope.namespaces_sql`), with a pack's `rule` one the pack would serve, and with
+    `probation` not one that is `external` and unattested; and the classes of those
+    memories, a scalar the aggregate selects, which its items' text is served under. Each
+    reads loom.memory at the matched operands' keys alone, which is a range of its sort
+    key, never the namespace. The aggregate's scan of loom.derived_facts reads the facts of
+    a memory the condition leaves out too, so a scope that can leave one out holds the
+    request's store figures back (`request_work.withhold_store_parts_under`)."""
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     await request_work.withhold_store_parts_under(org, label)
-    names = label_scope.namespaces_sql(label, params)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     served = f" AND {rule.sql(params)}" if rule is not None else ""
     held = f" AND NOT {probationary_sql()}" if probation else ""
     live = (
@@ -356,7 +357,7 @@ async def _resolve_operand_event_date(
     }
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
-    names = label_scope.namespaces_sql(label, params)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory_embeddings")
     bounds_sql = " AND ".join(_row_bounds(user_id, session_id, session_ids, params))
     # Under a run, the date seed comes from the run's own facts; under the search's hard
     # tag filter, from the rows it keeps.
@@ -477,7 +478,7 @@ async def fetch_current_state_observation(
     await request_work.withhold_store_parts_under(org, label)
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params),
+        label_scope.namespaces_sql(label, params, table="loom.memory_embeddings"),
         *_row_bounds(user_id, session_id, session_ids, params),
         "embedding_model = {model:String}",
         "embedding_dim > 0",

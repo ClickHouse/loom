@@ -436,18 +436,19 @@ async def changes(
     fields: str = CHANGE_FIELDS,
     pace_s: float = PAGE_PACE_S,
     limit: int,
+    page_size: int = 1000,
 ) -> ChangePage:
-    """The changes since `page_token`, page by page, until the list's end or once more than
-    `limit` are in (`ChangePage`). A removed file (deleted, or no longer visible to the
-    account) comes with `removed` and no file. PageTokenRefused when the store refuses the
-    token (400 or 410); NotFound for a shared drive the account no longer sees, and every
-    other failure, as a listing raises it."""
+    """The changes since `page_token`, `page_size` (at most 1,000) a request, until the
+    list's end or once more than `limit` are in (`ChangePage`). A removed file (deleted, or
+    no longer visible to the account) comes with `removed` and no file. PageTokenRefused
+    when the store refuses the token (400 or 410); NotFound for a shared drive the account
+    no longer sees, and every other failure, as a listing raises it."""
     params = {
         **_change_corpus(drive_id),
         # The account's own corpus brings the items of every shared drive it is a member of.
         "includeItemsFromAllDrives": "true",
         "pageToken": page_token,
-        "pageSize": "1000",
+        "pageSize": str(page_size),
         "includeRemoved": "true",
         "fields": (
             f"nextPageToken,newStartPageToken,changes(changeType,fileId,removed,file({fields}))"

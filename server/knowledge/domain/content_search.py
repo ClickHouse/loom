@@ -152,8 +152,9 @@ def fuse(
     """Reciprocal-rank fusion over each leg's best `depth`, ranked by score with equal scores
     by key: a leg's rank r adds its weight / (k + r), as the cell's knowledge search adds it,
     `weights` keyed `semantic` and `lexical` (`search_legs.read_fusion`). The depth is
-    fixed, so a rescoring round that rescores more never lengthens the list. As in the
-    cell's, a lexical row scoring 0 holds no rank. Equal fused scores break by key."""
+    given for the whole search (the app's `content_search.fusion_depth`), so a rescoring
+    round that rescores more never lengthens the list. As in the cell's, a lexical row
+    scoring 0 holds no rank. Equal fused scores break by key."""
     first: dict[ChunkKey, Ranked] = {}
     ranks: dict[ChunkKey, dict[str, int]] = {}
     named = {r.key for r in lexical if r.named}

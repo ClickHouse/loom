@@ -2,12 +2,15 @@
 a live org admin row in the token's org, so a deployment with no sign-in can hand an org
 admin made with org.admin.add a token that acts as one. A token of `*` administers no org. A
 deployment that keeps no org admin rows (Postgres with no router) mints it from the host for
-any subject, audited in the org, as that mode's org-wide authority."""
+any subject, audited in the org, as that mode's org-wide authority, and `loom org admin add`
+names that command there."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +19,7 @@ import pytest
 
 import server.cli as cli
 from server.cli import access
+from server.cli import org as org_cli
 from server.core import org_admins
 from server.settings import settings
 
@@ -78,8 +82,8 @@ def test_a_deployment_that_keeps_no_org_admins_mints_one_audited(
     monkeypatch: pytest.MonkeyPatch,
     _mint_offline: list[tuple[str, str]],
 ) -> None:
-    """Fails when that mode, whose only org-wide authority was a platform admin, has no way
-    to make an org admin once platform_admin reaches no content, or mints one unaudited."""
+    """Fails when that mode, which keeps no org admin rows and whose platform_admin reaches
+    no content, has no way to make an org admin, or mints one unaudited."""
     from server.observability import audit
 
     rows: list[tuple[str, dict[str, Any]]] = []
@@ -102,6 +106,25 @@ def test_a_deployment_that_keeps_no_org_admins_mints_one_audited(
         "acme",
         "oz@oth.test",
     )
+
+
+def test_the_mint_the_host_refusal_names_makes_the_org_admin(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the command `loom org admin add` prints in that mode does not parse, or
+    does not mint the subject an org_admin token of the org."""
+    from server.observability import audit
+
+    async def emit(event: str, **kw: Any) -> str:
+        return "row-hash"
+
+    monkeypatch.setattr(org_admins, "kept", lambda: False)
+    monkeypatch.setattr(audit, "emit", emit)
+    [printed] = re.findall(r"`(loom mint-token [^`]*)`", org_cli._admin_add_refusal(False))
+    argv = shlex.split(printed.replace("<org>", "acme").replace("<subject>", "ann"))
+    assert cli.main(argv[1:]) == 0
+    claims = pyjwt.decode(capsys.readouterr().out.strip(), options={"verify_signature": False})
+    assert (claims["org"], claims["sub"], claims["roles"]) == ("acme", "ann", ["org_admin"])
 
 
 def test_an_unrecorded_host_mint_hands_out_no_token(

@@ -19,6 +19,7 @@ import httpx
 import pytest
 import yaml
 
+from bench import content_scale_gates as gates
 from bench import embedder_cost as ec
 from server.clients import _http
 from server.core.errors import ProviderUnavailableError
@@ -28,6 +29,7 @@ from server.embedding._provider import MalformedEmbedding, count_tokens
 from server.embedding.fake import FakeNGramEmbedder
 from server.embedding.prefix import PrefixEmbedder
 from server.settings import Settings, settings
+from tests.unit.clock_fake import ManualClock
 
 MODEL = "open-weights/embed-1024@0123abcd"
 ROOT = "http://content-embedder.test:8080/v1"
@@ -285,13 +287,27 @@ async def test_queries_go_out_at_the_asked_rate(self_hosted: pytest.MonkeyPatch)
     # Each send is due at a time counted from the start: a gap counted from the last send
     # would add each wakeup's lateness, a millisecond or more, to every later query.
     queries, rate = 200, 400.0
-    async with _serve(self_hosted, Endpoint()):
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=loop.time())
+    yield_to_loop = asyncio.sleep
+
+    async def late_wakeup(delay: float) -> None:
+        if delay > 0:
+            clock.advance(delay + 0.001)
+        await yield_to_loop(0)
+
+    endpoint = Endpoint()
+    async with _serve(self_hosted, endpoint):
         embedder = content_embedding.content_embedder(settings.content_model())
         assert isinstance(embedder, compatible.CompatibleEmbedder)
-        start = time.perf_counter()
         load = ec.Load(concurrency=1, batch=1, queries=queries, queries_a_second=rate)
-        query_ms, offered = await ec.ask(embedder, ["what is it"], load)
-        seconds = time.perf_counter() - start
+        with self_hosted.context() as timing:
+            timing.setattr(loop, "time", clock.monotonic)
+            timing.setattr(asyncio, "sleep", late_wakeup)
+            start = loop.time()
+            query_ms, offered = await ec.ask(embedder, ["what is it"], load)
+            seconds = loop.time() - start
+    assert endpoint.queries == ["what is it"] * queries
     assert len(query_ms) == queries
     assert seconds == pytest.approx(queries / rate, rel=0.05)
     assert offered == pytest.approx(rate, rel=0.05)
@@ -499,6 +515,18 @@ def test_a_cpu_run_reports_its_counts_and_gives_no_verdict(
     assert metrics["queries_a_second_offered"] == pytest.approx(10, rel=0.05)
     assert metrics["ingest_cpu_share"] >= 0 and metrics["query_cpu_share"] >= 0
     assert "dollars_a_million" not in metrics
+
+
+def test_a_cpu_run_that_answers_every_input_is_correct_for_rung_l(
+    self_hosted: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _dataset(tmp_path / "toy")
+    argv = ["--data", str(data), "--parameters", "3.35e8", "--batch-tokens", "16384"]
+    code, found = _run([*argv, "--gpus", "0", "--windows", "5"], self_hosted, tmp_path / "r.json")
+    assert code == 0 and found["correct"] is True
+    # The report read whole is the section rung L's embedder line reads.
+    line = gates.line_of("embedder", "L")
+    assert line({"embedder": found}, gates.Model()).verdict == "pass"
 
 
 GPU_RUN = ["--parameters", "3.35e8", "--batch-tokens", "16384", "--gpus", "1"]

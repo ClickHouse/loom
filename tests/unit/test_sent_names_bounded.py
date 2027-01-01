@@ -4,14 +4,14 @@ bytes. A longer one is refused by the field's name and two sizes on `POST /v1/{o
 handler runs, and no limiter bucket, traffic class entry, statement, log line or ledger
 column holds it. The claims check refuses the same two bounds for every route and handler
 that authorizes a pair itself, and the admin routes, the saved default, the assistant chat
-route, the task watch, the source push hook and the owner claim refuse them where they admit
-a name. The status of an erasure of such a namespace is read with auth off and by an
-org-wide admin from whom an org-wide read does not hide the namespace, and that of a
-namespace-list erasure that names one by no caller that reads a list only where the gate
-admits it to every name. The bound counts length only, for a new name and for one in use,
-and answers before anything is read of the name. A name within it must still encode as
-UTF-8, is still subject to the reserved names, and starts a namespace only where the rule
-for new names takes it (`namespace_autoregister.refuse_new_name`)."""
+route, the task watch, the source push hook, the owner claim and the sign-in and sign-up
+routes refuse them where they admit a name. The status of an erasure of such a namespace is
+read with auth off and by an org-wide admin from whom an org-wide read does not hide the
+namespace, and that of a namespace-list erasure that names one by no caller that reads a
+list only where the gate admits it to every name. The bound counts length only, for a new
+name and for one in use, and answers before anything is read of the name. A name within it
+must still encode as UTF-8, is still subject to the reserved names, and starts a namespace
+only where the rule for new names takes it (`namespace_autoregister.refuse_new_name`)."""
 
 from __future__ import annotations
 
@@ -28,12 +28,12 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 import server.auth.authz as authz
 import server.auth.bearer as bearer_mod
 import server.code.app.member_writes as member_writes
-from server.auth import attempts, org_claims, scim_people, tenancy
+from server.auth import attempts, login, org_claims, scim_people, self_signup, tenancy
 from server.auth.context import set_current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
@@ -943,6 +943,49 @@ def test_an_owner_claim_naming_an_org_past_the_bound_looks_no_org_up(
     assert looked_up == ["acme"]
 
 
+_FOUR_BYTES = "\U0001f600"
+
+
+@pytest.mark.parametrize(
+    ("model", "path", "base"),
+    [
+        (login.LoginInput, "/v1/auth/login", {"identifier": "eve", "password": "pw-eve-12"}),
+        (
+            self_signup.SelfSignupInput,
+            "/v1/auth/self-signup",
+            {"namespace": "eve", "email": "eve@evil.test", "password": "pw-eve-12"},
+        ),
+        (self_signup.AgentSignupInput, "/v1/auth/agent-signup", {"name": "bot"}),
+    ],
+)
+def test_a_sign_in_or_sign_up_org_is_measured_in_utf8_bytes(
+    model: type[login.LoginInput | self_signup.SelfSignupInput | self_signup.AgentSignupInput],
+    path: str,
+    base: dict[str, Any],
+) -> None:
+    """Fails when a sign-in or a sign-up, whose routes no op transport serves, takes an org
+    of more than 2,048 UTF-8 bytes, such as 513 characters of four bytes each, refuses one
+    within the bound, refuses it other than with the body's 422 naming `org` before the
+    handler runs, or publishes no `maxLength` for it in the OpenAPI document."""
+    for org in ("g" * ORG_MAX_BYTES, _FOUR_BYTES * 512):
+        assert model(**base, org=org).org == org
+    for org, size in ((_ORG_PAST, 2049), (_FOUR_BYTES * 513, 2052)):
+        with pytest.raises(ValidationError, match=f"org name is {size} bytes"):
+            model(**base, org=org)
+    app = FastAPI()
+    register_exception_handler(app)
+    login.attach(app)
+    self_signup.attach(app)
+    r = TestClient(app).post(path, json={**base, "org": _FOUR_BYTES * 513})
+    assert r.status_code == 422
+    [error] = r.json()["detail"]
+    assert error["loc"] == ["body", "org"]
+    assert "org name is 2052 bytes" in error["msg"]
+    org_schema = app.openapi()["components"]["schemas"][model.__name__]["properties"]["org"]
+    [string] = [s for s in org_schema.get("anyOf", [org_schema]) if s["type"] == "string"]
+    assert string["maxLength"] == ORG_MAX_BYTES
+
+
 # ------------------------------------------------------------------ the bound beside the rule for new names
 
 
@@ -1198,7 +1241,8 @@ def test_an_unread_grant_marks_the_unknown_id_of_a_restricted_namespace_past_the
     admin whose claim names it cannot be read. That admin may hold the grant, so the
     answer is marked the server's, as that of a namespace-list erasure is."""
     from server.auth import fail_closed
-    from server.core import request_work
+    from server.core import grant_cache, request_work
+    from server.core.errors import BackendUnavailableError
     from server.erasure.api.erasure import ErasureStatusInput
     from server.erasure.store import ledger as erasure_ledger
     from server.identity.app import namespace_classification
@@ -1206,8 +1250,8 @@ def test_an_unread_grant_marks_the_unknown_id_of_a_restricted_namespace_past_the
     RecordingCH(strict=False).install(monkeypatch)
     restricted = AsyncMock(return_value=frozenset({_PAST}))
     monkeypatch.setattr(namespace_classification, "restricted_set", restricted)
-    unread = AsyncMock(side_effect=ConnectionError("the grants could not be read"))
-    monkeypatch.setattr(authz, "read_grant_role", unread)
+    unread = AsyncMock(side_effect=BackendUnavailableError("the grants could not be read"))
+    monkeypatch.setattr(grant_cache, "grant_map", unread)
     monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock(return_value=None))
     row = _saga_row(scope_type, _past_scope(scope_type))
     monkeypatch.setattr(erasure_ledger, "fetch_request_status", AsyncMock(return_value=row))

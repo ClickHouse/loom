@@ -3,7 +3,7 @@ import { installApi, NAMESPACE, posted } from "./fixtures";
 
 // How many memories rest on a key, said before a person changes it: in the drawer's edit
 // Alert and Delete confirm and under each side of a conflict. Each count is memory.backlinks
-// with `limit: 1`; a namespace whose probe says it holds no watched edge reads none.
+// with `dependents_only`; a namespace whose probe says it holds no watched edge reads none.
 
 // The first row the fixture's Memories list holds, which its memory.get answers.
 const ROW = "alerts/2026-09-19/0000";
@@ -19,7 +19,7 @@ async function answerCounts(page: Page, edges: boolean): Promise<Record<string, 
   );
   await page.route("**/v1/memory.backlinks", (r) => {
     counts.push(posted(r));
-    return r.fulfill({ json: { found: true, links_in: [], links_out: [], dependents_total: 12 } });
+    return r.fulfill({ json: { dependents_total: 12 } });
   });
   return counts;
 }
@@ -98,9 +98,9 @@ test("the edit Alert, the Delete confirm and each side of a conflict say how man
   await page.getByRole("link", { name: /^Review queue/ }).click();
   await expect(page.getByText("We move to MySQL.")).toBeVisible();
   await expect(page.getByText("12 memories rest on this", { exact: true })).toHaveCount(2);
-  // One count per key, each reading one link of each list.
+  // One count per key, each reading the count alone.
   expect(counts.map((c) => c.memory_key).sort()).toEqual([ROW, "decisions/db", "decisions/db-old"].sort());
-  for (const c of counts) expect(c).toMatchObject({ limit: 1, agent: "-" });
+  for (const c of counts) expect(c).toMatchObject({ dependents_only: true, agent: "-" });
 });
 
 test("where the namespace holds no watched edge, no surface reads a count", async ({ page }) => {

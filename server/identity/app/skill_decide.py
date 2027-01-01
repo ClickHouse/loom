@@ -17,8 +17,10 @@ A decision is one row in `loom.skills`: a `publish` or a `reject` of a revision,
    op transport (`reviewers.Reviewer.single_user`): no second person exists, so the
    part about saving none of it is waived and the audit row says `single_user`.
 4. A publish that would write reads the rows its revision names as evidence
-   (`_evidence_rule`), with the server's own reach: one that is gone refuses the
-   publish, and a read that fails refuses it too.
+   (`_evidence_rule`), with no grant on their namespaces, under the reviewer's label
+   scope less the versions an open publication request lets in: one that is gone, or
+   that the reviewer's labels do not read, refuses the publish, and a read that fails
+   refuses it too.
 5. The audit row is written and waited for. A decision without its record does not
    happen: when the row cannot be written the op refuses and nothing has changed.
 6. One insert writes the row.
@@ -38,6 +40,7 @@ note reaches it as its length alone.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -102,8 +105,6 @@ def _refuse_fields(input: SkillDecideInput) -> None:
         )
     if input.decision != PUBLISH and input.approved_sha256:
         raise ValidationError(f"{input.decision} takes no `approved_sha256`")
-    if input.decision == PUBLISH and input.note:
-        raise ValidationError("publish takes no `note`")
     if input.decision == REJECT and not input.note.strip():
         raise ValidationError("reject needs `note`: why the draft is not published")
     refuse_label("note", input.note, NOTE_CHARS_MAX)
@@ -211,6 +212,12 @@ def _audit_subject(
         "author": str(saved.get("actor", "")),
         "contributors": [str(name) for name in saved.get("contributors", ())],
         "note_chars": len(input.note),
+        **({"restored": True} if plan.restored else {}),
+        **(
+            {"replaced_revision": plan.replaced_revision}
+            if plan.restored and plan.replaced_revision
+            else {}
+        ),
         **({"approved_by": judged.approved_by} if judged.approved_by else {}),
         **({"single_user": True} if judged.single_user else {}),
         **({"self_published": True} if judged.self_published else {}),
@@ -242,6 +249,10 @@ def _row(input: SkillDecideInput, plan: skill_decide.Planned, actor: str) -> dic
         # What a listing answers of the served revision, read from this row alone.
         saved = plan.target.row
         row |= {"description": str(saved["description"]), "listed": int(saved["listed"])}
+        if plan.restored:
+            row["origin"] = json.dumps(
+                {"restored": True, "replaced_revision": plan.replaced_revision}
+            )
     return row
 
 
@@ -299,6 +310,15 @@ async def _judge(input: SkillDecideInput, rows: list[dict[str, Any]], actor: str
         raise NotFoundError("no such skill or revision") from None
     except skill_decide.Conflict as e:
         raise PreconditionFailedError(e.message) from None
+    if input.decision == PUBLISH and target is not None:
+        is_restore_retry = plan is None and skill_decide.was_restored_idempotent(state, target)
+        if plan is not None and plan.restored:
+            if not input.note.strip():
+                raise ValidationError(
+                    "restoring an earlier revision needs `note`: why it is restored"
+                )
+        elif not is_restore_retry and input.note:
+            raise ValidationError("publish takes no `note` unless restoring an earlier revision")
     judged = _Judged(state, target, plan)
     # A repeat of a publish that landed names the served revision by its hash and
     # writes nothing; any other publish passes the rule.
@@ -331,6 +351,7 @@ def _answer(input: SkillDecideInput, judged: _Judged, state: SkillState) -> Skil
         published_revision=state.served.revision if state.served else 0,
         operations=_operations(input.decision, after),
         self_published=judged.self_published,
+        restored=bool(judged.plan and judged.plan.restored),
         dry_run=input.dry_run,
     )
 
@@ -373,9 +394,13 @@ async def handle_skill_decide(input: SkillDecideInput) -> SkillDecideOutput:
 
 
 async def handle_skill_review(input: SkillReviewInput) -> SkillReviewOutput:
-    """A personal approval, or the author's publication of the approved draft.
-    All skill writes take the same lease. A new save cannot race the hash check.
+    """A personal approval, or the author's publication of the approved draft or
+    restorable earlier revision. All skill writes take the same lease. A new save
+    cannot race the hash check.
     """
+    refuse_label("note", input.note, NOTE_CHARS_MAX)
+    if input.action == "approve" and input.note:
+        raise ValidationError("approve takes no `note`")
     org, ns, name = input.org, input.namespace, input.name
     if not reviewers.own_call():
         raise AuthInsufficientError("Review a skill while signed in as yourself.")
@@ -398,9 +423,10 @@ async def handle_skill_review(input: SkillReviewInput) -> SkillReviewOutput:
         target = state.revisions.get(input.revision)
         if target is None:
             raise NotFoundError("no such skill or revision")
-        if (
-            target.content_sha256 != input.approved_sha256
-            or target.revision != state.latest_revision
+        restorable = skill_decide.is_restorable(state, target)
+        restore_retry = skill_decide.was_restored_idempotent(state, target)
+        if target.content_sha256 != input.approved_sha256 or (
+            not restorable and not restore_retry and target.revision != state.latest_revision
         ):
             raise PreconditionFailedError(
                 "The draft changed. Read the latest revision before reviewing it."
@@ -410,8 +436,17 @@ async def handle_skill_review(input: SkillReviewInput) -> SkillReviewOutput:
         reviews = await reviews_for(org, ns, name, target)
         admin = any(r.admin for r in reviews.approvals)
         if input.action == "publish" and reviews.approved_by and target.state == "published":
-            return SkillReviewOutput(revision=input.revision, admin_approved=True, published=True)
-        if state.open_draft != target.revision:
+            if not restore_retry and input.note:
+                raise ValidationError(
+                    "publish takes no `note` unless restoring an earlier revision"
+                )
+            return SkillReviewOutput(
+                revision=input.revision,
+                admin_approved=True,
+                published=True,
+                restored=restore_retry,
+            )
+        if not restorable and state.open_draft != target.revision:
             raise PreconditionFailedError("Only an open draft can be reviewed.")
         if input.action == "approve":
             if reviews.can_approve:
@@ -422,12 +457,18 @@ async def handle_skill_review(input: SkillReviewInput) -> SkillReviewOutput:
                     "Only another person with write access can approve this draft."
                 )
             return SkillReviewOutput(revision=input.revision, admin_approved=admin, published=False)
+        if restorable and not input.note.strip():
+            raise ValidationError("restoring an earlier revision needs `note`: why it is restored")
+        if not restorable and input.note:
+            raise ValidationError("publish takes no `note` unless restoring an earlier revision")
         if not reviews.approved_by:
             raise AuthInsufficientError(
                 "Only an author with an administrator's approval can publish this draft."
             )
-        await _publish_approved(input, actor, state, target, reviews.approved_by)
-        return SkillReviewOutput(revision=input.revision, admin_approved=True, published=True)
+        restored = await _publish_approved(input, actor, state, target, reviews.approved_by)
+        return SkillReviewOutput(
+            revision=input.revision, admin_approved=True, published=True, restored=restored
+        )
 
 
 async def _approve(input: SkillReviewInput, actor: str, admin: bool) -> None:
@@ -463,7 +504,7 @@ async def _approve(input: SkillReviewInput, actor: str, admin: bool) -> None:
 
 async def _publish_approved(
     input: SkillReviewInput, actor: str, state: SkillState, target: Revision, approved_by: str
-) -> None:
+) -> bool:
     """Only the administrator check comes from the approval. Evidence must still exist."""
     await _evidence_rule(input.org, target)
     decision = SkillDecideInput(
@@ -473,9 +514,11 @@ async def _publish_approved(
         revision=input.revision,
         approved_sha256=input.approved_sha256,
         decision="publish",
+        note=input.note,
     )
     plan = skill_decide.planned(state, PUBLISH, input.revision)
-    assert plan is not None  # the open draft, under the namespace lease
+    assert plan is not None  # the open draft or restorable revision, under the namespace lease
     judged = _Judged(state, target, plan, approved_by=approved_by)
     await _record(decision, plan, actor, judged)
     await repo.insert_rows([_row(decision, plan, actor)])
+    return plan.restored

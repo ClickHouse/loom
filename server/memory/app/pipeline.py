@@ -23,12 +23,12 @@ from server.core.datetimes import parse_iso_dt
 from server.core.errors import PreconditionFailedError, caller_text, status_and_detail
 from server.core.hashing import hash_text
 from server.core.logging_config import request_id_var
-from server.core.naming import SENTINEL, target_of
-from server.core.principals import subject_in
+from server.core.naming import SENTINEL, shadow_of, target_of
 from server.core.shielded import shielded
-from server.embedding.documents import fit_inputs
+from server.embedding.documents import document_vectors
 from server.identity.domain import ontology_notes
 from server.identity.domain.ontology_notes import SnapshotView
+from server.llm.embedding_route import Stored
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REJECTED_BEFORE,
@@ -634,9 +634,9 @@ def _forget_actor(org: str) -> str:
     """Who the audit rows of a request to forget name: the principal as the transport
     names it on a `memory.delete` call's own row, so one exact `actor` filter of
     `audit.list` finds a principal's calls, the requests in their windows and those in
-    the windows they queued. The token's subject as it is in `org` (`subject_in`); with
-    no token the principal of the stage the window runs as, which for a queued window is
-    its enqueuer; then, inside a request, where the address the call arrived on is known
+    the windows they queued. The token's subject as it is in `org` (`context.caller_in`);
+    with no token the principal of the stage the window runs as, which for a queued window
+    is its enqueuer; then, inside a request, where the address the call arrived on is known
     (`single_user_subject`), the one user of a single-user server. With no principal: the
     transport's `anonymous` inside a request, and outside one the stage (the queue's
     worker, for an item with no enqueuer), else `process:loom`, as the store names a
@@ -647,14 +647,14 @@ def _forget_actor(org: str) -> str:
     window the one user of a single-user server sent names the queue's worker. An
     enqueuer whose actor is one of Loom's own pipeline actors, for which `subject_of`
     answers '', is named as that process."""
-    from server.auth.context import current_auth  # lazy, as in `writer_actor`
+    from server.auth.context import caller_in, current_auth  # lazy, as in `writer_actor`
     from server.auth.single_user import single_user_subject
 
     auth = current_auth()
     in_request = bool(request_id_var.get())
     if auth is not None:
         # A token outranks the stage, as in `writer_actor`.
-        stage, principal = "", subject_in(auth, org) if auth.subject else ""
+        stage, principal = "", caller_in(org)
     else:
         stage = pipeline_actor_var.get()
         principal = subject_of(stage)
@@ -854,30 +854,45 @@ async def _plan_segments(state: WorkflowState) -> list[Any]:
 
 
 async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[str]:
-    """Which of `tokens` are live keys of the namespace: the fetched
-    neighbours first, then one bounded lookup for the rest (fail-open)."""
+    """Which of `tokens` are live keys of the namespace the caller is served: the fetched
+    neighbours first, then one bounded lookup for the rest (fail-open). The lookup takes
+    the request's label condition, so a row the caller is not served, a target row that
+    carries a removal they do not hold or a shadow row of a set they do not read, makes no
+    fact an echo. A key without its writer is no prefix of the sort key past the
+    namespace, so the lookup scans the namespace by its names, whose granule at the edge
+    of its rows can hold its derived shadow's: it holds the request's store figures back
+    by the scope before it reads (`request_work.withhold_store_parts_under`). The lookup
+    serves no row, so it notes nothing as served (`request_work.uncollected`): a run's
+    record takes none of the sets its scope lets in."""
     known = {str(m.get("memory_key") or "") for m in state.existing_memories or []}
     found = {t for t in tokens if t in known}
     rest = sorted(t for t in tokens if t not in found)
     if not rest:
         return found
     try:
+        from server.core import label_scope, request_work
         from server.core.ch import get_client
         from server.identity.app.request_scope import request_scope
         from server.identity.domain.read_scope import scope_and
 
-        params: dict[str, Any] = {"org": state.org, "ns": state.namespace, "keys": rest[:64]}
-        # Only keys the caller may read count: another user's key is no echo.
-        in_scope = scope_and(request_scope(), params)
-        rows = await get_client().query_all(
-            f"""
-            SELECT DISTINCT memory_key
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
-            """,
-            params=params,
-        )
+        params: dict[str, Any] = {"org": state.org, "keys": rest[:64]}
+        with request_work.uncollected():
+            label = label_scope.without_requested(
+                await label_scope.scope(state.org, [state.namespace])
+            )
+            await request_work.withhold_store_parts_under(state.org, label)
+            names = label_scope.namespaces_sql(label, params, table="loom.memory")
+            # Only keys the caller may read count: another user's key is no echo.
+            in_scope = scope_and(request_scope(), params)
+            rows = await get_client().query_all(
+                f"""
+                SELECT DISTINCT memory_key
+                FROM loom.memory FINAL
+                WHERE org = {{org:String}} AND {names}
+                  AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
+                """,
+                params=params,
+            )
         found |= {str(r.get("memory_key") or "") for r in rows or []}
     except Exception as e:  # noqa: BLE001 — fail open: an unknown key is not an echo
         degradations.partial("memory.set_from_messages", "echo_check_skipped", e)
@@ -1106,15 +1121,16 @@ def _repository_tags(state: WorkflowState) -> list[str]:
 async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) -> list[list[Any]]:
     """For each fact, the served rows with no end nearest it among this agent's and
     user's in any session, of the capture's repository when its tags name one: what an
-    earlier session may already have stored of this capture's claims. One `embed_many`
-    call for the capture, and the reads bounded like the conflict checks of the write
-    that follows. None for a fact that carries `valid_to`, `foresight` or a `valid_at`
-    other than the time of the latest timestamped turn it cites (`cited_turn_iso`): the
-    verifier compares text and sees no validity. A start equal to that turn's time says
-    when the fact was said, and the call's own `valid_at` default is not read: a fact
-    with either is still compared. None under
-    `append_only`, where every write is its own event, or under a policy that could not
-    be read. Fail-open: with none, no fact is dropped as already stored."""
+    earlier session may already have stored of this capture's claims. One embedding call
+    for the capture, its answer checked as the write's own (`document_vectors`), and the
+    reads bounded like the conflict checks of the write that follows. None for a fact
+    that carries `valid_to`, `foresight` or a `valid_at` other than the time of the latest
+    timestamped turn it cites (`cited_turn_iso`): the verifier compares text and sees no
+    validity. A start equal to that turn's time says when the fact was said, and the
+    call's own `valid_at` default is not read: a fact with either is still compared. None
+    under `append_only`, where every write is its own event, or under a policy that could
+    not be read. Fail-open: with none, or an answer the check refuses, no fact is dropped
+    as already stored."""
     import server.memory.store as memory_repo
     from server.embedding import get_embedder
     from server.memory.app.extract import _message_stamp
@@ -1155,9 +1171,12 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         return [r for r in rows if served_now(r) and r.valid_to is None and r.expires_at is None]
 
     try:
-        # Document vectors, the space the stored rows are in.
-        embedder = get_embedder()
-        vectors = await embedder.embed_many(await fit_inputs(embedder, wanted, path="memory"))
+        # Document vectors, the space the stored rows are in, of the capture's facts, which
+        # an org's embedding route judges as it judges their write: text of the namespace,
+        # or of its derived shadow when per-item reads attribute the capture.
+        stored_in = shadow_of(state.namespace) if state.attributed else state.namespace
+        where = Stored(state.org, stored_in)
+        vectors = await document_vectors(get_embedder(), wanted, path="memory", stored=where)
         found = dict(zip(wanted, await asyncio.gather(*map(_near, wanted, vectors)), strict=True))
     except Exception as e:  # noqa: BLE001 — a failed read must not fail the extraction
         degradations.partial("memory.set_from_messages", "durable_check_skipped", e)
@@ -1999,8 +2018,13 @@ def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:
     """The whole per-entry result, so set_from_messages answers what bulk_set did, but
     for a refused entry (blacklisted, pinned or locked key, or one its label refused): it
     produced no row, and neither evidence nor chunks may attach to the stored one through
-    it."""
+    it. The label columns of the rows written alone are kept by id beside it."""
     state.written = [r.model_dump() for r in bulk_out.written if not is_refused(r)]
+    state.stored_labels = {
+        r.memory_id: r._stored_label
+        for r in bulk_out.written
+        if r.memory_id and r._stored_label is not None
+    }
     state.refused = [f.model_dump() for f in refused_facts(bulk_out.written)]
     state.applied = getattr(bulk_out, "applied", None)
     state.proposed = list(getattr(bulk_out, "proposed", None) or [])

@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import asyncpg
@@ -35,6 +36,7 @@ from server.core import (
     embed_controls,
     leases,
     org_quota,
+    org_registry,
     pg,
     rmt_carry,
 )
@@ -45,9 +47,11 @@ from server.core.errors import (
     BackendUnavailableError,
     ErasureRunningError,
     LoomServerError,
+    NamespaceRestoring,
     OverloadedError,
 )
 from server.core.vectors.prefix import CONTENT_DIMS
+from server.erasure.app import saga, saga_steps
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_quotas, org_lists, writer_client, writer_listener
 from server.knowledge.app import content_writer as cw
@@ -78,7 +82,7 @@ from server.knowledge.domain.content_seal import (
     wrap,
 )
 from server.knowledge.domain.content_vectors import sign_code
-from server.knowledge.domain.hidden_text import HiddenSpan
+from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     HeldSet,
@@ -483,7 +487,7 @@ def test_a_batch_that_did_not_land_is_withdrawn_only_for_versions_with_no_head()
 
 
 def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
-    found = cp.postings(
+    postings, _ = cp.posting_rows(
         org_id=7,
         ns_id=NS_ID,
         doc_key=KEY,
@@ -491,10 +495,52 @@ def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
         group_index=0,
         chunks=[cp.Chunk(0, "alpha beta alpha")],
     )
-    [row] = cb.chunk_terms(KEY, found)
+    [row] = cb.chunk_terms(KEY, postings)
     assert row["doc_key"] == KEY and row["chunk_length"] == 3
     counts = dict(zip(row["terms"], row["tfs"], strict=True))
     assert counts == {cp.term_id("alpha") & 0xFFFFFFFF: 2, cp.term_id("beta") & 0xFFFFFFFF: 1}
+
+
+def test_a_versions_segments_give_its_postings_and_pairs_with_their_passages() -> None:
+    """The writer's and the cutover's rows of a version: each chunk's text is its window's,
+    and a hidden chunk takes its segment's passage, not the 0 of a mark built without one."""
+    segments = [
+        Segment(chunk=0, chunk_count=2, window_start=0, window_end=11, text="alpha beta "),
+        Segment(
+            chunk=1,
+            chunk_count=2,
+            window_start=11,
+            window_end=22,
+            text="gamma delta",
+            hidden=1,
+            hidden_reason="screen",
+            hidden_passage=77,
+        ),
+    ]
+    postings, pairs = cb.postings_and_pairs(
+        org_id=1,
+        ns_id=2,
+        doc_key=KEY,
+        content_version=3,
+        group_index=4,
+        segments=segments,
+        contexts=["ctx", ""],
+    )
+    assert {(p.term, p.chunk, p.group_index, p.hidden, p.hidden_passage) for p in pairs} == {
+        (cp.term_id("ctx alpha"), 0, 4, 0, 0),
+        (cp.term_id("alpha beta"), 0, 4, 0, 0),
+        (cp.term_id("gamma delta"), 1, 4, 1, 77),
+    }
+    # Both are the rows of the same chunks, with the segments' passages.
+    chunks = [
+        cp.Chunk(0, "alpha beta ", "ctx"),
+        cp.Chunk(1, "gamma delta", mark=ChunkMark("screen", hidden=1)),
+    ]
+    alone, paired = cp.posting_rows(
+        org_id=1, ns_id=2, doc_key=KEY, content_version=3, group_index=4, chunks=chunks
+    )
+    assert postings == [p._replace(hidden_passage=77 if p.chunk else 0) for p in alone]
+    assert pairs == [p._replace(hidden_passage=77 if p.chunk else 0) for p in paired]
 
 
 # -- the batch, on fakes ---------------------------------------------------------------------
@@ -525,6 +571,8 @@ class _Fakes:
         self.tokens: dict[str, str] = {}
         # The document keys legal holds keep in `held_keys` rows, by (doc_key, version).
         self.doc_held: dict[tuple[bytes, int], DocumentKey] = {}
+        # The source shards of the namespace's flipped move whose copy is not dropped yet.
+        self.draining: list[ShardRange] = []
 
 
 @pytest.fixture
@@ -618,7 +666,11 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Fakes]:
     async def training_check(trainer: Any) -> None:
         f.trainings.append(trainer)
 
+    async def draining(_org: str, _ns: str, _ns_id: int) -> list[ShardRange]:
+        return list(f.draining)
+
     monkeypatch.setattr(cw, "_shard", shard)
+    monkeypatch.setattr(cw.content_moves, "draining", draining)
     monkeypatch.setattr(shard_writes, "heads_of", heads_of)
     monkeypatch.setattr(source_keys, "batch_keys", batch_keys)
     monkeypatch.setattr(pg, "connection", connection)
@@ -687,7 +739,8 @@ async def test_a_batch_logs_first_inserts_before_its_heads_and_its_sync_entries_
     assert order[0] == "log"
     heads = order.index("heads")
     before = set(order[1:heads])
-    assert {"segments", "postings", "chunk_terms", "term_df", "held_keys"} <= before
+    assert {"segments", "postings", "pair_postings", "chunk_terms", "term_df"} <= before
+    assert "held_keys" in before
     assert {"access_groups", "embed_queue"} <= before and before <= set(cb.BEFORE_HEADS)
     assert order[heads + 1 :] == ["sync_entries"]
     names = [n for n, _ in fakes.calls]
@@ -716,12 +769,32 @@ async def test_the_batch_log_carries_every_row_but_codes_and_each_term_df_rows_t
     [log] = _logs(fakes)
     logged = cb.rows_of(log.payload)
     inserted = _inserted(fakes)
-    for table in ("segments", "postings", "chunk_terms", "embed_queue", "heads"):
+    for table in ("segments", "postings", "pair_postings", "chunk_terms", "embed_queue", "heads"):
         assert len(logged[table]) == len(inserted[table]), table
     tokens = {r.pop(cb.TERM_DF_TOKEN) for r in logged["term_df"]}
     [token] = tokens
     assert token.startswith(f"term_df:7:{NS_ID}:{KEY.hex()}:")
     assert logged["term_df"] == inserted["term_df"]
+
+
+async def test_a_writes_pairs_sit_beside_its_postings_and_count_in_no_term_statistic(
+    fakes: _Fakes,
+) -> None:
+    """A write inserts its version's pairs with its postings, under the same keys and group
+    index, and builds its `chunk_terms` rows and `term_df` deltas from its words alone."""
+    assert await cw.run(_bucket(), [_write()]) == [None]
+    inserted = _inserted(fakes)
+    words = [cp.Posting(**r) for r in inserted["postings"]]
+    pairs = [cp.Posting(**r) for r in inserted["pair_postings"]]
+    # "up" is no term: "quarterly numbers went up" pairs its first three words.
+    assert sorted(p.term for p in pairs) == sorted(
+        cp.term_id(t) for t in ("quarterly numbers", "numbers went")
+    )
+    ids = {(p.org_id, p.ns_id, p.doc_key8, p.content_version, p.group_index) for p in words}
+    assert {(p.org_id, p.ns_id, p.doc_key8, p.content_version, p.group_index) for p in pairs} == ids
+    assert inserted["chunk_terms"] == cb.chunk_terms(KEY, words)
+    counts = cp.term_counts(words, chunk_sign=1, posting_sign=1)
+    assert inserted["term_df"] == [c._asdict() for c in counts]
 
 
 async def test_a_metadata_change_writes_one_head_and_no_segment_vector_or_posting(
@@ -947,12 +1020,13 @@ async def test_a_restore_writes_a_live_head_and_indexes_its_version_again(fakes:
     )
     assert await cw.run(b, [restore]) == [None]
     order = _tables(fakes)
-    assert {"postings", "term_df", "chunk_terms"} <= set(order) and "segments" not in order
+    indexed = ("postings", "pair_postings", "chunk_terms")
+    assert {*indexed, "term_df"} <= set(order) and "segments" not in order
     assert _inserted(fakes)["heads"][0]["state"] == "live"
     # Its marker, naming the deleted head it read, is answered before any row of it goes,
     # so a masking delete that could take those rows reads it.
     names = [n for n, _ in fakes.calls]
-    assert names.index("pass_sets") < min(names.index(t) for t in ("postings", "chunk_terms"))
+    assert names.index("pass_sets") < min(names.index(t) for t in indexed)
     assert dict(fakes.calls)["pass_sets"] == [
         {
             **b.ids(),
@@ -1391,7 +1465,7 @@ async def test_a_take_under_a_lost_lease_sends_no_closing_record(fakes: _Fakes) 
     b.epoch = 5
     at = cb.head_version(3, 7)
     payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
-    last = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    last = batch_logs.Log(7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC))
     b.lease.lost = True
     with pytest.raises(cw.WriterStarting):
         await cw.close_batch(b, "shard", last, 3)  # type: ignore[arg-type]
@@ -1413,7 +1487,7 @@ async def test_a_take_that_cannot_end_the_newest_epoch_inserts_no_epoch_of_its_o
     b = _bucket()
     _epochs(monkeypatch, own=3, top=9)
     at = cb.head_version(1, 4)
-    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "closing", True, "{}", datetime.now(UTC))
+    fakes.newest = batch_logs.Log(7, NS_ID, "acme", 0, at, "closing", True, "{}", datetime.now(UTC))
     _stale(b.lease)
     with pytest.raises(cw.WriterStarting):
         await cw._open_epoch(b, "shard")  # type: ignore[arg-type]
@@ -1765,7 +1839,9 @@ async def test_a_take_closes_the_newest_batch_below_its_epoch(
     new = _head_row(200, "live")
     old = _head_row(100, "superseded")
     payload = cb.payload({"heads": [{**new, "head_version": at}, {**old, "head_version": at}]})
-    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    fakes.newest = batch_logs.Log(
+        7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC)
+    )
     fakes.held = {(KEY, 100): at if landed else cb.head_version(2, 1)}
     if landed:
         fakes.held[(KEY, 200)] = at
@@ -1801,7 +1877,7 @@ async def test_a_take_after_a_batch_row_of_the_newest_epoch_writes_only_its_clos
     b.epoch = 5
     at = cb.head_version(4, 2)
     payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
-    last = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    last = batch_logs.Log(7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC))
     fakes.held = {(KEY, 200): at}
     await cw.close_batch(b, "shard", last, 4)  # type: ignore[arg-type]
     assert [(log.kind, log.head_version) for log in _logs(fakes)] == [("closing", at)]
@@ -1813,7 +1889,7 @@ async def test_a_take_after_a_closing_row_ends_only_a_newest_epoch_with_no_row(
 ) -> None:
     b = _bucket()
     at = cb.head_version(1, 4)
-    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "closing", True, "{}", datetime.now(UTC))
+    fakes.newest = batch_logs.Log(7, NS_ID, "acme", 0, at, "closing", True, "{}", datetime.now(UTC))
     assert await cw.close_epoch(b, "shard", own, 3) is None  # type: ignore[arg-type]
     assert ("newest_below", cb.head_version(3, 0)) in fakes.calls
     assert [(log.kind, log.head_version, log.prev_landed) for log in _logs(fakes)] == [
@@ -1857,7 +1933,7 @@ async def test_a_takes_withdrawn_heads_carry_the_placement_guard(
     b.epoch = 5
     at = cb.head_version(3, 7)
     payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
-    last = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    last = batch_logs.Log(7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC))
     with pytest.raises(BackendUnavailableError) as e:
         await cw.close_batch(b, "shard", last, 4)  # type: ignore[arg-type]
     assert e.value.extra["reason"] == "namespace_moved"
@@ -1913,6 +1989,88 @@ def test_the_head_guard_admits_only_an_active_row_at_the_writers_generation() ->
     with ch.insert_guard(plain):
         assert ch._fenced_condition("t", None, 1.0).endswith(f" AND {plain}")
     assert plain not in ch._fenced_condition("t", None, 1.0)
+
+
+async def test_an_erasure_steps_heads_land_on_a_moved_namespaces_source_copy_too(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Until a flipped move drops its source copy, an erasure step writes its heads there
+    as well, ahead of the namespace's own, under the erasure guard, which admits the
+    draining copy; a write reads no move. A failure on the source copy fails the batch
+    before its heads land on the namespace's shard, so the step runs again on both."""
+    sent: list[tuple[Any, str]] = []
+    reads: list[str] = []
+    fake_insert = shard_writes.insert
+
+    async def insert(c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "heads":
+            sent.append((c, ch._insert_guard_var.get()))
+        await fake_insert(c, table, rows, token)
+
+    async def draining(org: str, namespace: str, ns_id: int) -> list[ShardRange]:
+        reads.append(f"{org}/{namespace}/{ns_id}")
+        return list(fakes.draining)
+
+    async def writer_client(shard_id: int) -> Any:
+        if shard_id == 9:
+            raise RuntimeError("shard 9 unreachable")
+        return f"shard {shard_id}"
+
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    monkeypatch.setattr(cw.content_moves, "draining", draining)
+    monkeypatch.setattr(cw.content_directory, "writer_client", writer_client)
+    b = _bucket()
+    assert await cw.run(b, [_write()]) == [None]
+    assert reads == [] and [c for c, _ in sent] == ["shard"]
+    sent.clear()
+    fakes.draining = [ShardRange(0, 0, 5)]
+    fakes.heads = [_head(100, cb.head_version(1, 2))]
+    erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
+    assert await cw.run(b, [erase]) == [None]
+    assert reads == [f"acme/team/{NS_ID}"]
+    erasure_guard = content_placement.head_guard(DIRECTORY, erasure=True)
+    assert sent == [("shard 5", erasure_guard), ("shard", erasure_guard)]
+    landed = [rows for name, rows in fakes.calls if name == "heads"]
+    assert landed[-1] == landed[-2] and [h["state"] for h in landed[-1]] == ["erased"]
+    sent.clear()
+    fakes.draining = [ShardRange(0, 0, 9)]
+    with pytest.raises(RuntimeError, match="shard 9 unreachable"):
+        await cw.run(b, [erase])
+    assert sent == [] and [rows for name, rows in fakes.calls if name == "heads"] == landed
+    # A split's source copy takes the steps of the buckets it moved alone.
+    fakes.draining = [ShardRange(1, 1, 9)]
+    assert await cw.run(b, [erase]) == [None]
+    assert sent and {c for c, _ in sent} == {"shard"}
+
+
+async def test_a_holds_kept_keys_land_on_a_moved_namespaces_source_copy_first(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Until a flipped move drops its source copy, the `held_keys` rows a namespace erasure
+    under a hold carries go there as well, under the erasure guard, ahead of the
+    namespace's own: a failure there leaves the target lacking them, so the step's next
+    run writes them on both copies, and the hold rule finds them on the source copy."""
+    sent: list[tuple[Any, str]] = []
+    fake_insert = shard_writes.insert
+
+    async def insert(c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "held_keys" and rows:
+            sent.append((c, ch._insert_guard_var.get()))
+        await fake_insert(c, table, rows, token)
+
+    async def writer_client(shard_id: int) -> Any:
+        return f"shard {shard_id}"
+
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    monkeypatch.setattr(cw.content_directory, "writer_client", writer_client)
+    fakes.draining = [ShardRange(0, 0, 5)]
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    kept = {"hold_no": 1, "wrapped_key": b"k", "doc_key": b"x" * 16, "content_version": 1}
+    carry = Entry(URI, Op.CARRY, content_version=100, rows={"held_keys": (kept,)})
+    assert await cw.run(_bucket(), [carry]) == [None]
+    erasure_guard = content_placement.head_guard(DIRECTORY, erasure=True)
+    assert [c for c, _ in sent] == ["shard 5", "shard"]
+    assert sent[0][1] == erasure_guard and erasure_guard not in sent[1][1]
 
 
 async def test_an_unanswered_send_blocks_the_bucket_until_it_can_no_longer_run(
@@ -2146,6 +2304,61 @@ async def test_an_idle_bucket_is_released_off_the_renewals(
     assert released == [b.name]
 
 
+@pytest.mark.parametrize("keeps", ["nothing", "queue", "training"])
+async def test_a_bucket_of_an_org_a_move_fences_is_released_once_its_queue_is_empty(
+    monkeypatch: pytest.MonkeyPatch, keeps: str
+) -> None:
+    """A move of the org between cells waits for these releases before its ClickHouse
+    fence, so a training check waiting for its interval does not hold one: `release` stops
+    it. An unfenced bucket's training still holds its."""
+    released: list[str] = []
+
+    async def renew(held: list[leases.RowLease]) -> set[str]:
+        return {h.name for h in held}
+
+    async def release(b: cw.Bucket, **_k: Any) -> None:
+        released.append(b.name)
+
+    monkeypatch.setattr(leases, "renew_writer_rows", renew)
+    monkeypatch.setattr(cw, "release", release)
+    monkeypatch.setattr(org_registry, "fenced", lambda org: org == DIRECTORY.org)
+    b = _bucket()
+    other = _bucket(replace(DIRECTORY, org="other"), bucket=1)
+    other.used_at = time.monotonic() - settings.content_writer_idle_release_seconds - 1
+    training = asyncio.ensure_future(asyncio.sleep(600))
+    other.training = training
+    if keeps == "queue":
+        b.queue.append(object())  # type: ignore[arg-type]
+    if keeps == "training":
+        b.training = training
+    try:
+        await cw.renew_once()
+        await cw.asyncio.gather(*cw._writers.releasing)
+    finally:
+        training.cancel()
+    assert released == ([] if keeps == "queue" else [b.name])
+
+
+async def test_a_shut_gate_alone_lets_no_bucket_go(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The content passes take nothing while the cell gate is shut, but a writer keeps its
+    buckets: a gate that shuts for every org must not release every lease of the process."""
+    released: list[str] = []
+
+    async def renew(held: list[leases.RowLease]) -> set[str]:
+        return {h.name for h in held}
+
+    async def release(b: cw.Bucket, **_k: Any) -> None:
+        released.append(b.name)
+
+    monkeypatch.setattr(leases, "renew_writer_rows", renew)
+    monkeypatch.setattr(cw, "release", release)
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: True)
+    _bucket()
+    await cw.renew_once()
+    await cw.asyncio.gather(*cw._writers.releasing)
+    assert released == []
+
+
 async def test_shutdown_releases_every_lease_at_once_within_its_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2176,7 +2389,7 @@ def test_the_sweep_keeps_writer_rows_and_the_release_writes_the_released_form() 
 
 def _log() -> batch_logs.Log:
     return batch_logs.Log(
-        7, NS_ID, 0, cb.head_version(2, 1), "batch", True, "{}", datetime.now(UTC)
+        7, NS_ID, "acme", 0, cb.head_version(2, 1), "batch", True, "{}", datetime.now(UTC)
     )
 
 
@@ -2194,6 +2407,13 @@ async def test_the_log_insert_is_waited_on_the_cells_table_under_its_token(
     assert table == "loom.content_batch_logs"
     assert used["async_insert"] == 1 and used["wait_for_async_insert"] == 1
     assert used["insert_deduplication_token"] == _log().token()
+
+
+def test_a_batch_log_row_names_its_org() -> None:
+    """A move between cells finds an org's batch log rows by its name (cells.md)."""
+    b = _bucket()
+    row = cw._log_row(b, cb.head_version(2, 1), "batch", True, "{}")
+    assert row.org == DIRECTORY.org and row.row()["org"] == DIRECTORY.org
 
 
 def test_the_batch_log_section_states_which_rows_a_replay_skips() -> None:
@@ -2459,7 +2679,7 @@ async def test_a_handover_on_request_stops_the_holder_and_refuses_writes_until_h
     _through(monkeypatch, _as_holder(operation))
     with pytest.raises(cw.WriterStarting):
         await writer_client.forward(operation.pod_address, "acme", "team", 0, [_write()], sync=True)
-    await cw.hand_back("acme", "team", 0)
+    await cw.hand_back("acme", "team", [0])
     assert released == [lease.name] and operation.operations == {}
 
 
@@ -2640,6 +2860,53 @@ async def test_an_operation_asks_each_holder_the_row_names_once(
     assert asked == [write.nonce] * 2 and lease.token == 44
 
 
+async def test_an_operations_take_of_a_row_that_goes_stale_as_its_tries_end_waits_a_take_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live holder that answers no handover keeps its row renewed until it stops just
+    before the operation's tries end: the last try takes the stale row and waits a take's
+    wait from there. So the take runs past `operation_take_bound_s`, up to
+    `operation_wait_bound_s`, the bound a move abort's admission reads."""
+    now = [1000.0]
+    start = now[0]
+    holder = leases.WriterRow("h:2:w", uuid.uuid4(), HOLDER_ADDRESS, 30.0)
+    stopped = replace(holder, expires_in_s=-1.0)
+    asked: list[uuid.UUID] = []
+
+    async def writer_row(_name: str) -> leases.WriterRow:
+        live = now[0] - start < cw.operation_take_bound_s() - 2
+        return holder if live else stopped
+
+    async def take_row(lease: leases.RowLease, found: Any, _address: str) -> bool:
+        assert found is stopped
+        lease.token = 45
+        return True
+
+    async def ask_hand_over(
+        _address: str, _lease: leases.RowLease, _own: str
+    ) -> tuple[int, float] | None:
+        asked.append(holder.nonce)
+        return None
+
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay: float, *a: Any) -> None:
+        now[0] += delay
+        await real_sleep(0, *a)
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", _directory)
+    monkeypatch.setattr(leases, "writer_row", writer_row)
+    monkeypatch.setattr(leases, "take_writer_row", take_row)
+    monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
+    monkeypatch.setattr(cw, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    # No renewal runs: its ticks would move the clock.
+    monkeypatch.setattr(cw, "_start_renewer", lambda: None)
+    lease = await cw.take_for_operation("acme", "team", 0)
+    assert lease.token == 45 and asked == [holder.nonce]
+    assert cw.operation_take_bound_s() < now[0] - start <= cw.operation_wait_bound_s()
+
+
 async def test_a_bulk_write_starts_every_bucket_it_runs_before_it_writes_any(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2733,6 +3000,12 @@ def test_a_holders_answer_is_raised_as_its_error() -> None:
     moved = writer_client.error(503, {"reason": "namespace_moved", "retry_after_s": 1})
     assert isinstance(moved, writer_client.NamespaceMoved)
     assert moved.extra["reason"] == "namespace_moved" and moved.extra["retry_after_s"] == 1
+    # A namespace the holder found being restored keeps its class, so an erasure step the
+    # forward refused counts no saga attempt, as when the refusal is raised locally.
+    restoring = writer_client.error(503, NamespaceRestoring().to_detail())
+    assert isinstance(restoring, NamespaceRestoring) and restoring.extra["retry_after_s"] == 30
+    step = saga_steps.ErasureStepError("content_shards.erase_by_user", restoring)
+    assert saga._gives_back_attempt(step)
     # A body the holder could not read wrote nothing, and the same body fails again.
     unread = writer_client.error(400, {"code": "BAD_REQUEST", "message": "malformed: KeyError"})
     assert not isinstance(unread, BackendUnavailableError)
@@ -2914,6 +3187,7 @@ async def test_a_take_counts_a_last_batch_of_vectors_alone_as_landed(fakes: _Fak
     last = batch_logs.Log(
         7,
         NS_ID,
+        "acme",
         0,
         cb.head_version(1, 4),
         batch_logs.BATCH,
@@ -3172,7 +3446,7 @@ async def test_an_operation_that_waited_out_every_writer_waits_for_none_of_its_t
         return True
 
     monkeypatch.setattr(leases, "release_writer_row", release_row)
-    await cw.hand_back("acme", "team", 0)
+    await cw.hand_back("acme", "team", [0])
     assert released == [lease.name] and writers.operations == {}
     assert writers.renewer is not None
     await asyncio.wait_for(writers.renewer, 1)
@@ -3205,6 +3479,71 @@ async def test_an_operation_cancelled_again_while_it_lets_its_row_go_stops_its_r
     assert writers.operations == {} and not cw.operation_holds("acme", "team", 0)
     assert writers.renewer is not None
     await asyncio.wait_for(writers.renewer, 1)
+
+
+async def test_an_operation_cancelled_among_its_hand_backs_renews_none_of_its_leases(
+    monkeypatch: pytest.MonkeyPatch, writers: cw._Writers
+) -> None:
+    """Fails when an operation cancelled inside its first hand-back, by a cut at its
+    deadline, keeps the other buckets' leases in `operations`: they stay renewed while the
+    process lives, and its next operation of the namespace finds them held."""
+
+    async def take_for_operation(
+        org: str, ns: str, bucket: int, *, entry: Any = None, waited: bool = False
+    ) -> leases.RowLease:
+        lease = leases.RowLease(f"w:{bucket}", ttl_s=60, holder=writers.holder)
+        writers.operations[(org, ns, bucket)] = lease
+        return lease
+
+    releasing = asyncio.Event()
+
+    async def release_row(_lease: leases.RowLease) -> bool:
+        releasing.set()
+        await asyncio.Event().wait()
+        return True
+
+    async def operate() -> None:
+        async with cw.operation_leases("acme", "team", range(4)):
+            pass
+
+    monkeypatch.setattr(cw, "take_for_operation", take_for_operation)
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    running = asyncio.create_task(operate())
+    await asyncio.wait_for(releasing.wait(), 1)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert writers.operations == {}
+
+
+async def test_a_hand_back_whose_release_fails_logs_it_and_releases_the_other_leases(
+    monkeypatch: pytest.MonkeyPatch, writers: cw._Writers, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when one failed release stops the hand-back: every later bucket's row is left
+    to expire, and the next take of it waits a TTL and the send bound instead of nothing."""
+
+    async def take_for_operation(
+        org: str, ns: str, bucket: int, *, entry: Any = None, waited: bool = False
+    ) -> leases.RowLease:
+        lease = leases.RowLease(f"w:{bucket}", ttl_s=60, holder=writers.holder)
+        writers.operations[(org, ns, bucket)] = lease
+        return lease
+
+    released: list[str] = []
+
+    async def release_row(lease: leases.RowLease) -> bool:
+        if lease.name == "w:0":
+            raise ConnectionResetError("reset by peer")
+        released.append(lease.name)
+        return True
+
+    monkeypatch.setattr(cw, "take_for_operation", take_for_operation)
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    async with cw.operation_leases("acme", "team", range(3)):
+        pass
+    assert sorted(released) == ["w:1", "w:2"] and writers.operations == {}
+    line = "content writer w:0: hand-back failed: ConnectionResetError: reset by peer"
+    assert line in caplog.text
 
 
 async def test_a_release_after_a_lost_take_answer_that_fails_is_logged(
@@ -3371,7 +3710,9 @@ def _starts(monkeypatch: pytest.MonkeyPatch, fakes: _Fakes) -> dict[str, Excepti
     monkeypatch.setattr(cw.group_store, "largest_index", largest)
     at = cb.head_version(1, 3)
     payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
-    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    fakes.newest = batch_logs.Log(
+        7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC)
+    )
     return failing
 
 
@@ -3598,7 +3939,7 @@ async def test_an_unexpected_failure_before_the_batch_log_on_the_holder_answers_
     [
         (None, writer_client.NamespaceMoved),
         (ErasureRunningError("this namespace is being deleted"), ErasureRunningError),
-        (content_directory.NamespaceRestoring(), content_directory.NamespaceRestoring),
+        (NamespaceRestoring(), NamespaceRestoring),
     ],
     ids=["moved", "dropping", "restoring"],
 )
@@ -3933,8 +4274,9 @@ async def test_a_restore_that_indexes_again_names_the_writers_bucket(fakes: _Fak
     assert await cw.run(b, [restore]) == [None]
     [head] = _inserted(fakes)["heads"]
     assert (head["state"], head["writer_bucket"], head["access_group"]) == ("live", 1, GROUP.id)
-    postings = _inserted(fakes)["postings"]
-    assert postings and {p["group_index"] for p in postings} <= set(index_range(1))
+    for table in ("postings", "pair_postings"):
+        found = _inserted(fakes)[table]
+        assert found and {p["group_index"] for p in found} <= set(index_range(1)), table
 
 
 def test_a_bucket_change_keeps_every_document_on_its_shard() -> None:
@@ -3966,10 +4308,24 @@ def test_a_bucket_change_keeps_every_document_on_its_shard() -> None:
             change(found, count)
 
 
+def _moving(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """A fake of the read of a namespace's unfinished move: none while the list's one value
+    is False."""
+    moving = [False]
+
+    async def fetchval(sql: str, *_args: Any) -> bool:
+        assert sql == content_directory._OPEN_MOVE
+        return moving[0]
+
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    return moving
+
+
 async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_releases(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     steps: list[tuple[str, Any]] = []
+    moving = _moving(monkeypatch)
     fail = False
     unanswered: int | None = None
     # Each take waits for both to have started: one take at a time would time out.
@@ -4005,8 +4361,8 @@ async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_rel
             raise content_directory.ShardRefused("changed")
         return Directory(**{**found.__dict__, "writer_buckets": count})
 
-    async def hand_back(_org: str, _ns: str, bucket: int) -> None:
-        steps.append(("release", bucket))
+    async def hand_back(_org: str, _ns: str, buckets: Any) -> None:
+        steps.extend(("release", b) for b in buckets)
 
     monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
     monkeypatch.setattr(cw, "take_for_operation", take_for_operation)
@@ -4030,6 +4386,12 @@ async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_rel
     with pytest.raises(content_directory.ShardRefused):
         await cw.change_buckets("acme", "team", 17)
     assert steps == []
+    # An unfinished move refuses the change before any writer stops.
+    moving[0] = True
+    with pytest.raises(content_directory.ShardRefused, match="unfinished move"):
+        await cw.change_buckets("acme", "team", 4)
+    assert steps == []
+    moving[0] = False
     # A holder that does not answer: the lease taken is handed back, and nothing changes.
     fail, unanswered = False, 1
     both.clear()
@@ -4047,6 +4409,7 @@ async def test_a_bucket_change_cancelled_inside_a_take_wait_holds_no_lease(
     monkeypatch.setattr(cw, "_ttl", lambda: 0.06)
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 60.0)
     _rows(monkeypatch, UNHEARD)
+    _moving(monkeypatch)
     released: list[str] = []
     closed: list[int] = []
 
@@ -4078,6 +4441,7 @@ async def test_a_bucket_changes_close_that_fails_unanswered_ends_before_any_rele
     """A close whose insert failed with its send unanswered, as a cut connection leaves it,
     waits until that send can no longer run before the lease is handed back."""
     steps: list[str] = []
+    _moving(monkeypatch)
 
     async def read_for_write(_org: str, _ns: str) -> Directory:
         return DIRECTORY
@@ -4098,8 +4462,8 @@ async def test_a_bucket_changes_close_that_fails_unanswered_ends_before_any_rele
     async def shard(_b: Any) -> Any:
         return "shard"
 
-    async def hand_back(_org: str, _ns: str, bucket: int) -> None:
-        steps.append(f"release:{bucket}")
+    async def hand_back(_org: str, _ns: str, buckets: Any) -> None:
+        steps.extend(f"release:{b}" for b in buckets)
 
     monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
     monkeypatch.setattr(cw, "take_for_operation", take_for_operation)
@@ -4363,7 +4727,7 @@ async def test_a_take_codes_a_narrowing_its_predecessor_left_unlanded_again(
     fakes.stored = [_stored()]
     narrowed = {**_head_row(100, "live"), "head_version": at, "access_group": NARROW.id}
     payload = cb.payload({"heads": [narrowed]})
-    last = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    last = batch_logs.Log(7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC))
     await cw.close_batch(b, "shard", last, 3)  # type: ignore[arg-type]
     # The mark, the code rows under the kept head's group, then the closing record; the
     # version has a head, so nothing is withdrawn.

@@ -4,16 +4,19 @@ authority only: only content shards hold its rows. It holds no lease of its own.
 The worker looks every 10 minutes, and a pass over every shard starts once
 `content_compaction_interval_hours` after the last one started; each shard rewrites its
 masked parts once its own compaction bound is due (`server.erasure.domain.compaction_bound`).
-The cursor on its status row holds that start and the shards whose run failed, so the next
-lease holder keeps both: each look runs the failed shards again until their run goes
-through. A pass cut short leaves the cursor as it was, and the next look starts again.
+The cursor on its status row holds that start, the shards whose run failed and the shards
+whose rewrite waits for a writer replica, each with when its bound ends, so the next lease
+holder keeps them: each look runs a failed shard again whole, and a waiting shard's rewrite
+alone, until it goes through. The cursor names at most `_NAMED` shards; the others wait for
+the next pass. A pass cut short leaves the cursor as it was, and the next look starts again.
 """
 
 from __future__ import annotations
 
 import json
 import time
-from typing import Any
+from collections.abc import Callable
+from typing import Any, Final
 
 from server.settings import settings
 from server.workers import pass_context
@@ -21,32 +24,85 @@ from server.workers.status import record_pass
 
 WORKER = "content_compaction"
 
+# Not a setting: the most shards the cursor names. A shard id has at most 19 digits and a
+# bound's end 10, so 100 shards and the pass's start keep the cursor within what the status
+# row stores (`pass_context.MAX_CURSOR`), which cuts a longer one to text no look can read.
+_NAMED: Final = 100
+
 
 async def run_pass() -> dict[str, Any]:
     from server.erasure.app import content_compaction
 
     with record_pass(WORKER) as rec:
         now = int(time.time())
-        started, failed = _cursor()
+        started, failed, deferred, left = _cursor()
         due = now - started >= settings.content_compaction_interval_hours * 3600
-        if not due and not failed:
+        if not due and not failed and not deferred:
             pass_context.mark_idle()
             rec.outcome = {"last_pass_started": started}
             return rec.outcome
-        result = await content_compaction.run(None if due else failed)
         if due:
-            started = now
-        pass_context.set_cursor(json.dumps({"started": started, "failed": result.failed}))
+            result = await content_compaction.run()
+            started, left = now, 0
+        else:
+            result = await content_compaction.retry(failed, deferred)
+        pass_context.set_cursor(cursor_text(started, result.failed, result.deferred, left))
         rec.outcome = result.as_dict()
     return rec.outcome
 
 
-def _cursor() -> tuple[int, list[int]]:
-    """When the last pass over every shard started, Unix seconds (0 before the first), and
-    the shards whose run failed since."""
+def cursor_text(started: int, failed: list[int], deferred: dict[int, int], left: int = 0) -> str:
+    """The cursor the next look reads: the pass's start and up to `_NAMED` shards, those
+    whose run failed first, then those whose rewrite waits, the nearest their bound's end
+    first, and how many shards since the pass it had no room for (`left`, past the `left`
+    before), which wait for the next pass."""
+    failing = set(failed)
+    waiting = sorted((ends, s) for s, ends in deferred.items() if s not in failing)
+    named = sorted(failing)[:_NAMED]
+    kept = {s: ends for ends, s in waiting[: _NAMED - len(named)]}
+    left += len(failing) - len(named) + len(waiting) - len(kept)
+    return json.dumps({"started": started, "failed": named, "deferred": kept, "left": left})
+
+
+def _cursor() -> tuple[int, list[int], dict[int, int], int]:
+    """When the last pass over every shard started, Unix seconds (0 before the first), the
+    shards whose run failed since, those whose rewrite waits for a writer replica, each with
+    when its bound ends, and how many the cursor had no room for. Each is read apart: one
+    the look cannot read leaves the others."""
+    return (
+        _read("started", int, 0),
+        _read("failed", lambda v: [int(s) for s in v], []),
+        _read("deferred", _deferred, {}),
+        _read("left", int, 0),
+    )
+
+
+def _read[T](key: str, parse: Callable[[Any], T], empty: T) -> T:
+    """The cursor's `key` read by `parse`; `empty` when it holds none or one it cannot read."""
     try:
-        started = int(pass_context.resume_key("started") or 0)
-        failed = [int(s) for s in pass_context.resume_key("failed") or ()]
-    except (TypeError, ValueError):
-        return 0, []
-    return started, failed
+        return parse(pass_context.resume_key(key) or empty)
+    except (TypeError, ValueError, AttributeError):
+        return empty
+
+
+def _deferred(value: Any) -> dict[int, int]:
+    """The cursor's waiting shards, each with when its bound ends (JSON keys are strings)."""
+    return {int(s): int(ends) for s, ends in (value or {}).items()}
+
+
+async def waiting_past_bound(ch: Any) -> tuple[dict[int, float], int]:
+    """From the cursor the worker's last look left on `ch`: the shards whose rewrite waits
+    for a writer replica past their compaction bound, each with the hours past it now, and
+    how many shards the cursor had no room for. Raises what the read raises, and on a
+    cursor it cannot read."""
+    from server.workers import status_store
+
+    text = await status_store.read_resume_cursor(WORKER, ch=ch)
+    cursor = json.loads(text) if text else {}
+    now = time.time()
+    late = {
+        shard: (now - ends) / 3600
+        for shard, ends in _deferred(cursor.get("deferred")).items()
+        if ends < now
+    }
+    return late, int(cursor.get("left") or 0)

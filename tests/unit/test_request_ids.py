@@ -18,7 +18,7 @@ from loom import transport as py_sdk
 from server.core import request_work as rw
 from server.core.ch import _QUERY_TAG_MAX
 from server.core.ch_request_cost import request_query_id
-from server.core.request_ids import CALLER_REQUEST_ID, request_id_from
+from server.core.request_ids import CALL_TAG_CHARS, CALLER_REQUEST_ID, request_id_from
 from server.operations.registry import ALL_OPERATIONS
 
 
@@ -50,11 +50,12 @@ def test_two_requests_with_one_id_send_different_query_ids() -> None:
     assert len({q.split(":")[2] for q in first}) == 1
 
 
-def test_the_longest_op_and_a_kept_id_fit_the_query_tag() -> None:
+def test_the_longest_op_a_kept_id_and_a_call_tag_fit_the_query_tag() -> None:
     """A kept id must fit whole in the tag, or the cut drops its tail and the
-    query_id no longer matches log_comment."""
+    query_id no longer matches log_comment; so must the call tag after it, which
+    `cost.summary` joins a ledger row's compute by."""
     longest = max(len(op.name) for op in ALL_OPERATIONS)
-    assert longest + 1 + 64 <= _QUERY_TAG_MAX
+    assert longest + 1 + 64 + 1 + CALL_TAG_CHARS <= _QUERY_TAG_MAX
 
 
 def test_the_sdks_keep_the_ids_the_server_keeps() -> None:

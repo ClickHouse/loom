@@ -373,6 +373,17 @@ describe("outcomeWords", () => {
       expect(sentence).not.toMatch(banned);
     }
   });
+
+  // Fails when a decision's or another kind's row refused for a label stored apart reads as
+  // a label too wide, whose fix never lets the row through, or does not say what the owner
+  // can do: narrow the rule, or have the default label here cover the source.
+  it("words a kind's row refused for its label otherwise than a label too wide", () => {
+    const kind = outcomeWords("refused", "kind_row_apart");
+    expect(kind).not.toBe(outcomeWords("refused", "label_too_wide"));
+    expect(kind).toMatch(/decision/);
+    expect(kind).toMatch(/Narrow the rule's type, key prefix or tags/);
+    expect(kind).toMatch(/default label cover the source/);
+  });
 });
 
 describe("what a preview and a run say", () => {
@@ -545,7 +556,7 @@ describe("runWords", () => {
     };
     for (const [reason, sentence] of Object.entries(stopped)) expect(runWords("refused", reason)).toBe(sentence);
     expect(runWords("failed", "standing_unverified")).toBe(
-      "Failed: the owner's access could not be checked. It is tried again within the hour.",
+      "Failed: the owner's access, or the labels that decide what the run reads, could not be checked. It is tried again within the hour.",
     );
     expect(runWords("failed", "error")).toBe("Failed. It is tried again within the hour.");
     expect(runWords("failed", "usage_unavailable")).toBe("Failed. It is tried again within the hour.");
@@ -784,8 +795,9 @@ describe("pastRun", () => {
     expect(pastRun({ ...subject, dry_run: false, applied: undefined })).toBeNull();
   });
 
-  // Fails when a record without its source counts is dropped as unreadable, or a run's
-  // proposals, which were written into this namespace, are withheld with them.
+  // Fails when a record without its source counts is dropped as unreadable, a run's
+  // proposals, which were written into this namespace, are withheld with them, or its
+  // failed writes, which are the source's, are read.
   it("a run whose source counts are withheld still shows its rule, revision and proposed count", () => {
     const run = pastRun({ ...scoped, dry_run: false, applied: 4, failed: 1, applied_rows: [] });
     expect(run).toEqual({
@@ -794,7 +806,7 @@ describe("pastRun", () => {
       run: true,
       proposed: 4,
       held: null,
-      failed: 1,
+      failed: null,
       withheld: true,
       trigger: null,
       authorizedBy: null,
@@ -816,7 +828,7 @@ describe("pastRun", () => {
       run: false,
       proposed: null,
       held: null,
-      failed: 0,
+      failed: null,
       withheld: true,
       trigger: null,
       authorizedBy: null,

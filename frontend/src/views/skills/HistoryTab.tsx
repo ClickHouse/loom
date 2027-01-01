@@ -7,45 +7,61 @@ import { ListTime } from "../../components/ui";
 import { actLabel, authorName } from "./revision";
 
 /** `compared` is the revision Changes compares with the latest one, 0 for the published
- *  one; `onCompare` picks another. */
+ *  one; `onCompare` picks another; `onOpen` opens a held revision on the skill page. */
 export function HistoryTab({
   detail,
   compared,
   onCompare,
+  onOpen,
 }: {
   detail: SkillDetail;
   compared: number;
   onCompare: (revision: number) => void;
+  onOpen?: (revision: number) => void;
 }) {
   const held = heldRevisions(detail);
   const latest = held.at(-1) ?? 0;
   const acts = [...(detail.history ?? [])].reverse();
   return (
     <ul aria-label="History" className="space-y-2">
-      {acts.map((h, i) => (
-        <li key={`${h.at}:${h.act}:${h.revision}:${i}`} className="text-sm">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>
-              {actLabel(h.act)} revision {h.revision}
-            </span>
-            <span className="text-xs text-text-muted">{h.actor ? authorName(h.actor) : "no sign-in"}</span>
-            <ListTime time={h.at} quiet className="text-xs text-text-muted" />
-            {/* A deleted revision has no text to compare, and the latest is the other side. */}
-            {held.includes(h.revision) && h.revision !== latest && (
-              <Button
-                type="secondary"
-                htmlType="button"
-                aria-label={`Compare revision ${h.revision} with revision ${latest}`}
-                aria-pressed={compared === h.revision}
-                onClick={() => onCompare(h.revision)}
-              >
-                Compare
-              </Button>
-            )}
-          </div>
-          {h.note && <p className="m-0 text-xs text-text-muted wrap-anywhere">{h.note}</p>}
-        </li>
-      ))}
+      {acts.map((h, i) => {
+        const restored = h.act === "publish" && !!h.restored;
+        const heading = restored
+          ? `Restored revision ${h.revision}${h.replaced_revision ? ` (replaced revision ${h.replaced_revision})` : ""}`
+          : `${actLabel(h.act)} revision ${h.revision}`;
+        return (
+          <li key={`${h.at}:${h.act}:${h.revision}:${i}`} className="text-sm">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>{heading}</span>
+              <span className="text-xs text-text-muted">{h.actor ? authorName(h.actor) : "no sign-in"}</span>
+              <ListTime time={h.at} quiet className="text-xs text-text-muted" />
+              {/* A deleted revision has no text to compare, and the latest is the other side. */}
+              {held.includes(h.revision) && h.revision !== latest && (
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  aria-label={`Compare revision ${h.revision} with revision ${latest}`}
+                  aria-pressed={compared === h.revision}
+                  onClick={() => onCompare(h.revision)}
+                >
+                  Compare
+                </Button>
+              )}
+              {onOpen && held.includes(h.revision) && h.revision !== (detail.revision ?? 0) && (
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  aria-label={`Open revision ${h.revision}`}
+                  onClick={() => onOpen(h.revision)}
+                >
+                  Open
+                </Button>
+              )}
+            </div>
+            {h.note && <p className="m-0 text-xs text-text-muted wrap-anywhere">{h.note}</p>}
+          </li>
+        );
+      })}
     </ul>
   );
 }
