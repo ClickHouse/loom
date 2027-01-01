@@ -272,7 +272,8 @@ def test_a_tsconfig_that_is_a_link_is_restored_as_the_link_and_its_target_never_
     """`web/tsconfig.json` is a link to `tsconfig.src.json`: the patched config takes the
     link's name, and the file it leads to, which another config can read, keeps its bytes.
     The restore puts the link back. A killed pass leaves the backup, and the next checkout
-    puts the link back at its name: the pass after it still writes nothing through it."""
+    puts the link back at its name: the pass after it still writes nothing through it, and
+    leaves that backup, which no config records, as it could be the project's."""
     _workspace(tmp_path)
     web = tmp_path / "web"
     link, target = web / "tsconfig.json", web / "tsconfig.src.json"
@@ -292,7 +293,8 @@ def test_a_tsconfig_that_is_a_link_is_restored_as_the_link_and_its_target_never_
     assert "restored 1 tsconfig(s)" in _run(tmp_path, "--restore")
     assert os.readlink(link) == "tsconfig.src.json"
     assert target.read_bytes() == original
-    assert not list(tmp_path.rglob("*.scip-bak"))
+    left = [web / "tsconfig.json.scip-bak"] if killed else []
+    assert list(tmp_path.rglob("*.scip-bak")) == left
 
 
 def test_a_linked_tsconfig_and_the_file_it_leads_to_are_each_patched_from_the_project_s_own(
@@ -435,12 +437,12 @@ def test_a_project_file_named_like_a_temporary_one_is_kept(
 
 @pytest.mark.parametrize("patched", [True, False], ids=["after-a-patch", "alone"])
 @pytest.mark.parametrize("config", ["with-nothing-to-add", "absent"])
-@pytest.mark.parametrize("kept", ["link-to-nothing", "file"])
+@pytest.mark.parametrize("kept", ["link-to-nothing", "file", "copy"])
 def test_a_restore_leaves_a_config_no_pass_wrote(
     tmp_path: Path, kept: str, config: str, patched: bool
 ) -> None:
-    """The project keeps its own `web/tsconfig.json.scip-bak`, a file or a link to
-    `missing.json`, and its config's catch-all alias leaves the patch nothing to write, or
+    """The project keeps its own `web/tsconfig.json.scip-bak`, a file, a copy of its config
+    or a link to `missing.json`, and its config's catch-all alias leaves the patch nothing to write, or
     there is no config. The harness restores on exit whether the patch ran or not: the
     config and the project's file both stay as they are."""
     _workspace(tmp_path)
@@ -451,10 +453,10 @@ def test_a_restore_leaves_a_config_no_pass_wrote(
         tsconfig.unlink()
     else:
         tsconfig.write_bytes(original)
-    if kept == "file":
-        named.write_text("the project's\n")
-    else:
+    if kept == "link-to-nothing":
         named.symlink_to("missing.json")
+    else:
+        named.write_bytes(original if kept == "copy" else b"the project's\n")
 
     if patched:
         assert "patched 0 tsconfig(s)" in _run(tmp_path)
@@ -463,19 +465,23 @@ def test_a_restore_leaves_a_config_no_pass_wrote(
         assert not os.path.lexists(tsconfig)
     else:
         assert not tsconfig.is_symlink() and tsconfig.read_bytes() == original
-    if kept == "file":
-        assert named.read_text() == "the project's\n"
-    else:
+    if kept == "link-to-nothing":
         assert os.readlink(named) == "missing.json"
+    else:
+        assert named.read_bytes() == (original if kept == "copy" else b"the project's\n")
 
 
 @pytest.mark.parametrize("passes", [1, 2], ids=["one-pass", "after-a-killed-pass"])
-@pytest.mark.parametrize("kind", ["file", "config", "link", "link-to-nothing", "directory"])
+@pytest.mark.parametrize(
+    "kind", ["file", "config", "the-same-config", "link", "link-to-nothing", "directory"]
+)
 def test_a_project_file_named_like_a_backup_is_kept(tmp_path: Path, kind: str, passes: int) -> None:
-    """`web/tsconfig.json.scip-bak` is the project's own: the patch reads the config itself,
-    for it and for the `app/tsconfig.json` that extends it, and keeps its backup under
-    another name. The restore gives the config back, with nothing beside it but the
-    project's file, a pass a kill stopped before its restore included."""
+    """`web/tsconfig.json.scip-bak` is the project's own, one that holds just what its
+    config does included, and so is a file at the name a digest of the config gives: the
+    patch reads the config itself, for it and for the `app/tsconfig.json` that extends it,
+    and keeps its backup under a name nothing lies at. The restore gives the config back,
+    with nothing beside it but the project's files, a pass a kill stopped before its
+    restore included."""
     _workspace(tmp_path)
     web = tmp_path / "web"
     tsconfig, named = web / "tsconfig.json", web / "tsconfig.json.scip-bak"
@@ -485,10 +491,15 @@ def test_a_project_file_named_like_a_backup_is_kept(tmp_path: Path, kind: str, p
         named.write_text("the project's\n")
     elif kind == "config":
         named.write_bytes((web / "old.json").read_bytes())
+    elif kind == "the-same-config":
+        named.write_bytes(tsconfig.read_bytes())
     elif kind == "directory":
         named.mkdir()
     else:
         named.symlink_to("old.json" if kind == "link" else "missing.json")
+    digest = _load("scip_ts_paths")._digest(tsconfig)
+    by_digest = web / f"tsconfig.json.{digest}.scip-bak"
+    by_digest.write_text("the project's too\n")
     (tmp_path / "app").mkdir()
     app = tmp_path / "app" / "tsconfig.json"
     app.write_text(json.dumps({"extends": "../web/tsconfig.json"}))
@@ -506,7 +517,9 @@ def test_a_project_file_named_like_a_backup_is_kept(tmp_path: Path, kind: str, p
         assert "patched 2 tsconfig(s)" in _run(tmp_path, *flags)
         assert _options(tsconfig)["paths"] == {**shared, "@l/*": ["./l/*"]}
         assert _options(app)["paths"] == {**shared, "@l/*": ["../web/l/*"]}
-        assert before[named] == held()[named]
+        assert {p: held()[p] for p in (named, by_digest)} == {
+            p: before[p] for p in (named, by_digest)
+        }
     assert "restored 2 tsconfig(s)" in _run(tmp_path, *flags, "--restore")
     assert held() == before
 
