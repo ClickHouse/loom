@@ -3739,8 +3739,8 @@ class KnowledgeSourceEntry(BaseModel):
         None,
         description="Decisions mined from this source's documents that were retired, deleted "
         "for good or kept after their document was removed; null when the counts could not "
-        "be read. Counts the decisions whose row you can read; `deleted` reads 0 when your "
-        "labels leave rows of the namespace out.",
+        "be read. Counts the decisions whose row you can read, a purged one by the label its "
+        "purge recorded.",
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
@@ -5776,8 +5776,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         "namespace admins only, null otherwise.",
     )
     # Decisions mined from this source's documents that the cascade retired, deleted for
-    # good or kept after their document was removed, of those whose row you can read
-    # (`deleted` reads 0 when your labels leave rows of the namespace out).
+    # good or kept after their document was removed, of those whose row you can read, a
+    # purged one by the label its purge recorded.
     cascade: CascadeCounts = Field(default_factory=CascadeCounts)
     # Decisions mined from this source's live documents: those a removal would retire or
     # delete, and those a person stands behind that would stay. Approximate: a row a

@@ -1592,7 +1592,7 @@ class _Rewritten(NamedTuple):
 def _as_stated(held: record_rewrites.StoredField | None) -> RecordFieldInput | None:
     """The input that writes a field row stored `unknown` or `rejected` again as stored:
     that state and its evidence id, with no value. None for any other row."""
-    # An `absent` row is not kept: beside a value in the record's JSON it is what a rewrite
+    # An `absent` row is not kept beside a value in the record's JSON: it is what a rewrite
     # leaves when its record row is written and its field rows are not (every decision
     # record stores one for each empty field), and the next rewrite writes the value's row.
     if held is None or held.value_state not in ("unknown", "rejected"):
@@ -1612,17 +1612,17 @@ def _restamped_fields(
     was: Mapping[str, Any],
 ) -> _Rewritten:
     """A rewritten record: its JSON and one field input for each schema field the new JSON
-    or the stored rows hold. An empty value is `absent`. A field stored `unknown` or
-    `rejected` keeps that state and its evidence id (`_as_stated`) while its value is
-    empty or the one the JSON `was` holds, which its writer sent beside the state; a
-    value the change brings to it is a value. A value whose stored row holds it keeps its
-    evidence id; a value that is not a scalar, as no record stores one, is refused.
-    Without `scrub`, emptying a required field the record holds a value of is refused. A
-    value its field refuses is refused as a write's when the change brings it. One the
-    stored record's JSON `was` holds is not the change's to refuse: the field's stored
-    `value` row is written again as stored (`kept`), and with no such row, which a stored
-    write leaves for every value it takes, the value is written `absent` and null in the
-    JSON."""
+    or the stored rows hold. An empty value is `absent`, with the evidence id of a row
+    stored `absent`. A field stored `unknown` or `rejected` keeps that state and its
+    evidence id (`_as_stated`) while its value is empty or the one the JSON `was` holds,
+    which its writer sent beside the state; a value the change brings to it is a value. A
+    value whose stored row holds it keeps its evidence id; a value that is not a scalar,
+    as no record stores one, is refused. Without `scrub`, emptying a required field the
+    record holds a value of is refused. A value its field refuses is refused as a write's
+    when the change brings it. One the stored record's JSON `was` holds is not the
+    change's to refuse: the field's stored `value` row is written again as stored
+    (`kept`), and with no such row, which a stored write leaves for every value it takes,
+    the value is written `absent` and null in the JSON."""
     written = dict(record_json)
     fields: dict[str, RecordFieldInput] = {}
     kept: dict[str, record_rewrites.StoredField] = {}
@@ -1660,7 +1660,11 @@ def _restamped_fields(
                         "fields": [name],
                     },
                 )
-            fields[name] = stated if stated is not None else RecordFieldInput(state="absent")
+            # A stored `absent` row's id was stated for the absence, which stays.
+            evidence = (
+                held.evidence_id if held is not None and held.value_state == "absent" else None
+            )
+            fields[name] = stated or RecordFieldInput(state="absent", evidence_id=evidence)
             continue
         if stated is not None and name in was and same_value(value, was[name]):
             fields[name] = stated
@@ -1719,8 +1723,9 @@ async def restamp_records(
     field row that holds it is written again as stored, and with no field row the value is
     written `absent` and null in the JSON (`_restamped_fields`), so one such value never
     leaves a key unwritten. A field stored `unknown` or `rejected` is written again in
-    that state, with its evidence id, while the change leaves its value. A change that
-    makes a record active while another record of the key stays active is refused
+    that state, with its evidence id, while the change leaves its value, and one stored
+    `absent` with its evidence id while its value is empty. A change that makes a record
+    active while another record of the key stays active is refused
     (`SecondActiveRecordError`). Under the Postgres authority the key's held head and
     the pending `record.publish` rows of the records are rewritten first, under the
     key's record lock, and a record the authority holds at another version than the one
