@@ -365,6 +365,20 @@ def test_a_long_argument_list_cannot_hide_a_second_named_target() -> None:
     assert called_body(query, rows) is None
 
 
+@pytest.mark.parametrize(
+    ("path", "symbol"),
+    [
+        ("src/ops/__init__.py", "src.ops.__init__::compose"),
+        ("ops.py", "/ops.py::compose"),
+        ("src/ops/__init__.py", "src.ops.__init__::compose#2"),
+    ],
+)
+def test_another_python_import_can_match_the_same_call(path: str, symbol: str) -> None:
+    rows = [_body(symbol, path=path), _body("src.alt.ops::compose", path="src/alt/ops.py")]
+    assert called_body("What does ops.compose(clean, save) return?", rows) is None
+    assert called_body("What does alt.ops.compose(clean, save) return?", rows) == 1
+
+
 def test_another_result_can_identify_the_written_owner() -> None:
     rows = [
         _body("src.alpha.ops::build", path="src/alpha/ops.py"),

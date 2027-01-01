@@ -14,6 +14,7 @@ from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.index.test_conventions import is_test_unit_path
+from server.code.domain.python_names import import_forms
 from server.code.domain.units import CodeUnit
 from server.settings import settings
 
@@ -256,6 +257,16 @@ def _owns_call(
     written = call[0].removesuffix("(").rstrip()
     path = tuple(re.split(r"::|\.", written))
     if path not in parts:
+        return False
+    # A package initializer or a module at the source root can have the
+    # same import spelling as a longer raw symbol in another directory.
+    suffix = "." + ".".join(path)
+    if any(
+        ("." + form).endswith(suffix)
+        for other, candidate in zip(units, symbols, strict=True)
+        if other is not unit and bare_name(candidate) == name
+        for form in import_forms(other.path, candidate.split("::"))
+    ):
         return False
     if tuple(re.split(r"::|\.", symbol))[-len(path) :] == path:
         return True
