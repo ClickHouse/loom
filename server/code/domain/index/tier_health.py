@@ -823,9 +823,13 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     if kind == "git_lock":
         return (
             "Another git process holds a lock file in the checkout or mirror the error "
-            "names (often index.lock): let it finish, or delete the lock once no git "
-            "process runs there. Start no shell or agent session inside a checkout under "
-            "the code repos root: a `git status` there takes the same lock."
+            "names (often index.lock). In a compiler tier's checkout the tier removes such "
+            "a lock itself once it is older than LOOM_CODE_GIT_FETCH_TIMEOUT_S and no git "
+            "Loom started on this host runs there, so a lock a stopped pass left clears "
+            "within that time; a younger one is a running git's: let it finish. In a "
+            "mirror, delete the lock once no git process runs there. Start no shell or "
+            "agent session inside a checkout under the code repos root: a `git status` "
+            "there takes the same lock."
         )
     if kind == "harness" and PY_OUT_OF_MEMORY in text:
         return (

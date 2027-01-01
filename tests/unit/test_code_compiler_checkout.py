@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -258,9 +259,9 @@ def test_worker_checkout_refusal_prevents_gc_and_preserves_metadata(
     original_gc = mirrors.gc_if_due
     gc_calls: list[str] = []
 
-    async def observe_gc(git_dir: str) -> None:
+    async def observe_gc(git_dir: str, **kw: Any) -> None:
         gc_calls.append(git_dir)
-        await original_gc(git_dir)
+        await original_gc(git_dir, **kw)
 
     monkeypatch.setattr(mirrors, "gc_if_due", observe_gc)
     pass_context.begin("checkout-refusal")
@@ -298,7 +299,7 @@ def test_checkout_gc_never_initializes_a_directory(
     asyncio.run(compiler_tier.gc_tier_checkout(cfg, "python"))
 
     if layout == "standalone":
-        gc.assert_awaited_once_with(str(checkout / ".git"))
+        gc.assert_awaited_once_with(str(checkout / ".git"), hold=())
     else:
         gc.assert_not_awaited()
         assert not (checkout / ".git").exists()

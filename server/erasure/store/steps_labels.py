@@ -70,6 +70,7 @@ from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.marks import EpisodeKey
 from server.knowledge.domain.vector_copy import CopyRows
 from server.memory.domain.change_requests import TABLE as CHANGE_REQUESTS
+from server.memory.domain.link_rows import TIE_TO_LIVE
 
 LABEL_SETS: Final = "loom.label_sets"
 LABEL_REMOVALS: Final = "loom.label_removals"
@@ -523,18 +524,19 @@ def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
     the turn, which is its capture's shadow label, so a plan that admits some sets of the
     shadow reads none of them, and the turns only they name stay. A named turn stays while
     another row names it: a live link of the shadow or its target (`{target_ns}`), one whose
-    newest version is no tombstone, by a memory the step does not take in the link's
-    namespace (`_taken_ids`, with the target's keys that the plan's pass there takes,
-    `target_hit`, None when the plan does not reach the target), such as a memory of another
-    label, a key whose newest version stays, the shared row beside a person's kept version
-    the step takes, which can hold its memory id, or a memory whose copy has not reached
-    ClickHouse; or a chunk the step leaves under its own user and agent. A chunk the step
-    leaves is neither a hit nor a dependent the step takes with its key, which it takes only
-    with a key that also holds a version that is no hit (`_whole_keys`). The links of the
-    named turns and their chunk sources are read by an `IN` subquery over them, whatever
-    their number (`_left_turns`). A retired link keeps no turn: a write that stores a
-    memory's id under a label that reads its links wider than the label their turns were
-    read under tombstones them (`apart_turns.retire_links_of`), and no reader follows them.
+    newest version is no tombstone, a tie of one second reading as live, by a memory
+    the step does not take in the link's namespace (`_taken_ids`, with the target's keys
+    that the plan's pass there takes, `target_hit`, None when the plan does not reach the
+    target), such as a memory of another label, a key whose newest version stays, the shared
+    row beside a person's kept version the step takes, which can hold its memory id, or a
+    memory whose copy has not reached ClickHouse; or a chunk the step leaves under its own
+    user and agent. A chunk the step leaves is neither a hit nor a dependent the step takes
+    with its key, which it takes only with a key that also holds a version that is no hit
+    (`_whole_keys`). The links of the named turns and their chunk sources are read by an
+    `IN` subquery over them, whatever their number (`_left_turns`). A retired link keeps no
+    turn: a write that stores a memory's id under a label that reads its links wider than
+    the label their turns were read under tombstones them (`apart_turns.retire_links_of`),
+    and no reader follows them.
     A memory id of a key the step takes can be held by a key it leaves too, which the caller
     tells from the ids each turn carries (`shared_ids`)."""
     at = f"org = {{org:String}} AND {NS_EQ}"
@@ -558,14 +560,18 @@ def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
     if org_wide and target_hit is not None:
         named += f" UNION ALL {_target_key_turns(at, target_hit)}"
     named_ids = f"SELECT evidence_id FROM ({named})"
-    # Each link of a named turn whose newest version is live, as `apart_turns._LIVE_LINKS`
-    # reads it: `argMax` over the tombstone itself would skip its NULL.
+    # Each link of a named turn whose newest version is live: `argMax` over the tombstone
+    # itself would skip its NULL. A live row and a tombstone of one second read as live
+    # (`TIE_TO_LIVE`), so a link written again in its retirement's second keeps its turn,
+    # since a turn erased cannot come back. If a merge then keeps the tombstone, neither the
+    # census nor a rerun finds the turn again; an erasure that reaches the link's memory, by
+    # its writer or its label, or an erasure of the namespace takes it.
     live = f"""
         SELECT namespace, memory_id, evidence_id FROM loom.memory_belief_sources
         WHERE org = {{org:String}} AND namespace IN ({{ns:String}}, {{{TARGET}ns:String}})
           AND evidence_id IN ({named_ids})
         GROUP BY namespace, memory_key, memory_id, evidence_id
-        HAVING argMax(tombstoned_at IS NULL, created_at)
+        HAVING argMax(tombstoned_at IS NULL, {TIE_TO_LIVE})
     """
     linked = f"""
         SELECT evidence_id, groupUniqArray((toString(namespace), toString(memory_id))) AS ids,

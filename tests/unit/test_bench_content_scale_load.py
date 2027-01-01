@@ -902,7 +902,7 @@ async def test_a_searchs_keyed_reads_are_counted_around_the_functions_that_send_
 
 def _statement_row(tables: list[str], ms: float, failed: bool = False) -> dict[str, Any]:
     row = {"host": "r1", "tables": tables, "ms": ms, "gets": 3, "start_us": 10, "cpu_s": 0.5}
-    return {**row, "failed": failed}
+    return {**row, "failed": failed, "rows": 100}
 
 
 async def test_a_keyed_search_reads_its_statements_back_with_their_rounds(monkeypatch) -> None:
@@ -928,7 +928,8 @@ async def test_a_keyed_search_reads_its_statements_back_with_their_rounds(monkey
     [tag] = seen
     assert server.queries == [{"tag": tag}] and server.executed == ["SYSTEM FLUSH LOGS"]
     assert (found.vectors, found.rescore_rounds, found.heads) == (2, 1, 1)
-    assert statements == [load.Statement("r1", "heads", 12.0, 3, 10, 0.5, False)]
+    assert statements == [load.Statement("r1", "heads", 12.0, 3, 10, 0.5, False, 100)]
+    assert "read_rows AS rows" in load._ROUND_STATEMENTS
     # A search whose hits were counted no head check fails: `counting` missed its reads.
     checks[0] = False
     with pytest.raises(RuntimeError, match="1 hits was counted 0 heads and 1 rescoring"):

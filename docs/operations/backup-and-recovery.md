@@ -1969,7 +1969,7 @@ the apply does, and while an erasure has not completed, an abandoned one include
 the deployment until the recovery worker completes a queued or running one, run a failed
 one with `loom erasure-re-verify --resume` until it completes, then stop the deployment
 and export again. On a deployment that ever ran a build before migration
-`559_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when the
+`560_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when the
 last `loom` command of such a build stopped, or its last server when no such command ran
 after it (the file's `receipts_from`, below), and refuses a time later than now.
 
@@ -1990,7 +1990,7 @@ withdrawn after that read is not listed.
 The file also names each erasure but a session's that the store completed and whose
 request is older than the ledger it reads, with its scope and its latest completion, by
 its `erasure.completed` receipt, which a saga writes before its completed row (a build
-before migration 559 wrote it best effort after), or by its ledger row in the day before
+before migration 560 wrote it best effort after), or by its ledger row in the day before
 the ledger's TTL drops it.
 
 A delete is told by the hash of the value its refusal holds, and a refusal names no key:
@@ -2147,7 +2147,7 @@ every build to 558 wrote any other saga's receipt the same way, so an erasure it
 whose request is older than the ledger the export reads may have no receipt once the
 ledger drops its row. The file holds erasures from the last beat of a process of any build
 to 558 in `loom.instances`, which keeps it for good, plus the time it may have run on
-after it, or from when migration `559_erasure_receipts.sql` was applied when that is later
+after it, or from when migration `560_erasure_receipts.sql` was applied when that is later
 (`receipts_from`): this build's recovery worker writes the start row of a session saga it
 requested before running it again, and the receipt of each saga it completes before its
 completed row. A `loom` command of such a build beats into no row, and `loom
