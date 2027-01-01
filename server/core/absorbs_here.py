@@ -6,8 +6,9 @@ A row of one of those orgs that anything else writes here is deleted by its next
 So an import into one, an org created or signed up under one's name, a start's row or an
 org admin row written for one and another absorb of one refuse. Under the ClickHouse
 authority a person's first account in one (a sign-up, a first single sign-on sign-in, a
-personal namespace) and a security canary round wait (`org_admins.absorb_brings`). A
-token of one issued elsewhere is not refused (docs/architecture/deployment-moves.md).
+personal namespace) waits, and a new security canary round is refused, and a round already
+running goes on (`org_admins.absorb_brings`). A token of one issued elsewhere is not refused
+(docs/architecture/deployment-moves.md).
 The absorb's own checks and the server's read the claims with the one statement below."""
 
 from __future__ import annotations

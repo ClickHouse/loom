@@ -711,10 +711,10 @@ async def refuse_shadow_refusals(ch: Any, content: Mapping[str, Sequence[str]]) 
     naming each such namespace. A deletion that refuses a labelled memory's value again, as
     `memory.delete` does, records its refusal under the shadow, and so does a namespace or
     user erasure of the shadow's memories: each keeps a deleted value from being written
-    there again. The bundle carries the shadow's memories (`_memories`) but the refusals of
-    the namespace alone (`_deletion_refusals`, for the scopes it reads). One row per
-    namespace is read from the memory authority: under Postgres its own table, since
-    ClickHouse may lag a commit."""
+    there or in the namespace again. The bundle carries the shadow's memories
+    (`_memories`) but the refusals of the namespace alone (`_deletion_refusals`, for the
+    scopes it reads). One row per namespace is read from the memory authority: under
+    Postgres its own table, since ClickHouse may lag a commit."""
     held = [
         f"{org}/{ns}"
         for org, names in content.items()
@@ -1123,9 +1123,11 @@ REFUSAL_COLUMNS = (
 
 
 async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[str]]) -> None:
-    """Every deletion refusal a write into an exported namespace checks: those of the
-    namespace and of its users there, and the org-wide ones of a user erasure. From the
-    memory authority: Postgres stores them beside canonical memory."""
+    """The deletion refusals of each exported namespace's own name: those of the namespace
+    and of its users there, and the org-wide ones of a user erasure. A write into the
+    namespace also checks those of its derived shadow, which the bundle leaves out: the
+    export refuses before it starts when the shadow holds one (`refuse_shadow_refusals`).
+    From the memory authority: Postgres stores them beside canonical memory."""
     from server.core import pg
     from server.core.ch_params import chunks
 

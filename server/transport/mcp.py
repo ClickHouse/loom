@@ -85,6 +85,7 @@ from server.transport import gates, mcp_connect, mcp_listen, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import begin_call
 from server.transport.arg_check import unservable_name
+from server.transport.lean_results import fence_structured, single_channel
 from server.transport.mcp_auth import (
     _audience_header_refused,
     _echo_request_id,
@@ -538,8 +539,6 @@ async def _dispatch_request(
         return _ok(req_id, {"resourceTemplates": [], **cache_hints(LIST_TTL_MS, "public")})
 
     if method == "tools/call":
-        from server.transport.lean_results import fence_structured, single_channel
-
         called = await _call_tool(
             req_id,
             params,
@@ -1237,8 +1236,12 @@ async def _route_with_recall(
     async def routed(call: dict[str, Any]) -> dict[str, Any] | None:
         call, early = route_loom_op(call, auth=auth, **listing)
         if early is not None:
-            # mcp_op.route classified this result with its own fields.
-            return early
+            # Help returns here, before the usual tools/call response handling.
+            return single_channel(
+                early,
+                _client_name_to_agent(client_name),
+                caller_type=invocation.declared("caller_type"),
+            )
         screened = await _screened(call, auth, listing["toolset"])
         if screened is not None:
             return screened

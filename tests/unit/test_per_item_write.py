@@ -1972,8 +1972,11 @@ async def test_a_document_delete_removes_the_served_side_alone(
     async def gone(org: str, docs: Sequence[Any], *_: Any) -> None:
         removed.extend(docs)
 
+    async def plain(_: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(targets))
+
     monkeypatch.setattr(writes, "require_live_card_writer", lambda *_: None)
-    monkeypatch.setattr(writes.label_scope, "scope", nothing)
+    monkeypatch.setattr(writes.label_scope, "scope", plain)
     monkeypatch.setattr(writes.legal_holds, "assert_not_held", nothing)
     monkeypatch.setattr(writes.source_claims, "holding_source", holding)
     monkeypatch.setattr(writes.source_claims, "document_pair", document_pair)

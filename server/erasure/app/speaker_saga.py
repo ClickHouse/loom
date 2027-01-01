@@ -3271,8 +3271,10 @@ def _titled(d: LoadedDoc, p: Plan) -> bool:
 
 async def step_verify(run: SpeakerRun, holder: dict[str, Any]) -> int:
     """The census, once every write that read the entries before `speaker.suppress`, and
-    every extraction that read a page before its rewrite, has landed."""
-    from server.erasure.app.saga_steps import ErasureResidueError  # it imports this module
+    every extraction that read a page before its rewrite, has landed, and every replica
+    has finished each mutation the saga sent (`saga_steps.every_replica_done`)."""
+    # saga_steps imports this module
+    from server.erasure.app.saga_steps import ErasureResidueError, every_replica_done
 
     suppressed = _parse_iso(run.detail.get("suppressed_at"))
     if suppressed is not None:
@@ -3280,6 +3282,7 @@ async def step_verify(run: SpeakerRun, holder: dict[str, Any]) -> int:
         if left > 0:
             await asyncio.sleep(left)
     await _wait_for_turns(run, run.detail.get(_LIMITED) or ())
+    await every_replica_done()
     per_table = await speaker_residue(run)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())

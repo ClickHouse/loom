@@ -112,7 +112,8 @@ ERASURE_CAUSE: Final = "erasure"
 # The cause of the `deleted` edges a decision move's own clean-up writes (`decision_moves`):
 # at the key a decision left, at a stray copy's key, and at the leftovers of a decision
 # whose rows were gone. The decision lives on in another namespace, or held no row
-# there already, so it was not deleted for good and no cascade count takes such an edge.
+# there already, so it was not deleted for good and no cascade count takes such an edge;
+# none is written over the `deleted` edge of a decision purged for good, which counts.
 MOVED_CAUSE: Final = "moved"
 # The cause `decision.purge_orphaned` stamps on a retired edge of a per-item decision no one
 # can read: the cascade deletes the whole key (`decide`), whatever its head, under the
