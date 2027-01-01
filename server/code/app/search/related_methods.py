@@ -9,6 +9,7 @@ from server.code.app.search.called_helpers import _place as _insert
 from server.code.app.search.emitted_hook import select_emitted_hook
 from server.code.app.search.factory_member import VerifyFactory, select_decorator
 from server.code.app.search.failure_source import select_failure
+from server.code.app.search.go_arguments import select_go_arguments
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_context import select_go_context
 from server.code.app.search.go_evidence import select_go
@@ -401,6 +402,16 @@ async def place_related(
         order = _place_path(st, ranked, query, duplicates)
         if order is not ranked:
             return order
+        if (
+            allow_callback
+            and "[]string" in query
+            and _eligible(st, ranked, query, fixed=_FIRST_PAGE - 1)
+            and (args := await select_go_arguments(ranked, query, duplicates, st.result.budget))
+        ):
+            selected, placement = args
+            order = _place(st, ranked, placement, duplicates, selected, fixed=_FIRST_PAGE - 1)
+            if order is not ranked:
+                return order
     # Some selectors reserve enough leading slots for two resolved
     # definitions, such as an outline and its constructor.
     java = ranked[0].path.endswith(".java")
