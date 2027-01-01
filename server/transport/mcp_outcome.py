@@ -579,8 +579,20 @@ async def _success_response(
     # A cut answer is not trimmed: each null of the cut stays where its array or object
     # was, so what the client reads of the value is what HTTP serves. Each continuation
     # names a tool this connection lists, or `loom_op`.
-    from server.code.api.models_search import CodeSearchOutput
+    from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 
+    # A coding question can select source during validation. Shape the page the
+    # handler budgeted while keeping the caller's own arguments on the ledger.
+    if (
+        isinstance(input_obj, CodeSearchInput)
+        and input_obj.bodies == "auto"
+        and "bodies" not in arguments
+    ):
+        arguments = {
+            **arguments,
+            "bodies": input_obj.bodies,
+            "token_budget": input_obj.token_budget,
+        }
     lean_dict = mcp_op_result(
         op.name,
         result_dict,
