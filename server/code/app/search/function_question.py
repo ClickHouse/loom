@@ -10,6 +10,7 @@ from server.code.app.search.priors import _noise_path, asks_for_implementation, 
 from server.code.domain.anchor import bare_name, pathless, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_python import def_paths_of_scope
+from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.index.test_conventions import is_test_unit_path
@@ -199,6 +200,12 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
     return request, call[1]
 
 
+def _implementation_request(text: str) -> bool:
+    # A long setup can leave an explicit request for tests or documentation
+    # outside the prefix used for general ranking.
+    return asks_for_implementation(text, intent=frozenset(code_tokens(text)))
+
+
 def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:
     # Runner.compile() names the subject. Only the surrounding words
     # can turn that question into a request for tests or documentation.
@@ -212,10 +219,10 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
     extra = [u for u in units if _noise_path(u.path, prose=True) or is_test_unit_path(u.path)]
     if any(u is units[0] or u.kind != "class_skeleton" for u in extra):
         return False
-    if asks_for_implementation(query):
+    if _implementation_request(query):
         return True
     # A pipeline can be the program under discussion.
-    if not extra and asks_for_implementation(re.sub(r"\bpipeline\b", "", query, flags=re.I)):
+    if not extra and _implementation_request(re.sub(r"\bpipeline\b", "", query, flags=re.I)):
         return True
     # "In my test" can supply inputs. It does not ask to write a test.
     questions = [s for s in re.split(r"(?<=[.?!])\s+", query) if "?" in s]
@@ -226,7 +233,7 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
         qualified
         and setup != query
         and bool(re.search(r"\b(?:my|our|I|we)\b", query, re.I))
-        and asks_for_implementation(setup)
+        and _implementation_request(setup)
     )
 
 

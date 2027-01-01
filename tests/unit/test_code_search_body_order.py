@@ -49,13 +49,31 @@ async def _find(query: str, **options: Any) -> tuple[list[CodeUnit], list[CodeUn
         "acme",
         "code-flow",
         query=query,
-        top_k=2,
+        top_k=options.pop("top_k", 2),
         embedding_model="steps",
         embedder=Embedder(),
         rerank_endpoint="none",
         **options,
     )
     return result.units, result.pool, result.tokens_returned
+
+
+async def test_a_short_body_frees_space_for_a_result_that_almost_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", False)
+    first, call = _Steps.rows
+    tiny = {
+        **chunk_row("tiny", "src/sub.py", "src.sub::idle", 1, lex_score=8, distance=0.2),
+        "content": "def idle(): pass\n",
+        "end_line": 1,
+    }
+    monkeypatch.setattr(_Steps, "rows", (first, tiny, call))
+    query = "What does ops.compose(clean, save) pass to the last function?"
+    full, pool, cap = await _find(query, top_k=3, token_budget=0)
+    assert [u.unit_id for u in full] == ["first", "tiny", "call"]
+    assert budget_units(full, cap)[0] == full
+    assert await _find(query, top_k=3, token_budget=cap) == (full, pool, cap)
 
 
 @pytest.mark.parametrize("call", ["ops.compose", "library.ops.compose"])
@@ -169,6 +187,13 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
         "What does this code do?\n~~~py\ncompose(x)\n~~~",
         "What does this code do?\n```py\ncompose(x)\n```",
         "What does the documentation say about ops.compose(x)?",
+        (
+            "A data ingestion job pulls records from several services and normalizes each "
+            "item before writing it to disk. When the input is valid the result looks fine. "
+            "When an empty stream arrives the output changes depending on whether optional "
+            "arguments were supplied. We need examples of both behaviors for the new release. "
+            "Which tests should cover ops.compose(x)?"
+        ),
         "Where does ops.compose(x) run?",
         "What is the location of ops.compose(x)?",
         "Which module contains ops.compose(x)?",

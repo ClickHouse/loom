@@ -556,15 +556,25 @@ def budget_units(
 
     # A named call gets first use of the remaining space. Defer outlines
     # only if it fits, retaining the usual order otherwise.
+    reordered = False
     if preferred_body is not None:
         for index, unit, reserved in candidates:
             if index == preferred_body and (choice := fits(unit, reserved)):
                 out[index], used = choice
                 candidates = [c for c in candidates if c[0] != index]
                 candidates.sort(key=lambda c: c[1].kind == "class_skeleton")
+                reordered = True
                 break
+    skipped = []
     for index, unit, reserved in candidates:
         if choice := fits(unit, reserved):
+            out[index], used = choice
+        elif reordered:
+            skipped.append((index, unit, reserved, used))
+    # A body shorter than its card can restore room for a higher-ranked
+    # result. Such bodies always fit on the first pass.
+    for index, unit, reserved, previous in skipped:
+        if used < previous and (choice := fits(unit, reserved)):
             out[index], used = choice
     return out, used
 
