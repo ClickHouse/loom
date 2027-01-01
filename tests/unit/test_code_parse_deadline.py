@@ -936,6 +936,34 @@ def test_a_parse_whose_processes_ended_before_reading_could_not_run(
     assert [c.returncode for c in started] == [-signal.SIGTERM] * 2
 
 
+def test_matching_a_loaded_grammar_does_not_import_unrelated_languages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tree_sitter
+    import tree_sitter_go
+
+    from server.code.domain.extract import bounded_parse, parse_child
+
+    language = tree_sitter.Language(tree_sitter_go.language())
+    loader = parse_child.language
+    tried: list[str] = []
+
+    def tracked(spec: str) -> Any:
+        tried.append(spec)
+        return loader(spec)
+
+    monkeypatch.setattr(parse_child, "language", tracked)
+    monkeypatch.setattr(
+        bounded_parse, "_LOADERS", ("absent_grammar:language", "tree_sitter_go:language")
+    )
+    bounded_parse._grammar.cache_clear()
+    try:
+        assert bounded_parse._grammar(language) == "tree_sitter_go:language"
+        assert tried == ["tree_sitter_go:language"]
+    finally:
+        bounded_parse._grammar.cache_clear()
+
+
 def test_a_grammar_loaded_from_outside_the_interpreters_site_packages_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -44,6 +44,7 @@ import { fileURLToPath } from "node:url";
 import { repoIdentity } from "../../lib/loom-client.mjs";
 import { sessionStatePath } from "../../lib/tmp-state.mjs";
 import { hostStarts } from "../hook-if.mjs";
+import { removeDir } from "../hook-sandbox.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -497,7 +498,7 @@ async function session(o, manifest, server) {
   const p = procs();
   const stranded = fs.readdirSync(box.tmp).filter((f) => /^loom-(flush|record)-/.test(f));
   const lastOpAt = server.ops.length ? Math.max(...server.ops.map((x) => x.at)) : hostDone;
-  fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  await removeDir(box.dir);
   return {
     events,
     procs: p.starts.map((s) => ({ ...s, life: p.exits.get(s.pid)?.life ?? null })),

@@ -8,7 +8,7 @@ import http from "node:http";
 import path from "node:path";
 import { once } from "node:events";
 import { setImmediate as immediate } from "node:timers/promises";
-import { removeSandbox } from "./hook-sandbox.mjs";
+import { removeDir, removeSandbox } from "./hook-sandbox.mjs";
 import { hostEnv } from "./host-env.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
 
@@ -18,6 +18,29 @@ function sandbox() {
   fs.mkdirSync(tmp);
   return { dir, tmp };
 }
+
+// Each fails if a late write ends the removal, or another error is tried again for 20 s.
+test("a directory written to during its removal is removed from the start again", async (t) => {
+  const { dir, tmp } = sandbox();
+  const rm = fs.promises.rm;
+  const calls = t.mock.method(fs.promises, "rm", async (...args) => {
+    if (calls.mock.callCount() > 0) return rm(...args);
+    fs.writeFileSync(path.join(tmp, "late"), "");
+    throw Object.assign(new Error("late write"), { code: "ENOTEMPTY" });
+  });
+  await removeDir(dir);
+  assert.equal(calls.mock.callCount(), 2);
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test("a removal refused for another reason fails at once", async (t) => {
+  const refused = Object.assign(new Error("refused"), { code: "EACCES" });
+  const calls = t.mock.method(fs.promises, "rm", async () => {
+    throw refused;
+  });
+  await assert.rejects(removeDir("unused"), refused);
+  assert.equal(calls.mock.callCount(), 1);
+});
 
 test("sandbox removal waits for its detached job's final write", async () => {
   const box = sandbox();

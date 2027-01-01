@@ -567,28 +567,20 @@ async def _without_forgotten[T](
     input: MemoryImportEvidenceInput,
     kind: Literal["chunks", "digests"],
     items: list[T],
-    policy: list[list[dict[str, Any]]],
+    policy: list[dict[str, Any]],
     name: Callable[[T], str],
     out: MemoryImportEvidenceOutput,
 ) -> list[T]:
-    """The `items` none of whose rows in `policy` holds a text a previous deletion refuses
-    (`refusals.refused_rows`): an item's row, and for a chunk stored in the derived shadow
-    the same row under the target (`refusals.raw_content_policy_rows`). A deletion
-    is a decision, as a blacklist pattern is: an item that holds one is dropped, counted in
-    `skipped` and named by `name` in `forgotten_chunks` or `forgotten_digests`, as `kind`
-    says, and the rest of the call is written. The insert's fence still checks what is
-    written. An unfinished erasure that may reach the call fails it here, whatever the
-    items: the insert reads the policy only for a chunk and for a digest with complete
-    source proof."""
+    """The `items` whose row in `policy` holds no text a previous deletion refuses
+    (`refusals.without_forgotten`). A deletion is a decision, as a blacklist pattern is:
+    an item that holds one is dropped, counted in `skipped` and named by `name` in
+    `forgotten_chunks` or `forgotten_digests`, as `kind` says, and the rest of the call
+    is written. The insert's fence still checks what is written. An unfinished erasure
+    that may reach the call fails it here, whatever the items: the insert reads the
+    policy only for a chunk and for a digest with complete source proof."""
     from server.memory.store import refusals
 
-    # Each policy row with the position of the item it checks.
-    owners = [at for at, own in enumerate(policy) for _ in own]
-    flat = [row for own in policy for row in own]
-    found = await refusals.refused_rows(get_client(), flat) if flat else []
-    refused = {owners[n] for n in found}
-    kept = [item for at, item in enumerate(items) if at not in refused]
-    gone = [item for at, item in enumerate(items) if at in refused]
+    kept, gone = await refusals.without_forgotten(get_client(), items, policy)
     if gone:
         names = [name(item) for item in gone]
         out.skipped += len(gone)
@@ -761,9 +753,9 @@ async def _write_chunks(
 ) -> None:
     """Embed and insert `chunks`, each with its hold (`_chunks_with_hold`), under `label`
     (`_chunk_label`), and their links beside them, less the chunks that hold a text a
-    previous deletion refuses, in the namespace or, for a chunk stored in the derived
-    shadow, in the shadow or the target: those get no vector, no row and no link, and the
-    hold of the others is read again without them (`_held_by_either`). A label set and
+    previous deletion refuses, recorded under the target or its derived shadow, wherever
+    the chunk is stored: those get no vector, no row and no link, and the hold of the
+    others is read again without them (`_held_by_either`). A label set and
     removal entries the chunks carry are stored before them (`labels.record_write`), so no
     chunk names a set or removal that is not stored, each labelled chunk is noted for the
     request's audit and ledger rows before it is sent (`audit_label.note`), and a stored
@@ -778,7 +770,7 @@ async def _write_chunks(
         input,
         "chunks",
         [(c, row, held) for (c, held), row in zip(chunks, rows, strict=True)],
-        [refusals.raw_content_policy_rows(row, under_target=True) for row in rows],
+        [refusals.raw_content_policy_row(row) for row in rows],
         lambda item: f"{item[0].session_id}:{item[0].chunk_index}",
         out,
     )
@@ -817,7 +809,7 @@ async def _write_chunks(
         await labels.record_write(input.org, input.namespace, label, actor=writer_actor())
         for row in written:
             audit_label.note(row)
-        await refusals.insert_content_rows(ch, "loom.memory_chunks", written, under_target=True)
+        await refusals.insert_content_rows(ch, "loom.memory_chunks", written)
         labels.count_stored(IMPORT_EVIDENCE, label)
         out.chunks_written = len(written)
     link_rows = import_link_rows(link_specs)
@@ -893,7 +885,7 @@ async def handle_memory_import_evidence(
             input,
             "digests",
             drows,
-            [[summary_sources.policy_row(row)] for row in drows],
+            [summary_sources.policy_row(row) for row in drows],
             lambda row: str(row["session_id"]),
             out,
         )

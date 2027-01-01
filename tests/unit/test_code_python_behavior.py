@@ -11,11 +11,12 @@ import pytest
 from server.code.app.index import gitrepo
 from server.code.app.search import public_import
 from server.code.app.search.constructors import place_constructor
+from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.repos import WHOLE_TREE
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 from server.settings import settings
 
 _MARKER = "I use record.field with record.NO_VALUE. What happens when I omit the value?"
@@ -158,6 +159,41 @@ def _verified_repo(
             side_effect=lambda org, ns, paths: {p: files[p] for p in paths if p in files}
         ),
     )
+
+
+@pytest.mark.parametrize("query", [_MARKER, _METHOD])
+async def test_a_tight_budget_keeps_the_source_of_the_decision_together(query: str) -> None:
+    rows = _pool() if query == _MARKER else _method_pool()
+    count = 1 if query == _MARKER else 2
+    for i in [0, *([5] if count == 1 else [6, 7])]:
+        unit = rows[i]
+        extra = "    observe(current_value)\n" * (10 if i == 0 else 16)
+        unit.body = unit.body.replace("\n", "\n" + extra, 1)
+        unit.end_line += extra.count("\n")
+    state = _state()
+    pool = await _window(state, rows, query)
+    head = pool[: 1 + count]
+    cards, _ = budget_units(head, 0, bodies="none")
+    expected = [cards[0], *head[1:]]
+    cap = sum(map(estimate_unit_tokens, expected))
+    assert budget_units(head, cap)[0] != expected
+    for budget in (cap, cap - 1):
+        await _serve_page(
+            cast(Any, object()),
+            "acme",
+            "code-record",
+            state,
+            pool,
+            top_k=len(head),
+            token_budget=budget,
+            bodies="auto",
+            track_path="",
+            embedder=None,
+            question=query,
+        )
+        assert state.result.units == (expected if budget == cap else budget_units(head, budget)[0])
+        assert state.result.tokens_returned <= budget
+        assert state.result.pool == pool
 
 
 async def test_a_sentinel_check_can_take_an_unnamed_place_in_its_own_file(
