@@ -1572,21 +1572,22 @@ one with nothing stale. A marks read that fails serves the rows with empty `mark
 **Counts elsewhere.** `knowledge.inspect`'s `anchors` counts the live anchors of the
 namespace's live documents the caller is served, under its name and the shadow sets its
 labels read (`document_anchors.totals`), by state and channel in every trunk its records
-are scoped to and in `''` (one statement with `GROUPING SETS`), whether or not the caller
-reads those repositories: the totals name none; its open marks by cause and state are
-those the caller is served. Its `repositories` lists only the scope repositories the
+are scoped to and in `''` (one statement with `GROUPING SETS`), whether or not the
+caller reads those repositories: the totals name none; its open marks by cause and state
+are those the caller is served. Its `repositories` lists only the scope repositories the
 caller reads (the two sections share one read of the scope), each with its open code
 marks in the namespaces the caller reads that hold one it is served, found as `repo`'s
 are, and a 30-day trend: the open count now, worked back day by day through that
-repository's own `opened` and `closed` event rows. The trend reads those namespaces and the ones in which a mark
-opened or closed during the 30 days (`document_marks.event_namespaces_page`, one key
-range of the events), each kept only when the caller reads it and is served such an
-event there (`served_event_namespaces`), before the same cap of 200, so marks that all
-closed in the 30 days still show the days they closed. Every count takes only the marks
-and events the caller's label scope serves, a labelled document's under the derived
-shadow included, and a mark or event of a document hidden from the caller counts
-nowhere ([labels](labels.md#reading-labelled-rows)). The candidate reads hold the
-request's store figures back, and each count decides them by its scope.
+repository's own `opened` and `closed` event rows. The trend reads those namespaces and
+the ones in which a mark opened or closed during the 30 days
+(`document_marks.event_namespaces_page`, one key range of the events), each kept only
+when the caller reads it and is served such an event there (`served_event_namespaces`),
+before the same cap of 200, so marks that all closed in the 30 days still show the days
+they closed. Every count takes only the marks and events the caller's label scope
+serves, a labelled document's under the derived shadow included, and a mark or event of
+a document hidden from the caller counts nowhere
+([labels](labels.md#reading-labelled-rows)). The candidate reads hold the request's
+store figures back, and each count decides them by its scope.
 `namespace.worklist`'s `stale_section` kind counts the alarming open marks
 (`returned_only = 0`) up to 1,000 and lists the oldest, with the section's address and
 no code detail, so every viewer is listed the same sections. Both statements leave the

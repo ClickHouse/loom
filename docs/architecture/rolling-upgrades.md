@@ -37380,7 +37380,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reliance_keys.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1402. **`knowledge.inspect` counts only the marks and mark events its caller's labels
+1395. **`knowledge.inspect` counts only the marks and mark events its caller's labels
       serve, and serves its postings block only to a caller whose labels keep every row
       of the namespace and of its derived shadow** (no migration, no setting, no stored
       form, no wire field; `document_marks.repo_open_count`, `daily_events`,
@@ -37410,7 +37410,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_inspect_postings.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1403. **`knowledge.inspect`'s document check and anchor totals take only the documents
+1396. **`knowledge.inspect`'s document check and anchor totals take only the documents
       its caller's labels serve** (no migration, no setting, no stored form, no wire
       field; `document_anchors.broken` and `totals` keep an anchor only at a live
       document the caller's label scope admits, under the namespace's name and the
