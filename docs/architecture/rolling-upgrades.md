@@ -38615,7 +38615,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_residue.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1438. **`sql_v1_memory_history` withholds the value and the hash of every version of a
+1438. **The shell an `anonymize` expiry writes clears the columns a redaction clears** (no
+      migration, no setting, no wire field; `plan` in `server/memory/app/expiry.py`). N's
+      expiry sweep writes the shell of a row whose timer anonymizes it with the marker in
+      place of the value and with `evidence`, `rejection_reason`, `entities`, `concepts`
+      and the set-aside note among its tags cleared, as a redaction clears them
+      (`SCRUBBED` in `server/memory/domain/sealed_memory.py`, `_MEMORY_SCRUB` in
+      `server/memory/store/redaction.py`). No other column of the shell changes. N-1's
+      sweep writes the shell without those overrides, so during the upgrade a shell's
+      columns are as the build whose sweep wrote it set them. Both builds read either
+      shell the same way, and no stored row is rewritten. A rollback needs no step.
+      `tests/unit/test_memory_expiry.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
+1439. **Content postings and pairs of ended versions leave in a daily step, not in the
+      hourly masking run** (Postgres authority; no migration, no wire field;
+      `census.CONTENT_DAILY_MASKS`, `content_passes.hand_over`,
+      `content_masking.mask_postings`). N's hourly masking run sends `postings` and
+      `pair_postings` no delete for a superseded, deleted, erased or withdrawn version: a
+      run that staged one keeps its `pass_sets` partition with a `handed` row of org and
+      namespace 0, and the daily step, which N's compaction pass runs first on each shard
+      (the masking pass does with `erasure_reclaim_enabled` off), deletes the handed runs'
+      keys from both tables and drops their partitions. N takes
+      `content_compaction_interval_hours` up to 336, down from 720, so that a shard whose
+      step one pass missed still reads a handed run's keys at the next pass, before the
+      table's 30-day TTL drops them. A deployment that sets more in its environment or
+      settings file lowers it before N starts, since N refuses to start with it; N logs and
+      ignores a higher override stored with `loom settings set` until it is lowered or
+      reset, and runs at the value it started with. Neither a mixed fleet nor a rollback
+      needs a step, because no N-1 process meets a posting N handed over: a content shard
+      holds documents only from the content tier's cutover on ([the cutover
+      copy](content-shards.md#the-cutover-copy)), before which no op, worker or CLI command
+      writes a document batch, v1.5.0's included, and the cutover ships in a later release
+      than this change. Every build that masks content-shard documents so runs the daily
+      step. `tests/unit/test_content_passes.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1440. **`sql_v1_memory_history` withholds the value and the hash of every version of a
       key at or below the newest version an `anonymize` expiry wrote**
       (`560_sql_history_anonymized_keys.sql`, which replaces one view and stores nothing;
       no setting; no wire field added or removed; no stored row changes shape). The

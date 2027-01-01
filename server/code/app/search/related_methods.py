@@ -12,8 +12,11 @@ from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.java_members import select_java_members
+from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
 from server.code.app.search.priors import query_names_file
+from server.code.app.search.python_branches import select_python_branch
 from server.code.app.search.receiver_methods import select_receiver
+from server.code.app.search.rust_evidence import select_rust
 from server.code.app.search.script_evidence import select_script
 from server.code.app.search.script_factories import select_factory
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
@@ -69,7 +72,9 @@ def _eligible(
     )
 
 
-def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int) -> list[int]:
+def _order(
+    ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int, *, bound: str = ""
+) -> list[int]:
     # A cycle between a decorator and its callback cannot occupy two slots.
     if len(set(selected)) != len(selected):
         return []
@@ -85,8 +90,20 @@ def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed:
         for i, unit in enumerate(ranked[:_POOL_KEEP])
         if bare_name(unnumbered(unit.symbol)) in mentioned
     }
+    if bound:
+        # The factory identifies one override. Another implementation of
+        # that method on an unnamed type is not the requested declaration.
+        named.difference_update(
+            i
+            for i, u in enumerate(ranked[:_POOL_KEEP])
+            if i not in selected
+            and u.path.endswith(".java")
+            and u.kind == "function"
+            and unnumbered(u.symbol).endswith("." + bound)
+            and not mentioned.intersection(unnumbered(u.symbol).rpartition("::")[2].split(".")[:-1])
+        )
     pinned = set(range(fixed))
-    if ranked[0].kind == "function" or ranked[0].path.endswith(".java"):
+    if ranked[0].kind == "function" or ranked[0].path.endswith((".java", ".rs")):
         pinned.update(named.difference(selected))
     moved = [i for i in selected if i not in pinned]
     free = iter(moved + [i for i in range(len(ranked)) if i not in pinned and i not in selected])
@@ -165,17 +182,18 @@ async def place_related(
     verify_factory: VerifyFactory | None = None,
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
-    if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", *_SCRIPT)):
+    if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", ".rs", *_SCRIPT)):
         return ranked
     query = " ".join(query.split())
     if ranked[0].path.endswith(".go"):
         order = _place_path(st, ranked, query, duplicates)
         if order is not ranked:
             return order
-    # The outline and its constructor can have separate definition hits.
-    # Keep the leading slots and use at most two for the Java methods.
+    # Some selectors reserve enough leading slots for two resolved
+    # definitions, such as an outline and its constructor.
     java = ranked[0].path.endswith(".java")
-    if not _eligible(st, ranked, query, fixed=3 if java else None):
+    python_pair = ranked[0].path.endswith(".py") and len(st.definition_rows) == 2
+    if not _eligible(st, ranked, query, fixed=3 if java or python_pair else None):
         return ranked
     # Resolve the shared question parser here because it imports search.
     from server.code.app.search.function_question import _OTHER_SUBJECT
@@ -184,7 +202,39 @@ async def place_related(
         return ranked
     if java:
         selected = select_java_members(ranked, query, duplicates)
-        return _place(st, ranked, query, duplicates, selected, fixed=3) if selected else ranked
+        if selected:
+            return _place(st, ranked, query, duplicates, selected, fixed=3)
+        if wrapper := select_java_wrapper(ranked, query, duplicates, st.java_methods):
+            return _place(
+                st,
+                ranked,
+                query,
+                duplicates,
+                wrapper,
+                fixed=3,
+                bound=bare_name(ranked[wrapper[1]].symbol),
+            )
+        return ranked
+    if ranked[0].path.endswith(".rs"):
+        if not (rust := select_rust(ranked, query, duplicates)):
+            return ranked
+        placed = _place(st, rust.ranked, query, rust.duplicates, rust.selected)
+        return ranked if placed is rust.ranked else placed
+    if ranked[0].path.endswith(".py") and st.definition_rows:
+        defined = {str(row["chunk_id"]) for row in st.definition_rows}
+        if branch := select_python_branch(ranked, query, duplicates, defined):
+            return _place(
+                st,
+                ranked,
+                query,
+                duplicates,
+                branch.members,
+                fixed=branch.fixed,
+                entry=branch.entry,
+            )
+        # Other selectors only protect one resolved definition.
+        if python_pair:
+            return ranked
     if ranked[0].path.endswith(".py") and (hook := select_emitted_hook(ranked, query, duplicates)):
         generator, documentation = hook
         return _place(st, ranked, query, duplicates, (generator,), entry=documentation)
@@ -230,13 +280,15 @@ def _place(
     priority: tuple[int, ...] = (),
     entry: int | None = None,
     fixed: int = 1,
+    bound: str = "",
 ) -> list[CodeUnit]:
     from server.code.app.answer_excerpts import asks_for_named_callers
     from server.code.app.search.function_question import asks_for_wrapper
 
+    subject = wrapper_request(query) if bound else query
     for i in selected:
         name = bare_name(ranked[i].symbol)
-        if asks_for_named_callers(query, name) or asks_for_wrapper(query, name):
+        if asks_for_named_callers(subject, name) or asks_for_wrapper(subject, name):
             return ranked
     if (
         not all(
@@ -254,11 +306,13 @@ def _place(
         fixed = 2
     # Reserve the public card before larger helpers can exhaust a small page.
     placement = selected if entry is None or entry in selected else (entry, *selected)
-    order = _order(ranked, placement, query, fixed)
+    order = _order(ranked, placement, query, fixed, bound=bound)
     if not order:
         return ranked
     # A short page can fit the direct pair even when the supporting bodies are too large.
     group = priority or selected
+    if bound:
+        st.group_question = subject
     st.body_group = tuple(ranked[i].unit_id for i in order[:_FIRST_PAGE] if i in group)
     st.supporting_ids = tuple(ranked[i].unit_id for i in placement if i not in group)
     st.result.score_explanation_extra = f"related_methods={len(selected)}"
