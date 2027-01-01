@@ -71,11 +71,11 @@ from server.memory.domain.lineage import (
     decide,
     earlier_edges,
     is_pr_address,
-    marks_restore,
     orphan_marked,
     own_edges,
     privacy_marked,
     restore_edge,
+    restore_marked,
 )
 from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.proposal_review import other_name
@@ -1040,14 +1040,14 @@ def _after_refusal(e: HTTPException, plan: VersionPlan) -> Verdict:
 
 def _active_frozen(batch: Batch, memory_key: str, frozen: str) -> str:
     """Why a person or a process stands behind the active version: while an own document
-    is gone, a person's restore an own edge marks (`marks_restore`) over the row's reason,
+    is gone, a person's restore the own edges mark (`restore_marked`) over the row's reason,
     as R8 keeps it, so a newly kept edge carries the restore the others do and the row
     stays once that reason is undone; else the row's reason, a restore's included only
     while an own document is gone (R7, R11)."""
     own = batch.own(memory_key)
     if all(batch.live(e.address) for e in own):
         return "" if frozen == RESTORED else frozen
-    return RESTORED if any(marks_restore(e) for e in own) else frozen
+    return RESTORED if restore_marked(own) else frozen
 
 
 async def _head_now(batch: Batch, memory_key: str) -> MemoryRow | None:

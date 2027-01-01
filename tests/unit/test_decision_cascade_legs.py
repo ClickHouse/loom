@@ -5,15 +5,16 @@ edges only; a contended edge write leaves the key, and a retire or drop that an 
 scrub overtook leaves the stamp for the purge; a keep under a privacy cause empties the
 quotes and marks the earlier edges; a keep under a pin after a person's restore leaves the
 restore on the edges, so the row stays once unpinned, and a restore one own edge records
-is read whichever edge comes first; a judge records the version judged;
-a drop names own edges only and leaves a PR's edge after another hand's delete; a PR's
-address reads live; a privacy delete's first phase stamps and tombstones with no audit
-row, its second purges by the record's deadline and leaves an unconfirmed key; a
-tombstoned head that holds a procedure loses its run ledger inside the cascade's journal
-path; a pass over a mirror purges a pinned decision the rolling leg stamped and hands none
-on; a decision a labelled write stored in the derived shadow is judged by its row there,
-whole, and a row there beside the namespace's is judged apart from it; the public counts
-(the kill switch: tests/unit/test_decision_cascade_backfill.py)."""
+is read whichever edge comes first, while a row a document's restore brought back is
+purged under an earlier mark; a judge records the version judged; a drop names own edges
+only and leaves a PR's edge after another hand's delete; a PR's address reads live; a
+privacy delete's first phase stamps and tombstones with no audit row, its second purges
+by the record's deadline and leaves an unconfirmed key; a tombstoned head that holds a
+procedure loses its run ledger inside the cascade's journal path; a pass over a mirror
+purges a pinned decision the rolling leg stamped and hands none on; a decision a labelled
+write stored in the derived shadow is judged by its row there, whole, and a row there
+beside the namespace's is judged apart from it; the public counts (the kill switch:
+tests/unit/test_decision_cascade_backfill.py)."""
 
 from __future__ import annotations
 
@@ -708,6 +709,40 @@ async def test_a_restored_row_whose_document_is_back_under_an_earlier_mark_is_pu
     assert keys == [(NS, EXTRACTOR_AGENT, "-", "-", KEY)] and kw["due_by"] == T0 + PURGE_DUE_BY
     assert [s["action"] for s in batch.subjects] == ["deleted"]
     assert res.left == 0
+
+
+@pytest.mark.asyncio
+async def test_a_row_a_document_restore_brought_back_is_purged_under_an_earlier_mark(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision mined from b.md and c.md, both deleted, so the cascade retired it (R10),
+    every own edge `retired`. `knowledge.restore` of c.md brought the row back and turned
+    c.md's edge live; b.md's stays `retired` while b.md is gone. An earlier row's document
+    is then removed for privacy. No person restored the row with `memory.restore`, which
+    leaves every own edge `retired`, and no one stands behind it, so R9 purges it. Fails
+    when R8 reads b.md's `retired` edge as a person's restore and keeps the row, writing
+    that edge `kept` for a restore no one made."""
+
+    async def mutations_behind() -> bool:
+        return False
+
+    monkeypatch.setattr(dc.decision_purge, "mutations_behind", mutations_behind)
+    edges = [
+        _edge("b.md", state="retired", cause="deleted", judged_version=9),
+        _edge("c.md", judged_version=9),
+        _edge("a.md", M1, state="retired", cause="deleted"),
+    ]
+    causes = {"b.md": ("deleted", T0), "a.md": ("retention", T0)}
+    batch = _batch(_frozen_head(pinned=False), edges, gone={"a.md", "b.md"}, causes=causes)
+    authors = {KEY: "worker:knowledge-source-sync"}
+    verdict, _frozen = acts.verdict_of(batch, KEY, authors, set(), NOW)
+    assert verdict == Verdict("delete", "retention")
+    row = dc.Candidate(memory_key=KEY, memory_id=M2, edges=(), fresh=False)
+    await dc._decide_batch(batch, [row], authors, set(), dc.SweepResult())
+    assert fake.named("tombstone")[0]["trace"] == "decision_cascade:privacy:retention"
+    ((keys, _kw),) = fake.named("purge_decisions")
+    assert keys == [(NS, EXTRACTOR_AGENT, "-", "-", KEY)]
+    assert [s["action"] for s in batch.subjects] == ["deleted"]
 
 
 def _as_written(edges: list[LineageEdge], writes: list[Any]) -> list[LineageEdge]:

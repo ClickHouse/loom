@@ -26,7 +26,6 @@ from server.memory.domain.lineage import (
     RESTORED,
     SUPPORTING_STATES,
     LineageEdge,
-    marks_restore,
 )
 
 DocRef = tuple[str, str]  # (doc_namespace, source_uri)
@@ -251,6 +250,12 @@ def decide_versions(
     )
 
 
+def marks_restore(edge: LineageEdge) -> bool:
+    """Whether the own `edge` of a served row marks a person's restore of the row:
+    `retired` (R7), or `kept` for that restore."""
+    return edge.state == "retired" or (edge.state, edge.kept_by) == ("kept", RESTORED)
+
+
 def expiry_plan(
     versions: Sequence[VersionRead],
     edges: Sequence[LineageEdge],
@@ -460,6 +465,7 @@ __all__ = [
     "VersionStep",
     "decide_versions",
     "expiry_plan",
+    "marks_restore",
     "moves_row",
     "narrowing_plan",
 ]

@@ -391,6 +391,21 @@ async def test_removal_effects_count_a_restore_another_document_s_edge_records_a
     assert got == {"a.md": (1, 2)}
 
 
+async def test_restorable_counts_leave_out_a_row_another_document_s_edge_records_a_restore_of(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A served decision whose edge at the deleted a.md is live, and whose edge at the gone
+    gone.md records a person's restore: the cascade keeps it when a.md goes (R8), so a
+    restore of a.md brings nothing back. Fails when the count reads the frozen rule over
+    the edges at a.md alone and counts the decision restorable."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    restored = _row("decision:restored", memory_id=M3)
+    kept = _edge(restored, "gone.md", state="kept", cause="deleted", kept_by="restored")
+    _Restore(monkeypatch, [_edge(restored), kept], [restored])
+    deleted = {"a.md": now - timedelta(days=1)}
+    assert await decision_lineage.restorable_counts("o", "docs", deleted) == {}
+
+
 async def test_removal_effects_name_at_most_a_thousand_documents() -> None:
     with pytest.raises(ValueError):
         await decision_lineage.removal_effects("o", "docs", [f"{i}.md" for i in range(1001)])

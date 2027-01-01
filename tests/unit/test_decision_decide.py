@@ -274,11 +274,12 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             "pinned",
             Verdict("keep", "retention", "pinned"),
         ),
-        # A restore after a retire, one document back since: the own edges stay `retired`
-        # (R7 needs every own document gone), and the restore they mark keeps the row under
-        # the mark, with or without a reason on the row.
+        # A person's restore after a retire, one document back since with no document
+        # restore: every own edge stays `retired` (R7 needs every own document gone), and
+        # the restore they mark keeps the row under the mark, with or without a reason on
+        # the row.
         (
-            "R8 keeps a retired edge's restore over a pin",
+            "R8 keeps the restore its retired edges mark over a pin",
             head(),
             [
                 edge(state="retired", cause="deleted", **GONE),
@@ -289,7 +290,7 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             Verdict("keep", "retention", "restored"),
         ),
         (
-            "R8 keeps a retired edge's restore with no reason on the row",
+            "R8 keeps the restore its retired edges mark with no reason on the row",
             head(),
             [
                 edge(state="retired", cause="deleted", **GONE),
@@ -298,6 +299,26 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             ],
             "",
             Verdict("keep", "retention", "restored"),
+        ),
+        # A document's restore brings the row back and turns that document's edge live, so
+        # the own edges left `retired` mark no person's restore.
+        (
+            "R9 once a document's restore brought the row back under the mark",
+            head(),
+            [
+                edge(state="retired", cause="deleted", **GONE),
+                edge(),
+                edge(cause="retention", memory_id=EARLIER, **GONE),
+            ],
+            "",
+            Verdict("delete", "retention"),
+        ),
+        (
+            "R10 once the document a restore brought the row back from is gone again",
+            head(),
+            [edge(state="retired", cause="deleted", **GONE), edge(**GONE)],
+            "",
+            Verdict("retire", "deleted"),
         ),
         (
             "R8 while one of a restore's documents is gone",
