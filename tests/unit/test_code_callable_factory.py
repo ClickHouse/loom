@@ -174,7 +174,20 @@ async def test_decorators_must_leave_the_declared_call_method_available(
     assert (after[3].unit_id == "Sequence::__call__") is verified
 
 
-@pytest.mark.parametrize("mode", ["builder", "dual", "different_input", "redirect", "reassigned"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "builder",
+        "dual",
+        "different_input",
+        "redirect",
+        "reassigned",
+        "absent",
+        "other_class",
+        "indirect",
+        "replaced_builder",
+    ],
+)
 async def test_a_record_builder_must_take_the_declared_class(
     monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -197,6 +210,20 @@ async def test_a_record_builder_must_take_the_declared_class(
         factory = factory.replace("return apply", "return alternate")
     if mode == "reassigned":
         factory += "record = alternate\n"
+    builder = (
+        "class Builder:\n"
+        "    def __init__(self, cls, slots):\n        self.cls = cls\n"
+        "    def build_class(self):\n        return self.cls\n"
+    )
+    if mode == "absent":
+        builder = ""
+    if mode == "other_class":
+        builder = builder.replace("return self.cls", "return tuple")
+    if mode == "indirect":
+        builder = builder.replace("return self.cls", "result = tuple\n        return result")
+    if mode == "replaced_builder":
+        builder += "Builder = other\n"
+    factory = builder + factory
     decorator = "@record(slots=True)"
     texts[_HELPER] = factory + decorator + texts[_HELPER]
     rows[-1].start_line += factory.count("\n")
@@ -243,6 +270,7 @@ async def test_a_word_in_the_setup_can_describe_an_input_instead_of_the_leading_
         "different_module",
         "package_assignment",
         "global_import",
+        "global_hook",
         "lost_wildcard",
         "remove_export",
         "redirect_module",
@@ -314,6 +342,11 @@ async def test_a_missing_ambiguous_or_stale_binding_keeps_the_ordinary_order(
     if case == "global_import":
         texts["src/pipes/__init__.py"] += (
             "def configure():\n    global filters\n    from other import filters\nconfigure()\n"
+        )
+    if case == "global_hook":
+        texts["src/pipes/__init__.py"] = (
+            "def configure():\n    global __getattr__\n"
+            "    __getattr__ = lambda name: alternate\nconfigure()\nfrom . import filters\n"
         )
     if case == "lost_wildcard":
         texts[_API] += "from ._many import __all__\n"

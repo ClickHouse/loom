@@ -16,8 +16,82 @@ def _unique(tree: ast.Module, name: str) -> bool:
     )
 
 
-def _builds_class(fn: ast.FunctionDef) -> bool:
-    """The wrapper must return a class built from its parameter, never another receiver."""
+def _from_builder(tree: ast.Module, name: str) -> bool:
+    """Require a local builder that stores the given class and returns an instance result."""
+    classes = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name]
+    if len(classes) != 1 or not _unique(tree, name):
+        return False
+    cls = classes[0]
+    if cls.decorator_list or cls.bases or cls.keywords:
+        return False
+    methods = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
+    init, build = methods.get("__init__"), methods.get("build_class")
+    scope = py_member_reads._binding_nodes(ast.Module(body=cls.body, type_ignores=[]))
+    counts = binding_counts(scope)
+    if (
+        not init
+        or not build
+        or counts["__init__"] != 1
+        or counts["build_class"] != 1
+        or counts["__new__"]
+        or init.decorator_list
+        or build.decorator_list
+        or len(init.args.args) < 2
+        or len(build.args.args) != 1
+        or init.args.posonlyargs
+        or build.args.posonlyargs
+    ):
+        return False
+    instance, parameter = (arg.arg for arg in init.args.args[:2])
+    stored = {
+        stmt.targets[0].attr
+        for stmt in init.body
+        if isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Attribute)
+        and isinstance(stmt.targets[0].value, ast.Name)
+        and stmt.targets[0].value.id == instance
+        and isinstance(stmt.value, ast.Name)
+        and stmt.value.id == parameter
+    }
+    receiver = build.args.args[0].arg
+    returns = [node for node in ast.walk(build) if isinstance(node, ast.Return)]
+    if not stored or returns != build.body[-1:]:
+        return False
+    result = returns[0].value
+    if isinstance(result, ast.Attribute) and isinstance(result.value, ast.Name):
+        return result.value.id == receiver and result.attr in stored
+    if not isinstance(result, ast.Name):
+        return False
+    # Every branch producing the local result must use the builder.
+    values = [
+        node.value
+        for node in ast.walk(build)
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == result.id
+    ]
+    return (
+        bool(values)
+        and binding_counts(ast.walk(build))[result.id] == len(values)
+        and all(
+            isinstance(value, ast.Call)
+            and any(
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and isinstance(n.func.value, ast.Name)
+                and n.func.value.id == receiver
+                and n.func.attr in methods
+                for n in ast.walk(value)
+            )
+            for value in values
+        )
+    )
+
+
+def _builds_class(fn: ast.FunctionDef, tree: ast.Module) -> bool:
+    """Check the declared class argument and the method that builds the result."""
     if fn.decorator_list or len(fn.args.args) != 1 or fn.args.posonlyargs:
         return False
     cls = fn.args.args[0].arg
@@ -44,16 +118,17 @@ def _builds_class(fn: ast.FunctionDef) -> bool:
         and bool(stmt.value.args)
         and isinstance(stmt.value.args[0], ast.Name)
         and stmt.value.args[0].id == cls
+        and _from_builder(tree, stmt.value.func.id)
         for stmt in fn.body
     )
 
 
-def _builder_factory(fn: ast.FunctionDef, options: set[str]) -> bool:
+def _builder_factory(fn: ast.FunctionDef, options: set[str], tree: ast.Module) -> bool:
     params = {p.arg for p in fn.args.args + fn.args.kwonlyargs}
     if fn.decorator_list or not {"slots", "repr", "init", *options} <= params:
         return False
     wrappers = [n for n in fn.body if isinstance(n, ast.FunctionDef)]
-    if len(wrappers) != 1 or not _builds_class(wrappers[0]):
+    if len(wrappers) != 1 or not _builds_class(wrappers[0], tree):
         return False
     name = wrappers[0].name
     scope = py_member_reads._binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
@@ -137,6 +212,6 @@ def builds_record(cls: ast.ClassDef, path: str, trees: dict[str, ast.Module]) ->
         isinstance(n, ast.FunctionDef)
         and n.name == name
         and (tree is not trees[path] or n.lineno < cls.lineno)
-        and _builder_factory(n, options)
+        and _builder_factory(n, options, tree)
         for n in tree.body
     )

@@ -261,7 +261,7 @@ class _Factory:
                 return None
             module = symtable(text, path, "exec")
             children = py_member_reads._child_scopes(module)
-            if py_member_reads._global_rebindings(children) & (names | {"__all__"}):
+            if py_member_reads._global_rebindings(children) & (names | {"__all__", "__getattr__"}):
                 return None
             if path.endswith("/__init__.py"):
                 if not _loads_module(path, tree, scope, module_name, trees):
