@@ -1,5 +1,6 @@
 """Postgres's erasure ledger as the readers' fences read it under the Postgres authority
-(`pg_ledger.unfinished_since`, `unfinished_reaching`, `open_namespace_erasures`): the rows
+(`pg_ledger.unfinished_since`, `unfinished_reaching`, `open_namespace_erasures`), and as the
+recovery worker lists the completed speaker erasures to judge (`completed_speaker_ids`): the rows
 each returns, the index `erasure_ledger_unfinished` each statement reads among an org's
 many completed rows, a running saga's row reopened after each abandonment and completed
 whatever the recovery pass copies, a namespace erasure's plan kept whichever of the saga
@@ -118,6 +119,44 @@ async def test_the_fences_read_the_open_rows_and_those_completed_since(
         assert sorted((r["scope_type"], r["scope_value"]) for r in open_scopes) == sorted(
             [own, ("namespace", "other"), listed]
         )
+
+
+async def test_the_completed_speaker_erasures_listed_are_those_unmarked_within_the_days(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`pg_ledger.completed_speaker_ids`: the speaker erasures of every org this ledger
+    holds completed within the days asked whose items here hold no mark; one whose
+    judgement only began is listed."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    recent, old = now - timedelta(days=2), now - timedelta(days=40)
+    done, old_done = recent + timedelta(hours=1), old + timedelta(hours=1)
+    rows = {
+        "unmarked": (ORG, "speaker", recent, done),
+        "begun": (ORG, "speaker", recent, done),
+        "marked": (ORG, "speaker", recent, done),
+        "open": (ORG, "speaker", recent, None),
+        "user": (ORG, "user_id", recent, done),
+        "old": (ORG, "speaker", old, old_done),
+        "other_org": ("p", "speaker", recent, done),
+    }
+    ids = {name: uuid.uuid4() for name in rows}
+    items = {"begun": "attempt", "marked": ""}
+    async with _ledger(monkeypatch) as admin:
+        for name, (org, scope_type, requested, completed) in rows.items():
+            await admin.execute(
+                _INSERT, org, ids[name], scope_type, "{}", requested, completed, None
+            )
+        for name, key in items.items():
+            await admin.execute(
+                "INSERT INTO loom.speaker_erasure_items (org, erasure_id, kind, namespace, key, "
+                "value) VALUES ($1, $2, 'shadow_judged', '', $3, '')",
+                ORG,
+                ids[name],
+                key,
+            )
+        named = {str(v): k for k, v in ids.items()}
+        found = await pg_ledger.completed_speaker_ids(30, "shadow_judged")
+        assert sorted(named[i] for i in found) == ["begun", "other_org", "unmarked"]
 
 
 def _index_names(plan: dict[str, Any]) -> set[str]:

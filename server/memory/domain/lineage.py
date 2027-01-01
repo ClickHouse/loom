@@ -44,6 +44,16 @@ EXTRACTOR_ACTORS: Final = frozenset(
     {SYNC_WORKER_ACTOR, cli_actor("decisions"), PR_DECISIONS_ACTOR, ""}
 )
 CASCADE_ACTOR: Final = "worker:decision-cascade"
+
+
+def written_by_a_person(actor: str) -> bool:
+    """Whether a version of the extractor's row with this actor is a person's, or a
+    program's on a person's token, such as a restore: neither the extractor's
+    (`EXTRACTOR_ACTORS`) nor a worker's, as `decision_sources.written_by_people` reads
+    the history."""
+    return actor not in EXTRACTOR_ACTORS and not actor.startswith("worker:")
+
+
 MemoryKey = tuple[str, str, str, str, str]  # (namespace, agent, user_id, session_id, memory_key)
 # A PR description's edge reads `document`: every read serves `origin` as this closed list.
 ORIGINS: Final = ("meeting", "chat", "email", "issue", "document", "recorded")

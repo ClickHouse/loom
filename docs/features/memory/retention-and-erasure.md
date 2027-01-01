@@ -217,8 +217,9 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   `erasure_recovery` worker judges each completed person erasure's decisions there once
   more, by the words of the person its preview recorded, and purges or scrubs them as
   the erasure would have. A decision a person wrote or restored since the erasure
-  completed stays, with only its earlier versions that quote the person scrubbed; one
-  that quotes someone else stays; one written again between two judgements stays. The
+  completed stays, with only its earlier versions that quote the person scrubbed, also
+  while that write is still on its way from Postgres to ClickHouse; one that quotes
+  someone else stays; one written again between two judgements stays. The
   worker files an `erasure.shadow_judged` audit row with the erasure's id and how many
   decisions it purged, kept and recorded outside the erasure's reach. An erasure whose
   records have expired (about 90 days after its request) is not judged again, and

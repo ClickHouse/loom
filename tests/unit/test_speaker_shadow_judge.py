@@ -32,6 +32,7 @@ import contextlib
 import dataclasses
 import json
 import math
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -44,11 +45,13 @@ from server.core import pg
 from server.core.naming import shadow_of
 from server.erasure.app import speaker_saga
 from server.erasure.app.saga import RECOVERY_WORKER_ACTOR
+from server.erasure.app.saga_steps import ErasureStepError
 from server.erasure.domain.failure_reason import (
     CUT_EVENTS,
     SHADOW_JUDGED_EVENT,
     caller_audit_subject,
 )
+from server.erasure.domain.step_claims import step_holder
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import pg_ledger, speaker_items
 from server.erasure.workers import recovery
@@ -56,10 +59,12 @@ from server.memory.app.speaker_decisions import FoundDecision
 from server.memory.domain.lineage import LineageEdge, Quote
 from server.memory.store import decision_sources
 from server.observability import audit
+from server.observability.store.erasure_audit import SAGA_EVENTS, erasure_rows_shown
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit import speaker_world as sw
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit._pg_selected import outer_columns, selected
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 URI = "zoom://acme/meetings/planning"
 SHADOW = shadow_of(sw.NS)
@@ -245,7 +250,46 @@ async def test_a_decision_only_a_tag_or_the_extractor_wrote_since_the_completion
     f = _mined(w, "d1", 1, sw.SHIP, written=COMPLETED_NS + 5)
     assert await _judge(w)
     assert _purged(w) == [f.key] and _marked(w)
-    assert _verdict(w, f) == {"purge": True, "at": TOMBSTONE, "there": COMPLETED_NS + 5, "rev": 1}
+    assert _verdict(w, f) == {
+        "purge": True,
+        "at": TOMBSTONE,
+        "there": COMPLETED_NS + 5,
+        "purged": True,
+        "rev": 2,
+    }
+
+
+@pytest.mark.parametrize(
+    ("actor", "written", "kept"),
+    [
+        ("human:ada", COMPLETED_NS + 5, True),
+        ("worker:decision-cascade", COMPLETED_NS + 5, False),
+        ("human:ada", COMPLETED_NS, False),
+    ],
+)
+async def test_a_persons_write_the_authority_holds_and_the_history_lacks_keeps_a_decision(
+    monkeypatch: pytest.MonkeyPatch, actor: str, written: int, kept: bool
+) -> None:
+    """Under the Postgres authority a person's write reaches ClickHouse's history only once
+    its delivery lands. The head the judgement reads from the authority is theirs and
+    above the completion: the decision is kept, only its quoting version written before
+    the completion scrubbed. A worker's head, or a person's at the completion's instant,
+    keeps nothing: that decision, quoting Ana, goes."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP, written=written)
+    w.head_actors[f.key] = actor
+    w.decision_versions[f.key] = [
+        sw.version("r0", sw.SHIP, memory_versions=(BEFORE_NS,)),
+        sw.version("r1", sw.SHIP, current=True, memory_versions=(written,)),
+    ]
+    assert await _judge(w)
+    assert _purged(w) == ([] if kept else [f.key]) and _marked(w)
+    if kept:
+        assert w.kept_changes == [
+            ("restamp", f.key, (["r0"], [])),
+            ("scrub", f.key, {"r0": [BEFORE_NS]}),
+        ]
+    assert _counts(w) == [(0, 1, 0) if kept else (1, 0, 0)]
 
 
 @pytest.mark.parametrize("current", ["edited", "restored"])
@@ -340,26 +384,48 @@ async def test_a_purge_left_unconfirmed_holds_the_mark_and_goes_at_the_next_judg
     assert _counts(w) == [(1, 0, 0)]
 
 
-async def test_a_key_written_again_between_two_judgements_stays(
+async def test_a_confirmed_purge_is_recorded_and_not_purged_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One judgement purges d1 and leaves d2's purge unconfirmed, so the erasure stays
-    unmarked. A write then stores d1 again: the next judgement purges d2 by its record and
-    leaves d1, whose head stands at a version it never judged, and records it so; the one
-    after marks the erasure, d1 counted as kept."""
+    unmarked, and records d1's purge as confirmed. A write then stores d1 again: the next
+    judgement purges d2 alone, leaves the new d1, marks the erasure, and counts both as
+    purged, as the first judgement deleted d1's rows."""
     w = _world(monkeypatch)
     d1 = _mined(w, "d1", 1, sw.SHIP)
     d2 = _mined(w, "d2", 1, sw.SHIP)
     w.unconfirmed = {d2.key}
     assert not await _judge(w)
     assert w.purged_keys == [[d1.key, d2.key]] and not _marked(w)
+    assert _verdict(w, d1)["purged"] is True and "purged" not in _verdict(w, d2)
+    w.unconfirmed = set()
+    w.decision_heads[d1.key] = (TOMBSTONE, COMPLETED_NS + 9)
+    assert await _judge(w)
+    assert w.purged_keys == [[d1.key, d2.key], [d2.key]] and _marked(w)
+    assert w.decision_heads[d1.key] == (TOMBSTONE, COMPLETED_NS + 9)
+    assert _counts(w) == [(2, 0, 0)]
+
+
+async def test_a_key_written_again_after_its_purge_was_left_unconfirmed_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One judgement leaves d1's purge unconfirmed (its heads are gone) and confirms d2's.
+    A write then stores d1 again: the next judgement's purge finds d1's head at a version
+    it never judged, leaves it, records it as moved and leaves the erasure unmarked; the
+    one after marks it, d1 counted as kept."""
+    w = _world(monkeypatch)
+    d1 = _mined(w, "d1", 1, sw.SHIP)
+    d2 = _mined(w, "d2", 1, sw.SHIP)
+    w.unconfirmed = {d1.key}
+    assert not await _judge(w)
+    assert w.purged_keys == [[d1.key, d2.key]] and not _marked(w)
     w.unconfirmed = set()
     w.decision_heads[d1.key] = (TOMBSTONE, COMPLETED_NS + 9)
     assert not await _judge(w)
-    assert w.purged_keys == [[d1.key, d2.key], [d2.key]] and not _marked(w)
+    assert w.purged_keys == [[d1.key, d2.key]] and not _marked(w)
     assert _verdict(w, d1) == {"moved": True, "rev": 2}
     assert await _judge(w)
-    assert w.purged_keys == [[d1.key, d2.key], [d2.key], [d2.key]] and _marked(w)
+    assert w.purged_keys == [[d1.key, d2.key]] and _marked(w)
     assert w.decision_heads[d1.key] == (TOMBSTONE, COMPLETED_NS + 9)
     assert _counts(w) == [(1, 1, 0)]
 
@@ -387,8 +453,8 @@ async def test_a_decision_outside_the_reach_is_recorded_for_a_later_confirmation
 
 
 async def test_a_marked_erasure_is_not_judged_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A marked erasure reads nothing more and only writes its mark again, which heals
-    the ClickHouse copy the listing reads when only Postgres's insert landed."""
+    """An erasure another process marked after both listed it: the judgement records its
+    attempt, finds the mark, and reads and writes nothing more."""
     w = _world(monkeypatch)
     _mined(w, "d1", 1, sw.SHIP)
     w.item_store[(sw.ERASURE_ID, speaker_items.SHADOW_JUDGED, "", "")] = ""
@@ -457,6 +523,37 @@ async def test_one_erasures_failure_leaves_it_unmarked_while_the_pass_judges_the
     await recovery._judge_shadows(result)
     assert result.shadow_judged == 1 and failures == ["erasure.shadow_judge"]
     assert _purged(w) == [f.key] and _marked(w) and not _marked(w, str(bad["eid"]))
+    # Its attempt is recorded, so the next listing puts it behind those not yet begun.
+    attempt = (str(bad["eid"]), speaker_items.SHADOW_JUDGED, "", speaker_items.SHADOW_ATTEMPT)
+    assert attempt in w.item_store
+
+
+async def test_a_claim_another_run_holds_is_no_failure_of_the_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two copies of the pass overlap during a lease handover and list the same erasure:
+    the one that finds its saga's claim held leaves the judgement to the other and notes
+    no failure."""
+    failures: list[str] = []
+
+    async def unjudged(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+        return [_row()]
+
+    async def judge(org: str, erasure_id: str, row: Any) -> bool:
+        busy = speaker_saga.SpeakerRunBusy(
+            "another run of this speaker erasure is working",
+            holder=step_holder(erasure_id, "other-process"),
+            saga=erasure_id,
+        )
+        raise ErasureStepError("speaker.claim", busy)
+
+    monkeypatch.setattr(erasure_ledger, "unjudged_speaker_erasures", unjudged)
+    monkeypatch.setattr(speaker_saga, "judge_shadow", judge)
+    monkeypatch.setattr(recovery, "_shadow_listing_at", 0.0)
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": failures.append(what))
+    result = recovery.RecoveryResult()
+    await recovery._judge_shadows(result)
+    assert result.shadow_judged == 0 and failures == []
 
 
 @pytest.mark.parametrize("held", [False, True])
@@ -515,6 +612,62 @@ def test_the_audit_rows_counts_are_served_only_to_a_caller_who_reads_counts() ->
         "counts_withheld": True,
     }
     assert SHADOW_JUDGED_EVENT in CUT_EVENTS
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_audit_row_is_shown_where_its_erasures_started_row_is() -> None:
+    """The worker's row is one of the saga's rows by its erasure id: a reader from whom an
+    org-wide read hides a namespace the saga's scope names, or who cannot read a
+    collection it names, is served neither its `erasure.started` row nor this one."""
+    columns = "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id)"
+    setup = [
+        ddl("audit_log"),
+        f"{columns} VALUES ('erasure.started', {{org:String}}, '-', 'w', {{started:String}},"
+        " {rid:String})",
+        f"{columns} VALUES ({{event:String}}, {{org:String}}, '-', 'w', {{judged:String}},"
+        " {rid:String})",
+    ]
+    scope = json.dumps({"namespaces": ["sales", "col-research"]})
+    rows = {
+        "org": sw.ORG,
+        "rid": sw.ERASURE_ID,
+        "event": SHADOW_JUDGED_EVENT,
+        "started": json.dumps({"scope_type": "speaker", "scope_value": scope}),
+        "judged": json.dumps({"erasure_id": sw.ERASURE_ID, "scope_type": "speaker"}),
+    }
+
+    def shown(hidden: list[str], collections: list[str] | None) -> int:
+        term, params = erasure_rows_shown(sw.ORG, hidden, collections)
+        sql = (
+            "SELECT count() AS n FROM loom.audit_log WHERE org = {org:String}"
+            f" AND event_type = {{event:String}}{term}"
+        )
+        return int(run(setup, sql, {**rows, **params})[0]["n"])
+
+    assert SHADOW_JUDGED_EVENT in SAGA_EVENTS
+    assert shown([], None) == 1
+    assert shown([], ["col-research"]) == 1
+    assert shown(["support"], ["col-research"]) == 1
+    assert shown([], []) == 0
+    assert shown(["sales"], None) == 0
+
+
+async def test_the_postgres_listing_selects_the_ids_it_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`pg_ledger.completed_speaker_ids` binds the days and the mark's kind and answers the
+    ids its statement selects, as asyncpg returns them; the statement runs against a real
+    Postgres in tests/integration/test_erasure_ledger_fences_pg.py."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return selected(sql, [{"eid": uuid.UUID(sw.ERASURE_ID)}])
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    assert await pg_ledger.completed_speaker_ids(30, speaker_items.SHADOW_JUDGED) == [sw.ERASURE_ID]
+    [(sql, args)] = sent
+    assert outer_columns(sql) == {"eid"} and args == (30, speaker_items.SHADOW_JUDGED)
 
 
 def _request(

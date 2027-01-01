@@ -322,12 +322,13 @@ async def judge_cited(
     reach, for the caller to record, and the keys of those outside it that quote or name
     the person, each recorded for a later confirmation as `judge_decisions` records one it
     leaves. Decision statements: the caller purges, keeps and records what they answer."""
-    items, outside = await _judged(run, {k: hashes for k, (_of, hashes) in cited.items()})
-    left = {
-        k: _LeftDecision(quoting=quoting, sources=set(cited[k][0]), hashes=set(cited[k][1]))
-        for k, quoting in outside.items()
-    }
-    await record(run, await _left_decisions(run, left, runs))
+    with decision_reads():
+        items, outside = await _judged(run, {k: hashes for k, (_of, hashes) in cited.items()})
+        left = {
+            k: _LeftDecision(quoting=quoting, sources=set(cited[k][0]), hashes=set(cited[k][1]))
+            for k, quoting in outside.items()
+        }
+        await record(run, await _left_decisions(run, left, runs))
     return items, sorted(outside)
 
 

@@ -10,14 +10,17 @@ from typing import Any
 from server.core.ch_params import has_one_of
 from server.core.principals import COLLECTION_PREFIX
 
-# The rows a saga writes, each under its erasure id as `request_id`. `erasure.started`
-# comes first, and its subject's `scope_value` names the saga's namespaces.
+# The rows a saga writes, each under its erasure id as `request_id`, and the recovery
+# worker's row of a completed speaker saga's decisions judged again
+# (`erasure.shadow_judged`), filed the same way. `erasure.started` comes first, and its
+# subject's `scope_value` names the saga's namespaces.
 SAGA_EVENTS = (
     "erasure.started",
     "erasure.completed",
     "erasure.failed",
     "erasure.recovered",
     "erasure.abandoned",
+    "erasure.shadow_judged",
 )
 _SCOPE_TYPE = "JSONExtractString(subject, 'scope_type')"
 _SCOPE_VALUE = "JSONExtractString(subject, 'scope_value')"

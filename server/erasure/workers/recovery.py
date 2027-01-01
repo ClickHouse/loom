@@ -24,6 +24,7 @@ from server.erasure.domain.failure_reason import (
     caller_reason,
 )
 from server.erasure.domain.receipts import audit_subject, restamped
+from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import stamped
 from server.erasure.store.rows import LedgerRow, ResumeRow, VerifyColumns, census_kept
 from server.observability import audit, metrics_gauges
@@ -216,8 +217,9 @@ async def _judge_shadows(result: RecoveryResult) -> None:
     keeps failing never holds back the rest. Under the Postgres authority only those its
     ledger holds completed within its days, and its items hold unmarked, are listed, since
     a judgement writes items that go with its row there. One erasure's failure leaves it
-    to the next pass. A listing that finds none stops this process listing for
-    SHADOW_IDLE_S."""
+    to the next pass; a claim another run of its saga holds, as when two copies of the
+    pass overlap during a lease handover, counts as none. A listing that finds none stops
+    this process listing for SHADOW_IDLE_S."""
     global _shadow_listing_at
     from server.core import pg
     from server.erasure.app import speaker_saga
@@ -255,12 +257,23 @@ async def _judge_shadows(result: RecoveryResult) -> None:
             if await speaker_saga.judge_shadow(str(row["org"]), erasure_id, row):
                 result.shadow_judged += 1
         except Exception as e:  # noqa: BLE001 — one erasure's judgement never stops the rest
+            if _claim_held(e):
+                # Another run of the saga holds its claim: a copy of this pass while two
+                # overlap, whose judgement this one leaves to it.
+                log.info("erasure_recovery: erasure %s: another run holds it", erasure_id)
+                continue
             log.warning(
                 "erasure_recovery: erasure %s: decisions in the derived shadow not judged: %s",
                 erasure_id,
                 error_summary(e),
             )
             pass_context.note_failure(e, "erasure.shadow_judge")
+
+
+def _claim_held(e: BaseException) -> bool:
+    """Whether a judgement found its saga's claim held by another run of that saga."""
+    cause = getattr(e, "cause", None)
+    return isinstance(cause, StepClaimBusy) and cause.same_saga
 
 
 async def _recover_one(

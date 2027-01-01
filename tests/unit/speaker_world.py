@@ -421,7 +421,11 @@ class World:
     # for one not named. A purge takes both, and one handed the versions its caller read
     # refuses a key whose head stands at another (`decision_purge.HeadsMoved`).
     decision_heads: dict[MemoryKey, tuple[int | None, int | None]] = field(default_factory=dict)
-    # key -> the newest version a person wrote of a decision in the derived shadow
+    # key -> who wrote a decision's head under its other name; the extractor ('') for
+    # one not named
+    head_actors: dict[MemoryKey, str] = field(default_factory=dict)
+    # key -> the newest version a person wrote of a decision in ClickHouse's history of
+    # the derived shadow
     people_written: dict[MemoryKey, int] = field(default_factory=dict)
     # key -> its judgement over its versions; otherwise judged over `decision_versions`,
     # else as its pages found it, else as a decision with no record version (a read that
@@ -1127,11 +1131,17 @@ class World:
                 if k in w.decision_texts or w.decision_versions.get(k)
             }
 
-        async def head_versions(
-            org: str, keys: Sequence[MemoryKey]
-        ) -> dict[MemoryKey, tuple[int | None, int | None]]:
-            w.calls.append("head_versions")
-            return {k: w.decision_heads.get(k, (None, None)) for k in keys}
+        async def head_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Any]:
+            w.calls.append("head_rows")
+
+            def head(version: int | None, actor: str) -> speaker_decisions.Head | None:
+                return None if version is None else speaker_decisions.Head(version, actor)
+
+            out = {}
+            for k in keys:
+                at, there = w.decision_heads.get(k, (None, None))
+                out[k] = (head(at, ""), head(there, w.head_actors.get(k, "")))
+            return out
 
         async def written_since(
             org: str, keys: Collection[MemoryKey], since: int
@@ -1395,7 +1405,7 @@ class World:
         monkeypatch.setattr(speaker_decisions, "texts_of", texts_of)
         monkeypatch.setattr(speaker_decisions, "every_text_of", every_text_of)
         monkeypatch.setattr(speaker_decisions, "stored_rows", decision_rows)
-        monkeypatch.setattr(speaker_decisions, "head_versions", head_versions)
+        monkeypatch.setattr(speaker_decisions, "head_rows", head_rows)
         monkeypatch.setattr(speaker_decisions, "written_since", written_since)
         monkeypatch.setattr(outside_rows, "record", record_outside)
         monkeypatch.setattr(outside_rows, "for_person", for_person)

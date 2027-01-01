@@ -4087,28 +4087,30 @@ async def judge_shadow(org: str, erasure_id: str, row: Mapping[str, Any]) -> boo
     """A completed speaker erasure's decisions stored in a derived shadow, judged again
     once with what its items recorded: a build whose finder read a decision's row under
     the namespace's name alone never found one a labelled write moved into the shadow,
-    whose edges still serve and whose texts may still quote the person. Under the saga's
-    claim, the attempt recorded, then each page of the documents the preview record listed
-    in each scope namespace, and of the person's copies it matched in each mirror the
-    request includes (`_shadow_page`), then the keys judged settled (`_settle_shadow`),
-    then, once nothing is left, the `erasure.shadow_judged` audit row with its counts and
-    the mark (`SHADOW_JUDGED`, namespace and key ''). `row`: its ledger row, with when it
-    completed (`completed_s`). Answers whether it is marked; False while a purge waits or
-    a key was written since its judgement. The receipt stays as the saga wrote it."""
+    whose edges still serve and whose texts may still quote the person. The attempt
+    recorded first, so one that fails anywhere moves behind the rest in the listing; then,
+    under the saga's claim, each page of the documents the preview record listed in each
+    scope namespace, and of the person's copies it matched in each mirror the request
+    includes (`_shadow_page`), then the keys judged settled (`_settle_shadow`), then, once
+    nothing is left, the `erasure.shadow_judged` audit row with its counts and the mark
+    (`SHADOW_JUDGED`, namespace and key ''). `row`: its ledger row, with when it was
+    requested and when it completed (`completed_s`). Answers whether it is marked; False
+    while a purge waits or a key was written since its judgement. The receipt stays as
+    the saga wrote it."""
     from server.erasure.app.saga import RECOVERY_WORKER_ACTOR  # it imports this module
 
     completed_ns = int(row["completed_s"]) * 10**9
     mark: Item = (SHADOW_JUDGED, "", "", "")
+    attempt: Item = (SHADOW_JUDGED, "", speaker_items.SHADOW_ATTEMPT, "")
+    await speaker_items.insert_items(org, erasure_id, row["requested_at"], [attempt])
     async with saga_claim(org, erasure_id):
         run = await start_run(org, erasure_id, str(row["scope_value"]), row)
         with decision_reads():
             marked = await run.values(SHADOW_JUDGED, "", [""])
         if marked:
-            # Written again: the listing reads ClickHouse, whose copy an insert that failed
-            # after Postgres's missed.
-            await run.record([mark])
+            # Reached only when two processes listed the erasure and the other marked it
+            # first.
             return True
-        await run.record([(SHADOW_JUDGED, "", speaker_items.SHADOW_ATTEMPT, "")])
         for ns in run.namespaces:
             # A mirror's record holds the runs of the person's copies there, and no list.
             mirror = run.mirror(ns)
@@ -4145,8 +4147,10 @@ async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_
     the request removes, as `_below_the_head` judges a turn below a head. Each in the
     reach is recorded as found (or, with no record version and quoting the person, for
     the purge) and judged as `speaker.decisions` judges a found one (`_judge_page`), one a
-    person wrote since the erasure completed (`completed_ns`, the writer's clock) kept
-    with only its earlier quoting versions scrubbed; then recorded as `SHADOW_JUDGED` with
+    person wrote since the erasure completed (`completed_ns`, the writer's clock: a
+    version in the shadow's history or the authority's head there above it that neither
+    the extractor nor a worker wrote) kept with only its earlier quoting versions
+    scrubbed; then recorded as `SHADOW_JUDGED` with
     its verdict and the head versions read before the judgement, which its purge checks.
     One outside it that quotes or names the person is recorded for a later confirmation,
     and as `SHADOW_JUDGED` with no verdict. One edge read, one row read (two for the
@@ -4160,8 +4164,16 @@ async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_
         apart = sorted(k for k, r in rows.items() if r.namespace != k[0])
         if not apart:
             return
-        held = await speaker_decisions.head_versions(run.org, apart)
+        heads = await speaker_decisions.head_rows(run.org, apart)
         written = await speaker_decisions.written_since(run.org, apart, completed_ns)
+        # The authority's head also holds a person's write ClickHouse's history lacks yet.
+        written |= {
+            k
+            for k in apart
+            if speaker_decisions.purgeable(k)
+            and speaker_decisions.headed_by_a_person(heads[k], completed_ns)
+        }
+        held = {k: speaker_decisions.held_at(h) for k, h in heads.items()}
         runs = Runs(run)
         await runs.load((ns, e.source_uri) for k in apart for e in by_key[k])
     cited: dict[MemoryKey, tuple[list[Source], frozenset[str]]] = {}
@@ -4236,7 +4248,8 @@ async def _settle_shadow(run: SpeakerRun) -> dict[str, int] | None:
     version and copy under both names over the head versions its judgement read
     (`speaker_decisions.purge_held`), so a key written since is left and recorded as such;
     then each kept one's recorded changes written, and a purged one's people clear once
-    its purge is confirmed (`_keep`); then the cached answers of their namespaces dropped.
+    its purge is confirmed (`_keep`), each confirmed purge recorded so that no later
+    judgement purges the key again; then the cached answers of their namespaces dropped.
     Answers the counts of the keys purged, kept and recorded outside the reach, or None
     while a purge waits (its heads are gone, so only the record finds the key again) or a
     key was written since its judgement, which the next walk judges again."""
@@ -4272,12 +4285,16 @@ async def _settle_page(
     pkeys: frozenset[str],
     changed: set[str],
 ) -> Counter[str] | None:
-    """One namespace's page of `_settle_shadow`: its counts, a key written since its
-    judgement counted as kept, or None while a key of it waits. `changed` gains `ns` once
-    a purge or a keep may have changed its rows."""
+    """One namespace's page of `_settle_shadow`: its counts, or None while a key of it
+    waits. A key an earlier judgement's purge confirmed (`purged`) is counted purged and
+    not purged again; one written since its judgement (`moved`) is counted kept. Each key
+    whose purge is confirmed here is recorded as `purged` once the keeps are written, so
+    a keep that raises leaves the purge and the keep to the next judgement. `changed`
+    gains `ns` once a purge or a keep may have changed its rows."""
     counts: Counter[str] = Counter()
     reached = {k: v for k, v in verdicts.items() if not v.get("outside")}
-    mine = {k: v for k, v in reached.items() if not v.get("moved")}
+    done = [k for k, v in reached.items() if v.get("purged")]
+    mine = {k: v for k, v in reached.items() if not v.get("moved") and not v.get("purged")}
     counts["decisions_outside"] = len(verdicts) - len(reached)
     gone = [k for k, v in mine.items() if v.get("purge")]
     with decision_reads():
@@ -4291,17 +4308,20 @@ async def _settle_page(
         waiting, moved = await speaker_decisions.purge_held(
             run.org, gone, held, erasure_id=run.erasure_id
         )
-        await _record_verdicts(run, {k: {"moved": True} for k in moved})
     for k in mine:
         if k in waiting or k in moved or (value := kept.get(key_text(k))) is None:
             continue
         item = kept_of(k, value).written(purged=k in gone)
         if item.scrub or item.proposals or item.clear:
             await _keep(run.org, run.actor, item, pkeys)
+    confirmed = [k for k in gone if k not in waiting and k not in moved]
+    recorded = {k: {"moved": True} for k in moved}
+    recorded |= {k: {**mine[k], "purged": True} for k in confirmed}
+    await _record_verdicts(run, recorded)
     if waiting or moved:
         return None
-    counts["decisions_purged"] = len(gone)
-    counts["decisions_kept"] = len(reached) - len(gone)
+    counts["decisions_purged"] = len(done) + len(confirmed)
+    counts["decisions_kept"] = len(reached) - counts["decisions_purged"]
     return counts
 
 

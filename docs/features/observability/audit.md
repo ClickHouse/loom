@@ -386,7 +386,8 @@ person erasure's id once it judged that erasure's decisions in a derived shadow 
 ([speaker erasure](../../architecture/speaker-erasure.md#decisions-version-by-version)),
 is stored with the counts of the decisions it purged, kept and recorded outside the
 erasure's reach, and returned without them, with `counts_withheld: true`, by the same
-rule. A reader from whom an org-wide read hides a namespace is not served the row.
+rule. It is one of the saga's rows by its erasure id, served to a reader exactly where
+that erasure's `erasure.started` row is.
 
 A source purge's receipt, the `knowledge.source.copies_purged` row a revoked or removed
 source's purge files, is stored whole and cut by the same rule for a caller with a

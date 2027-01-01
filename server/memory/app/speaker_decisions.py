@@ -61,6 +61,7 @@ from server.memory.domain.lineage import (
     ERASURE_CAUSE,
     LineageEdge,
     MemoryKey,
+    written_by_a_person,
 )
 from server.memory.domain.provenance import pipeline_actor, strictest_of
 from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
@@ -488,32 +489,59 @@ async def purge(
     return left
 
 
-# A key's head versions as a judgement read them: under the namespace's name and under
-# its other name, None where it had none.
+@dataclass(frozen=True, slots=True)
+class Head:
+    """A key's newest row under one name as a judgement read it: its version and who
+    wrote it."""
+
+    version: int
+    actor: str
+
+
+# A key's heads under the namespace's name and under its other name, None where it had
+# none.
+Heads = tuple[Head | None, Head | None]
+# Their versions, which a purge over them checks (`purge_held`).
 HeldAt = tuple[int | None, int | None]
 
 
-async def head_versions(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, HeldAt]:
-    """key -> the version of its newest row under the namespace's name and under its other
-    name, tombstones and a move's tombstone included, None for none: what a purge over the
-    heads a judgement read checks (`purge_held`). Two row reads, decision statements."""
+async def head_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Heads]:
+    """key -> its newest row under the namespace's name and under its other name, read
+    from the memory authority, tombstones and a move's tombstone included: what a purge
+    over the heads a judgement read checks (`held_at`), and who wrote each. Two row reads,
+    decision statements."""
     idents = [(org, *k) for k in keys]
     with decision_reads():
         here = await memory_rows_by_identity_keys(idents, sequential=True, include_tombstoned=True)
     there = await decision_purge.rows_under_other_name(idents)
 
-    def version(row: MemoryRow | None) -> int | None:
-        return None if row is None else int(row.version)
+    def head(row: MemoryRow | None) -> Head | None:
+        return None if row is None else Head(int(row.version), row.actor)
 
-    return {
-        k: (version(here.get(i)), version(there.get(i))) for k, i in zip(keys, idents, strict=True)
-    }
+    return {k: (head(here.get(i)), head(there.get(i))) for k, i in zip(keys, idents, strict=True)}
+
+
+def held_at(heads: Heads) -> HeldAt:
+    """The versions of `heads`."""
+    return (
+        None if heads[0] is None else heads[0].version,
+        None if heads[1] is None else heads[1].version,
+    )
+
+
+def headed_by_a_person(heads: Heads, since: int) -> bool:
+    """Whether the key's head under its other name (the derived shadow) stands above
+    `since` and a person wrote it (`written_by_a_person`). Read from the memory authority,
+    it holds a person's write that ClickHouse's history may not hold yet."""
+    there = heads[1]
+    return there is not None and there.version > since and written_by_a_person(there.actor)
 
 
 async def written_since(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:
     """The extractor's decisions of `keys` whose history in the derived shadow holds a
     version a person wrote above `since` (`store.written_by_people`): one an erasure's
-    later judgement keeps as theirs. One history read a namespace, decision statements."""
+    later judgement keeps as theirs, with those `headed_by_a_person` says. One history
+    read a namespace, decision statements."""
     out: set[MemoryKey] = set()
     for namespace, page in sorted(by_namespace(set(keys)).items()):
         mine = [k for k in page if purgeable(k)]
