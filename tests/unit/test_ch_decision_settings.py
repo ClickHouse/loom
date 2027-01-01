@@ -341,6 +341,7 @@ from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
 from server.memory.domain.lineage import AUTHOR_UNREAD, EXTRACTOR_WRITER, LineageEdge
+from server.memory.domain.past_time import list_served_statuses
 from server.memory.domain.rollback import RollbackAction
 from server.memory.domain.search_types import RowKey
 from server.memory.store import (
@@ -3613,7 +3614,9 @@ async def _past_time_hidden_heads(client: _SettingsRecorder) -> None:
             up_to=None,
             since_s=0,
             margin_s=60,
-            listed=past_time_store.Listed(None, None, now),
+            listed=past_time_store.Listed(
+                None, None, now, list_served_statuses(), stated_dates_only=False
+            ),
             ch=client,  # type: ignore[arg-type]
         )
     assert len(client.sent) == 1

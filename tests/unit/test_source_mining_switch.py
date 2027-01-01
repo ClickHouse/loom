@@ -247,6 +247,7 @@ def test_a_mirrored_assigned_source_under_a_window_is_never_mined(
             None,
             {},
             windows={src.name: found[src.source_id]},
+            uncounted=frozenset(),
             op="knowledge.source.list",
         )
     )

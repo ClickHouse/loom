@@ -204,6 +204,8 @@ class _SearchState:
     # A unique method can be called through a local variable rather than
     # its declaring type. None records a collision in the same name lookup.
     java_methods: dict[str, tuple[str, str] | None] = dc_field(default_factory=dict)
+    # Other unique named functions, retained only until we check the script exports.
+    script_definitions: dict[str, dict[str, Any]] = dc_field(default_factory=dict)
     # Keep verified source together when it fits on the first page.
     body_group: tuple[str, ...] = ()
     # Only retained through first-page serving, to verify a split factory.
