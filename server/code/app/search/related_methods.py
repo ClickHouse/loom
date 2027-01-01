@@ -206,7 +206,7 @@ def _place(
     # A short page can fit the direct pair even when the supporting bodies are too large.
     group = priority or selected
     st.body_group = tuple(ranked[i].unit_id for i in order[:_FIRST_PAGE] if i in group)
-    st.supporting_ids = tuple(ranked[i].unit_id for i in selected if i not in group)
+    st.supporting_ids = tuple(ranked[i].unit_id for i in placement if i not in group)
     st.result.score_explanation_extra = f"related_methods={len(selected)}"
     return [
         ranked[j].model_copy(update={"score": ranked[i].score})

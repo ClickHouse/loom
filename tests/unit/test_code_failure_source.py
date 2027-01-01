@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
 import pytest
 
 from server.code.app.search.failure_source import select_failure
 from server.code.app.search.function_question import group_subject
 from server.code.app.search.related_methods import place_related
+from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import CodeSearchResult, _SearchState
-from server.code.domain.extract.chunker import continuation_prefix
-from server.code.domain.units import CodeUnit
+from server.code.domain.extract.chunker import chunk_file, continuation_prefix
+from server.code.domain.extract.lang_python import parse_python
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
 _QUESTION = (
     "I call parcel.route with a short postal code and no zone. "
@@ -146,6 +150,43 @@ def test_a_competing_raiser_or_class_keeps_the_order() -> None:
 
 
 @pytest.mark.parametrize(
+    "branch",
+    [
+        "if is_short(address.code): raise PostalCodeError(address.code)",
+        "if address.code.is_short(): raise PostalCodeError(address.code)",
+        "if len(address.code) < 3: raise PostalCodeError('short postal code')",
+    ],
+)
+def test_a_second_check_in_the_same_function_can_match_the_question(branch: str) -> None:
+    rows = _pool()
+    source = _RAISE.replace("    if address.zone", f"    {branch}\n    if address.zone")
+    rows[4] = _unit("validate", 30, source)
+    assert _helpers(rows, _QUESTION, []) == ()
+    rows[4].body = source.replace("short", "obsolete")
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+
+
+def test_a_qualified_raise_can_compete_with_the_imported_exception() -> None:
+    rows = _pool()
+    rows[1] = _unit(
+        "PostalCodeError", 1, rows[1].body, kind="class_skeleton", path="parcel/errors.py"
+    )
+    rows.append(
+        _unit(
+            "", 1, "from . import errors\nfrom .errors import PostalCodeError\n", kind="file_header"
+        )
+    )
+    rows[0] = _unit(
+        "route",
+        50,
+        "def route(address):\n"
+        "    if is_short(address.code): raise errors.PostalCodeError(address.code)\n"
+        "    return validate(address)\n",
+    )
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+@pytest.mark.parametrize(
     "body",
     [
         "    return 42\n",
@@ -166,12 +207,33 @@ def test_a_competing_raiser_or_class_keeps_the_order() -> None:
         "    try: return validate(address)\n    except: return None\n",
         "    try: return validate(address)\n    finally: return None\n",
         "    try: return validate(address)\n    finally: raise RuntimeError\n",
+        "    with contextlib.suppress(PostalCodeError): return validate(address)\n",
+        "    with suppress(ValueError): return validate(address)\n",
     ],
 )
 def test_the_public_function_can_rule_out_a_failure(body: str) -> None:
     rows = _pool()
     rows[0] = _unit("route", 1, "def route(address):\n" + body)
     assert _helpers(rows, _QUESTION, []) == ()
+
+
+@pytest.mark.parametrize(
+    ("base", "handler"), [("KeyError", "LookupError"), ("AddressError", "ValueError")]
+)
+def test_a_handler_can_catch_an_ancestor_of_the_declared_base(base: str, handler: str) -> None:
+    rows = _pool()
+    rows[1].body = rows[1].body.replace("ValueError", base)
+    rows.append(
+        _unit("AddressError", 3, "class AddressError(ValueError): pass\n", kind="class_skeleton")
+    )
+    rows[0] = _unit(
+        "route",
+        40,
+        f"def route(address):\n    try: return validate(address)\n    except {handler}: return None\n",
+    )
+    assert _helpers(rows, _QUESTION, []) == ()
+    rows[0].body = rows[0].body.replace(handler, "TypeError")
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
 
 
 def test_a_method_can_also_raise_the_error() -> None:
@@ -331,6 +393,38 @@ def test_an_explicit_export_can_point_to_a_different_module() -> None:
 
 
 @pytest.mark.parametrize(
+    "prefix",
+    ["from .wire import route\nfrom .shared import (\n", "from .wire import (\n    route,\n"],
+)
+def test_a_split_import_can_hide_a_conflicting_export(prefix: str) -> None:
+    path = "parcel/__init__.py"
+    source = prefix + "    Address,\n    DefaultShippingAddress,\n    Field,\n)\n"
+    pieces = chunk_file(parse_python(path, source.encode()))
+    rows = _pool()
+    rows.extend(_unit("", c.start_line, c.content, kind=c.kind, path=path) for c in pieces)
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+def test_a_nested_api_must_agree_with_the_named_packages_export() -> None:
+    rows = [
+        _unit(
+            u.symbol.split("::")[-1],
+            u.start_line,
+            u.body,
+            kind=u.kind,
+            path="parcel/shipping/rules.py",
+        )
+        for u in _pool()
+    ]
+    rows.append(
+        _unit("", 1, "from .wire import route\n", kind="file_header", path="parcel/__init__.py")
+    )
+    assert _helpers(rows, _QUESTION, []) == ()
+    rows[-1].body = "from .shipping.rules import route\n"
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+
+
+@pytest.mark.parametrize(
     "test",
     [
         "any(valid(address.zone) for address in others)",
@@ -393,7 +487,8 @@ def test_a_sibling_error_type_needs_an_explicit_import() -> None:
 @pytest.mark.parametrize("discarded", [True, False])
 @pytest.mark.parametrize("path", ["parcel/__init__.py", "parcel/rules.py"])
 def test_wildcard_after_an_export_can_replace_the_public_call(path: str, discarded: bool) -> None:
-    rows, hidden = _pool(), []
+    rows = _pool()
+    hidden: list[CodeUnit] = []
     rows.append(
         _unit("", 1, "from .rules import route\n", kind="file_header", path="parcel/__init__.py")
     )
@@ -484,6 +579,28 @@ def test_a_checked_argument_can_explain_the_failure_without_a_default() -> None:
     assert _helpers(rows, _QUESTION, []) == ()
 
 
+@pytest.mark.parametrize("exit_stmt", ["return fallback_route(address)", "raise MissingZoneError"])
+def test_an_exit_on_a_missing_field_does_not_supply_a_default(exit_stmt: str) -> None:
+    rows = _pool()
+    rows[4].body = _RAISE.replace("populate(address)", exit_stmt).replace(
+        "PostalCodeError(address.zone)", "PostalCodeError()"
+    )
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+@pytest.mark.parametrize("logged", [False, True])
+def test_a_helper_must_supply_the_field_unless_the_raise_names_it(logged: bool) -> None:
+    rows = _pool()
+    rows[4].body = _RAISE.replace("populate(address)", "log(address)")
+    if logged:
+        rows.append(_unit("log", 50, "def log(item): print(item.zone)\n"))
+    assert _helpers(rows, _QUESTION, []) == (4,)
+    rows[4].body = rows[4].body.replace("PostalCodeError(address.zone)", "PostalCodeError()")
+    assert _helpers(rows, _QUESTION, []) == ()
+    rows[4].body = rows[4].body.replace("log(address)", "address.zone = 'unknown'")
+    assert _helpers(rows, _QUESTION, []) == (4,)
+
+
 def test_a_constant_attribute_name_can_identify_a_default_writer() -> None:
     rows = _pool()
     rows[3].body = "def populate(item):\n    setattr(item, 'zone', region(item.code))\n"
@@ -541,6 +658,31 @@ async def test_a_complete_raise_split_across_two_results_keeps_its_helpers_on_pa
     result = await place_related(state, rows, _QUESTION, [tail])
     assert result == [rows[i] for i in (0, 5, 4, 3, 1, 2)]
     assert state.body_group == tuple(rows[i].unit_id for i in (5, 4, 3))
+
+
+async def test_a_direct_question_reserves_the_validator_and_its_inputs() -> None:
+    query = (
+        "Which exception does parcel.route raise for a short postal code and no zone, "
+        "and how is the zone derived?"
+    )
+    state = _state()
+    order = await place_related(state, _pool(), query, [])
+    cap = sum(map(estimate_unit_tokens, order))
+    assert budget_units(order, cap)[0][1].elided
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        state,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert state.result.units == order
 
 
 async def test_a_package_name_can_also_be_a_function_in_the_results() -> None:
