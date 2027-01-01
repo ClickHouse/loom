@@ -262,6 +262,15 @@ def merge_changes(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[
     return _ordered(list(merged.values()))
 
 
+def forget_changes(receipt: dict[str, Any], identities: set[str]) -> bool:
+    changed = False
+    for entry in receipt["installs"].values():
+        kept = [c for c in entry["changes"] if _identity(c) not in identities]
+        changed = changed or kept != entry["changes"]
+        entry["changes"] = kept
+    return changed
+
+
 def install_key(client: str, server_name: str) -> str:
     return client if server_name == "loom" else f"{client}/{server_name}"
 
@@ -471,6 +480,12 @@ class ReceiptRecorder:
         paths.update(hook_config(client) for client in HOOK_INSTALL_CLIENTS)
         self._resources.update(self._resource_paths())
         paths.update(self._resources)
+        paths.update(
+            Path(change["path"])
+            for _, entry in install_entries(self.receipt)
+            for change in entry["changes"]
+            if change["kind"] == "capture_wrapper"
+        )
         for path in paths:
             self._snapshot(path)
 
@@ -951,6 +966,56 @@ class ReceiptRecorder:
                 )
         return changes
 
+    def _removed_capture(self, clients: list[str], hook_failed: set[str]) -> set[str]:
+        from server.cli import install_hooks
+        from server.code.domain.clients import HOOK_INSTALL_CLIENTS
+
+        removed = set()
+
+        paths = {
+            install_hooks.hook_config(c)
+            for c in clients
+            if c in HOOK_INSTALL_CLIENTS and c not in hook_failed
+        }
+        for _, entry in install_entries(self.receipt):
+            current = None
+            for change in entry["changes"]:
+                path = Path(change["path"])
+                if path not in self._before or self._before[path] is None:
+                    continue
+                if change["kind"] == "capture_wrapper" and self._read_text(path) is None:
+                    removed.add(_identity(change))
+                elif (
+                    change["kind"] == "hook_entry" and change["role"] == "capture" and path in paths
+                ):
+                    if current is None:
+                        current = {
+                            _identity(c)
+                            for c in self._hook_changes(entry["client"], hook_failed=set())
+                        }
+                    if _identity(change) not in current and self._read_text(
+                        path
+                    ) != self._before_text(path):
+                        removed.add(_identity(change))
+        return removed
+
+    def rollback(self, after: dict[Path, str | None]) -> None:
+        for path, final in after.items():
+            before = self._before[path]
+            if self._read_text(path) != final or before == (
+                final.encode("utf-8") if final is not None else None
+            ):
+                continue
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                write_private(path, before.decode("utf-8"), newline="")
+        for directory in sorted(self._missing_dirs, key=lambda p: len(p.parts), reverse=True):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+
     def collect(
         self,
         clients: list[str],
@@ -969,7 +1034,7 @@ class ReceiptRecorder:
         )
         from server.code.domain.clients import HOOK_INSTALL_CLIENTS
 
-        changed = False
+        changed = forget_changes(self.receipt, self._removed_capture(clients, hook_failed))
         config_changes = self._shared_config_changes("", record_sessions=record_sessions)
         for client in clients:
             changes: list[dict[str, Any]] = []
@@ -1041,4 +1106,9 @@ class ReceiptRecorder:
                     "receipt",
                 )
             else:
-                save_receipt(self.receipt, self.path)
+                after = {path: self._read_text(path) for path in self._before}
+                try:
+                    save_receipt(self.receipt, self.path)
+                except OSError:
+                    self.rollback(after)
+                    raise

@@ -578,7 +578,7 @@ def test_install_reads_the_saved_token_and_the_shared_base_url(
     p = argparse.ArgumentParser()
     cli._add_install_flags(p)
     args = p.parse_args(["--client", "cursor", "--no-hook"])
-    assert args.server_url == "https://hosted.example"
+    assert args.server_url is None  # Defaults are resolved when the command runs.
     cfg = tmp_path / "cursor" / "mcp.json"
     monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     assert cli._cmd_install(args) == 0

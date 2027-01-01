@@ -77232,7 +77232,7 @@
        ],
        "dest": "server_url",
        "action": "_StoreAction",
-       "default": "http://localhost:7777",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,

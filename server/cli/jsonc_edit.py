@@ -210,7 +210,8 @@ def _cut_member(text: str, parent: _Object, member: _Member) -> str:
     at = parent.members.index(member)
     line = text.rfind("\n", 0, member.key_start)
     own_line = line >= 0 and not text[line + 1 : member.key_start].strip()
-    if not own_line and _parent_comments(text, parent, member):
+    trailing = text[member.value_end : member.comma_at] if member.comma_at is not None else ""
+    if (not own_line and _parent_comments(text, parent, member)) or re.search(r"//|/\*", trailing):
         return _cut_commented_member(text, parent, member)
     if own_line and line > 0 and text[line - 1] == "\r":
         line -= 1

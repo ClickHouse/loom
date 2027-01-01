@@ -25,6 +25,7 @@ from server.cli.install_receipt import (
     _identity,
     fingerprint,
     fingerprint_text,
+    forget_changes,
     hook_metadata,
     install_entries,
     load_receipt,
@@ -150,10 +151,14 @@ class _Run:
         self.verb = "would remove" if dry_run else "removed"
         self.message = ""
         self._consumers: list[str] | None = None
+        self._pending: dict[Path, set[str]] = {}
+        self.completed: set[str] = set()
+        self._kept_change = False
 
     def warn(self, text: str) -> None:
         print(f"WARNING ({self.client}): {text}", file=sys.stderr)
         self.plan.drift = True
+        self._kept_change = True
 
     def _line(self, key: str, line: str) -> None:
         if key not in self.plan.line_key:
@@ -267,6 +272,7 @@ class _Run:
             and parts[0] == "mcp_servers"
             and (path, parts[1]) in self.plan.kept_servers
         ):
+            self._kept_change = True
             return
         try:
             doc = tomllib.loads(text)
@@ -355,6 +361,8 @@ class _Run:
             if proc.returncode:
                 raise UninstallError(f"{cli} mcp remove exited {proc.returncode}; receipt was kept")
             remaining = self._refresh_cli_config(cli, path, name, key_path, value, text)
+            if remaining is _MISSING:
+                self.completed.add(_identity(change))
         else:
             remaining = value
         if remaining is not _MISSING:
@@ -435,7 +443,7 @@ class _Run:
             self.plan.texts[path] = updated
         else:
             updated = remove_toml_table(text, ("mcp_servers", name), include_children=True)
-            if updated == text:
+            if _nested(tomllib.loads(updated), ["mcp_servers", name]) is not _MISSING:
                 raise UninstallError(
                     f"{_tilde(path)}: server '{name}' has no removable table header; left as it is"
                 )
@@ -481,7 +489,8 @@ class _Run:
             and isinstance(entry.get("hooks"), list)
             and (
                 self._nested_command_indexes(entry, change)
-                or fingerprint(hook_metadata(entry)) == change.get("group_fingerprint")
+                or fingerprint(entry) not in change.get("other_fingerprints", [])
+                and fingerprint(hook_metadata(entry)) == change.get("group_fingerprint")
                 and not _missing_nested_hook(entry, change)
             )
         ]
@@ -587,6 +596,7 @@ class _Run:
 
     def _resource_in_use(self, path: Path, kind: str) -> bool:
         if self.plan.error:
+            self._kept_change = True
             return True
         try:
             if self._consumers is None:
@@ -604,6 +614,7 @@ class _Run:
                 f"{_tilde(path)} is still referenced; dependencies and receipt ownership were kept"
             )
         self.plan.kept_hooks = True
+        self._kept_change = True
         return True
 
     def _remove_wrapper(self, change: dict[str, Any]) -> None:
@@ -612,6 +623,7 @@ class _Run:
         if text is None:
             return
         if self.plan.kept_hooks:
+            self._kept_change = True
             return
         if self._resource_in_use(path, "capture_wrapper"):
             return
@@ -704,6 +716,7 @@ class _Run:
             self._remove_wrapper(change)
         elif kind in ("plugin_file", "bundle_file"):
             if kind == "bundle_file" and self.plan.drift:
+                self._kept_change = True
                 return
             self._remove_plugin(change)
 
@@ -747,9 +760,14 @@ class _Run:
 
     def _finish(self) -> None:
         changed = self._changed()
+        changed_paths = {path for path, _, _ in changed}
+        for path, identities in self._pending.items():
+            if path not in changed_paths:
+                self.completed.update(identities)
         if self.preview is not None:
             for path, original, final in changed:
                 self.preview.add(path, original, final, self.client)
+                self.completed.update(self._pending.get(path, set()))
             for line in self.plan.lines:
                 self.preview.note(line)
                 if not self.diff:
@@ -761,6 +779,7 @@ class _Run:
                     path.unlink(missing_ok=True)
                 else:
                     write_private(path, final, newline="")
+                self.completed.update(self._pending.get(path, set()))
         for line in self.plan.lines:
             print(line)
 
@@ -769,11 +788,18 @@ class _Run:
             self._preflight()
             ordered = sorted(self.changes, key=lambda c: _ORDER.get(str(c.get("kind", "")), 50))
             for change in ordered:
+                self._kept_change = False
                 self._apply_change(change)
+                if not self._kept_change and change["kind"] != "bundle":
+                    path = Path(change["path"])
+                    self._pending.setdefault(path, set()).add(_identity(change))
             self._finish()
         except (OSError, UninstallError) as e:
             self.message = str(e)
             raise
+        finally:
+            if self.client != "config":
+                forget_changes(self.receipt, self.completed)
 
 
 def _clean_config(
@@ -1080,6 +1106,12 @@ def _uninstall_selected(
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
     entries, requested, selected = _select_entries(receipt, clients, all_clients, name)
+    directories = {
+        Path(directory)
+        for _, entry in selected
+        for change in entry.get("changes", [])
+        for directory in change.get("created_dirs", [])
+    }
     selected_keys = {key for key, _ in selected}
     remaining = {
         key: entry for key, entry in receipt.get("installs", {}).items() if key not in selected_keys
@@ -1093,7 +1125,7 @@ def _uninstall_selected(
     selected_clients = {entry.get("client") for _, entry in selected}
     _report_missing(requested, receipt_clients, selected_clients)
     pending_config = None
-    if (last or purge_config) and not drift and not failed:
+    if selected and (last or purge_config) and not drift and not failed:
         _, cfg_drift, cfg_message = _clean_config(
             receipt, dry_run=dry_run, diff=diff, force=force, preview=preview
         )
@@ -1119,12 +1151,6 @@ def _uninstall_selected(
         print(f"ERROR: could not save install receipt ({exc})", file=sys.stderr)
         failed = True
     if not dry_run:
-        directories = {
-            Path(directory)
-            for _, entry in selected
-            for change in entry.get("changes", [])
-            for directory in change.get("created_dirs", [])
-        }
         for directory in sorted(directories, key=lambda path: len(path.parts), reverse=True):
             try:
                 directory.rmdir()

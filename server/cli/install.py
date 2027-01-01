@@ -830,7 +830,7 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
     )
     p_install.add_argument(
         "--server-url",
-        default=default_base_url(),
+        default=None,
         help=f"Loom server URL (default LOOM_BASE_URL, else {DEFAULT_BASE_URL}).",
     )
     p_install.add_argument(
@@ -970,7 +970,12 @@ def _check_install_conflicts(
     planned_args.dry_run = True
     planned_args._blocked_mcp = set()
     try:
-        _validate_parent_sections(clients)
+        for client in clients:
+            try:
+                _validate_parent_sections([client])
+            except (OSError, ValueError) as exc:
+                planned_args._blocked_mcp.add(client)
+                print(f"ERROR ({client}): {redact_text(str(exc), (token,))}", file=sys.stderr)
         for _attempt in range(2):
             recorder = ReceiptRecorder(preview=InstallPreview())
             recorder.snapshot_paths(clients)
@@ -1010,8 +1015,6 @@ def _check_install_conflicts(
             force=bool(getattr(args, "force", False)),
         )
     except (OSError, ValueError, ReceiptError) as exc:
-        from server.cli.install_diff import redact_text
-
         print(
             f"ERROR: could not check install ownership ({redact_text(str(exc), (token,))})",
             file=sys.stderr,
@@ -1069,6 +1072,8 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if getattr(args, "remove", False):
         return _cmd_remove(args)
     args.name = getattr(args, "name", None) or "loom"
+    implicit_url = getattr(args, "server_url", None) is None
+    args.server_url = getattr(args, "server_url", None) or default_base_url()
     if getattr(args, "diff", False):
         return _cmd_install_diff(args)
     if agent_mode():
@@ -1115,6 +1120,14 @@ def _cmd_install(args: argparse.Namespace) -> int:
     _install_decisions(args, token, clients, hook)
     try:
         with install_lock(dry_run=args.dry_run):
+            if (implicit_url and default_base_url() != args.server_url) or (
+                args.token is None and resolve_token(None)[0] != token
+            ):
+                print(
+                    "ERROR: saved connection settings changed while prompting; retry install",
+                    file=sys.stderr,
+                )
+                return 1
             return _install_selected(args, token, clients, hook)
     except InstallLockError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -1246,11 +1259,12 @@ def _perform_install(
         chosen = install_hooks.chosen_clients(
             clients, named=bool(args.client), hook=hook, dry_run=args.dry_run, carried=carried
         )
+    chosen = [client for client in chosen if client in active]
     # Cursor's capture is an entry in its hooks.json, which only a run that installs its
     # hook writes or removes; on Windows neither installs.
     if (
         record_sessions is not None
-        and "cursor" in clients
+        and "cursor" in active
         and "cursor" not in chosen
         and sys.platform != "win32"
         and record_sessions != install_hooks.cursor_capture_installed()
@@ -1268,7 +1282,7 @@ def _perform_install(
     config, capture_ok = _capture_codex(args, token, active, sessions, preview)
     hook_failed = set(
         install_hooks.install_hooks(
-            clients,
+            active,
             chosen,
             server_url=args.server_url,
             token=token,

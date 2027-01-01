@@ -371,3 +371,43 @@ def test_preview_does_not_alter_or_replace_an_active_lock(home: Path, flag: str)
         _finish(process, release=True)
     finally:
         _stop(process)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("changed", ["url", "token"])
+def test_prompt_refuses_changed_implicit_connection(
+    home: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool, changed: str
+) -> None:
+    import json
+
+    monkeypatch.delenv("LOOM_BASE_URL", raising=False)
+    monkeypatch.delenv("LOOM_API_KEY", raising=False)
+    config = home / ".loom/config.json"
+    config.parent.mkdir(parents=True)
+    saved = {"url": "https://loom.test", "token": "lock-test-token"}
+    config.write_text(json.dumps(saved))
+    parser = argparse.ArgumentParser()
+    install._add_install_flags(parser)
+    flags = ["--server-url", saved["url"], "--token", saved["token"]] if explicit else []
+    args = parser.parse_args(["--client", "vscode", "--no-hook", "--no-record-sessions", *flags])
+
+    def rotate(*args):
+        # A separate process acquires the installer lock while the prompt is open.
+        code = """
+import json, sys
+from pathlib import Path
+from server.cli.install_lock import install_lock
+with install_lock(dry_run=False):
+    path = Path.home() / '.loom/config.json'
+    saved = json.loads(path.read_text())
+    saved[sys.argv[1]] = sys.argv[2]
+    path.write_text(json.dumps(saved))
+"""
+        value = "https://new.test" if changed == "url" else "new-token"
+        subprocess.run([sys.executable, "-c", code, changed, value], check=True, timeout=20)
+        saved[changed] = value
+
+    monkeypatch.setattr(install, "_install_decisions", rotate)
+    assert install._cmd_install(args) == (0 if explicit else 1)
+    assert json.loads(config.read_text()) == saved
+    assert install.resolve_install_path("vscode").exists() is explicit
