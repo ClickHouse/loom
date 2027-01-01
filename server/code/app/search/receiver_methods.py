@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from server.code.app.search.python_bindings import (
     binding_counts,
@@ -235,6 +235,8 @@ def _unchanged(
     methods: dict[str, list[int]],
     chain: list[_Function],
     hidden: Sequence[CodeUnit],
+    *,
+    read_method: Callable[[CodeUnit], _Function | None] = _method,
 ) -> bool:
     # An earlier method or the constructor can replace a later call's target.
     names = {f.name for f in chain}
@@ -262,7 +264,7 @@ def _unchanged(
     ):
         return False
     for i in indices:
-        if not (other := _method(ranked[i])):
+        if not (other := read_method(ranked[i])):
             return False
         chain = [*chain, other]
     return not any(writes_attribute(ast.walk(fn), names) for fn in chain)
