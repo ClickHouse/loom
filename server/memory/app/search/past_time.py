@@ -728,6 +728,7 @@ async def _private_hits(
         window=read.window,
         started_s=started_s,
         narrow=NARROW_SEARCH,
+        list_rule=None,
         judged=read.judged,
     )
     read = replace(read, left_out=read.left_out + behind)

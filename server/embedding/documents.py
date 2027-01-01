@@ -67,9 +67,9 @@ async def embed_shrinking(
     """One stored vector for `text` (`embed_many`: the raw text, as ingest
     stores it; `embed` is the query path and normalises), halving the input on
     a provider "too long" rejection, each halving counted as a cut of `path`.
-    Provider-driven on purpose: the local token counter degrades to
-    len//4 without tiktoken and undercounts hex-heavy SQL threefold, so only
-    the provider knows the true length. The first try is the text cut to the
+    Provider-driven on purpose: Loom counts with cl100k or a local model's
+    tokenizer, which need not be the provider's, so only the provider knows the
+    true length. The first try is the text cut to the
     embedder's own limit (`fit_inputs`). Non-length errors propagate at once. `stored`:
     where the text is stored."""
     with embedding_route.storing(*stored):
