@@ -211,8 +211,6 @@ _EDGE_RANK: Final = {"live": 0, "kept": 1, "refused": 2}
 
 Row = MemoryRow | Mapping[str, Any]
 _IDENTITY: Final = ("namespace", "agent", "user_id", "session_id", "memory_key")
-# (namespace, agent, user_id, session_id, memory_key, memory_id): the stored row a row is.
-RowAt = tuple[str, str, str, str, str, str]
 DocAddress = tuple[str, str]  # (doc_namespace, source_uri)
 
 
@@ -2456,21 +2454,10 @@ async def apply_page_trust(
     declared = declared_trust_fields(*{type(m) for m, _r in pairs})
     want = declared if want is None else declared & want
     found = await trust_by_row(org, [r for _m, r in pairs], want=want, timeout_s=timeout_s)
-    for model, row in pairs:
-        t = trust_of(found, row)
+    for (model, row), t in zip(pairs, found, strict=True):
         if t is not None and not serves_high_value and _value_withheld(row):
             t = without_words(t)
         apply_trust(model, t)
-
-
-def row_at(row: Row) -> RowAt:
-    """The stored row `row` is: its name, writer, key and memory id."""
-    return (*_key(row), str(_field(row, "memory_id")))
-
-
-def trust_of(found: Mapping[RowAt, TrustFields], row: Row) -> TrustFields | None:
-    """The trust fields `trust_by_row` read of `row`, if any."""
-    return found.get(row_at(row))
 
 
 async def trust_by_row(
@@ -2480,45 +2467,50 @@ async def trust_by_row(
     with_links: bool = False,
     want: frozenset[str] | None = None,
     timeout_s: float | None = None,
-) -> dict[RowAt, TrustFields]:
-    """The stored row (`row_at`) -> the trust fields of each decision among `rows`, as
-    `trust_fields` reads them. `trust_fields` answers by memory id, and one id can name
-    several stored rows on one page: a person's kept version in the derived shadow beside
-    the shared row, and a copy a namespace restored into itself under another agent holds
-    beside its original. So `rows` are read in calls that each hold one stored row of an
-    id (`_id_rounds`), side by side, each within `timeout_s`: each row takes its own
-    fields, those a read of it alone answers, never those of another writer's row or of
-    one under the other name."""
+) -> list[TrustFields | None]:
+    """The trust fields of each of `rows`, in order, as `trust_fields` reads them: None for
+    a row that is no decision or whose fields were not read. `trust_fields` answers by
+    memory id, and one id can name several stored rows on one page: a person's kept
+    version in the derived shadow beside the shared row, and a copy a namespace restored
+    into itself under another agent holds beside its original. So `rows` are read in calls
+    that each hold one stored row of an id (`_id_rounds`), side by side, each within
+    `timeout_s`: each row takes its own fields, those a read of it alone answers, never
+    those of another writer's row or of one under the other name."""
     rounds = _id_rounds(rows)
     found = await asyncio.gather(
         *(
-            trust_fields(org, part, with_links=with_links, want=want, timeout_s=timeout_s)
+            trust_fields(
+                org,
+                [rows[i] for i in part],
+                with_links=with_links,
+                want=want,
+                timeout_s=timeout_s,
+            )
             for part in rounds
         )
     )
-    return {
-        row_at(r): t
-        for part, fields in zip(rounds, found, strict=True)
-        for r in part
-        if (t := fields.get(str(_field(r, "memory_id")))) is not None
-    }
+    out: list[TrustFields | None] = [None] * len(rows)
+    for part, fields in zip(rounds, found, strict=True):
+        for i in part:
+            out[i] = fields.get(str(_field(rows[i], "memory_id")))
+    return out
 
 
-def _id_rounds(rows: Sequence[Row]) -> list[list[Row]]:
-    """`rows` in rounds that each hold one stored row (`row_at`) of a memory id, in order:
-    one round for a page whose ids each name one stored row, a round more for each further
-    stored row of an id, under the other name or of another writer. Two rows of one stored
-    row share a round."""
-    rounds: list[list[Row]] = []
-    held: list[dict[str, RowAt]] = []  # each round's memory id -> its stored row
-    for row in rows:
-        at = row_at(row)
-        n = next((n for n, ids in enumerate(held) if ids.get(at[-1], at) == at), len(rounds))
+def _id_rounds(rows: Sequence[Row]) -> list[list[int]]:
+    """The indexes of `rows` in rounds that each hold one stored row of a memory id (its
+    name, writer and key, `_key`), in order: one round for a page whose ids each name one
+    stored row, a round more for each further stored row of an id, under the other name or
+    of another writer. Two rows of one stored row share a round."""
+    rounds: list[list[int]] = []
+    held: list[dict[str, MemoryKey]] = []  # each round's memory id -> its stored row
+    for i, row in enumerate(rows):
+        mid, key = str(_field(row, "memory_id")), _key(row)
+        n = next((n for n, ids in enumerate(held) if ids.get(mid, key) == key), len(rounds))
         if n == len(rounds):
             rounds.append([])
             held.append({})
-        held[n][at[-1]] = at
-        rounds[n].append(row)
+        held[n][mid] = key
+        rounds[n].append(i)
     return rounds
 
 
@@ -2791,7 +2783,6 @@ __all__ = [
     "ReviewChoice",
     "ReviewOffer",
     "ReviewTexts",
-    "RowAt",
     "RowTrust",
     "TrustFields",
     "Versions",
@@ -2819,7 +2810,6 @@ __all__ = [
     "review_choice",
     "review_offer",
     "review_versions",
-    "row_at",
     "row_facts",
     "row_trust",
     "served_flags",
@@ -2829,7 +2819,6 @@ __all__ = [
     "took_part",
     "trust_by_row",
     "trust_fields",
-    "trust_of",
     "unread_row_origins",
     "wanted_trust_fields",
     "without_words",

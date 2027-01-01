@@ -440,32 +440,28 @@ async def test_the_stack_gives_a_copy_under_another_writer_its_own_trust_fields(
 # ------------------------------------------------------------------ context.pack
 
 
-async def test_a_packs_decision_hit_and_its_copy_under_another_writer_each_take_their_own_trust(
+async def test_a_packs_listed_decision_and_its_copy_under_another_writer_each_take_their_own_trust(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two recalled hits of one decision id under two agents, as a namespace restored into
-    itself under another agent holds them. Fails when their trust fields are read in one
+    """A pack lists a decision and its copy under another agent, which holds its id, as a
+    namespace restored into itself under another agent leaves them: each takes the trust
+    fields of its own row, in a call of its own. Fails when the listing's trust read is one
     call, which answers by id, so one row's origin serves both."""
-    from server.memory.api.models_context import ContextPackInput
-    from server.memory.api.models_search import _MemorySearchHit
 
-    def recalled(agent: str) -> _MemorySearchHit:
-        hit = _MemorySearchHit(
-            memory_key="store",
-            memory_type="decision",
-            content_excerpt="",
-            distance=0,
-            similarity=1,
-            version=3,
-        )
-        hit._row_identity, hit._memory_id = (agent, "-", "-"), "m1"
-        return hit
+    async def states(org: str, rows: list[Any], **_: Any) -> list[Any]:
+        return ["not_applicable"] * len(rows)
 
+    async def notes(org: str, rows: list[Any], **_: Any) -> list[Any]:
+        return [None] * len(rows)
+
+    for name in ("guidance_code_states", "guidance_source_states", "guidance_event_flags"):
+        monkeypatch.setattr(stack, name, states if "states" in name else notes)
+    monkeypatch.setattr(stack, "row_flags", notes)
     calls = _writer_trust(monkeypatch)
-    hits = [recalled("agent:restorer"), recalled("loom-decisions")]
-    asked = ContextPackInput(org="o", namespace="eng", agent="a")
-    found = await context_pack._decision_trust(asked, hits)
-    assert [t.origin if t else None for t in found] == ["recorded", "meeting"]
+    original = _decision_row()
+    copy = original.model_copy(update={"agent": "agent:restorer"})
+    listed = await context_pack._listed_guidance("o", [copy, original])
+    assert [t.origin if t else None for t in listed.trust] == ["recorded", "meeting"]
     assert calls == [["agent:restorer"], ["loom-decisions"]]
 
 

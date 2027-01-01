@@ -26,13 +26,10 @@ from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.decision_trust import (
     GUIDANCE_WIRE,
     ROW_PEOPLE_WIRE,
-    RowAt,
     TrustFields,
     apply_trust,
     facts_of,
-    skipped,
     trust_by_row,
-    trust_of,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.for_file import current_file_rows
@@ -98,9 +95,10 @@ async def recall_guidance_for_rows(
     org: str, rows: list[dict[str, Any]], *, procedure_statuses: list[str] | None = None
 ) -> list[UseGuidance]:
     """Project guidance from the authorized revisions whose bodies supply recall. Reads
-    no event and no upstream note: for procedures, which are never out of date by one."""
+    no event, no upstream note and no trust field: for procedures, which are never out of
+    date by one and are no decisions."""
     read = await _recall_guidance(
-        org, rows, procedure_statuses, _none(rows), _none(rows), skipped({})
+        org, rows, procedure_statuses, _none(rows), _none(rows), _none(rows)
     )
     return read.guidance
 
@@ -136,7 +134,7 @@ async def recall_guidance_with_events(
 
 
 async def _none(rows: list[dict[str, Any]]) -> list[Any]:
-    """The event flags or upstream notes of a read that asks for none."""
+    """The event flags, upstream notes or trust fields of a read that asks for none."""
     return [None] * len(rows)
 
 
@@ -146,13 +144,13 @@ async def _recall_guidance(
     procedure_statuses: list[str] | None,
     event_read: Awaitable[list[EventFlag | None]],
     upstream_read: Awaitable[list[tuple[str, UpstreamFlag | None]] | list[None]],
-    trust_read: Awaitable[dict[RowAt, TrustFields]],
+    trust_read: Awaitable[list[TrustFields | None]],
     namespace: str = "",
 ) -> RecallGuidance:
     """`namespace`: the one the listing addresses, whose definitions saved for the whole
     of it read their dispute beside the other reads (`dispute_mark.row_marks`); with
     none, a definition reads `unknown`."""
-    code_states, source_states, flags, upstream, trust, marks = await asyncio.gather(
+    code_states, source_states, flags, upstream, trusted, marks = await asyncio.gather(
         guidance_code_states(org, rows),
         guidance_source_states(org, rows),
         event_read,
@@ -166,7 +164,6 @@ async def _recall_guidance(
         else [procedure_status_for_row(row) for row in rows]
     )
     notes = [u or ("not_applicable", None) for u in upstream]
-    trusted = [trust_of(trust, row) for row in rows]
     guidance = [
         dispute_mark.marked(
             guidance_for_row(

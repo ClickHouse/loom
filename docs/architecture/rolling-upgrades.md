@@ -37610,12 +37610,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       The trust read answers by memory id, and one id can name two stored rows on a page: a
       copy a namespace restored into itself under another agent holds beside its original,
       and a person's kept version beside the shared row. N reads a page's trust fields in
-      one call per stored row of an id, by its name and writer, on every page read
-      (`memory.list`, search, `context.pack`, `memory.for_file`, `memory.stack` and the
+      one call for a page whose ids each name one stored row, plus one for each further
+      stored row of an id, by its name and writer, on every page read (`memory.list`,
+      search, the rows `context.pack` lists, `memory.for_file`, `memory.stack` and the
       others), so each row takes the origin, quote, check flags, confirmation and people a
-      read of it alone answers. N-1 splits a page by name alone, and reads the hits of
-      search and `context.pack` and the rows of `memory.for_file` and `memory.stack` in one
-      call, so while both builds serve, a page N-1 answers can give such a copy its
+      read of it alone answers. N-1 splits a page by name alone, and reads search hits and
+      the rows of `memory.for_file` and `memory.stack`, through which `context.pack` lists
+      its rows, in one call, so while both builds serve, a page N-1 answers can give such a copy its
       original's origin, quote and check flags, or the original the people of the copy's
       record, until N-1 stops serving. N sends a trust call's statements once more for each
       further stored row of an id on the page, where N-1 sent one call, or one per name.

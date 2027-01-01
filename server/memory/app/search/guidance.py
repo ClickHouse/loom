@@ -27,7 +27,6 @@ from server.memory.app.decision_trust import (
     declared_trust_fields,
     facts_of,
     trust_by_row,
-    trust_of,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.protected_marks import mark_protected
@@ -454,7 +453,7 @@ async def _hit_trust(
         want=_QUOTED_HIT_TRUST if quotes else _HIT_TRUST,
         timeout_s=timeout_s,
     )
-    by_hit = {i: t for i, r in rows.items() if (t := trust_of(trust, r)) is not None}
+    by_hit = {i: t for i, t in zip(rows, trust, strict=True) if t is not None}
     if quotes:
         for i, t in by_hit.items():
             hits[i]._quote = t

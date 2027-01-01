@@ -5995,9 +5995,10 @@ beside the read of every record whatever it holds, so the record reads a review 
 on no record its caller does not read. The trust read answers by id, and one id can name
 two stored rows on a page: a person's kept version beside the shared row, which keeps that
 row's id, and a copy a namespace restored into itself under another agent holds beside its
-original. So every page read of trust fields (`memory.list`, search, `context.pack`,
-`memory.for_file`, `memory.stack` and the others) reads a page in one call per stored row
-of an id, by its name and writer, side by side, each within the page's bound
+original. So every page read of trust fields (`memory.list`, search, the rows
+`context.pack` lists, `memory.for_file`, `memory.stack` and the others) reads one call for
+a page whose ids each name one stored row, plus one for each further stored row of an id,
+by its name and writer, side by side, each within the page's bound
 (`decision_trust.trust_by_row`): each row takes the fields a read of it alone answers. A
 row read without the head's columns, as a `conflicts.list` row is, has its records read
 beside its head, with its own version, and again with its head's only when the head is
@@ -9462,8 +9463,8 @@ test fails any function under `server/` that calls `pair_of` without either.
   ([reading labelled rows](#reading-labelled-rows)).
   `namespace.worklist` lists each stored version that waits, so it can list both too, and
   every read beside its ranking keys an item by the name its row is stored in
-  (`Listed.namespace`): its trust fields (`decision_trust.trust_by_row` reads a page whose
-  id names two stored rows in one call per stored row), its kind state (the head of its
+  (`Listed.namespace`): its trust fields (`decision_trust.trust_by_row` reads one call,
+  plus one for each further stored row of an id), its kind state (the head of its
   whole identity under that name, `reads.kind_state_heads`), its served reads (the ledger's
   reads of the copies of its key stored under that name, `served.by_key_sql` with `by_name`)
   and its changed evidence (the curator's citing rows by id, name and key). A mined decision
