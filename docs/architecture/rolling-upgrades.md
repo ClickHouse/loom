@@ -35336,20 +35336,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1339. **A `memory.record.conflicts` statement that the erasure fence sends over the
       records holds the request's store figures back** (no migration, setting, stored
       form or wire field; `record_admission.admit_fenced_conflicts`). While the erasure
-      ledger names a user or holds the decision extractor's records, the conflict
-      statement judges both records of every row by reading the namespace's records.
-      Before it sends that statement, N holds the request's store figures back by its
-      scope (`request_work.withhold_store_parts_under`): always under a scope whose
-      condition reads a label column, and under the plain filter in an org that may hold
-      a labelled row, so its `Server-Timing` carries no `ch` part and its ledger row no
-      `out_ch_*`. N-1 holds them back only under a scope that leaves out rows of the
-      namespace, so while both serve, the figures N-1 reports for such a request grow
-      with a record of the namespace's derived shadow sorted beside its records. A
-      request the ledger names no such erasure for reads the conflict rows alone and
-      keeps its figures on both builds. Both builds answer the same body, send the same
-      statements and write the same rows, so a rollback needs no step, and the upgrade
-      needs no operator step. `tests/unit/test_record_conflicts_label_scope.py` checks
-      N's side; the mixed-version gate does not check this rule.
+      ledger names a user or holds an erasure of a person's words whose decisions reach
+      the namespace, the conflict statement judges both records of every row by reading
+      the namespace's records. Before it sends that statement, N holds the request's
+      store figures back by its scope (`request_work.withhold_store_parts_under`): always
+      under a scope whose condition reads a label column, and under the plain filter in
+      an org that may hold a labelled row, so its `Server-Timing` carries no `ch` part
+      and its ledger row no `out_ch_*`. N-1 holds them back only under a scope that
+      leaves out rows of the namespace, so while both serve, the figures N-1 reports for
+      such a request grow with a record of the namespace's derived shadow sorted beside
+      its records. A request whose condition leaves out no row of the namespace, while
+      the ledger holds no such erasure, reads the conflict rows alone and keeps its
+      figures. Both builds answer the same body, send the same statements and write the
+      same rows, so a rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

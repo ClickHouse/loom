@@ -512,17 +512,17 @@ async def test_a_conflict_of_the_extractors_record_answers_as_never_written_unde
 async def test_a_fenced_conflict_read_holds_its_figures_back_beside_a_shadow_record(
     world: Build, monkeypatch: pytest.MonkeyPatch, scope: LabelScope, fence: past_time.Fence
 ) -> None:
-    """While the erasure ledger names a user or holds the decision extractor's records, the
-    conflict statement judges the rows' records, reading the namespace's records under
-    the plain filter, or under a scope that reads a set of the derived shadow and leaves
-    out no row of the namespace. Once the records' part merges, the granule at the edge of
-    the namespace's records holds a record of its shadow under a set the reader does not
-    read, and the statement reads it with them. In an org that may hold a labelled row,
-    the request beside that record answers as beside none, the same rows and `truncated`,
-    and holds its store figures back, which the statement's rows read would tell apart.
-    With no fence, the read takes the conflict rows alone, none of which a shadow holds,
-    and keeps its figures. Fails when the fenced read keeps its figures, as it did when
-    only a scope that leaves out rows of the namespace held them back."""
+    """While the erasure ledger names a user or holds an erasure of a person's words whose
+    decisions reach the namespace, the conflict statement judges the rows' records,
+    reading the namespace's records under the plain filter, or under a scope that reads a
+    set of the derived shadow and leaves out no row of the namespace. Once the records'
+    part merges, the granule at the edge of the namespace's records holds a record of its
+    shadow under a set the reader does not read, and the statement reads it with them. In
+    an org that may hold a labelled row, the request beside that record answers as beside
+    none, the same rows and `truncated`, and holds its store figures back, which the
+    statement's rows read would tell apart. With no fence, the read takes the conflict
+    rows alone, none of which a shadow holds, and keeps its figures. Fails when the fenced
+    read keeps its figures."""
 
     async def possible(org: str) -> bool:
         return True
@@ -546,21 +546,25 @@ async def test_a_fenced_conflict_read_holds_its_figures_back_beside_a_shadow_rec
     assert reads[True] > reads[False]
 
 
-async def test_a_fenced_conflict_read_keeps_its_figures_in_an_org_with_no_labelled_row(
-    world: Build, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("scope", [PLAIN, SET_READER], ids=["plain", "a shadow set"])
+async def test_where_the_org_check_finds_no_labelled_row_a_fenced_conflict_read_goes_by_its_scope(
+    world: Build, monkeypatch: pytest.MonkeyPatch, scope: LabelScope
 ) -> None:
     """In an org that holds no labelled row no derived shadow holds a row, and every reader
     of the namespace reads every record, so a fenced conflict read under the plain filter
-    keeps its store figures, as the read of the conflict rows alone does. Fails when a
-    fenced read holds them back whatever the org holds."""
+    keeps its store figures, as the read of the conflict rows alone does. A scope whose
+    condition reads a label column reads the records after `FINAL`, so it holds them back
+    whatever the org check answers. Fails when a fenced read holds them back whatever the
+    org holds, or decides them by the org check alone."""
 
     async def possible(org: str) -> bool:
         return False
 
     monkeypatch.setattr(label_scope, "_labels_possible", possible)
-    store, _, _ = await world("unlabelled", hidden="later record")
+    store, reader, _ = await world("unlabelled", hidden="later record")
+    reader[0] = scope
     store.fences = [FENCE]
-    assert await _conflicts(50) == (SHOWN, False, False)
+    assert await _conflicts(50) == (SHOWN, False, scope.reads_labels)
     assert len(store.sent) == 2
 
 
