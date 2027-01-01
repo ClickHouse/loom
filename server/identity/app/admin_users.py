@@ -253,8 +253,8 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
 
 # not a setting: bounds the label lists one read of the last activity judges; the docs state
 # it. The read answers each label list the actors' rows carry, and at most one more than this,
-# which tells that the bound was passed. The count takes every list, served or not: whether
-# a read passes it is the same for every caller.
+# which tells that the bound was passed. The count takes every list, served or not, so a
+# read passes it or not whatever labels the caller is served.
 ACTIVITY_LABEL_LISTS_MAX: Final = 50_000
 
 
@@ -304,7 +304,7 @@ async def _activity(
         raise ActivityUnjudged("past_bound")
     try:
         shown = await audit_label.served_labels(org, (str(r["labels"]) for r in lists))
-    except Exception as e:  # an unjudged label withholds the last activity, not its answer
+    except LabelStateUnavailable as e:
         raise ActivityUnjudged(e) from e
     return await ch.query_all(
         "SELECT actor, max(ts) AS last_active FROM loom.audit_log"

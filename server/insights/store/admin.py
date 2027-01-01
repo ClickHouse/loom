@@ -6,8 +6,11 @@ dicts; the handler builds the wire Pydantic shape on top.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Any, Final
+
+from clickhouse_connect.driver.external import ExternalData
 
 from server.core import audit_label, pg, pg_registry
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
@@ -67,14 +70,31 @@ async def list_loom_tables(*, ch: _CHClient | None = None) -> list[str]:
 # ----------------------------------------------------------------------
 
 
-# not a setting: bounds the rows one summary reads; the docs state it. The statement answers a
-# row for each org, event type and label list the window's rows carry, and at most one more
-# than this, which tells that the bound was passed. The count takes every list, served or
-# not: whether a read passes it is the same for every caller.
-SUMMARY_GROUPS_MAX: Final = 50_000
+# not a setting: bounds the label lists one summary judges; the docs state it. The read
+# answers each org and label list the window's rows carry, and at most one more than this,
+# which tells that the bound was passed. The count takes every list, served or not, so a
+# read passes it or not whatever labels the caller is served.
+SUMMARY_LABEL_LISTS_MAX: Final = 50_000
 
 
-async def audit_summary(
+def _summary_where(
+    since_seconds: int, orgs: Sequence[str] | None, hidden: Hidden, namespace: str | None
+) -> tuple[str, dict[str, Any]]:
+    """The summary's rows: the window's, of `orgs` alone (None: every org), without the
+    `hidden` namespaces and the reserved ones, of `namespace` alone when given."""
+    extra_where, params = _orgs_filter(orgs, hidden)
+    params = {**params, "since": int(since_seconds)}
+    if namespace:
+        extra_where += " AND namespace = {p_ns:String}"
+        params["p_ns"] = namespace
+    return (
+        "ts >= toDateTime64(now() - INTERVAL {since:UInt32} SECOND, 3, 'UTC')"
+        f" AND {not_reserved_sql()}{extra_where}",
+        params,
+    )
+
+
+async def audit_label_lists(
     since_seconds: int,
     *,
     orgs: Sequence[str] | None = None,
@@ -82,43 +102,54 @@ async def audit_summary(
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Aggregate audit_log by org, event_type and the labels the rows carry
-    (`audit_label.COUNTED_LABELS_SQL`) over a window, of `orgs` alone (None: every org)
-    without the `hidden` namespaces, at most `SUMMARY_GROUPS_MAX` and one more rows; the
-    caller keeps the rows whose labels it is served and sums each event type over the
-    orgs it reads."""
-    ch = ch or _default_client()
-    extra_where, params = _orgs_filter(orgs, hidden)
-    params = {**params, "since": int(since_seconds), "groups": SUMMARY_GROUPS_MAX + 1}
-    if namespace:
-        extra_where += " AND namespace = {p_ns:String}"
-        params["p_ns"] = namespace
-    return await ch.query_all(
+    """Each org and label list (`audit_label.COUNTED_LABELS_SQL`) the summary's rows carry
+    (`_summary_where`), at most `SUMMARY_LABEL_LISTS_MAX` and one more: the caller judges
+    them and counts the rows of those it is served (`audit_summary`)."""
+    where, params = _summary_where(since_seconds, orgs, hidden, namespace)
+    return await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT org, {audit_label.COUNTED_LABELS_SQL} AS labels FROM loom.audit_log"
+        f" WHERE {where} LIMIT {{lists:UInt32}}",
+        params={**params, "lists": SUMMARY_LABEL_LISTS_MAX + 1},
+    )
+
+
+async def audit_summary(
+    since_seconds: int,
+    served: Sequence[tuple[str, str]],
+    *,
+    orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
+    namespace: str | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Each event type's count of the summary's rows (`_summary_where`) whose org and label
+    list are among `served`, with its first and last time. The pairs travel as an external
+    table, so none is written into the query log."""
+    where, params = _summary_where(since_seconds, orgs, hidden, namespace)
+    pairs = "\n".join(json.dumps({"org": org, "labels": labels}) for org, labels in served)
+    return await (ch or _default_client()).query_all(
         f"""
-        SELECT org,
-               event_type,
-               labels,
-               count() AS cnt,
-               min(ts) AS first_ts,
-               max(ts) AS last_ts
-        FROM (
-            SELECT org, event_type, ts, {audit_label.COUNTED_LABELS_SQL} AS labels
-            FROM loom.audit_log
-            WHERE ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
-              AND {not_reserved_sql()}{extra_where}
-        )
-        GROUP BY org, event_type, labels
-        LIMIT {{groups:UInt32}}
+        SELECT event_type, count() AS cnt, min(ts) AS first_ts, max(ts) AS last_ts
+        FROM loom.audit_log
+        WHERE {where}
+          AND (org, {audit_label.COUNTED_LABELS_SQL}) IN (SELECT org, labels FROM served)
+        GROUP BY event_type
         """,
         params=params,
+        external_data=ExternalData(
+            file_name="served",
+            data=pairs.encode(),
+            fmt="JSONEachRow",
+            structure=["org String", "labels String"],
+        ),
     )
 
 
 async def audit_orgs(
     since_seconds: int, *, namespace: str | None = None, ch: _CHClient | None = None
 ) -> list[str]:
-    """The orgs `audit_summary` reads over the window, those with rows of `namespace` alone
-    when given."""
+    """The orgs the summary reads over the window (`audit_label_lists`, `audit_summary`),
+    those with rows of `namespace` alone when given."""
     named = " AND namespace = {p_ns:String}" if namespace else ""
     ch = ch or _default_client()
     rows = await ch.query_all(

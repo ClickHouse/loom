@@ -59,9 +59,9 @@ leaves the server keeps no document reference of either (`without_items`).
 
 A statement that counts audit rows reads each row's labels with `LABELS_SQL` and counts
 only the rows whose labels the request is served (`served_labels`), so a count tells a
-reader of no row it would not be served. One that groups its rows by their labels reads
-them with `COUNTED_LABELS_SQL`, which puts every label that holds an item entry in one
-group.
+reader of no row it would not be served. One that reads the distinct labels of its rows
+reads them with `COUNTED_LABELS_SQL`, which makes every label that holds an item entry one
+list.
 """
 
 from __future__ import annotations
@@ -99,9 +99,9 @@ LABELS_SQL: Final = (
     f"multiIf(position(subject, '{FIELD}') = 0, '', JSONType(subject) = 'Object', "
     f"JSONExtractRaw(subject, '{FIELD}'), 'null')"
 )
-# `LABELS_SQL` for a statement that groups the rows it counts by their labels: 'null' for
-# labels that hold an item entry, which `served_labels` serves to no reader either. So the
-# reads of per-item decisions, whose labels each name their own item, fall in one group
+# `LABELS_SQL` for a statement that reads the distinct labels of the rows it counts: 'null'
+# for labels that hold an item entry, which `served_labels` serves to no reader either. So
+# the reads of per-item decisions, whose labels each name their own item, make one list
 # instead of one each.
 COUNTED_LABELS_SQL: Final = (
     f"if(arrayExists(e -> JSONHas(e, '{ITEMS}'), JSONExtractArrayRaw({LABELS_SQL})),"

@@ -311,6 +311,8 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                 value = ORG
             elif pname in ("namespace", "ns"):
                 value = NS
+            elif pname == "served":
+                value = [(ORG, "")]
             elif p.annotation in ("int", int):
                 value = 10
             elif p.annotation in ("float", float):

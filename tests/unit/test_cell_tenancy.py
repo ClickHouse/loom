@@ -778,6 +778,7 @@ def test_an_allowed_admin_read_naming_an_org_checks_its_cell_before_it_reads(
     monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
     read = AsyncMock(return_value=[])
     for name in (
+        "audit_label_lists",
         "audit_summary",
         "budget_violations",
         "consumers",
@@ -1102,9 +1103,9 @@ class _Counted:
         self.ch = ch
         self.statements: list[str] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> Any:
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
         self.statements.append(sql)
-        return await self.ch.query_all(sql, params)
+        return await self.ch.query_all(sql, params, **kw)
 
 
 def _rows_of_two_orgs(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> list[str]:

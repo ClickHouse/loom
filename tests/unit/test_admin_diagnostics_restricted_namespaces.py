@@ -89,9 +89,9 @@ class _Recording:
         self.ch = ch
         self.sent: list[dict[str, Any]] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> Any:
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
         self.sent.append(dict(params or {}))
-        return await self.ch.query_all(sql, params)
+        return await self.ch.query_all(sql, params, **kw)
 
 
 @pytest.fixture

@@ -6,11 +6,11 @@ pack's grants file (`admin_users.last_active_by_subject`) answer each account's 
 activity, only from the audit rows whose labels the caller's label scope admits, as
 `audit.list` serves them (`audit_label.served_labels`). A row that names a labelled row the
 caller may not read, or the read of a per-item decision, is not counted, does not move a
-first or last time and gives no evidence of a person; the reads of per-item decisions fall
-in one group. A label state that cannot be read, and rows that carry more label lists than
-one read judges, withhold the aggregate: the summary answers 503 or 422, `admin.users`
-answers no last activity or active count and says so in `degraded`, and the pack marks each
-grant's last activity withheld."""
+first or last time and gives no evidence of a person; the reads of per-item decisions make
+one label list. A label state that cannot be read, and rows that carry more label lists
+than one read judges, withhold the aggregate: the summary answers 503 or 422,
+`admin.users` answers no last activity or active count and says so in `degraded`, and the
+pack marks each grant's last activity withheld."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def _label(set_id: int) -> dict[str, Any]:
 READ = {"k": "plan", audit_label.FIELD: [_label(READ_SET)]}
 HIDDEN = {"k": "secret", audit_label.FIELD: [_label(OTHER_SET)]}
 # The reads of per-item decisions, each entry naming its own item: `served_labels` serves
-# them to no reader, and a statement that groups by labels puts them in one group.
+# them to no reader, and a statement that reads the distinct labels makes them one list.
 PER_ITEM = {
     "memory_key": "decision:plan~0123456789abcdef",
     audit_label.FIELD: [audit_label.item_entry(TARGET, "acl-mirror", "a" * 64)],
@@ -69,11 +69,13 @@ READS_ONE = LabelScope(targets=(TARGET,), shadows={SHADOW: (READ_SET,)})
 READS_BOTH = LabelScope(targets=(TARGET,), shadows={SHADOW: (READ_SET, OTHER_SET)})
 
 
-def _row(ts: str, event: str, actor: str = "a", subject: dict[str, Any] | None = None) -> str:
+def _row(
+    ts: str, event: str, actor: str = "a", subject: dict[str, Any] | None = None, org: str = ORG
+) -> str:
     body = json.dumps(subject or {"k": "plain"})
     return (
         "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject, request_id)"
-        f" VALUES ({ts}, '{event}', '{ORG}', '{TARGET}', '{actor}', '{body}', 'r')"
+        f" VALUES ({ts}, '{event}', '{org}', '{TARGET}', '{actor}', '{body}', 'r')"
     )
 
 
@@ -97,8 +99,8 @@ def _scope(monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None) -> None:
 
 
 # The newest `memory.set` row is hidden from a reader of `READ_SET` alone, and so is the one
-# `memory.get` row; the per-item reads are hidden from every reader. Five groups of an event
-# type and a label list, two of them served to a reader of `READ_SET` alone.
+# `memory.get` row; the per-item reads are hidden from every reader. Four label lists, the
+# per-item reads' one, two of them served to a reader of `READ_SET` alone.
 _SUMMARY_ROWS = (
     _row(_ago(30), "memory.set"),
     _row(_ago(20), "memory.set", subject=READ),
@@ -170,14 +172,15 @@ def test_the_summary_answers_503_when_the_label_state_cannot_be_read(
     assert "rows" not in answer.json()
 
 
-def test_rows_past_the_bound_of_their_groups_refuse_the_summary(
+def test_rows_past_the_bound_of_their_label_lists_refuse_the_summary(
     summary: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Whether the bound is passed is the number of groups the rows make, served or not, the
-    same for every caller: five here, two of them served. Past it nothing is counted, and
-    the message names only what the call can still narrow."""
+    """Whether the bound is passed is the number of pairs of an org and a label list the
+    rows carry, served or not, whatever labels the caller is served: four here, two of them
+    served. Past it nothing is counted, and the message names only what the call can still
+    narrow."""
     _scope(monkeypatch, READS_ONE)
-    monkeypatch.setattr(admin_repo, "SUMMARY_GROUPS_MAX", 3)
+    monkeypatch.setattr(admin_repo, "SUMMARY_LABEL_LISTS_MAX", 3)
     answer = summary.post("/v1/admin/audit.summary", json={"since_seconds": 3600})
     assert answer.status_code == 422, answer.text
     detail = answer.json()["detail"]
@@ -191,17 +194,17 @@ def test_rows_past_the_bound_of_their_groups_refuse_the_summary(
         "/v1/admin/audit.summary", json={"since_seconds": 3600, "org": ORG, "namespace": TARGET}
     )
     assert named.json()["detail"]["message"].endswith("Send a shorter since_seconds.")
-    # Both reads of per-item decisions are one group: five in all.
-    monkeypatch.setattr(admin_repo, "SUMMARY_GROUPS_MAX", 5)
+    # Both reads of per-item decisions are one list: four in all.
+    monkeypatch.setattr(admin_repo, "SUMMARY_LABEL_LISTS_MAX", 4)
     assert _summary(summary)["total"] == 2
 
 
-async def test_the_reads_of_per_item_decisions_fold_into_one_group(summary_ch: KeptCH) -> None:
-    """Fails when the reads of two items' decisions make a group each: their labels differ
+async def test_the_reads_of_per_item_decisions_fold_into_one_list(summary_ch: KeptCH) -> None:
+    """Fails when the reads of two items' decisions carry a list each: their labels differ
     by the item alone, which no reader is served."""
-    rows = await admin_repo.audit_summary(3600, ch=summary_ch)
-    reads = [(r["labels"], r["cnt"]) for r in rows if r["event_type"] == "memory.sensitive_read"]
-    assert reads == [("null", 2)]
+    lists = await admin_repo.audit_label_lists(3600, ch=summary_ch)
+    assert len(lists) == 4
+    assert [r["labels"] for r in lists].count("null") == 1
 
 
 async def test_the_summary_judges_the_rows_as_the_calling_principal(
@@ -236,6 +239,50 @@ async def test_the_summary_judges_the_rows_as_the_calling_principal(
     finally:
         set_current_auth(None)
     assert {r.event_type: r.count for r in out.rows} == {"memory.set": 3, "memory.get": 1}
+
+
+async def test_a_platform_admin_summarises_another_org_under_that_orgs_label_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the lists of an org the call names are judged in the caller's own org, or
+    when another org's rows are counted: only the named org's label state is loaded, and
+    its rows are counted by what the caller is served there."""
+    other = "globex"
+    rows = (
+        _row(_ago(5), "memory.set", org=other),
+        _row(_ago(6), "memory.set", subject=READ, org=other),
+        _row(_ago(7), "memory.get", subject=HIDDEN, org=other),
+    )
+    ch = KeptCH(tmp_path, ddl("audit_log"), *_SUMMARY_ROWS, *rows)
+    ops = AuthInfo(
+        subject="ops",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    loaded: set[tuple[str, str]] = set()
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        caller = context.current_auth()
+        loaded.add((org, caller.subject if caller else ""))
+        if org != other or caller is None or caller.subject != "ops":
+            raise LabelStateUnavailable()
+        return READS_ONE
+
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(admin_routes, "admit_org", AsyncMock())
+    monkeypatch.setattr(admin_repo, "_default_client", lambda: ch)
+    try:
+        out = await admin_routes.admin_audit_summary(
+            AuditSummaryInput(since_seconds=3600, org=other), ops
+        )
+    finally:
+        set_current_auth(None)
+    assert [(r.event_type, r.count) for r in out.rows] == [("memory.set", 2)]
+    assert loaded == {(other, "ops")}
 
 
 # ---- admin.users and the evidence pack ---------------------------------------------
@@ -355,9 +402,9 @@ async def test_label_lists_past_the_bound_withhold_every_last_activity(
     users: Any, client: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whether the bound is passed is the number of label lists the actors' rows carry,
-    served or not, the same for every caller: four here, two of them served. Past it no
-    label is judged and no last event read. Both reads of per-item decisions are one list,
-    so four lists pass."""
+    served or not, whatever labels the caller is served: four here, two of them served.
+    Past it no label is judged and no last event read. Both reads of per-item decisions are
+    one list, so four lists pass."""
     _scope(monkeypatch, READS_ONE)
     monkeypatch.setattr(users, "ACTIVITY_LABEL_LISTS_MAX", 3)
     listed, active, notes = await _listed(users)

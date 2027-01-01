@@ -7141,21 +7141,23 @@ each distinct label once, as it judges a row that carries it for `audit.list`
 (`audit_label.served`), as private work that adds nothing to `Server-Timing`
 (`audit_label.served_labels`). A label that cannot be read is counted for no caller, and
 so is one that holds a per-item item entry, which `audit.list` judges by the decision the
-row's own key names. A statement that groups its rows by their labels reads every label
-that holds such an entry as `null` (`audit_label.COUNTED_LABELS_SQL`), so the reads of
-per-item decisions, whose labels each name their own item, make one group and not one
-each. The admin summary takes at most 50,000 groups of an org, an event type and a label
-list from the rows of its window. The last activity reads the label lists of the actors
-it answers for, a page's in `admin.users` and the org's in the evidence pack, at most
-50,000, before it reads their last events among the rows whose list is served. Each bound counts every list, served or not, so whether a read passes it is the
-same for every caller. Past it the summary answers 422 `SCOPE_TOO_LARGE`, `admin.users`
-answers no last activity and no count of active users and names
-`identity: last_active_unread` in `degraded`, and the evidence pack writes each grant's
-`last_active` null with `last_active_withheld` true. A label state that cannot be read
-answers the summary's 503, and withholds the listing's and the pack's last activity the
-same way. The retirements that gap counts beside the restore records (`loom.chunk_supersessions`, which holds no label
-column) are read under the names the request reads, its target and the shadows it may
-read, and count the same way: one counts only when the first chunk of the ingestion it
+row's own key names. A statement that reads the distinct labels of its rows reads every
+label that holds such an entry as `null` (`audit_label.COUNTED_LABELS_SQL`), so the reads
+of per-item decisions, whose labels each name their own item, make one label list and not
+one each. The admin summary and the last activity each read the label lists of their rows
+first, then count or date, in a second statement, only the rows whose list is served. Both
+bound the same unit, the label lists of that first read, at 50,000: the summary's pairs of
+an org and a label list in its window, and the last activity's lists of the actors it
+answers for, a page's in `admin.users` and the org's in the evidence pack. Each bound
+counts every list, served or not, so a read passes it or not whatever labels the caller is
+served. Past it the summary answers 422 `SCOPE_TOO_LARGE`, `admin.users` answers no last
+activity and no count of active users and names `identity: last_active_unread` in
+`degraded`, and the evidence pack writes each grant's `last_active` null with
+`last_active_withheld` true. A label state that cannot be read answers the summary's 503,
+and withholds the listing's and the pack's last activity the same way. The retirements
+that gap counts beside the restore records (`loom.chunk_supersessions`, which holds no
+label column) are read under the names the request reads, its target and the shadows it
+may read, and count the same way: one counts only when the first chunk of the ingestion it
 retired passes the request's label condition, in the statement, as the document reads
 judge that ingestion, and one whose chunks are gone or stamped by an erasure counts for no
 caller.

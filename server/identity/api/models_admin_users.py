@@ -52,8 +52,9 @@ class UserSummary(BaseModel):
     # True for a subject of the service-account form (`sa:…`). False with evidence of a
     # person: a contact email or a password on a namespace it owns, the namespace Loom
     # provisions for a person's token (`personal-…`), or an audit row a person's token
-    # wrote. None without evidence either way, as for a person granted before their first
-    # call.
+    # wrote that the caller may read (as for `last_active`). None without evidence either
+    # way, as for a person granted before their first call, or where such a row was the
+    # only evidence and the last activity is withheld.
     is_service_account: bool | None = None
     # The person's email aliases, pending and verified, by address; listed on the row of
     # the person's login handle.
