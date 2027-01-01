@@ -119,11 +119,22 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
         "What happens when I call ops.compose(x) from the build() method?",
         "How does ops.build handle an exception from ops.compose(x)?",
         "How does `build` handle an exception from ops.compose(x)?",
+        "How does get_runner().build() handle an exception from ops.compose(x)?",
+        "How does (*Builder).build(x) handle an exception from ops.compose(x)?",
+        "What does ops.compose(clean(x), save) do?",
+        "How do I test ops.compose(x)?",
+        "Which tests cover ops.compose(x)?",
+        "What does the documentation say about ops.compose(x)?",
         "Where does ops.compose(x) run?",
     ],
 )
 def test_another_target_keeps_ordinary_body_order(query: str) -> None:
     assert called_body(query, [_body("ops::build"), _body("ops::compose")]) is None
+
+
+def test_a_matching_method_suffix_cannot_change_the_written_owner() -> None:
+    rows = [_body("foo.bar::Runner", kind="class_skeleton"), _body("baz.bar::Runner::compile")]
+    assert called_body("What does foo.bar.Runner.compile(x) do?", rows) is None
 
 
 @pytest.mark.parametrize("path", ["spec/ops_spec.rb", "src/OpsTests.cs"])

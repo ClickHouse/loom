@@ -27,7 +27,7 @@ _LOCATION = re.compile(
 )
 _TEST_CONTEXT = re.compile(r"\b(?:test|testing)\b", re.I)
 _TEST_REQUEST = re.compile(
-    r"\b(?:write|writing|list|show|find|locate|add|create|update|provide|generate|what|which)\s+"
+    r"\b(?:write|writing|list|show|find|locate|add|create|update|provide|generate)\s+"
     r"(?:\w+\s+){0,3}tests?\b",
     re.I,
 )
@@ -195,6 +195,25 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
     return request, call[1]
 
 
+def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:
+    if asks_for_implementation(query):
+        return True
+    # A pipeline can be the program under discussion. Preserve actual test
+    # bodies even if the question also describes the program.
+    extra = [u for u in units if _noise_path(u.path, prose=True) or is_test_unit_path(u.path)]
+    if not extra and asks_for_implementation(re.sub(r"\bpipeline\b", "", query, flags=re.I)):
+        return True
+    # "In my test" can supply inputs. It does not ask to write a test.
+    setup = re.sub(r"\b(?:in|during) (?:my|our|a|one|another|the) test\b", "", query, flags=re.I)
+    return (
+        qualified
+        and setup != query
+        and all(u.kind == "class_skeleton" for u in extra)
+        and bool(re.search(r"\b(?:my|our|I|we)\b", query, re.I))
+        and asks_for_implementation(_QUALIFIED_CALL.sub("(", setup, 1))
+    )
+
+
 def called_body(query: str, units: list[CodeUnit]) -> int | None:
     """Keep the one called function on a tight page, with its actual owner visible."""
     if (
@@ -225,30 +244,23 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
     if (
         unit.kind != "function"
         or not unit.body
-        or name not in called_names(query)
+        or called_names(query) != {name}
         or unit.body.startswith(continuation_prefixes())
         or unit.elided
         or unit.granularity != "unit"
-        or (not targets[name] and unit.symbol.count("::") > 1)
         or _noise_path(unit.path, prose=True)
         or is_test_unit_path(unit.path)
         or _asks_for_its_callers(query)
         or asks_for_named_callers(query, name)
     ):
         return None
-    # A word like "pipeline" can name either a program or its tests. Keep
-    # test code unless only outlines compete with a call to an explicit owner.
-    if not asks_for_implementation(query):
-        extra = [u for u in units if _noise_path(u.path, prose=True) or is_test_unit_path(u.path)]
-        if extra and not (
-            targets[name]
-            and all(u.kind == "class_skeleton" for u in extra)
-            and _TEST_CONTEXT.search(query)
-            and re.search(r"\b(?:my|our|I|we)\b", query, re.I)
-            and asks_for_implementation(_TEST_CONTEXT.sub(" ", _QUALIFIED_CALL.sub("(", query, 1)))
-        ):
+    if unit.symbol.count("::") > 1:
+        exact = named_targets(
+            query, symbols, require_all_within=settings.code_search_places_query_max_words
+        )
+        if symbols[index] not in exact.get(name, set()):
             return None
-    return index
+    return index if _call_context(query, units, qualified=bool(targets[name])) else None
 
 
 def named_function(symbols: list[str], query: str) -> int | None:
