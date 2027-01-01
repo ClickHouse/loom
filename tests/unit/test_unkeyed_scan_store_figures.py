@@ -1,18 +1,18 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
-counts, a search's candidate legs, a count of a namespace's rows, the worklist's citing
-read, ranking and served sum, the review queue's key pages, the summaries' served sums, a
-startup pack's count of the caller's ended session and branch rows, the profile sections, a
-pack's runs manifest), prunes by the namespace names alone and applies the label condition
-after it reads, so the rows and bytes it reads grow with a row the caller is not served:
-another label set's row in the derived shadow, or a row of the namespace carrying a removal
-the caller does not hold. Those figures reach the caller in the `ch` and `pg` parts of
-`Server-Timing` and the request's ledger row. So a request whose label scope can leave such
-a row out holds its store figures back (`request_work.withhold_store_parts_under`), decided
-by the scope and the org before the read. The plain filter holds them back too where the org
-may hold a labelled row: once their parts merge, a namespace's last granule can hold its
-shadow's first rows, and a scan of the namespace then reads more rows with a hidden one
-there, though not while each part holds one namespace. In an org that holds none, a scan
-under the plain filter keeps them.
+counts, a past-time list's naming and heads statements, a search's candidate legs, a count
+of a namespace's rows, the worklist's citing read, ranking and served sum, the review
+queue's key pages, the summaries' served sums, a startup pack's count of the caller's ended
+session and branch rows, the profile sections, a pack's runs manifest), prunes by the
+namespace names alone and applies the label condition after it reads, so the rows and bytes
+it reads grow with a row the caller is not served: another label set's row in the derived
+shadow, or a row of the namespace carrying a removal the caller does not hold. Those figures
+reach the caller in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row.
+So a request whose label scope can leave such a row out holds its store figures back
+(`request_work.withhold_store_parts_under`), decided by the scope and the org before the
+read. The plain filter holds them back too where the org may hold a labelled row: once their
+parts merge, a namespace's last granule can hold its shadow's first rows, and a scan of the
+namespace then reads more rows with a hidden one there, though not while each part holds one
+namespace. In an org that holds none, a scan under the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
@@ -39,7 +39,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -86,9 +86,11 @@ from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.digest_descent import _run_digest_descent
 from server.memory.app.search.key_match import _key_match_rows
 from server.memory.app.stack import handle_memory_stack
+from server.memory.domain.past_time import list_served_statuses
 from server.memory.domain.provenance import pipeline_session_owner_var
 from server.memory.domain.search_types import Looked, SearchQuery
 from server.memory.domain.worklist import EVIDENCE_CHANGED, Caller
+from server.memory.store import past_time as past_store
 from server.memory.store import pg_memory, reads, served
 from server.memory.store import review_queue as review_queue_store
 from server.memory.store import scope_ended as scoped_rows
@@ -257,6 +259,46 @@ async def _past_shared_legs(ch: WorldCH) -> Any:
     return await past_time._shared_legs(input, search, shared, VECTOR, "m", 10)
 
 
+def _past_scope() -> past_store.ScopeQuery:
+    """A past-time list of the whole of NS about the record alone."""
+    return past_store.ScopeQuery(
+        ORG, NS, "*", "*", "*", head=past_store.HeadFilters(list_served_statuses())
+    )
+
+
+async def _past_named(ch: WorldCH) -> Any:
+    """A past-time list's statement that names its keys, which a page that names none
+    sends alone."""
+    return await past_store.keys_at(
+        _past_scope(),
+        time.time_ns(),
+        scope=WHOLE_NAMESPACE,
+        after=None,
+        limit=10,
+        since_s=int(time.time()),
+        margin_s=60,
+        world=None,
+        ch=ch,
+    )
+
+
+async def _past_heads(ch: WorldCH, *, listed: bool) -> Any:
+    """The statement that reads the heads the history lacks, a list's (`listed`) or a
+    search's."""
+    asked = past_store.Listed(None, None, datetime.now(UTC)) if listed else None
+    return await past_store.heads_behind(
+        _past_scope(),
+        time.time_ns(),
+        scope=WHOLE_NAMESPACE,
+        after=None,
+        up_to=None,
+        since_s=int(time.time()),
+        margin_s=60,
+        listed=asked,
+        ch=ch,
+    )
+
+
 async def _ended_count(ch: Any) -> Any:
     """A startup pack's count of the caller's session and branch rows that ended since a
     time (`scope_ended.scoped_ended`), whose rows are read by their writer
@@ -382,6 +424,10 @@ READERS: dict[str, Read] = {
         org=ORG, namespace=NS, ch=ch
     ),
     "past-time legs": _past_legs,
+    # a past-time list's statements, of a page that names no key too
+    "past-time list naming": _past_named,
+    "past-time list heads": lambda ch: _past_heads(ch, listed=True),
+    "past-time search heads": lambda ch: _past_heads(ch, listed=False),
     "entity spellings": lambda ch: held_entity_spellings(
         ch, org=ORG, namespaces=[NS], spellings=["employer"]
     ),
