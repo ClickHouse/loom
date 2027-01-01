@@ -31134,7 +31134,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1183. **The cascade's counts leave out the edges of a decision its caller is not served,
-      and a purge records the label a purged decision counts by** (migration 546 adds
+      and a purge records the label a purged decision counts by** (migration 552 adds
       `loom.decision_sources.purged_label`; no setting, no wire field;
       `decision_sources.cascade_counts`, `decision_sources.cascade_by_sources`,
       `decision_sources.source_decisions`, `decision_sources.kept_edges`,
