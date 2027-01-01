@@ -16,13 +16,14 @@ ClickHouse-only and Loom Lite never import this module.
    the Cloud backup configurations, and each dedicated warehouse's services drop their
    filesystem caches and read them back, so a cell that cannot do either waits with every
    database in place. Each dedicated shard's namespaces get id-only `dropped` rows on a
-   pooled shard, then its database is dropped and, where Loom backs it up, its backups
-   deleted; the caches are dropped again and must read back empty on every replica. Each
-   cache drop waits for the replicas at most the org's share of the pass
-   (`org_delete._share`). Then the directory rows go (`content_directory.forget_org`). A
-   shard, a service or the lease store that cannot answer now is a wait (`_reaching`), and
-   so is a replica that does not finish its cache drop in time; any other failure fails the
-   step, a bucket's among them.
+   pooled shard, then its database is dropped, waiting while ClickHouse still drops it,
+   and, where Loom backs it up, its backups deleted; the caches are dropped again and must
+   read back empty on every replica. Each cache drop waits for the replicas at most the
+   org's share of the pass (`org_delete._share`). Then the directory rows go
+   (`content_directory.forget_org`). A shard, a service or the lease store that cannot
+   answer now is a wait (`_reaching`), a lease lost meanwhile among them, and so is a
+   replica that does not finish its cache drop in time; any other failure fails the step,
+   a bucket's among them.
 
 Both can run again, so a deletion stopped anywhere resumes. The key step goes on after the
 namespace the record's cursor keeps; `loom org erase`, which runs a deletion again, clears
@@ -221,6 +222,7 @@ async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
     - a dedicated warehouse's caches to be dropped and read, before any database drops, and
       to read back empty after: each drop waits for the replicas at most the time `left_s`
       gives, and none starts once it ran out;
+    - ClickHouse to finish dropping a dedicated shard's database, whose drop still runs;
     - a backup its dedicated shard's service still takes, or a look at the shard that holds
       its backup lease.
 
@@ -306,24 +308,35 @@ async def _pooled_dropped(
 @asynccontextmanager
 async def _reaching(org: str, what: str) -> AsyncIterator[None]:
     """Run calls to `what`: a failure that shows `what` or the lease store cannot answer now
-    (`ch_errors.store_wide`, `leases.LeaseUnavailable`) is logged as the org's wait and
-    raised as `_Waits`. A pooled shard lost for good waits until a whole restore replaces
-    it, which `_pooled` then leaves out. Any other failure, a bucket's among them, is logged
-    with `what` and what failed under it, and raised as it is: the step's round records the
-    error's own text, which names neither."""
+    (`ch_errors.store_wide`, `leases.LeaseUnavailable`), or a lease lost while the calls ran
+    (`leases.LeaseLost`), is logged as the org's wait and raised as `_Waits`. A pooled shard
+    lost for good waits until a whole restore replaces it, which `_pooled` then leaves out.
+    Any other failure, a bucket's among them, is logged with `what` and what failed under
+    it, and raised as it is: the step's round records the error's own text, which names
+    neither."""
     try:
         yield
     except Exception as e:
         cause = ch_errors.shard_cause(e)
+        # A lease lost while its block ran: the lease store did not answer its renewals
+        # until the lease's deadline, or answered that another holder took it after that, a
+        # look at the shard that `forget_dropped` waits for as a busy lease. Its text is the
+        # lease's name alone.
+        lost = isinstance(e, leases.LeaseLost)
         # A lease store that does not answer wraps whatever failed under it, Postgres's own
         # outage among them, which `store_wide` does not read. A bucket is no store the step
         # waits on, though `store_wide` reads some of its errors as a dropped connection:
         # its TLS, proxy and timeout errors are OSErrors.
-        if isinstance(e, leases.LeaseUnavailable) or (
-            ch_errors.store_wide(cause) and not object_store.is_bucket_error(cause)
+        if (
+            lost
+            or isinstance(e, leases.LeaseUnavailable)
+            or (ch_errors.store_wide(cause) and not object_store.is_bucket_error(cause))
         ):
             log.warning(
-                "org_delete: org %r waits for %s, which cannot answer now: %s", org, what, cause
+                "org_delete: org %r waits for %s, which cannot answer now: %s",
+                org,
+                what,
+                f"lease {e} lost" if lost else cause,
             )
             raise _Waits from e
         log.warning("org_delete: org %r fails on %s: %s", org, what, cause)
@@ -350,20 +363,47 @@ async def _drop_dedicated(
     it up, its backups deleted. `_Waits` while `keeper`, the shard, a service of `warehouse`
     or the lease store of the shard's backups cannot answer (`_reaching`), and a later pass
     runs it again: ids kept already are not written again, and the drop is `IF EXISTS`.
-    False, logged, while the service still takes a backup of the shard, or a look at the
-    shard holds its backup lease. Any other failure raises, the backup bucket's among them.
-    Once its database is gone its ids are kept already: they went in before the drop."""
+    False, logged, while ClickHouse still drops the database (`_drop_database`), while the
+    service still takes a backup of the shard, or while a look at the shard holds its backup
+    lease. Any other failure raises, the backup bucket's among them. Once its database is
+    gone its ids are kept already: they went in before the drop."""
     if ns_ids:
         await _keep_ids(org, org_id, shard, ns_ids, keeper)
     async with _reaching(org, f"a service of warehouse {warehouse.name}"):
         service = await content_directory.warehouse_client(shard.warehouse)
-        await org_content.drop_database(service, shard.database)
+        dropping = await _drop_database(service, shard.database)
+    if dropping:
+        log.info(
+            "org_delete: org %r waits for ClickHouse to finish dropping shard %d's database",
+            org,
+            shard.shard,
+        )
+        return False
     if warehouse.cloud_service:
         return True
     async with _reaching(org, f"the backups of shard {shard.shard}"):
         if await content_backups.forget_dropped(shard, service):
             return True
     log.info("org_delete: org %r waits for a backup of shard %d", org, shard.shard)
+    return False
+
+
+async def _drop_database(service: ch.ContentShardClient, database: str) -> bool:
+    """Drop `database` on `service` unless ClickHouse still drops it
+    (`org_content.dropping`): whether it still does. No second drop is sent meanwhile: it
+    would return at once while the tables are still being removed. A drop that fails while
+    ClickHouse still runs it, such as one the client stopped waiting for at its DDL deadline
+    or a resend refused under the first's query id (216), is waited for too; one ClickHouse
+    no longer runs raises."""
+    if await org_content.dropping(service, database):
+        return True
+    try:
+        await org_content.drop_database(service, database)
+    except Exception:
+        # Whatever failed, only ClickHouse's own listing tells a drop still under way.
+        if await org_content.dropping(service, database):
+            return True
+        raise
     return False
 
 

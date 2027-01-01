@@ -22,13 +22,51 @@ _CACHED: Final = (
     "FROM {replicas}"
 )
 _EVERY_REPLICA: Final = {"skip_unavailable_shards": 0}
+# On each replica, the database's drop still running. `system.dropped_tables` tells nothing
+# of it: it lists each table dropped from the database earlier, as a shard's migrations drop
+# some, until the server's delay before removal passes (480 s by default), before the drop
+# and after it.
+_DROPPING_EACH: Final = (
+    "SELECT count() AS running FROM system.processes WHERE query_id = {query_id:String}"
+)
+_DROPPING: Final = (
+    "/* content:org_delete_dropping */ SELECT sum(running) AS running FROM {replicas}"
+)
+
+
+def drop_query_id(database: str) -> str:
+    """The query id a dedicated shard's database drop runs under (`drop_database`): a
+    server refuses a second statement under an id it still runs (216), and `dropping`
+    finds the first by it."""
+    return f"loom-org-delete-drop:{database}"
 
 
 async def drop_database(c: ch.ContentShardClient, database: str) -> None:
     """Drop a dedicated shard's database whole, every table and part with it, returned once
-    every replica dropped it. `database` is a registered shard's name, which registration
-    holds to `[a-z][a-z0-9_]*`: a statement cannot bind an identifier."""
-    await c.execute(f"/* content:org_delete_drop */ DROP DATABASE IF EXISTS {database} SYNC")
+    its tables are removed. It runs under `drop_query_id` with no time limit on the server:
+    a limit ends only the statement, and ClickHouse goes on removing the tables where no
+    system table shows it, while a second drop returns at once, since the database has
+    left the catalog. The client still stops waiting at its DDL deadline, and the statement
+    runs on (`dropping`). `database` is a registered shard's name, which registration holds
+    to `[a-z][a-z0-9_]*`: a statement cannot bind an identifier."""
+    await c.execute(
+        f"/* content:org_delete_drop */ DROP DATABASE IF EXISTS {database} SYNC",
+        settings={**ch.UNTIMED, "query_id": drop_query_id(database)},
+    )
+
+
+async def dropping(c: ch.ContentShardClient, database: str) -> bool:
+    """Whether ClickHouse still runs the drop of `database` (`drop_query_id`) on the service
+    behind `c`, on any replica of `ch_cluster` (`warm.every_replica`), or on the connected
+    server alone with none set. A replica that does not answer, or a cluster the service
+    does not know, fails the read."""
+    source, params = warm.every_replica(_DROPPING_EACH)
+    rows = await c.query_all(
+        _DROPPING.replace("{replicas}", source),
+        {**params, "query_id": drop_query_id(database)},
+        settings=_EVERY_REPLICA,
+    )
+    return bool(rows and rows[0].get("running"))
 
 
 async def drop_cache(c: ch.ContentShardClient, wait_s: float) -> None:

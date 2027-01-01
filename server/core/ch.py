@@ -3570,7 +3570,9 @@ SHARD_SCAN_READ: Final = {
     "max_streams_for_merge_tree_reading": 0,
 }
 # For `BACKUP … ASYNC` and `RESTORE … ASYNC`: ClickHouse applies the limit to the whole
-# copy, not to the statement, so the client's read deadline would fail a long one.
+# copy, not to the statement, so the client's read deadline would fail a long one. For an
+# org deletion's database drop, whose removal a limit would leave unseen
+# (`org_content.drop_database`).
 UNTIMED: Final = {"max_execution_time": 0}
 
 

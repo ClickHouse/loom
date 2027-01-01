@@ -124,6 +124,9 @@ class _World:
         self.waits: list[float] = []
         # The calls that fail, by the name `calls` records them under, and how.
         self.fails: dict[str, Exception] = {}
+        # What each read of whether ClickHouse still drops a database answers, in order:
+        # False once they run out.
+        self.dropping: list[bool] = []
 
 
 @pytest.fixture
@@ -234,6 +237,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         failing("drop_database")
         w.calls.append(("drop_database", c, database))
 
+    async def dropping(c: str, database: str) -> bool:
+        w.calls.append(("dropping", c, database))
+        return w.dropping.pop(0) if w.dropping else False
+
     async def forget_dropped(shard: Shard, c: str) -> bool:
         failing("forget_backups")
         w.calls.append(("forget_backups", shard.shard))
@@ -288,6 +295,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(content_placement, "org_rows", org_rows)
     monkeypatch.setattr(content_placement, "insert", insert)
     monkeypatch.setattr(org_content, "drop_database", drop_database)
+    monkeypatch.setattr(org_content, "dropping", dropping)
     monkeypatch.setattr(org_content, "drop_cache", drop_cache)
     monkeypatch.setattr(org_content, "cached_bytes", cached_bytes)
     monkeypatch.setattr(content_backups, "forget_dropped", forget_dropped)
@@ -888,6 +896,7 @@ async def test_a_dedicated_shard_keeps_its_ids_before_its_database_and_backups_g
         ("drop_cache", "w.acme:9440"),
         ("drop_cache", "s.acme:9440"),
         ("insert_placed", 1, [kept]),
+        ("dropping", "acme-wh", "acme_db"),
         ("drop_database", "acme-wh", "acme_db"),
         ("forget_backups", 9),
         ("drop_cache", "w.acme:9440"),
@@ -1108,6 +1117,102 @@ async def test_a_dedicated_drop_the_service_refuses_fails_the_step(
     assert "org 'acme' fails on a service of warehouse acme-wh: " in caplog.text
     assert "Not enough privileges" in caplog.text
     assert not [c for c in world.calls if c[0] in ("forget_backups", "forget_org")]
+
+
+async def test_a_database_drop_clickhouse_still_runs_is_waited_for_and_not_sent_again(
+    world: _World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A drop the client stopped waiting for runs on in ClickHouse, and a second one returns
+    at once, since the database has left the catalog. Fails when the step sends that second
+    drop, then deletes the backups, records the database dropped and forgets the org while
+    ClickHouse still removes its tables. The step goes on once ClickHouse no longer drops
+    it."""
+    world.dropping = [True]
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("INFO", logger=odc.log.name):
+        assert await odc.shard_step(record, _ample) is False
+    assert ("dropping", "acme-wh", "acme_db") in world.calls
+    sent = ("drop_database", "forget_backups", "forget_org")
+    assert not [c for c in world.calls if c[0] in sent]
+    assert record.dropped_at is None
+    assert "org 'acme' waits for ClickHouse to finish dropping shard 9's database" in caplog.text
+    world.calls.clear()
+    assert await odc.shard_step(record, _ample) is True
+    assert [c for c in world.calls if c[0] == "drop_database"] == [
+        ("drop_database", "acme-wh", "acme_db")
+    ]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        # The client's own cut at its DDL deadline, which ends only its wait.
+        BackendTimeoutError(
+            "ClickHouse ddl statement exceeded 300 s", statement_class="ddl", timeout_s=300
+        ),
+        # A resend under the query id of a drop ClickHouse still runs.
+        server_error("Query with id = loom-org-delete-drop:acme_db is already running", code=216),
+        _lost_statement(ConnectionResetError("connection reset")),
+    ],
+)
+async def test_a_drop_that_failed_while_clickhouse_still_runs_it_is_a_wait_not_a_round(
+    world: _World, failure: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a drop that failed while ClickHouse still runs it counts a round: three
+    passes of a large database's drop would leave the deletion stuck, though ClickHouse
+    finishes it."""
+    world.fails["drop_database"] = failure
+    world.dropping = [False, True]
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("INFO", logger=odc.log.name):
+        assert await org_delete._content_shards(org_delete._Pass([record], 600, NOW)) == 1
+    assert (record.rounds, record.step) == (0, "content_shards")
+    assert [c for c in world.calls if c[0] == "dropping"] == [
+        ("dropping", "acme-wh", "acme_db")
+    ] * 2
+    assert "org 'acme' waits for ClickHouse to finish dropping shard 9's database" in caplog.text
+    assert "fails on a service of warehouse acme-wh" not in caplog.text
+
+
+async def test_a_drop_that_failed_and_that_clickhouse_no_longer_runs_fails_the_step(
+    world: _World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A timeout alone is no wait: only ClickHouse's own listing tells a drop still under
+    way from one that ended or was killed. Fails when such a drop counts no round, so a drop
+    that fails at every pass would hold the deletion for good, never stuck."""
+    world.fails["drop_database"] = BackendTimeoutError(
+        "ClickHouse ddl statement exceeded 300 s", statement_class="ddl", timeout_s=300
+    )
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        for rounds in (1, 2, 3):
+            assert await org_delete._content_shards(org_delete._Pass([record], 600, NOW)) == 0
+            assert record.rounds == rounds
+    assert record.step == org_delete.STUCK
+    assert record.cursor is not None and set(record.cursor) == {"failed"}
+    assert "org 'acme' fails on a service of warehouse acme-wh: " in caplog.text
+
+
+async def test_a_backup_lease_lost_while_the_backups_are_deleted_is_a_wait_not_a_round(
+    world: _World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A lease is lost when the lease store does not answer its renewals until its deadline,
+    or another holder took it after that, as a backup look does. Fails when that counts a
+    round: both clear by themselves, and a lease store down with Postgres for half the
+    lease's TTL inside one deletion would count toward leaving it stuck."""
+    world.fails["forget_backups"] = leases.LeaseLost("content-backup:9")
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        assert await org_delete._content_shards(org_delete._Pass([record], 600, NOW)) == 1
+    assert (record.rounds, record.step) == (0, "content_shards")
+    assert not [c for c in world.calls if c[0] == "forget_org"]
+    assert (
+        "org 'acme' waits for the backups of shard 9, which cannot answer now: "
+        "lease content-backup:9 lost" in caplog.text
+    )
+    world.fails.clear()
+    assert await org_delete._content_shards(org_delete._Pass([record], 600, NOW)) == 0
+    assert record.step == org_delete.ERASE
 
 
 @pytest.mark.parametrize(
@@ -1402,6 +1507,7 @@ class _Service:
     def __init__(self, unknown: bool = False) -> None:
         self.sent: list[tuple[str, Any, Any]] = []
         self.unknown = unknown
+        self.rows: list[dict[str, int]] = [{"replicas": 3, "cached": 0}]  # what reads answer
 
     def _check(self, sql: str) -> None:
         if self.unknown and ("ON CLUSTER" in sql or "clusterAllReplicas" in sql):
@@ -1414,7 +1520,7 @@ class _Service:
     async def query_all(self, sql: str, params: Any, settings: Any) -> list[dict[str, int]]:
         self.sent.append((sql, params, settings))
         self._check(sql)
-        return [{"replicas": 3, "cached": 0}]
+        return self.rows
 
 
 @pytest.mark.parametrize("cluster", ["default", ""])
@@ -1431,6 +1537,47 @@ async def test_the_cache_statements_read_every_replica_of_the_cluster(
     )
     assert ("clusterAllReplicas({cluster:String}" in read) is bool(cluster)
     assert params == ({"cluster": cluster} if cluster else {})
+    assert sent == {"skip_unavailable_shards": 0}
+
+
+async def test_a_database_drop_runs_under_its_own_query_id_with_no_limit_on_the_server() -> None:
+    """Fails when the drop runs under a server limit, which ends only the statement while
+    ClickHouse goes on removing the tables where no system table shows it, or under a query
+    id `dropping` does not read."""
+    c = _Service()
+    await org_content.drop_database(c, "acme_db")  # type: ignore[arg-type]
+    assert c.sent == [
+        (
+            "/* content:org_delete_drop */ DROP DATABASE IF EXISTS acme_db SYNC",
+            None,
+            {"max_execution_time": 0, "query_id": "loom-org-delete-drop:acme_db"},
+        )
+    ]
+
+
+@pytest.mark.parametrize("cluster", ["default", ""])
+@pytest.mark.parametrize(
+    ("rows", "dropping"), [([{"running": 0}], False), ([], False), ([{"running": 1}], True)]
+)
+async def test_a_drop_is_read_on_every_replica_by_its_query_id(
+    monkeypatch: pytest.MonkeyPatch, cluster: str, rows: list[dict[str, int]], dropping: bool
+) -> None:
+    """Fails when the read misses a replica the drop still runs on, or reads
+    `system.dropped_tables`, which lists the tables a shard's migrations dropped from the
+    database until the server's delay before removal passes, before the drop and after it:
+    the step would wait that long with no drop under way."""
+    monkeypatch.setattr(settings, "ch_cluster", cluster)
+    c = _Service()
+    c.rows = rows
+    assert await org_content.dropping(c, "acme_db") is dropping  # type: ignore[arg-type]
+    [(read, params, sent)] = c.sent
+    assert "system.processes WHERE query_id = {query_id:String}" in read
+    assert "dropped_tables" not in read
+    assert ("clusterAllReplicas({cluster:String}" in read) is bool(cluster)
+    assert params == {
+        "query_id": "loom-org-delete-drop:acme_db",
+        **({"cluster": cluster} if cluster else {}),
+    }
     assert sent == {"skip_unavailable_shards": 0}
 
 
