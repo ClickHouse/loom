@@ -1446,6 +1446,16 @@ def test_every_field_read_as_a_composed_line_is_a_content_field_of_its_model() -
         assert names.isdisjoint(read_otherwise), kind
 
 
+def test_every_mapping_keyed_by_a_text_is_a_content_mapping_of_its_model() -> None:
+    """Fails when a model renames a field, or stops tagging it as content, and the table
+    of the mappings keyed by a text of the item keeps its name; or when that table names
+    a field that is no mapping from a text to a text."""
+    for kind, names in field_masking._TEXT_KEYED.items():
+        assert names <= set(kind.model_fields) & content_names(kind), kind
+        for name in names:
+            assert kind.model_fields[name].annotation == dict[str, str], (kind, name)
+
+
 _FENCED_LINE = "  - x (title: <<data title 9b6d5193>> Billing spec <</data 9b6d5193>>)"
 
 
@@ -1490,6 +1500,58 @@ async def test_a_composed_line_is_read_as_one_text_but_its_marker_words_and_coun
     monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
     unread = await field_masking.page_masking(ORG, [], also=[item])
     assert unread is not None and unread.text(item, _FENCED_LINE, composed=True) == MASKED
+
+
+def _still(names: Mapping[str, str]) -> CheckoutLinesOut:
+    """Checkout lines that hold `names`, each gone name with its line, and no other text
+    a value stands in."""
+    return CheckoutLinesOut(
+        marking_commit="0" * 40, gone_names=[], changes="c", still_names=dict(names), predates="p"
+    )
+
+
+async def test_a_mapping_keyed_by_a_text_leaves_out_each_entry_whose_key_the_mask_replaces_any_of(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mapping keyed by a text of the item (`_TEXT_KEYED`) is walked without each entry
+    whose key the item's masking replaces any of: the key is read by whole words and
+    counted as any text is, and the line under it is not read. Fails when the line of an
+    entry is read before its key is, or a key is read and not counted; when a key is read
+    with a cut side, or is compared with its masked text in place of the ranges replaced;
+    when the value under a key that is the name of a hidden field does not read `masked`;
+    when a mapping that keeps every entry is copied; or when a key is read only for an
+    item whose values were all read."""
+    world.value("t/1", "validate")
+    world.value("t/1", "masked")
+    item = ("support", "t/1")
+    kept = "  - x: the section still names validated"
+    dated = "  - x: the section still names date"
+    lines = _still(
+        {
+            "validate": "  - x: the section still names validate",
+            "parse.validate": "  - x: the section still names parse.validate",
+            "validated": kept,
+            "masked": "  - x: the section still names masked",
+            "date": dated,
+            "customer": "  - x: the section still names customer",
+        }
+    )
+
+    await field_masking.mask_answers(ORG, [(item, lines)], "outline")
+
+    assert lines.still_names == {"validated": kept, "date": dated, "customer": MASKED}
+    assert world.counted == [("customer_id", "outline", 4)]  # three keys and one cell
+
+    world.counted.clear()
+    whole = _still({"validated": kept, "parse": "  - x: the section still names parse"})
+    built = whole.still_names
+    await field_masking.mask_answers(ORG, [(item, whole)], "outline")
+    assert whole.still_names is built and world.counted == []
+
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+    unread = _still({"validated": kept})
+    await field_masking.mask_answers(ORG, [(item, unread)], "outline")
+    assert (unread.still_names, unread.changes) == ({}, MASKED)
 
 
 @pytest.mark.parametrize(
