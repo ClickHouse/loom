@@ -54,7 +54,7 @@ export interface KnowledgeSourceRevocation {
   removed?: number;
   purged?: number;
   deferred?: number;
-  /** The holds that defer copies ("H-7"); null where the counts are absent. */
+  /** The holds that defer copies ("H-7"); null where the counts are absent, and beside them for a caller without a verified admin grant on the namespace. */
   hold_ids?: string[] | null;
 }
 

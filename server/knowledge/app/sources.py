@@ -1949,12 +1949,13 @@ async def _unlisted_revocations(
 def _revocation_shown(
     item: revocation_queue.Revocation, *, admin: bool
 ) -> KnowledgeSourceRevocation:
-    """A revocation entry as list and inspect answer it: its state and times, and its
-    counts only to a request that reads every copy (`context.reads_every_copy`), as its
-    receipt in the audit log is read; no counts and no holds to every other, a namespace
-    admin and a read narrowed to an audience included. The deferring holds also need
-    `admin`, a verified admin grant on the namespace, since a hold is shown to a namespace
-    admin alone: without one they are null beside the counts."""
+    """A revocation entry as list and inspect answer it: its state and times, its counts
+    only to a request that reads every copy (`context.reads_every_copy`), as its receipt in
+    the audit log is read, and its deferring holds only to such a request whose admin grant
+    on the namespace is verified (`admin`), since a hold is shown to a namespace admin
+    alone. A caller with a principal, a namespace admin included, and a read narrowed to an
+    audience get neither; a request that reads every copy without a verified grant gets the
+    counts with the holds null."""
     counts: dict[str, Any] = {}
     if reads_every_copy():
         counts = {"removed": item.removed, "purged": item.purged, "deferred": item.deferred}
