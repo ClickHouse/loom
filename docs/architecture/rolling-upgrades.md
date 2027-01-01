@@ -35730,7 +35730,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_knowledge_sources.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1349. **A purge records the label a purged decision counts by, and the cascade's counts
+1351. **A purge records the label a purged decision counts by, and the cascade's counts
       leave out a decision moved out of its caller's reach** (migration 553 adds
       `loom.decision_sources.purged_label`; no setting, no wire field;
       `decision_sources.cascade_counts`, `decision_sources.cascade_by_sources`,
