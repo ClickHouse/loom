@@ -469,9 +469,10 @@ class _Restore:
     `restorable_counts` and `restore_for_document`. The edge writes land on what the reads
     answer after them (`stored`, by memory id and address), but with `lose_live` a write of
     `live` edges, and a stamp of an edge whose memory id is in `lose_stamp`, which lands
-    none, and with `fail_clear` a clear of a stamp raises. A restore serves its row from then on, and answers restored only for a row it
-    found tombstoned; an answer `("written", error)` raises once it has served it, and
-    `live` serves it first, as another call's restore just before. A review
+    none, and with `fail_clear` a clear of a stamp raises. A restore serves its row from
+    then on, and answers restored only for a row it found tombstoned; an answer
+    `("written", error)` raises once it has served it, and `live` serves it first, as
+    another call's restore just before. A review
     lease of a memory id in `busy` is held elsewhere and raises OverloadedError; `waits`
     lists each lease's wait. `events` orders the review leases taken, the stamps, restores,
     clears and live writes."""
@@ -882,6 +883,67 @@ async def test_a_strict_clear_that_fails_defers_the_decision(
     assert noted == ["decisions_deferred"]
     assert fake.stored == {(M2, "a.md"): ("retired", "document")}
     assert fake.audited == []
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["cleared at its new version", "moved again"])
+async def test_a_strict_clear_a_privacy_mark_overtook_clears_the_stamp_at_its_new_version(
+    monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    """A document's restore stamped the row's edges and found the row served, brought back
+    by another call, a person's perhaps; a privacy mark (`mark_source`, which keeps
+    `kept_by`) rewrote a.md's edge between the stamp and the clear. Fails when the clear
+    answers done with a.md's stamp on: the row the person restored answers to its
+    documents, and the mark's pass purges it (R9). Read again, a.md's edge is cleared at
+    its new version with the mark's cause kept; a clear whose edges keep moving (`again`:
+    rewritten before each clear) raises, so its failure is noted. The edges land as
+    `decision_sources.set_edge_state` lands them: only on an edge still at the version
+    read."""
+    now = datetime.now(UTC)
+    row = _row("decision:back")
+    stored = {
+        e.source_uri: e
+        for e in (
+            _edge(row, state="retired", cause="deleted", changed_at=now),
+            _edge(row, "b.md", state="retired", cause="deleted", changed_at=now),
+        )
+    }
+
+    async def edges_of_decisions(org: str, keys: Any, **kw: Any) -> Any:
+        return {k: [e for e in stored.values() if e.key == k] for k in keys}
+
+    async def set_edge_state(edges: Any, *, state: str, kept_by: str = "", **kw: Any) -> int:
+        written = 0
+        for e in edges:
+            held = stored[e.source_uri]
+            if again and not kept_by:
+                held = replace(held, version=held.version + 1)
+            if held.version == e.version:
+                held = replace(
+                    held,
+                    state=state,
+                    cause=kw.get("cause", ""),
+                    kept_by=kept_by,
+                    version=held.version + 1,
+                )
+                written += 1
+            stored[e.source_uri] = held
+        return written
+
+    monkeypatch.setattr(decision_sources, "edges_of_decisions", edges_of_decisions)
+    monkeypatch.setattr(decision_sources, "set_edge_state", set_edge_state)
+    stamped = await decision_lineage.stamp_restore(list(stored.values()))
+    assert stamped is not None
+    marked = stored["a.md"]
+    stored["a.md"] = replace(marked, cause="retention", version=marked.version + 1)
+    if again:
+        with pytest.raises(RuntimeError):
+            await decision_lineage.clear_served_stamps(stamped)
+        return
+    await decision_lineage.clear_served_stamps(stamped)
+    assert {(e.source_uri, e.state, e.cause, e.kept_by) for e in stored.values()} == {
+        ("a.md", "retired", "retention", ""),
+        ("b.md", "retired", "deleted", ""),
+    }
 
 
 async def test_a_restore_leaves_a_decision_another_writer_holds(

@@ -8,11 +8,10 @@ itself keep the stamp for the live write after them, a restore of a row already 
 reads and writes no edge, and neither does a restore of another identity. A document's
 restore that finds the row served, read tombstoned with its edge unstamped, clears its
 stamp and counts the row in none: also when its commit was sent back by the person's, when
-the person's undelete is still between its row and its search row, when the person's
-search row failed and it repairs it, and when a privacy mark rewrote the stamped edge
-before the clear. Each test runs
-the real memory.restore on clickhouse-local over edges that land as
-`decision_sources.set_edge_state` lands them: only on an edge still at the version read."""
+the person's undelete is still between its row and its search row, and when the person's
+search row failed and it repairs it. Each test runs the real memory.restore on
+clickhouse-local over edges that land as `decision_sources.set_edge_state` lands them:
+only on an edge still at the version read."""
 
 from __future__ import annotations
 
@@ -360,7 +359,7 @@ async def test_a_document_restore_whose_commit_a_persons_restore_sent_back_count
     at_commit, committed = asyncio.Event(), asyncio.Event()
 
     async def commit(*args: Any, **kw: Any) -> None:
-        if decision_lineage._DOCUMENT_RESTORE_CALL.get():
+        if decision_lineage.document_restore_call():
             at_commit.set()
             await committed.wait()
             raise pg_memory.HeadChangedError("the memory changed while it was read")
@@ -405,7 +404,7 @@ async def test_a_document_restore_waits_out_a_persons_undelete_before_its_search
     repaired: list[int] = []
 
     async def mirror(*args: Any, **kw: Any) -> None:
-        if decision_lineage._DOCUMENT_RESTORE_CALL.get():
+        if decision_lineage.document_restore_call():
             repaired.append(kw["version"])
         else:
             between.set()
@@ -414,7 +413,7 @@ async def test_a_document_restore_waits_out_a_persons_undelete_before_its_search
 
     async def check(*args: Any, **kw: Any) -> bool:
         got = await real_check(*args, **kw)
-        if decision_lineage._DOCUMENT_RESTORE_CALL.get():
+        if decision_lineage.document_restore_call():
             checked.set()
         return got
 
@@ -449,7 +448,7 @@ async def test_a_document_restore_never_takes_a_persons_undelete_as_its_own(
     person: list[MemoryRestoreOutput] = []
 
     async def lost_for_the_person(*args: Any, **kw: Any) -> None:
-        if not decision_lineage._DOCUMENT_RESTORE_CALL.get():
+        if not decision_lineage.document_restore_call():
             raise BackendUnavailableError("the search row's insert failed")
         await real_mirror(*args, **kw)
 
@@ -466,34 +465,6 @@ async def test_a_document_restore_never_takes_a_persons_undelete_as_its_own(
     assert not await restore._undelete_left_unmirrored(_person(), "ns", ch=restoring)
     assert fake.landed == [("a.md", "retired", DOCUMENT_RESTORE), ("a.md", "retired", "")]
     assert await _marks_a_persons_restore(fake)
-
-
-@pytest.mark.parametrize("again", [False, True], ids=["cleared at its new version", "moved again"])
-async def test_a_strict_clear_a_privacy_mark_overtook_clears_the_stamp_at_its_new_version(
-    monkeypatch: pytest.MonkeyPatch, again: bool
-) -> None:
-    """A document's restore stamped the row's edges and found the row served, brought back
-    by another call, a person's perhaps; a privacy mark (`mark_source`, which keeps
-    `kept_by`) rewrote a.md's edge between the stamp and the clear. Fails when the clear
-    answers done with a.md's stamp on: the row the person restored answers to its
-    documents, and the mark's pass purges it (R9). Read again, a.md's edge is cleared at
-    its new version with the mark's cause kept; a clear whose edges keep moving raises, so
-    its failure is noted."""
-    fake = _Edges(monkeypatch, _retired(stamped=False))
-    stamped = await decision_lineage.stamp_restore(list(fake.stored.values()))
-    assert stamped is not None
-    marked = fake.stored["a.md"]
-    fake.stored["a.md"] = replace(marked, cause="retention", version=marked.version + 1)
-    if again:
-        fake.fail = "moved"
-        with pytest.raises(RuntimeError):
-            await decision_lineage.clear_served_stamps(stamped)
-        return
-    await decision_lineage.clear_served_stamps(stamped)
-    assert {(e.source_uri, e.state, e.cause, e.kept_by) for e in fake.stored.values()} == {
-        ("a.md", "retired", "retention", ""),
-        ("b.md", "retired", "deleted", ""),
-    }
 
 
 async def test_a_document_restores_own_memory_restore_leaves_the_stamp_to_its_live_write(

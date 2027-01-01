@@ -297,6 +297,7 @@ async def _restore_live(
     reinstated beside a version under the other name, and a call that stores no row
     deletes none. The retry of an Undo whose restore landed (`_landed_late`) stores no row
     either, but supersedes: the Undo's record names that row.
+
     The repair runs under the key's write lock and checks again there, so an undelete
     still between its row and its search row, which holds the lock, ends first and is not
     answered as this call's. A document's restore (`decision_lineage.restore_row`) wrote

@@ -1067,6 +1067,13 @@ after the person's edge read finds the row served:
   a row found live even when it does bring the search row back, as after a person's search
   row that failed: that undelete was another call's.
 
+Two paths keep such a stamp on the person's served row, which then answers to its
+documents: a `memory.restore` of the document's restore or of the revive that raises while
+the person's row reads served (the key's lock busy past its wait, the lease store down, or
+a second `HeadChangedError`) keeps it (`_clear_unless_back`, `_clear_stamps`), and so does
+a process that stops between the stamp and its restore's found-live rule, since no pass
+clears a stamp on a served row while a document is gone.
+
 Such a restore, which read the row tombstoned with its edge unstamped, clears its stamp and
 counts the decision in none, as a row a person restored
 (`decision_lineage.clear_served_stamps`), unless another own edge marks a document's
@@ -1076,10 +1083,11 @@ back and let the review lease go before its live write, which misses the version
 revive's stamp moved, so the revive turns the own edges live itself and counts the row
 restored. That clear is strict, since no pass clears the stamp while a document is gone:
 one that fails is noted (`decisions_deferred`, or the pass's failures) and leaves the row
-answering to its documents. A clear that writes short, on an edge rewritten since the stamp, reads the row's
-edges again with sequential consistency and clears each that still carries the stamp at
-its new version: the person's clear moved it, or a privacy mark (`mark_source`, which keeps
-`kept_by`) rewrote it with the stamp on. One that moves again fails, noted the same way.
+answering to its documents. A clear that writes short, on an edge rewritten since the
+stamp, reads the row's edges again with sequential consistency and clears each that still
+carries the stamp at its new version: the person's clear moved it, or a privacy mark
+(`mark_source`, which keeps `kept_by`) rewrote it with the stamp on. One that moves again
+fails, noted the same way.
 While build N-1 serves, its restores answer these races as before
 ([rolling upgrades](rolling-upgrades.md#the-rules), rule 1462).
 
