@@ -32,11 +32,11 @@ from uuid import UUID
 from server.core.vectors.prefix import CONTENT_DIMS, parse_prefix_label
 from server.erasure.domain import scopes
 from server.knowledge.domain.access_groups import GROUP_ZERO, Group, Member
-from server.knowledge.domain.content_postings import CORPUS_TERM
+from server.knowledge.domain.content_postings import CORPUS_TERM, Chunk, Posting, posting_rows
 from server.knowledge.domain.content_seal import DIRECT, doc_address
-from server.knowledge.domain.hidden_text import HiddenSpan
+from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
-from server.knowledge.domain.segments import Segment
+from server.knowledge.domain.segments import Segment, window_text
 
 # A batch number is the low 32 bits of `head_version`; a holder whose counter would pass
 # the last one releases its lease and takes it again, under a new epoch.
@@ -108,7 +108,7 @@ class Op(StrEnum):
     WRITE = "write"  # a new content version, live; the one it replaces superseded
     METADATA = "metadata"  # a new head row for the same content version
     DELETE = "delete"  # `deleted`, which a restore undoes
-    RESTORE = "restore"  # `live` again, with its postings and term counts
+    RESTORE = "restore"  # `live` again, with its postings, pairs and term counts
     TAKE_BACK = "take_back"  # a writer's take-back of its own version, `taken_back`
     ERASE = "erase"  # an erasure step's `erased` head, deletion evidence
     SCRUB = "scrub"  # an erasure step's head row naming no erased person, its state kept
@@ -593,6 +593,44 @@ def chunk_terms(doc_key: bytes, rows: Iterable[Any]) -> list[dict[str, Any]]:
         }
         for (org_id, ns_id, version, chunk), found in chunks.items()
     ]
+
+
+def postings_and_pairs(
+    *,
+    org_id: int,
+    ns_id: int,
+    doc_key: bytes,
+    content_version: int,
+    group_index: int,
+    segments: Sequence[Segment],
+    contexts: Sequence[str],
+) -> tuple[list[Posting], list[Posting]]:
+    """The postings and the pairs (`content_postings.posting_rows`) of a version from its
+    segments, in chunk order, and their contexts, as a write, a restore and the cutover copy
+    index it: a chunk's text is its window's, and its hidden mark and passage are its
+    segment's."""
+    chunks = [
+        Chunk(
+            s.chunk,
+            window_text(segments, i),
+            contexts[i],
+            ChunkMark(reason=s.hidden_reason, hidden=s.hidden),
+        )
+        for i, s in enumerate(segments)
+    ]
+    postings, pairs = posting_rows(
+        org_id=org_id,
+        ns_id=ns_id,
+        doc_key=doc_key,
+        content_version=content_version,
+        group_index=group_index,
+        chunks=chunks,
+    )
+    passages = {s.chunk: s.hidden_passage for s in segments}
+    return (
+        [p._replace(hidden_passage=passages[p.chunk]) for p in postings],
+        [p._replace(hidden_passage=passages[p.chunk]) for p in pairs],
+    )
 
 
 # A restore's marker: a `pass_sets` row in a partition no pass run's number takes, naming

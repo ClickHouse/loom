@@ -7143,9 +7143,12 @@ erasure (`user_key_pairs`), its census and search's evidence count key its links
 is no source of the session digest and, for a typed record, no `memory_records` row. A
 failed link is recorded for the projection repair under that shadow and under the user the
 fact is stored under, naming its memory id, the version the call stored and that version's
-`label_set_id` and `reach_removed`, so the retry links that row alone and the user's
-erasure finds the record (`extract.evidence._link_apart`). The retry reads the row's head
-from the authority (`heads_by_ids_for_write`: Postgres's under its authority, else
+`label_set_id` and `reach_removed`, and the turns the call links the row to, each with its
+support type and span, so the retry links that row alone, to those turns, and the user's
+erasure finds the record (`extract.evidence._link_apart`). A failure that names no turns
+for a row has the retry link it to every turn the failure names, under `extracted_from`
+with no span. The retry reads the row's head from the authority
+(`heads_by_ids_for_write`: Postgres's under its authority, else
 ClickHouse with sequential consistency and the decision settings) and links the row only
 while the head stands for that version (`labels.stands_for`,
 `projection_failures._retry_apart_links`): the version itself, or another under the same
@@ -7158,6 +7161,35 @@ call or an earlier attempt wrote them, under the key the failure recorded for it
 links nothing; with no row left standing the failure is given up (`version_changed`), and
 so is a failure that names no version (`version_unrecorded`). A read that finds the row
 behind its version, or ids not aligned with the failure's keys, leaves the failure open.
+Under the Postgres authority the retry links a standing row only once ClickHouse's head of
+its key is at the authority's version (`reads.clickhouse_head_versions`), and leaves the
+failure open while one is behind, as the retry of a capture's own rows waits for a row
+ClickHouse does not show yet: `memory.evidence`, the deep pass and source passages judge
+the links by ClickHouse's copy, and its older version, under the same id, may admit readers
+the stored version does not. A row whose delivery is parked keeps the failure open until an
+operator retries the delivery, a later write of its key is published or the row is deleted.
+The call itself holds back the same way. Under the Postgres authority its write can answer
+at its commit, before ClickHouse holds the rows it stored apart, so before it links them it
+reads ClickHouse's head of each row's key (`projection_failures.behind_clickhouse`). A key
+ClickHouse holds no row for counts as behind, since a kept version can share its id with a
+version at another identity. The call reads again for the rows still behind after
+`pg_memory.DUE_AFTER_S` (50 ms), when a write alone's delivery comes due, and after each of
+the next two lane passes, as the lanes pace them: `LOOM_PG_PUBLISH_INTERVAL_MS` apart
+(100 ms by default), never closer than `pg_lanes.MIN_PAUSE_S` (50 ms)
+(`extract.evidence._behind_once_due`). That is at most four reads whatever the setting,
+over 50 ms and two passes of sleep: 250 ms by default, 4.05 s at the setting's largest
+value, 2000. With `LOOM_PG_DELIVERY_ENABLED` off no lane publishes the rows, and the call
+does not wait. It links the rows ClickHouse holds by then and records the rest for the
+retry as a failed link is. Those reads and links run as private work, since which rows
+ClickHouse holds can turn on versions the capture may not be served.
+
+A row recorded that way serves none of its turns through `memory.evidence`, the deep pass
+or source passages until the retry links it. The `projection_repair` worker runs a pass
+every `LOOM_PROJECTION_REPAIR_INTERVAL_SECONDS` (300 by default), and each process retries
+at most `LOOM_PROJECTION_REPAIR_MAX_FAILURES_PER_PASS` (25) failures a pass, one at a time,
+shared with every other projection, so the row waits for the next pass, or longer when more
+failures are due. With `LOOM_PROJECTION_REPAIR_ENABLED` off, only an operator's retry
+(`ops.projection_failures.retry`) links it.
 
 Once its links are in, the call and the retry each read the row again the same way and
 retire their own links of a row whose head no longer stands for the version the call
@@ -7221,8 +7253,20 @@ later second than its tombstone opens, merged or not. A link written again in it
 tombstone's second stays closed until a merge keeps the row written last. Two live rows of
 one second tie, and until a merge keeps the one written last the turn opens for the memory
 of the row the read meets first (`named_memories.latest_links_sql`, read by
-`deep_evidence._links_sql`, `payload._source_links_sql` and `evidence_reads._belief_links`).
-The evidence support count that `memory.search` weighs in its confidence (`evidence_support` in
+`deep_evidence._links_sql`, `payload._source_links_sql` and
+`evidence_reads._belief_links`). The retirement lands before the write stores the fact, so
+these three read the links with sequential consistency and the decision settings, whatever
+`LOOM_CH_READ_YOUR_WRITES` says, and judge them in that same statement by the fact's
+newest version (ClickHouse's copy under the Postgres authority) under the caller's label
+condition: `memory.evidence` by the identity and key of the row it serves, whose head it
+reads in a statement of its own, and the deep pass and source passages by the rows their
+hits name (`named_memories.memories_sql`). A replica that trails the retirement would
+otherwise serve a retired link beside a version that admits more readers, and a head read
+that trails a revision under a label admitting fewer readers, such as a capture's that
+read another namespace (`labels.stored_label`), would serve that revision's links. A
+reader admitted to a version only by an open publication request is served none of its
+turns (`named_memories.fill_terms` leaves requested versions out). The evidence support
+count that `memory.search` weighs in its confidence (`evidence_support` in
 `calibration_explanation`) reads the same memories and links, in one statement: the live
 links of the memories the hits name, each counted once, and none of another row of a hit's
 key, such as another writer's row, another person's kept version, a labelled row under a
@@ -7237,7 +7281,10 @@ judged by the latest row of its key and turn, the one a merge keeps, or by its t
 where a live row and a tombstone share the whole second of `created_at`: a turn two
 memories of one key link counts for the memory of that row alone, and a link written again
 in a later second than its tombstone counts, merged or not. It reads no turn, so where a
-capture stored a link's turn changes no count. The rows and bytes all three read grow with
+capture stored a link's turn changes no count. Neither this count nor `memory.backlinks`'s
+`evidence_count` (`evidence_support.key_support_count`) reads the links with sequential
+consistency or the decision settings: each serves no turn, and on a replica that trails a
+retirement it can count a retired link. The rows and bytes all three read grow with
 those other rows and their links, so each holds the request's store figures back by the
 scope it reads under ([reading labelled rows](#reading-labelled-rows)); hits that name no
 memory send no statement. Every other read that serves a session's
@@ -10153,11 +10200,13 @@ that also holds a version the plan does not take, such as a chunk of a set the p
 leaves. And it is a link held for retry (`projection_failures.held_link_turns`), every
 active failure of the evidence links of the shadow and of its target read before the links
 are: one of the target's own rows, whose retry links whatever row each of its keys then
-holds, and one of rows stored apart that names a memory that stays, whose retry links that
-memory. A memory stays while the authority holds it, a tombstoned one too, and the step
-does not take it: under the ClickHouse authority a row of `loom.memory` in its namespace
-under a key the step does not take (`steps_labels.staying_ids`), under the Postgres
-authority a head. One the authority no longer holds is gone, and the retry gives it up.
+holds, and one of rows stored apart whose retry links a memory that stays to that turn:
+the failure's recorded links name the turn for the memory, or record none for it, and the
+retry then links it to every turn the failure names. A memory stays while the authority
+holds it, a tombstoned one too, and the step does not take it: under the ClickHouse
+authority a row of `loom.memory` in its namespace under a key the step does not take
+(`steps_labels.staying_ids`), under the Postgres authority a head. One the authority no
+longer holds is gone, and the retry gives it up.
 
 Under the Postgres authority a memory stays while it has a head, whatever its ClickHouse
 copy says. The step deletes the heads of every namespace of the plan before it reads any

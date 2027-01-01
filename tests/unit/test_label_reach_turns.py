@@ -168,14 +168,24 @@ def _chunks(chunks: list[tuple[int, str, int, int, str]]) -> list[str]:
 
 
 def _failure(
-    namespace: str, projection: str, status: str, turns: list[int], memory: int = 10
+    namespace: str,
+    projection: str,
+    status: str,
+    turns: list[int],
+    memory: int = 10,
+    *,
+    links: list[int] | None = None,
 ) -> str:
-    """A failed evidence link of `memory`, held for retry, naming `turns`."""
-    payload = json.dumps({"evidence_ids": [_id(e) for e in turns], "memory_ids": [_id(memory)]})
+    """A failed evidence link of `memory`, held for retry, naming `turns`; with `links`,
+    the turns its capture recorded that it links the memory to."""
+    payload: dict[str, Any] = {"evidence_ids": [_id(e) for e in turns], "memory_ids": [_id(memory)]}
+    if links is not None:
+        refs = [[_id(e), 0, 4] for e in links]
+        payload["links"] = {_id(memory): {"support_type": "extracted_from", "refs": refs}}
     return (
         "INSERT INTO loom.memory_projection_failures (failure_id, org, namespace, projection,"
         f" payload, status) VALUES (generateUUIDv4(), 'o', '{namespace}', '{projection}',"
-        f" '{payload}', '{status}')"
+        f" '{json.dumps(payload)}', '{status}')"
     )
 
 
@@ -439,6 +449,26 @@ async def test_a_link_held_for_retry_keeps_its_turn(
     turns, _chunks = await _left(ch)
     assert ((SHADOW, 1) in turns) is kept and ((SHADOW, 10) in turns) is kept
     assert (SHADOW, 5) not in turns
+    assert await _residue(row) == {}
+
+
+@pytest.mark.parametrize("recorded", [False, True], ids=["no_links", "links"])
+async def test_a_link_held_for_retry_keeps_only_the_turns_its_retry_links(
+    ch: KeptCH, *, recorded: bool
+) -> None:
+    """A failed link of memory 2, k2 of another label, which stays, names turns 1 and 10.
+    Where its capture recorded that it links memory 2 to turn 1 alone, the retry links
+    that turn alone, and turn 10 goes; where it recorded no links, the retry links memory 2
+    to both, and both stay. Fails when a turn the retry never links is kept, or one it
+    links is taken."""
+    projection = projection_failures.BELIEF_SOURCES_APART
+    links = [1] if recorded else None
+    await ch.execute(_failure(SHADOW, projection, "active", [1, 10], 2, links=links))
+    row = _row("org")
+    await _step(row)
+    turns, _chunks = await _left(ch)
+    assert (SHADOW, 1) in turns
+    assert ((SHADOW, 10) in turns) is not recorded
     assert await _residue(row) == {}
 
 
