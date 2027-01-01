@@ -1,43 +1,45 @@
 """bench/content_scale_hosted.py: a hosted rung refused without what its spend, its
 services' drop, its corpus and its filtered draws need, and a resumed one without the deal
 of the run it resumes; the corpus loaded in flight, a batch's namespaces at once and the
-next batch embedded while the writes run, each namespace's chunks embedded as text stored
-in it, drained at each checkpoint and the namespace-wide rows counted apart, a mark the
-load never reached left out for the run to name; either rung's load over the loader
-processes (`content_scale_loaders`, whose own test file covers them); each slice a leg
-reads trained on its rows once the checks the load left have ended, no other slice with
-it, and the whole corpus's point; each namespace's documents and groups as the deal gives
-them; the real corpus's held-out queries and batches, a document the load leaves out never
-embedded; each growth point with the generator's spec beside it; the filtered draws over
-one ranking and one probe order a layout; each statement's round as the query log names
-its tables, and its failure; the hedges; the latency figures the gate lines read with the
-timed passes unhedged and uncut, their partial answers and failed statements counted, on a
-search client with no slot gate; the GET rate at the I/O pool's width; the burst's partial
-answers, from no answer times; and the services stopped then deleted last named first, each
-gone before the next, a refused delete tried again, on the way out whether the run ended or
-failed, or kept and dropped later. A resumed run keeps the results, points and kept hours
-of the run it resumes, adds the hours of one killed before it logged its spend, and skips a
-writing leg whose section that run saved. At H2: a shard a namespace, none loaded past a
-loader's cap, the neighbour orgs' copies of the documents below the load's copy mark, the
-whole-org searches at each checkpoint, the searches at the peak's rate and the victim
-beside its neighbours, each query drawn from every held-out one and each neighbour's from a
-share of its own, each giving the section its gate line reads. The directory namespace's
-documents dealt by directory, a generated one's topic and a real one's path's parent, the
-documents of the lowest-numbered groups to take one counted by directory for the deal's
-figures in any file order, and a real corpus refused, after every other refusal, at a line
-that is not UTF-8 or not a JSON object, or a document that names no path, its blank lines
-skipped. A filtered share that no grant reaches is recorded while the leg goes on, and each
-share is saved as it is measured. The exhaustive leg runs at H1 alone and the cost leg at
-H2 alone: the sweep at its marks on the load, both paths timed against the recall check's
-exact top, and the cost leg's components priced at the model's rates, each hedge known by
-its query id and a figure it could not read left out; each section judged as its gate
-reads it. H1's own legs, at H1 alone: the documents the load keeps for them, the hourly
-masking run and the daily posting step timed apart, each vector timed from its write until
-its chunks are read, a write to a killed holder's bucket refused then taken on retry past
-its lease's take, a call's statements counted over each service once and gets only of
-documents that landed, a cached key dropped on a replica that holds it, the masking run
-starting from the erasure leg's start, and the legs in order on a settled queue. Fakes
-stand in for the services: no server and no spend."""
+next batch embedded while the writes run, with no `--in-flight` the first batch alone and
+its CPU on the loop setting the writes in flight, each namespace's chunks embedded as text
+stored in it, drained at each checkpoint and the namespace-wide rows counted apart, a mark
+the load never reached left out for the run to name; either rung's load over the loader
+processes (`content_scale_loaders`, whose own test file covers them); each slice a leg reads
+trained on its rows once the checks the load left have ended, no other slice with it, and
+the whole corpus's point; each namespace's documents and groups as the deal gives them; the
+real corpus's held-out queries; each growth point with the generator's spec beside it; the
+filtered draws over one ranking and one probe order a layout; each statement's round as the
+query log names its tables, and its failure; the hedges; the latency figures the gate lines
+read with the timed passes unhedged and uncut, their partial answers and failed statements
+counted, on a search client with no slot gate; the GET rate at the I/O pool's width; the
+burst's partial answers, from no answer times; and the services stopped then deleted last
+named first, each gone before the next, a refused delete tried again, on the way out whether
+the run ended or failed, or kept and dropped later. A resumed run keeps the results, points
+and kept hours of the run it resumes, adds the hours of one killed before it logged its
+spend, skips a writing leg whose section that run saved, measures each mark whose measure
+that run did not save, its org points kept, and ends only the saved erasure versions still
+live. At H2: a shard a namespace, none loaded past a loader's cap, the neighbour orgs'
+copies of the documents below the load's copy mark, the whole-org searches at each
+checkpoint, the searches at the peak's rate and the victim beside its neighbours, each query
+drawn from every held-out one and each neighbour's from a share of its own, each giving the
+section its gate line reads. The directory namespace's documents dealt by directory, a
+generated one's topic and a real one's path's parent, the documents of the lowest-numbered
+groups to take one counted by directory for the deal's figures in any file order, and a real
+corpus refused, after every other refusal, at a line that is not UTF-8 or not a JSON object,
+or a document that names no path, its blank lines skipped. A filtered share that no grant
+reaches is recorded while the leg goes on, and each share is saved as it is measured. The
+exhaustive leg runs at H1 alone and the cost leg at H2 alone: the sweep at its marks on the
+load, both paths timed against the recall check's exact top, and the cost leg's components
+priced at the model's rates, each hedge known by its query id and a figure it could not read
+left out; each section judged as its gate reads it. H1's own legs, at H1 alone: the
+documents the load keeps for them, the hourly masking run and the daily posting step timed
+apart, each vector timed from its write until its chunks are read, a write to a killed
+holder's bucket refused then taken on retry past its lease's take, a call's statements
+counted over each service once and gets only of documents that landed, a cached key dropped
+on a replica that holds it, the masking run starting from the erasure leg's start, and the
+legs in order on a settled queue. Fakes stand in for the services: no server and no
+spend."""
 
 from __future__ import annotations
 
@@ -106,9 +108,24 @@ def cloud_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
 
+def generator_batches(spec: corpus.Spec, total: int, batch: int) -> hosted.Batches:
+    """The generator's first `total` documents, `batch` at a time, those the load wants
+    alone: a feed for `hosted.load_corpus` as a loader's (`content_scale_loaders`)."""
+
+    def batches(wanted: hosted.Wanted) -> Iterator[hosted.Batch]:
+        for docs in corpus.batches(spec, total, batch):
+            if kept := [d for d in docs if wanted(d.index)]:
+                yield hosted.generator_batch(kept)
+
+    return batches
+
+
+FEED = generator_batches(SPEC, 40, 8)
+
+
 def _run(**args: Any) -> hosted.Run:
     queries = corpus.queries(SPEC, 3)
-    source = hosted.generator_source(SPEC, 40, 3, 8)
+    source = hosted.generator_source(SPEC, 3)
     assert [q.index for q in source.queries] == [q.index for q in queries]
     defaults = {
         "rung": "H1",
@@ -205,24 +222,15 @@ def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_
         )
 
     assert "--hourly-usd" in hosted.refusal(_args(*READY[:-2], "--texts", "c.jsonl"))
-    # The load deals the directory namespace for every leg, so every document of a real
-    # corpus names its path, the last as the first, before any spend.
+    # The corpus is not read before the run: its deal reads each line the load writes before
+    # it writes one (`content_scale_loaders.deal_texts`). A file that is not there is
+    # refused.
     pathless = _texts(tmp_path, {"text": ""}, {"text": "a b"}, name="pathless.jsonl")
-    for chosen in ([], ["--leg", "growth", "--leg", "latency"]):
-        found = hosted.refusal(_args(*READY, "--texts", pathless, "--model", model, *chosen))
-        assert found == f"{pathless}, line 2: a document names its path"
-    # The corpus is read last: a missing model refuses without reading it.
-    assert "--model" in hosted.refusal(_args(*READY, "--texts", pathless))
-    named = [{"text": f"t{i}", "path": f"repo/d{i}/f.md"} for i in range(3)]
-    late = _texts(tmp_path, *named, {"text": "a b"}, name="late.jsonl")
-    found = hosted.refusal(_args(*READY, "--texts", late, "--model", model))
-    assert found == f"{late}, line 4: a document names its path"
-    undecodable = tmp_path / "undecodable.jsonl"
-    undecodable.write_bytes(b'{"text": "a", "path": "a.md"}\n{"text": "caf\xe9"}\n')
-    found = hosted.refusal(_args(*READY, "--texts", str(undecodable), "--model", model))
-    assert found == f"{undecodable}, line 2: not UTF-8"
+    assert hosted.refusal(_args(*READY, "--texts", pathless, "--model", model)) is None
     missing = str(tmp_path / "missing.jsonl")
-    assert missing in hosted.refusal(_args(*READY, "--texts", missing, "--model", model))
+    assert hosted.refusal(_args(*READY, "--texts", missing, "--model", model)) == (
+        "a real corpus is read from a file: --texts"
+    )
     assert "--cloud-org and --service" in hosted.refusal(_args("--hourly-usd", "9"))
     monkeypatch.delenv(hosted.CLOUD_KEY[1])
     assert hosted.CLOUD_KEY[1] in hosted.refusal(_args(*ready))
@@ -297,9 +305,9 @@ def test_h2_is_refused_on_the_generator_without_the_peaks_rate_and_for_h1s_legs(
 
 
 # --- the corpus ---------------------------------------------------------------------------
-def _sources(rows: list[list[tuple[int, int]]]) -> tuple[hosted.Source, list[str]]:
-    """A source of batches of documents (index, chunks) whose documents are drawn when
-    awaited, and the log of each draw's start and end."""
+def _sources(rows: list[list[tuple[int, int]]]) -> tuple[hosted.Batches, list[str]]:
+    """Batches of documents (index, chunks) whose documents are drawn when awaited, and the
+    log of each draw's start and end."""
     log: list[str] = []
 
     def batch(n: int, part: list[tuple[int, int]]) -> hosted.Batch:
@@ -319,13 +327,13 @@ def _sources(rows: list[list[tuple[int, int]]]) -> tuple[hosted.Source, list[str
             log.append(f"batch {n}")
             yield batch(n, [(i, k) for i, k in part if wanted(i)])
 
-    return hosted.Source(fits.GENERATOR, [], batches), log
+    return batches, log
 
 
 async def test_the_load_writes_in_flight_and_drains_at_each_checkpoint(monkeypatch) -> None:
     # Documents 0, 1 and 2 of each ten go to the first namespace (`load.DEAL`).
     run = _run(in_flight=2)
-    run.source, log = _sources([[(0, 3), (3, 1)], [(1, 3), (4, 1)], [(2, 3)], [(10, 3)]])
+    batches, log = _sources([[(0, 3), (3, 1)], [(1, 3), (4, 1)], [(2, 3)], [(10, 3)]])
     running: list[str] = []
     most = [0]
 
@@ -343,7 +351,7 @@ async def test_the_load_writes_in_flight_and_drains_at_each_checkpoint(monkeypat
 
     monkeypatch.setattr(load, "write_batch", write_batch)
 
-    loaded = await hosted.load_corpus(run, (6, 100), at_mark)
+    loaded = await hosted.load_corpus(run, batches, (6, 100), at_mark)
 
     assert loaded["documents"] == 6 and loaded["chunks"] == 14
     assert run.rows[hosted.FIXED] == 12 and run.rows[load.namespace_of(3)] == 1
@@ -354,6 +362,81 @@ async def test_the_load_writes_in_flight_and_drains_at_each_checkpoint(monkeypat
     assert log[:mark].count("batch 2") == 0
     assert log.index("draw 1") < log.index(f"write {hosted.FIXED} [0]")
     assert [line for line in log if line.startswith("mark")] == ["mark 6 at 6"]
+
+
+def test_a_loaders_writes_in_flight_hold_its_loop_under_half_the_postgres_timeout(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
+    assert hosted.lag_bound_s() == 2.5
+    # At least one, however long a batch took of the loop, and at most eight.
+    cpu = (0.5, 1.0, 3.0, 0.3, 0.0)
+    assert [hosted.in_flight_for(s) for s in cpu] == [5, 2, 1, 8, 8]
+
+
+async def test_with_no_in_flight_the_first_batch_writes_alone_and_its_cpu_sets_the_rest(
+    monkeypatch,
+) -> None:
+    run = _run(in_flight=None)
+    batches, log = _sources([[(i, 1)] for i in (0, 1, 2, 10, 11, 12, 20)])
+    running: list[int] = []
+    most: list[int] = []
+    measured: list[float] = []
+
+    async def write_batch(entry, docs, layout):
+        running.append(docs[0].index)
+        most.append(len(running))
+        if docs[0].index == 0:
+            ends = time.thread_time() + 0.02
+            while time.thread_time() < ends:  # a batch's build, on the loop
+                pass
+        await asyncio.sleep(0)
+        running.remove(docs[0].index)
+        log.append(f"wrote {docs[0].index}")
+        return load.Loaded(documents=len(docs), chunks=1)
+
+    def in_flight_for(batch_cpu_s: float) -> int:
+        measured.append(batch_cpu_s)
+        return 3
+
+    async def at_mark(n: int) -> None:
+        raise AssertionError("no mark")
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    monkeypatch.setattr(hosted, "in_flight_for", in_flight_for)
+
+    loaded = await hosted.load_corpus(run, batches, (), at_mark)
+
+    assert loaded["documents"] == 7
+    [cpu] = measured
+    assert cpu >= 0.02 and loaded["batch_cpu_s"] == cpu and loaded["in_flight"] == 3
+    # The second batch is drawn once the first landed; three write at once after it.
+    assert log.index("wrote 0") < log.index("batch 1")
+    assert most[0] == 1 and max(most) == 3
+
+
+def test_a_resumed_load_measures_each_mark_the_run_it_resumes_saved_no_measure_at() -> None:
+    run = _run(checkpoints=[100, 500])
+    run.exhaustive_rows = 400
+    run.points = [(fits.Point(fits.SELF_HOSTED, 100.0, np.zeros((1, 2, 1))), {})]
+    run.org_points = [{"rows": 100}, {"rows": 500}]
+    # A run killed between a size's two paths saved one.
+    run.results["exhaustive"] = {
+        "sweep": [
+            {"path": "exhaustive", "rows": 100},
+            {"path": "lists", "rows": 100},
+            {"path": "exhaustive", "rows": 200},
+        ]
+    }
+
+    marking = hosted.marks_left(run, ("growth", "org", "exhaustive"))
+
+    swept = [n for n in hosted.sweep_rows(400) if n != 100]
+    assert dict(marking) == {
+        500: [hosted.checkpoint],
+        **{n: [hosted.sweep_point] for n in swept},
+    }
+    assert hosted.marks_left(run, ("org",)) == {}
 
 
 async def test_the_load_leaves_out_a_checkpoint_it_never_reached(monkeypatch, capsys) -> None:
@@ -369,7 +452,7 @@ async def test_the_load_leaves_out_a_checkpoint_it_never_reached(monkeypatch, ca
         fixed = run.group_rows[hosted.FIXED]
         seen.append((n, sum(fixed.values()) + run.wide_rows[hosted.FIXED]))
 
-    loaded = await hosted.load_corpus(run, (12, 4, 10**9), at_mark)
+    loaded = await hosted.load_corpus(run, FEED, (12, 4, 10**9), at_mark)
 
     docs = list(corpus.documents(SPEC, 0, 40))
     assert loaded["documents"] == 40
@@ -423,7 +506,7 @@ async def test_at_h2_a_namespace_takes_no_documents_past_its_cap(monkeypatch, ru
         neighbour: {ns: SimpleNamespace(org=neighbour, namespace=ns) for ns in load.NAMESPACES}
     }
 
-    loaded = await hosted.load_corpus(run, (40,), at_mark)
+    loaded = await hosted.load_corpus(run, FEED, (40,), at_mark)
 
     docs = list(corpus.documents(SPEC, 0, 40))
     chunks = {d.index: len(d.texts) for d in docs}
@@ -506,10 +589,9 @@ async def test_the_directory_namespace_deals_a_generated_document_by_its_topic(
     monkeypatch.setattr(load, "write_batch", write_batch)
     monkeypatch.setattr(hosted, "DEAL_SAMPLE", 2)
     run = _run()
-    run.source = hosted.generator_source(SPEC, 400, 3, 50)
     run.layouts = hosted.layouts(400)
 
-    await hosted.load_corpus(run, (), at_mark)
+    await hosted.load_corpus(run, generator_batches(SPEC, 400, 50), (), at_mark)
 
     docs = written[hosted.DIRECTORY]
     layout = run.layouts[hosted.DIRECTORY]
@@ -570,8 +652,7 @@ async def test_the_deal_counts_the_lowest_numbered_groups_in_any_file_order(
         batch = hosted.Batch([(d.index, list(d.texts)) for d in docs], documents)
         run = _run()
         run.layouts = hosted.layouts(10**6)
-        run.source = hosted.Source(fits.GENERATOR, [], lambda wanted: iter([batch]))
-        await hosted.load_corpus(run, (), at_mark)
+        await hosted.load_corpus(run, lambda wanted: iter([batch]), (), at_mark)
         return run.directories
 
     both = {groups[low]: Counter({low: 2}), groups[mid]: Counter({mid: 2})}
@@ -605,9 +686,6 @@ async def test_the_real_corpus_holds_out_documents_of_distinct_first_words(
         "alpha beta gamma delta epsilon zeta theta",  # the same first words: skipped
         "iota kappa lambda mu nu xi omicron",
         "first loaded document",
-        "   ",
-        "second loaded document",
-        "third loaded document",
     ]
     path = tmp_path / "corpus.jsonl"
     path.write_text(
@@ -616,43 +694,16 @@ async def test_the_real_corpus_holds_out_documents_of_distinct_first_words(
         )
     )
 
-    source = await hosted.real_source(path, "m", total=3, count=2, batch=2, concurrency=2)
+    source = await hosted.real_source(path, "m", 2)
 
-    assert source.name == fits.SELF_HOSTED
+    assert (source.name, source.spec) == (fits.SELF_HOSTED, None)
     assert [(q.index, q.text) for q in source.queries] == [
         (0, "alpha beta gamma delta epsilon zeta"),
         (3, "iota kappa lambda mu nu xi"),
     ]
     assert np.allclose(np.linalg.norm(source.queries[0].vector), 1.0)
-    calls = len(embedder.calls)
-    batches = list(source.batches(lambda i: True))
-    # Chunked as each batch is drawn, embedded only when its documents are awaited.
-    assert [b.chunks for b in batches] == [
-        [(4, ["first loaded document"]), (6, ["second loaded document"])],
-        [(7, ["third loaded document"])],
-    ]
-    assert batches[0].rows(load.namespace_of(4)) == 1 and batches[0].rows(hosted.FIXED) == 0
-    assert len(embedder.calls) == calls
-    docs = await batches[0].documents()
-    assert [d.index for d in docs] == [4, 6]
-    # Each document's directory is its path's parent, which the directory layout deals by.
-    assert [d.directory for d in docs] == ["repo/d4", "repo/d6"]
-    first = docs[0]
-    assert first.texts == ("first loaded document",)
-    assert first.vectors.shape == (1, 8)
-    want = corpus.unit(np.asarray([unit_vector("first loaded document", 8)], dtype=np.float32))
-    assert np.allclose(first.vectors, want)
-
-    with pytest.raises(SystemExit, match="ran out with 1 documents"):
-        source = await hosted.real_source(path, "m", total=4, count=2, batch=3, concurrency=1)
-        list(source.batches(lambda i: True))
-    with pytest.raises(SystemExit, match="holds 5 documents to hold out, 6 needed"):
-        await hosted.real_source(path, "m", total=1, count=6, batch=1, concurrency=1)
-    # A document past the first that names no path stops the load.
-    path.write_text(path.read_text() + json.dumps({"text": "no path"}) + "\n")
-    source = await hosted.real_source(path, "m", total=5, count=2, batch=2, concurrency=1)
-    with pytest.raises(ValueError, match="line 9: a document names its path"):
-        list(source.batches(lambda i: True))
+    with pytest.raises(SystemExit, match="holds 3 documents to hold out, 6 needed"):
+        await hosted.real_source(path, "m", 6)
 
 
 async def test_each_namespaces_chunks_are_embedded_as_text_stored_in_it(monkeypatch) -> None:
@@ -688,36 +739,6 @@ async def test_each_namespaces_chunks_are_embedded_as_text_stored_in_it(monkeypa
         assert np.allclose(d.vectors, want) and d.directory == f"repo/d{d.index}"
 
 
-async def test_the_real_corpus_embeds_only_the_documents_the_load_wants(
-    tmp_path, monkeypatch
-) -> None:
-    embedder = TokenEmbedder(limit=64, dim=8)
-    asked: list[str] = []
-    embed_many = embedder.embed_many
-
-    async def recorded(texts: list[str]) -> list[list[float]]:
-        asked.extend(texts)
-        return await embed_many(texts)
-
-    monkeypatch.setattr(embedder, "embed_many", recorded)
-    monkeypatch.setattr(content_embedding, "content_embedder", lambda model: embedder)
-    texts = ["held out query", "first document", "second document", "third document"]
-    path = tmp_path / "corpus.jsonl"
-    path.write_text("".join(json.dumps({"text": t, "path": "a.md"}) + "\n" for t in texts))
-    source = await hosted.real_source(path, "m", total=3, count=1, batch=2, concurrency=1)
-    asked.clear()
-
-    batches = list(source.batches(lambda i: i != 2))
-    docs = [await b.documents() for b in batches]
-
-    # the second document counts toward the total, and is never chunked or embedded
-    assert [[i for i, _ in b.chunks] for b in batches] == [[1], [3]]
-    assert [[d.index for d in found] for found in docs] == [[1], [3]]
-    assert asked == ["first document", "third document"]
-    source = await hosted.real_source(path, "m", total=3, count=1, batch=2, concurrency=1)
-    assert list(source.batches(lambda i: False)) == []
-
-
 # --- the growth points --------------------------------------------------------------------
 @pytest.mark.parametrize("generator", [True, False])
 async def test_a_growth_point_records_the_generators_spec_beside_its_facts(
@@ -726,9 +747,9 @@ async def test_a_growth_point_records_the_generators_spec_beside_its_facts(
     run = _run()
     run.rows[hosted.FIXED] = 350
     if generator:
-        run.source = hosted.generator_source(SPEC, 40, 3, 8)
+        run.source = hosted.generator_source(SPEC, 3)
     else:
-        run.source = hosted.Source(fits.SELF_HOSTED, run.source.queries, run.source.batches)
+        run.source = hosted.Source(fits.SELF_HOSTED, run.source.queries)
     records = np.zeros((3, 2, 2), dtype=np.float32)
     lists = SimpleNamespace(
         total=400, centres=SimpleNamespace(lists=[0, 1]), generation=SimpleNamespace(rows=300)
@@ -1054,8 +1075,8 @@ async def test_the_run_trains_the_slices_its_legs_read_and_measures_the_whole_co
     async def place(shard: int, namespaces: Any = (), org: Any = None) -> Any:
         return entries
 
-    async def real_source(path, model, total, count, batch, concurrency):
-        return hosted.Source(fits.SELF_HOSTED, [], lambda wanted: iter(()))
+    async def real_source(path, model, count):
+        return hosted.Source(fits.SELF_HOSTED, [])
 
     async def load_over_processes(run, total, marks, at_mark):
         totals.append(total)
@@ -1065,7 +1086,7 @@ async def test_the_run_trains_the_slices_its_legs_read_and_measures_the_whole_co
             run.rows[hosted.FIXED] = n + 1
             await at_mark(n)
         run.rows[hosted.FIXED] = final
-        return {"documents": 100}
+        return {"documents": 100, "window": [0.0, 1.0], "in_flight": 2}
 
     async def trained_at_rows(run, namespaces):
         log.append(("trained", list(namespaces), settings.content_writer_idle_release_seconds))
@@ -1908,7 +1929,7 @@ async def test_each_neighbour_holds_the_documents_below_the_loads_copy_mark(monk
         org: {ns: SimpleNamespace(org=org, namespace=ns) for ns in load.NAMESPACES} for org in orgs
     }
 
-    loaded = await hosted.load_corpus(run, (), at_mark)
+    loaded = await hosted.load_corpus(run, FEED, (), at_mark)
 
     assert loaded["documents"] == 40
     assert run.chunks == loaded["chunks"] == chunks[load.ORG]
@@ -2070,7 +2091,7 @@ async def test_searches_at_the_peak_draw_classes_by_the_mix_and_count_what_faile
 
 async def test_the_victim_searches_beside_each_count_of_neighbours(monkeypatch) -> None:
     run = _h2_run(neighbour_concurrency=2, latency_queries=2)
-    run.source = hosted.Source(fits.GENERATOR, corpus.queries(SPEC, 8), run.source.batches)
+    run.source = hosted.Source(fits.GENERATOR, corpus.queries(SPEC, 8))
     running: Counter[str] = Counter()
     beside: list[tuple[int, frozenset[str]]] = []
     counts: list[int] = []
@@ -2181,7 +2202,7 @@ async def test_each_neighbour_runs_in_a_process_of_its_own_until_the_block_ends(
     monkeypatch,
 ) -> None:
     run = _h2_run(neighbour_concurrency=3)
-    run.source = hosted.Source(fits.GENERATOR, corpus.queries(SPEC, 20), run.source.batches)
+    run.source = hosted.Source(fits.GENERATOR, corpus.queries(SPEC, 20))
     monkeypatch.setattr(settings, "content_exhaustive_rows", 4321)
 
     async with hosted.neighbours(run, 2, 77, target=stand_in_neighbour) as failed:
@@ -2289,8 +2310,8 @@ async def test_h2_places_its_neighbours_and_runs_each_leg_on_the_load(monkeypatc
         orgs.append(org)
         return {ns: SimpleNamespace(models=("m",)) for ns in load.NAMESPACES}
 
-    async def real_source(path, model, total, count, batch, concurrency):
-        return hosted.Source(fits.SELF_HOSTED, corpus.queries(SPEC, 2), None)
+    async def real_source(path, model, count):
+        return hosted.Source(fits.SELF_HOSTED, corpus.queries(SPEC, 2))
 
     exhaustive: list[int] = []
 
@@ -2301,7 +2322,7 @@ async def test_h2_places_its_neighbours_and_runs_each_leg_on_the_load(monkeypatc
         assert run.exhaustive_rows == 3333
         for n in marks:
             await at_mark(n)
-        return {"documents": 1}
+        return {"documents": 1, "window": [0.0, 1.0], "in_flight": 2}
 
     async def point(name: str, run: Any, n: int) -> None:
         marked.append((name, n))
@@ -2387,6 +2408,43 @@ async def test_h2_places_its_neighbours_and_runs_each_leg_on_the_load(monkeypatc
     assert set(results) == {"rung", "corpus", "shards", "loaded"}
 
 
+async def test_a_resumed_h2_run_keeps_the_org_points_it_resumes_and_measures_the_rest(
+    monkeypatch,
+) -> None:
+    marks: list[list[int]] = []
+
+    async def placed(shards, org=None):
+        return {ns: SimpleNamespace(models=("m",)) for ns in load.NAMESPACES}
+
+    async def real_source(path, model, count):
+        return hosted.Source(fits.SELF_HOSTED, corpus.queries(SPEC, 2))
+
+    async def load_over_processes(run, total, left, at_mark):
+        marks.append(list(left))
+        for n in left:
+            await at_mark(n)
+        return {"documents": 1, "window": [0.0, 1.0], "in_flight": 2}
+
+    async def timed(run, cls, texts, cache):
+        return []
+
+    monkeypatch.setattr(hosted, "placed", placed)
+    monkeypatch.setattr(hosted, "real_source", real_source)
+    monkeypatch.setattr(loaders, "load_over_processes", load_over_processes)
+    monkeypatch.setattr(hosted, "timed", timed)
+    monkeypatch.setattr(hosted, "org_searches", lambda found: {})
+    earlier = {"rows": 100, "chunks": 5, "classes": {}}
+    results: dict[str, Any] = {"rung": "H2", "org_fanout": {"shards": 9, "points": [earlier]}}
+    legs = ["--leg", "org", "--checkpoints", "100,500"]
+    args = _args(*READY, "--texts", "c.jsonl", *legs, rung="H2")
+
+    await hosted._on_stack(args, list(range(len(load.NAMESPACES))), results, list, list)
+
+    assert marks == [[500]]
+    [kept, added] = results["org_fanout"]["points"]
+    assert kept == earlier and added["rows"] == 500
+
+
 # --- the exhaustive threshold (H1) --------------------------------------------------------
 @pytest.mark.usefixtures("cloud_key")
 def test_the_exhaustive_leg_runs_at_h1_and_the_cost_leg_at_h2_on_the_models_rates(
@@ -2428,15 +2486,15 @@ async def test_the_sweep_runs_at_its_marks_on_the_load_with_every_slice_training
     async def place(shard: int, namespaces: Any = (), org: Any = None) -> Any:
         return entries
 
-    async def real_source(path, model, total, count, batch, concurrency):
-        return hosted.Source(fits.SELF_HOSTED, [], lambda wanted: iter(()))
+    async def real_source(path, model, count):
+        return hosted.Source(fits.SELF_HOSTED, [])
 
     async def load_over_processes(run, total, marks, at_mark):
         log.append(("load", tuple(marks), settings.content_exhaustive_rows))
         for n in marks:
             run.rows[hosted.FIXED] = n
             await at_mark(n)
-        return {"documents": 100}
+        return {"documents": 100, "window": [0.0, 1.0], "in_flight": 2}
 
     async def trained_at_rows(run, namespaces):
         log.append(("trained", list(namespaces)))
@@ -2467,7 +2525,7 @@ async def test_the_sweep_runs_at_its_marks_on_the_load_with_every_slice_training
     assert hosted.sweep_rows(400) == list(sizes)
     assert log == [("load", sizes, 0), *(("sweep", n, 400, 0) for n in sizes)]
     assert settings.content_exhaustive_rows == 400
-    assert results["loaded"] == {"documents": 100}
+    assert results["loaded"]["documents"] == 100
 
     # Beside the growth leg, the load stops at each leg's marks, both legs' at a shared one.
     log.clear()
@@ -3140,10 +3198,9 @@ async def test_the_load_keeps_the_documents_the_statements_and_erasure_legs_read
     async def write_batch(entry, written, layout):
         return load.Loaded(documents=len(written), chunks=len(written))
 
-    run.source = hosted.Source(fits.GENERATOR, [], batches)
     monkeypatch.setattr(load, "write_batch", write_batch)
 
-    await hosted.load_corpus(run, (), _no_mark)
+    await hosted.load_corpus(run, batches, (), _no_mark)
 
     assert run.gets == [0, 1]
     # One directory document in `ENDED_EVERY` by its place in its namespace, with its
@@ -3400,11 +3457,11 @@ async def test_the_runs_own_legs_run_in_order_on_a_settled_queue(monkeypatch) ->
     async def place(shard: int, namespaces: Any = (), org: Any = None) -> Any:
         return entries
 
-    async def real_source(path, model, total, count, batch, concurrency):
-        return hosted.Source(fits.SELF_HOSTED, [], lambda wanted: iter(()))
+    async def real_source(path, model, count):
+        return hosted.Source(fits.SELF_HOSTED, [])
 
     async def load_over_processes(run, total, marks, at_mark):
-        return {"documents": 100}
+        return {"documents": 100, "window": [0.0, 1.0], "in_flight": 2}
 
     def leg(name: str, section: Any = None) -> Any:
         async def measured(run: Any, *args: Any) -> Any:
@@ -3529,6 +3586,68 @@ async def test_the_erasure_leg_with_nothing_to_supersede_fails_before_it_writes(
 
     # Neither a watermark moved nor a version ended.
     assert wrote == []
+
+
+async def test_a_resumed_erasure_leg_ends_only_the_saved_versions_still_live(
+    monkeypatch,
+) -> None:
+    run = _run(batch=10)
+    run.ended = [(0, None), (1, "a"), (2, None), (3, "b")]
+    # The killed run saved the versions it ends, deleted document 0 and superseded 3.
+    saved = {"superseded": [[1, 7], [3, 8]], "deleted": [0, 2]}
+    run.results[hosted.ERASURE_ENDS] = json.loads(json.dumps(saved))
+    log: list[Any] = []
+
+    class Writer(_Replicas):
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if "currentDatabase()" in sql:
+                return [{"db": "ladder"}]
+            return await super().query_all(sql, params)
+
+    async def clients(found, ns=hosted.FIXED):
+        return _Replicas(["s"]), Writer(["w"])
+
+    live = {1: 7, 3: 9, 2: 5}
+
+    async def live_versions(entry, indices):
+        return {d: live[d] for d in indices if d in live}
+
+    async def masking_from_now(writer, shard):
+        log.append("marks")
+
+    async def end_versions(entry, uris):
+        log.append(("ended", sorted(uris)))
+        live.pop(2)
+        return 1
+
+    async def write_batch(entry, docs, layout, upserts=False):
+        log.append(("wrote", [d.index for d in docs], upserts))
+        return load.Loaded(documents=len(docs))
+
+    async def version_rows(search, entry, versions, patched=True):
+        log.append(("rows", versions))
+        raise LookupError("the leg's passes are tested apart")
+
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", -1.0)
+    monkeypatch.setattr(hosted, "_clients", clients)
+    monkeypatch.setattr(load, "live_versions", live_versions)
+    monkeypatch.setattr(hosted, "masking_from_now", masking_from_now)
+    monkeypatch.setattr(load, "end_versions", end_versions)
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    monkeypatch.setattr(hosted, "version_rows", version_rows)
+
+    with pytest.raises(LookupError, match="tested apart"):
+        await hosted.erasure_leg(run)
+
+    # No watermark moved again; the saved deletes ended, document 0's already gone, and only
+    # document 1 superseded, as a new version of it; the rows read are of the saved
+    # versions, 3's among them.
+    assert log == [
+        ("ended", [corpus.uri_of(0), corpus.uri_of(2)]),
+        ("wrote", [1], True),
+        ("rows", [7, 8]),
+    ]
+    assert run.results[hosted.ERASURE_ENDS] == saved
 
 
 async def test_the_erasure_legs_masking_run_starts_where_an_hourly_run_would_have_left_it(

@@ -152,9 +152,9 @@ RIG_QUERIES = 400
 NEIGHBOUR_DOCUMENTS = 10**6
 # A run's record of itself, which no gate reads, so the judge leaves it out: H1's runs on
 # the real corpus and on the generator each record their own corpus and load, and a hosted
-# run its start until its spend is logged.
+# run its start until its spend is logged and the versions its erasure leg ends.
 RUN_RECORD = frozenset(
-    {"rung", "corpus", "shards", "loaded", "drawn", "kept", "deal", "started_at"}
+    {"rung", "corpus", "shards", "loaded", "drawn", "kept", "deal", "started_at", "erasure_ends"}
 )
 TARGET_RECALLS = (0.95, 0.90)
 # The figures a size's records give, by name, with the records each reads: the IVF path's
@@ -801,6 +801,9 @@ def run(args: argparse.Namespace) -> int:
 def _rung_l(args: argparse.Namespace) -> int:
     from bench import content_scale_run
 
+    if args.in_flight is None:
+        args.in_flight = 8
+
     try:
         spec, generator = content_scale_run.rig_generator(args.rig)
     except ValueError as e:
@@ -926,8 +929,11 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--in-flight",
         type=int,
-        default=8,
-        help="writes run at once: of one namespace at rung L, of a batch's namespaces at H1",
+        help=(
+            "writes run at once: of one namespace at rung L (8 by default), of a batch's"
+            " namespaces at a hosted rung (by default as many as the loader's first batch's"
+            " CPU fits in half the Postgres statement timeout)"
+        ),
     )
     s.add_argument(
         "--resume",

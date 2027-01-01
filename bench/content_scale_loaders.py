@@ -18,13 +18,19 @@ a full shard's rows (`caps`). A loader copies each document among the load's fir
 A growth, org or sweep mark is a barrier (`barriers`): each loader holding documents of the
 first namespace stops at its share of the mark once its writes drained and lets go of the
 bucket whose writer trains the slice, and the mark runs once they all have. A loader exits
-once the process that started it is gone (`exit_with_parent`).
+once the process that started it is gone (`exit_with_parent`). It keeps at most two glibc
+malloc arenas (`fewer_arenas`), so the memory its batches freed is used again rather than
+held by each thread's arena, and stops the load once its loop answers a wake half the
+Postgres statement timeout late (`watched`); its figures hold the lag's p99 and its peak
+RSS.
 
 `--resume` continues a load from the buckets' records (`load_over_processes`): a bucket
 whose documents with a live version its record cannot account for is refused, and each
 loader counts the documents that landed, writes again those sent and not known to have
-landed, then writes the rest. A load that ended is read back from the figures saved once
-every loader was done (`LOADED`), with no loader started.
+landed, then writes the rest; a mark the records' rows passed runs as the loaders go on,
+where the run it resumes saved no measure at it (`hosted.marks_left`). A load that ended is
+read back from the figures saved once every loader was done (`LOADED`), with no loader
+started.
 """
 
 from __future__ import annotations
@@ -38,9 +44,11 @@ import hashlib
 import heapq
 import itertools
 import json
+import math
 import multiprocessing
 import os
 import queue
+import resource
 import struct
 import sys
 import threading
@@ -71,7 +79,13 @@ Pair = tuple[int, int]  # a document's index and the byte offset of its line in 
 PAIR = struct.Struct("<QQ")
 REPORT_POLL_S = 1.0  # how often the coordinator looks for a loader that exited
 GO_POLL_S = 0.5  # how often a loader at a mark looks whether it may go on
+COUNTED_AT_ONCE = 1000  # documents a resumed loader counts in one go, off its loop
+SAMPLED = 1000  # documents chunked for a capped load's chunks a document
 LOADED = "loaded.json"  # the load's figures, in the deal folder once every loader was done
+LAG_TICK_S = 0.05  # how often a loader's lag watch wakes (`watch_lag`)
+# glibc's mallopt option for the most malloc arenas, and the most a loader keeps.
+M_ARENA_MAX = -8
+ARENAS = 2
 FIXED = hosted.FIXED
 
 
@@ -131,12 +145,21 @@ def prefix_digest(path: Path, size: int) -> str:
 
 def resume_refusal(args: argparse.Namespace) -> str | None:
     """Why a run may not resume the one `--out` holds: it dealt no load, or one of another
-    rung, stack, corpus, documents, queries, seed or copies (`deal_record`), a real
-    corpus's by the digest of the bytes its deal read."""
+    rung, stack, corpus, documents, queries, seed or copies (`deal_record`), a real corpus's
+    by the digest of the bytes its deal read; or its erasure leg, asked for again, ran its
+    masking pass without saving its section, which the same versions cannot measure again
+    (`hosted.erasure_leg`)."""
     out = Path(args.out)
-    deal = (json.loads(out.read_text()) if out.exists() else {}).get("deal")
+    earlier = json.loads(out.read_text()) if out.exists() else {}
+    deal = earlier.get("deal")
     if deal is None:
         return f"{args.out} holds no dealt load to resume"
+    ends = earlier.get(hosted.ERASURE_ENDS, {})
+    if ends.get("masked") and "erasure" in hosted.legs(args) and "erasure_passes" not in earlier:
+        return (
+            f"{args.out}'s erasure leg ran its masking pass and saved no section: it needs a"
+            " fresh load, or leave it out with --leg"
+        )
     want = deal_record(args)
     if args.corpus == "real":
         try:
@@ -159,20 +182,54 @@ def busiest(sizes: Mapping[BucketKey, int], loaders: int) -> int:
     return max(sum(sizes[k] for k in keys) for keys in assigned(sizes, loaders))
 
 
-def bucket_counts(documents: int, loaders: int) -> dict[str, int]:
-    """Each namespace's writer buckets for a load over `loaders` processes. Each size of
-    bucket a namespace's count gives, up to the most a namespace on one shard takes, is
-    tried: every namespace takes as many buckets as keep its own no larger, and the counts
-    whose buckets `assigned` deals with the fewest documents on the busiest loader win, then
-    those with the fewest buckets. The deal hashes documents to buckets, so a bucket holds
-    about its even share."""
-    dealt = {ns: n for ns, n in hosted.dealt(documents).items() if n}
+def to_write(rung: str, documents: int, chunks_a_document: float) -> dict[str, int]:
+    """Each namespace's documents a load of the corpus's first `documents` writes: each one
+    dealt to it, or where each namespace has a shard of its own, at most those whose chunks,
+    `chunks_a_document` each, fill a full shard's rows (`caps`)."""
+    dealt = hosted.dealt(documents)
+    if hosted.SHARDS[rung] == 1 or not chunks_a_document:
+        return dict(dealt)
+    full = math.ceil(gates.FULL_SHARD_ROWS / chunks_a_document)
+    return {ns: min(n, full) for ns, n in dealt.items()}
+
+
+def chunks_a_document(path: Path, after: int, model: str) -> float:
+    """The mean chunks a document of the real corpus past line `after` is cut into, as a
+    write cuts it, over its first `SAMPLED` documents."""
+    embedder = content_embedding.content_embedder(model)
+    lines = (line for line in hosted.texts(path) if line[0] > after)
+    found = [
+        len(hosted.chunk_texts(text, embedder)) for _, text, _ in itertools.islice(lines, SAMPLED)
+    ]
+    return sum(found) / len(found) if found else 0.0
+
+
+def weighed(sizes: Mapping[BucketKey, int], written: Mapping[str, int]) -> dict[BucketKey, int]:
+    """Each bucket's documents the load writes, its dealt documents at its namespace's share
+    of them it writes (`to_write`): the weight `assigned` deals the buckets by."""
+    dealt: Counter[str] = Counter()
+    for (ns, _), n in sizes.items():
+        dealt[ns] += n
+    return {(ns, b): -(-n * written[ns] // dealt[ns]) for (ns, b), n in sizes.items()}
+
+
+def bucket_counts(written: Mapping[str, int], loaders: int) -> dict[str, int]:
+    """Each namespace's writer buckets for a load over `loaders` processes that writes each
+    namespace's `written` documents (`to_write`). Each size of bucket a namespace's count
+    gives, up to the most a namespace on one shard takes, is tried: every namespace takes as
+    many buckets as keep its own no larger, and the counts whose buckets `assigned` deals
+    with the fewest documents written on the busiest loader win, then those with the fewest
+    buckets. The deal hashes documents to buckets, so a bucket holds about its even
+    share."""
+    nonzero = {ns: n for ns, n in written.items() if n}
     most = content_directory.ONE_SHARD_BUCKETS
     tried = []
-    for n, c in sorted({(n, c) for n in dealt.values() for c in range(1, most + 1)}):
+    for n, c in sorted({(n, c) for n in nonzero.values() for c in range(1, most + 1)}):
         # Buckets of n / c documents: a namespace of m takes ceil(m * c / n) of them.
-        counts = {ns: min(most, -(-m * c // n)) for ns, m in dealt.items()}
-        sizes = {(ns, b): k for ns, m in dealt.items() for b, k in enumerate(_even(m, counts[ns]))}
+        counts = {ns: min(most, -(-m * c // n)) for ns, m in nonzero.items()}
+        sizes = {
+            (ns, b): k for ns, m in nonzero.items() for b, k in enumerate(_even(m, counts[ns]))
+        }
         tried.append(((busiest(sizes, loaders), sum(counts.values())), counts))
     best = min(tried, key=lambda t: t[0])[1] if tried else {}
     return {ns: best.get(ns, 1) for ns in load.NAMESPACES}
@@ -298,7 +355,7 @@ def shares(marks: Sequence[int], mine: int, fixed: int) -> tuple[int, ...]:
 def caps(rung: str, sizes: Mapping[BucketKey, int], keys: Sequence[BucketKey]) -> dict[str, int]:
     """A loader's cap on each of its namespaces' rows, where each namespace has a shard of
     its own: its share of a full shard's rows, as its share of the namespace's documents,
-    rounded up so the caps reach a full shard together. None where one shard holds every
+    rounded up so the caps reach a full shard together. Empty where one shard holds every
     namespace."""
     if hosted.SHARDS[rung] == 1:
         return {}
@@ -368,20 +425,25 @@ class Progress:
         self.save()
 
     def save(self) -> None:
-        """The record written beside its file, flushed to the disk and renamed over it, the
-        folder flushed too: after a crash the file holds the last record saved, never an
-        older one that sent fewer documents than may have landed."""
-        part = self.path.with_name(self.path.name + ".part")
-        with part.open("w") as f:
-            f.write(json.dumps(asdict(self.record)))
-            f.flush()
-            os.fsync(f.fileno())
-        part.replace(self.path)
-        folder = os.open(self.path.parent, os.O_RDONLY)
-        try:
-            os.fsync(folder)
-        finally:
-            os.close(folder)
+        """The record saved whole (`saved_whole`): after a crash the file holds the last
+        record saved, never an older one that sent fewer documents than may have landed."""
+        saved_whole(self.path, json.dumps(asdict(self.record)))
+
+
+def saved_whole(path: Path, text: str) -> None:
+    """`text` written beside `path`, flushed to the disk and renamed over it, the folder
+    flushed too: after a crash `path` holds the last text saved whole, or none."""
+    part = path.with_name(path.name + ".part")
+    with part.open("w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    part.replace(path)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
 
 
 async def resumed(entry: content_directory.Entry, bucket: int, record: Record) -> None:
@@ -412,7 +474,7 @@ class Job:
     caps: dict[str, int] = field(default_factory=dict)
     copy_below: int = 0  # documents of a lower index are copied into each neighbour org
     batch: int
-    in_flight: int
+    in_flight: int | None  # None: from its first batch's CPU (`hosted.load_corpus`)
     training_wait: float
     spec: corpus.Spec | None = None  # the generator's; None for the real corpus
     texts: str = ""  # the real corpus's file
@@ -516,22 +578,30 @@ async def let_trainer_go(entry: content_directory.Entry) -> None:
         await cw.release(held)
 
 
+def _counted(reader: Reader, pairs: Iterator[Pair]) -> list[tuple[int, str | None, int]]:
+    """The next `COUNTED_AT_ONCE` of `pairs` counted (`Reader.counted`)."""
+    return list(reader.counted(itertools.islice(pairs, COUNTED_AT_ONCE)))
+
+
 async def _caught_up(
     job: Job, reader: Reader, run: hosted.Run, ns: str, stream: Iterator[Pair], record: Record
 ) -> tuple[int, load.Loaded]:
-    """The documents of a bucket of namespace `ns` an earlier run handed to a write, as
-    its `record` gives them: those that landed counted, not written again, and those not
-    known to have landed written again, only what did not land (`load.write_again`), their
-    copies too. How many were counted and what was written again."""
+    """The documents of a bucket of namespace `ns` an earlier run handed to a write, as its
+    `record` gives them: those that landed counted, in a thread so the loop renews the
+    leases this process holds meanwhile, not written again, and those not known to have
+    landed written again, only what did not land (`load.write_again`), their copies too. How
+    many were counted and what was written again."""
     counted, again = 0, load.Loaded()
-    for d, directory, chunks in reader.counted(itertools.islice(stream, record.written)):
-        run.count(ns, d, directory, chunks)
-        run.rows[ns] += chunks
-        counted += 1
-        if d < job.copy_below:
-            for org in job.neighbours:
-                run.mirrored[org] += 1
-                run.copies += chunks
+    landed = itertools.islice(stream, record.written)
+    while found := await asyncio.to_thread(_counted, reader, landed):
+        for d, directory, chunks in found:
+            run.count(ns, d, directory, chunks)
+            run.rows[ns] += chunks
+            counted += 1
+            if d < job.copy_below:
+                for org in job.neighbours:
+                    run.mirrored[org] += 1
+                    run.copies += chunks
     for part in itertools.batched(
         itertools.islice(stream, record.sent - record.written), job.batch
     ):
@@ -569,7 +639,7 @@ async def load_buckets(
 
         batches = functools.partial(_job_batches, job, reader, streams, progress, landed)
         name = fits.SELF_HOSTED if job.spec is None else fits.GENERATOR
-        source = hosted.Source(name, [], batches)
+        source = hosted.Source(name, [])
         run = hosted.Run(
             args,
             job.entries,
@@ -598,7 +668,7 @@ async def load_buckets(
         # The CPU a document of the documents this run writes afresh, the counting and the
         # writing again left out.
         cpu = time.process_time()
-        fresh = await hosted.load_corpus(run, job.shares, at_share)
+        fresh = await hosted.load_corpus(run, batches, job.shares, at_share)
         cpu_s = time.process_time() - cpu
     # The checks its writers started, at the catalog's growth, end before it lets them go.
     copies = [e for entries in job.neighbours.values() for e in entries.values()]
@@ -621,7 +691,63 @@ async def load_buckets(
         "ended": run.ended,
         "mirrored": dict(run.mirrored),
         "copies": run.copies,
+        "loader": {"in_flight": fresh["in_flight"], "batch_cpu_s": fresh["batch_cpu_s"]},
     }
+
+
+class LoopLagged(RuntimeError):
+    """A loader's loop answered a wake later than `hosted.lag_bound_s`: a statement waiting
+    on it meanwhile would fail as if Postgres did not answer."""
+
+
+def lag_p99_s(late: Mapping[int, int]) -> float | None:
+    """The 99th percentile of lags counted in whole milliseconds, in seconds; None for
+    none."""
+    rank = math.ceil(0.99 * sum(late.values()))
+    seen = 0
+    for ms in sorted(late):
+        seen += late[ms]
+        if seen >= rank > 0:
+            return ms / 1000
+    return None
+
+
+async def watch_lag(late: Counter[int], bound_s: float) -> None:
+    """Wake every `LAG_TICK_S` and count how late the loop answered, in whole milliseconds
+    (`late`). LoopLagged, naming the lag, once a wake came `bound_s` late."""
+    loop = asyncio.get_running_loop()
+    while True:
+        due = loop.time() + LAG_TICK_S
+        await asyncio.sleep(LAG_TICK_S)
+        lag = loop.time() - due
+        late[round(lag * 1000)] += 1
+        if lag >= bound_s:
+            raise LoopLagged(
+                f"the loader's loop lagged {lag:.1f} s, past half the Postgres statement"
+                f" timeout ({bound_s:.1f} s): lower --in-flight or --batch"
+            )
+
+
+async def watched(work: Awaitable[dict[str, Any]]) -> dict[str, Any]:
+    """What `work` loaded, its loop's lag watched as it runs (`watch_lag`), with the lag's
+    p99 and counts and the process's peak RSS beside it. LoopLagged, `work` cancelled, once
+    the lag reached `hosted.lag_bound_s`."""
+    late: Counter[int] = Counter()
+    watch = asyncio.create_task(watch_lag(late, hosted.lag_bound_s()))
+    task = asyncio.ensure_future(work)
+    try:
+        await asyncio.wait({watch, task}, return_when=asyncio.FIRST_COMPLETED)
+        if watch.done():
+            watch.result()
+        found = task.result()
+    finally:
+        for t in (watch, task):
+            t.cancel()
+        await asyncio.gather(watch, task, return_exceptions=True)
+    peak_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024  # KB on Linux
+    found["loader"] |= {"lag_p99_s": lag_p99_s(late), "peak_rss_mb": peak_mb}
+    found["lag_ms"] = dict(late)
+    return found
 
 
 def exit_with_parent() -> None:
@@ -638,6 +764,19 @@ def _exit_after(parent: BaseProcess) -> None:
     os._exit(1)
 
 
+def fewer_arenas() -> None:
+    """At most `ARENAS` glibc malloc arenas in this process, set before its threads start.
+    glibc gives each thread an arena of its own, up to eight a core, and an arena keeps what
+    was freed in it: each embedding and writer thread held the memory of the batches it
+    built, and a loader's RSS grew with the documents it wrote. A C library other than glibc
+    is left as it is."""
+    try:
+        mallopt = ctypes.CDLL("libc.so.6").mallopt
+    except (OSError, AttributeError):
+        return
+    mallopt(M_ARENA_MAX, ARENAS)
+
+
 def loader_process(
     job: Job,
     *,
@@ -651,6 +790,7 @@ def loader_process(
     namespace's rows, then waiting until `go` has passed it; the chunks its buckets hold in
     its slot of `chunks` as each batch lands; once it is done what it loaded, or why it
     failed."""
+    fewer_arenas()
     exit_with_parent()
     for name, value in configured.items():
         setattr(settings, name, value)
@@ -676,7 +816,7 @@ async def _loader(job: Job, reports: Any, go: Synchronized[int], chunks: Any) ->
     try:
         await cell.connect()
         async with load.writing():
-            return await load_buckets(job, at_mark, told)
+            return await watched(load_buckets(job, at_mark, told))
     finally:
         await ch.disconnect_content_shard_clients()
         await cell.disconnect()
@@ -786,11 +926,16 @@ async def in_processes(
 
 
 def tallied(run: hosted.Run, found: Sequence[Mapping[str, Any]], seconds: float) -> dict[str, Any]:
-    """What the loaders loaded, in `run` as the legs read it and as the load's figures."""
+    """What the loaders loaded, in `run` as the legs read it and as the load's figures: with
+    each loader's writes in flight, first batch's CPU, lag p99 and peak RSS (`by_loader`),
+    the lag p99 over every loader's wakes beside its bound, the largest peak RSS, and the
+    fewest writes in flight."""
     loaded: Counter[str] = Counter()
+    late: Counter[int] = Counter()
     run.rows, run.mirrored, run.copies = Counter(), Counter(), 0
     for f in found:
         loaded.update(f["loaded"])
+        late.update(f["lag_ms"])
         run.rows.update(f["rows"])
         run.wide_rows.update(f["wide_rows"])
         for ns, rows in f["group_rows"].items():
@@ -810,11 +955,17 @@ def tallied(run: hosted.Run, found: Sequence[Mapping[str, Any]], seconds: float)
     run.ended.sort()
     run.chunks = loaded["chunks"]
     cpu_s, written = loaded.pop("cpu_s"), loaded.pop("written")
+    by_loader = [f["loader"] for f in found]
     return {
         **loaded,
         "seconds": seconds,
         "loaders": len(found),
         "cpu_s_a_document": round(cpu_s / written, 4) if written else None,
+        "in_flight": min((b["in_flight"] for b in by_loader if b["in_flight"]), default=None),
+        "lag_p99_s": lag_p99_s(late),
+        "lag_bound_s": hosted.lag_bound_s(),
+        "peak_rss_mb": max((b["peak_rss_mb"] for b in by_loader), default=None),
+        "by_loader": by_loader,
     }
 
 
@@ -852,45 +1003,57 @@ def restored(run: hosted.Run, saved: Mapping[str, Any]) -> dict[str, Any]:
     return dict(saved["loaded"])
 
 
-async def _dealt(run: hosted.Run, total: int) -> tuple[dict[BucketKey, int], int]:
-    """A fresh load's deal (`deal_texts`, `deal_indices`), on writer buckets counted for
-    its loaders (`bucket_counts`) in its own org and each neighbour org, recorded in the
-    results (`deal_record`): each bucket's documents and the index below which a document
-    is copied."""
+async def _dealt(run: hosted.Run, total: int) -> None:
+    """A fresh load's deal (`deal_texts`, `deal_indices`), on writer buckets counted for its
+    loaders by the documents it writes (`to_write`, `bucket_counts`) in its own org and each
+    neighbour org, recorded in the results (`deal_record`) with its start: each bucket's
+    documents, each namespace's documents written, and the index below which a document is
+    copied. A deal that fails removes the files it wrote, so a retry deals into a folder no
+    earlier run left."""
     args, folder = run.args, deal_folder(run.args)
-    counts = bucket_counts(total, args.loaders)
+    after = run.source.queries[-1].index if run.source.queries else -1
+    model = run.entries[FIXED].models[0]
+    chunks = 0.0
+    if run.source.spec is None and hosted.SHARDS[args.rung] > 1:
+        chunks = await asyncio.to_thread(chunks_a_document, Path(args.texts), after, model)
+    written = to_write(args.rung, total, chunks)
+    counts = bucket_counts(written, args.loaders)
+    started = time.time()
     run.entries = await with_buckets(run.entries, counts)
     run.neighbours = {org: await with_buckets(e, counts) for org, e in run.neighbours.items()}
     folder.mkdir(parents=True, exist_ok=True)
     deal: Callable[..., Dealt] = deal_indices
     if run.source.spec is None:
-        after = run.source.queries[-1].index if run.source.queries else -1
         deal = functools.partial(deal_texts, Path(args.texts), after)
-    dealt = await asyncio.to_thread(deal, total, run.entries, folder, copied(args))
+    try:
+        dealt = await asyncio.to_thread(deal, total, run.entries, folder, copied(args))
+    except (Exception, SystemExit):  # re-raised once its files are gone
+        for path in folder.glob("*.deal"):
+            path.unlink()
+        raise
     run.results["deal"] = {
         **deal_record(args),
         **dealt.texts,
+        "started": started,
         "copy_below": dealt.copy_below,
         "buckets": counts,
+        "written": written,
         "sizes": [[ns, b, n] for (ns, b), n in sorted(dealt.sizes.items())],
     }
     run.save(run.results)
-    return dict(dealt.sizes), dealt.copy_below
 
 
-async def _dealt_before(run: hosted.Run) -> tuple[dict[BucketKey, int], int]:
-    """The deal of the load a run resumes, once each namespace, its own and its neighbours',
-    holds the writer buckets it was dealt over and each bucket's live documents lie within
-    its record (`resumed`)."""
+async def _dealt_before(run: hosted.Run) -> None:
+    """Check the deal of the load a run resumes: each namespace, its own and its
+    neighbours', holds the writer buckets it was dealt over and each bucket's live documents
+    lie within its record (`resumed`)."""
     deal, folder = run.results["deal"], deal_folder(run.args)
     for entries in (run.entries, *run.neighbours.values()):
         changed = [ns for ns, e in entries.items() if e.writer_buckets != deal["buckets"][ns]]
         if changed:
             raise RuntimeError(f"{', '.join(changed)} changed writer buckets since the deal")
-    sizes = {(ns, int(b)): n for ns, b, n in deal["sizes"]}
-    for key in sizes:
-        await resumed(run.entries[key[0]], key[1], read_record(folder, key))
-    return sizes, deal["copy_below"]
+    for ns, b, _ in deal["sizes"]:
+        await resumed(run.entries[ns], int(b), read_record(folder, (ns, int(b))))
 
 
 async def load_over_processes(
@@ -900,20 +1063,19 @@ async def load_over_processes(
     at_mark: Callable[[int], Awaitable[None]],
 ) -> dict[str, Any]:
     """The load, over `--loaders` processes: dealt (`_dealt`), or the deal of the load a run
-    resumes (`_dealt_before`); the buckets dealt over the loaders (`assigned`), each loader
-    writing its own (`load_buckets`), each mark of the first namespace's rows a barrier
-    (`barriers`). A resumed load leaves out the marks the records' rows passed, and a load
-    that ended is read back (`restored`). What the loaders loaded is in `run`, and the
-    figures returned (`tallied`), saved in the deal folder (`LOADED`)."""
+    resumes (`_dealt_before`); the buckets dealt over the loaders by the documents each
+    writes (`weighed`, `assigned`), each loader writing its own (`load_buckets`), each mark
+    of the first namespace's rows a barrier (`barriers`), one the records' rows passed run
+    as the loaders go on. A load that ended is read back (`restored`). What the loaders
+    loaded is in `run`, and the figures returned (`tallied`) with the load's window, from
+    its deal to its end, saved in the deal folder (`LOADED`)."""
     args, folder = run.args, deal_folder(run.args)
     if args.resume and (folder / LOADED).exists():
         print("the load ended before the resume: read back", file=sys.stderr)
         return restored(run, json.loads((folder / LOADED).read_text()))
-    sizes, copy_below = await (_dealt_before(run) if args.resume else _dealt(run, total))
-    start = sum(read_record(folder, key).rows for key in sizes if key[0] == FIXED)
-    if passed := [n for n in marks if n <= start]:
-        print(f"checkpoints passed before the resume: {passed}", file=sys.stderr)
-    marks = [n for n in marks if n > start]
+    await (_dealt_before(run) if args.resume else _dealt(run, total))
+    deal = run.results["deal"]
+    sizes = {(ns, int(b)): n for ns, b, n in deal["sizes"]}
     fixed = sum(n for (ns, _), n in sizes.items() if ns == FIXED)
     jobs = [
         Job(
@@ -925,7 +1087,7 @@ async def load_over_processes(
             folder=str(folder),
             shares=shares(marks, sum(sizes[k] for k in keys if k[0] == FIXED), fixed),
             caps=caps(args.rung, sizes, keys),
-            copy_below=copy_below,
+            copy_below=deal["copy_below"],
             batch=args.batch,
             in_flight=args.in_flight,
             training_wait=args.training_wait,
@@ -934,11 +1096,11 @@ async def load_over_processes(
             model=run.entries[FIXED].models[0],
             concurrency=args.embed_concurrency,
         )
-        for number, keys in enumerate(assigned(sizes, args.loaders))
+        for number, keys in enumerate(assigned(weighed(sizes, deal["written"]), args.loaders))
     ]
     started = time.monotonic()
     found = await in_processes(run, jobs, marks, at_mark)
     loaded = tallied(run, found, time.monotonic() - started)
-    with (folder / LOADED).open("w") as f:
-        json.dump(saved_load(run, loaded), f)
+    loaded["window"] = [deal["started"], time.time()]
+    saved_whole(folder / LOADED, json.dumps(saved_load(run, loaded)))
     return loaded

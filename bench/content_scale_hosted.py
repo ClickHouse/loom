@@ -28,13 +28,14 @@ parent for a real text, its topic for the generator's. The rest deal them into t
 fixed count.
 
 The load runs over `--loaders` processes (`content_scale_loaders`), each writing the
-documents of its writer buckets. A loader writes `--in-flight` batches at once, each
-batch's namespaces at once, and draws and embeds the next batches while those write
-(`load_corpus`), each namespace's chunks embedded as text stored in it, so the org's
-content embedding route carries them. A growth, org or sweep mark is a barrier: each loader
-with documents of the first namespace stops at its share of the mark, and the mark runs
-once they all have. Each bucket's record of its documents sent and written lets `--resume`
-continue a run that stopped.
+documents of its writer buckets. A loader writes `--in-flight` batches at once, by default
+as many as its first batch's CPU on its loop fits in half the Postgres statement timeout,
+each batch's namespaces at once, and draws and embeds the next batches while those write
+(`load_corpus`), each namespace's chunks embedded as text stored in it, so the org's content
+embedding route carries them. A growth, org or sweep mark is a barrier: each loader with
+documents of the first namespace stops at its share of the mark, and the mark runs once they
+all have. Each bucket's record of its documents sent and written lets `--resume` continue a
+run that stopped, measuring each mark whose measure that run did not save (`marks_left`).
 
 The legs (`--leg`, every one of the rung's by default):
 - growth: as the load passes each checkpoint (the first namespace's rows at 10^5 to 10^8 at
@@ -160,7 +161,16 @@ import sys
 import time
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
 from multiprocessing.sharedctypes import Synchronized
@@ -232,6 +242,9 @@ FILTERED = {"fixed": FIXED, "proportional": PROPORTIONAL, "directory": DIRECTORY
 # erasure leg's ended versions would change the statements leg's counts and leave the
 # erasure leg nothing to end.
 WRITES = {"visibility": "visibility", "statements": "statements", "erasure": "erasure_passes"}
+# The versions the erasure leg ends, saved before it ends them, and whether its masking pass
+# started: a run killed in the leg leaves them to the run that resumes it.
+ERASURE_ENDS = "erasure_ends"
 REPLICAS_POLL_S = 5.0
 # The namespaces a reader reads through its grants alone, and those whose groups are at the
 # fixed count, which it reads whole.
@@ -245,6 +258,7 @@ DEAL_SAMPLE = 4096
 FAILED_PAUSE_S = 1.0  # a neighbour's wait after a failed search
 NEIGHBOUR_POLL_S = 0.5  # how often the victim checks its neighbours have started
 PROGRESS_S = 60.0
+MOST_IN_FLIGHT = 8  # a loader's writes in flight when a batch takes little of its loop
 # `content_retrain_growth` while a slice is trained on its rows: one that grew by a row
 # since its training is due, and one trained at the rows it holds is not.
 AT_ITS_ROWS = 1 + 1e-9
@@ -301,8 +315,8 @@ def refusal(args: argparse.Namespace) -> str | None:
         return why
     if not args.hourly_usd:
         return "its spend is logged at the services' price: --hourly-usd"
-    if args.corpus == "real" and not args.texts:
-        return "a real corpus is read from --texts"
+    if args.corpus == "real" and not (args.texts and Path(args.texts).is_file()):
+        return "a real corpus is read from a file: --texts"
     if args.corpus == "generator":
         if not args.rig:
             return "the generator runs at the spec the rig calibrated: --rig"
@@ -316,18 +330,11 @@ def refusal(args: argparse.Namespace) -> str | None:
             return "the generator is load: at H1 it runs the growth leg alone (--leg growth)"
     if "filtered" in legs(args) and gates.Model.read(args.model).narrowest_draws is None:
         return "the filtered leg draws rung L's count at f = 0.001 from the model file: --model"
-    # Last, as it reads the corpus. A resumed run checks its corpus is the one the run it
-    # resumes read, by the digest of the bytes its load read. A fresh one reads the whole
-    # file: the load deals the directory namespace for every leg, by each document's path,
-    # and a line it cannot read refuses the run here rather than stopping its load partway.
+    # Last, as it reads the corpus: a resumed run's is the one the run it resumes read, by
+    # the digest of the bytes its load read. A fresh run's deal reads each line the load
+    # writes before it writes one, and a line it cannot read stops the run there.
     if args.resume:
         return loaders.resume_refusal(args)
-    if args.corpus == "real":
-        try:
-            for _ in texts(Path(args.texts)):
-                pass
-        except (OSError, ValueError) as e:
-            return str(e)
     return None
 
 
@@ -388,16 +395,18 @@ class Batch:
 
 @dataclass(frozen=True)
 class Source:
-    """The run's documents, a batch at a time, and its held-out queries: `name` is the
-    vector source its points are fitted under, and `spec` the generator's, recorded with
-    each growth point so `content_scale.py growth` ties the points to the rig that checked
-    it. `batches` leaves out the documents the load no longer wants (`Wanted`), the real
-    corpus's before it chunks or embeds them."""
+    """The run's corpus and its held-out queries: `name` is the vector source its points are
+    fitted under, and `spec` the generator's, recorded with each growth point so
+    `content_scale.py growth` ties the points to the rig that checked it. The loaders read
+    its documents (`content_scale_loaders`)."""
 
     name: str
     queries: list[corpus.Query]
-    batches: Callable[[Wanted], Iterator[Batch]]
     spec: corpus.Spec | None = None
+
+
+# A loader's batches of the documents left to write, those the load still wants alone.
+Batches = Callable[[Wanted], Iterator[Batch]]
 
 
 async def _drawn(docs: list[corpus.Document]) -> list[corpus.Document]:
@@ -409,13 +418,8 @@ def generator_batch(docs: list[corpus.Document]) -> Batch:
     return Batch([(d.index, list(d.texts)) for d in docs], functools.partial(_drawn, docs))
 
 
-def generator_source(spec: corpus.Spec, total: int, count: int, batch: int) -> Source:
-    def batches(wanted: Wanted) -> Iterator[Batch]:
-        for docs in corpus.batches(spec, total, batch):
-            if kept := [d for d in docs if wanted(d.index)]:
-                yield generator_batch(kept)
-
-    return Source(fits.GENERATOR, corpus.queries(spec, count), batches, spec)
+def generator_source(spec: corpus.Spec, count: int) -> Source:
+    return Source(fits.GENERATOR, corpus.queries(spec, count), spec)
 
 
 def texts(path: Path) -> Iterator[tuple[int, str, str]]:
@@ -474,18 +478,13 @@ async def embedded(embedder: Any, inputs: Sequence[str], concurrency: int) -> np
     return corpus.unit(np.asarray([v for part in found for v in part], dtype=np.float32))
 
 
-async def real_source(
-    path: Path, model: str, total: int, count: int, batch: int, concurrency: int
-) -> Source:
-    """The real corpus of `path`: its first `count` documents of distinct first words held
-    out as the queries, then `total` documents chunked a batch at a time, those the load
-    wants alone, each batch's chunks embedded in `concurrency` calls at once when its
-    documents are awaited."""
+async def real_source(path: Path, model: str, count: int) -> Source:
+    """The real corpus of `path`, its first `count` documents of distinct first words held
+    out as the queries."""
     embedder = content_embedding.content_embedder(model)
-    lines = texts(path)
     queries: list[corpus.Query] = []
     seen: set[str] = set()
-    for i, text, _ in lines:
+    for i, text, _ in texts(path):
         first = next(iter(chunk_texts(text, embedder)), "")
         words = " ".join(first.split()[: corpus.QUERY_WORDS])
         if not words or words in seen:
@@ -497,18 +496,7 @@ async def real_source(
             break
     if len(queries) < count:
         raise SystemExit(f"{path} holds {len(queries)} documents to hold out, {count} needed")
-
-    def batches(wanted: Wanted) -> Iterator[Batch]:
-        left = total
-        while left:
-            read = _take(lines, min(batch, left))
-            if not read:
-                raise SystemExit(f"{path} ran out with {left:,} documents to load")
-            left -= len(read)
-            if kept := [line for line in read if wanted(line[0])]:
-                yield text_batch(embedder, kept, concurrency, load.ORG)
-
-    return Source(fits.SELF_HOSTED, queries, batches)
+    return Source(fits.SELF_HOSTED, queries)
 
 
 def text_batch(
@@ -548,10 +536,6 @@ async def text_documents(
             docs[i] = corpus.Document(i, -1, got, tuple(chunks), directory=directory)
             at += len(chunks)
     return [docs[i] for i, _, _ in taken]
-
-
-def _take(lines: Iterator[tuple[int, str, str]], n: int) -> list[tuple[int, str, str]]:
-    return [line for _, line in zip(range(n), lines, strict=False)]
 
 
 # --- the run ------------------------------------------------------------------------------
@@ -597,8 +581,8 @@ class Run:
     mirrored: Counter[str] = field(default_factory=Counter)  # each neighbour's documents
     copies: int = 0  # the neighbours' chunk rows
     org_points: list[dict[str, Any]] = field(default_factory=list)
-    # When the load started and ended, Unix seconds: the cost leg reads the writer's CPU over
-    # it.
+    # When the load started, at its deal, and ended, Unix seconds: the cost leg reads the
+    # writer's CPU over it, a resumed load's time stopped included.
     load_window: tuple[float, float] | None = None
     # The first namespace's first `STATEMENT_CALLS` documents the load wrote, of which the
     # statements leg gets those that landed; and the directory namespace's documents the
@@ -836,14 +820,12 @@ async def _on_stack(
             neighbours[load.neighbour(k)] = await placed(shards, load.neighbour(k))
     model = entries[FIXED].models[0]
     if args.corpus == "real":
-        source = await real_source(
-            Path(args.texts), model, total, args.queries, args.batch, args.embed_concurrency
-        )
+        source = await real_source(Path(args.texts), model, args.queries)
     else:
         spec, _ = rig_generator(args.rig)
         if spec.dims != load.width(entries[FIXED]):
             raise SystemExit(f"the rig's generator is {spec.dims} wide, the namespaces are not")
-        source = generator_source(spec, total, args.queries, args.batch)
+        source = generator_source(spec, args.queries)
     results["corpus"] = source.name
     results["shards"] = len(shards)
     run = Run(
@@ -857,6 +839,7 @@ async def _on_stack(
         keep=keep,
         neighbours=neighbours,
         points=list(points),
+        org_points=list((results.get("org_fanout") or {}).get("points", [])),
         exhaustive_rows=settings.content_exhaustive_rows,
     )
     if args.rung == "H1" and "latency" in chosen:  # read before the load, which takes days
@@ -864,15 +847,7 @@ async def _on_stack(
     if "cost" in chosen:
         run.floor_vcpu = await service_vcpu((await _clients(run))[0])
     growth = "growth" in chosen
-    # What each leg measures as the first namespace's rows pass each of its marks.
-    marking: dict[int, list[Callable[[Run, int], Awaitable[None]]]] = defaultdict(list)
-    for leg, point in (("growth", checkpoint), ("org", org_point)):
-        if leg in chosen:
-            for n in args.checkpoints or CHECKPOINTS[args.rung]:
-                marking[n].append(point)
-    if "exhaustive" in chosen:
-        for n in sweep_rows(run.exhaustive_rows):
-            marking[n].append(sweep_point)
+    marking = marks_left(run, chosen)
 
     async def at_mark(n: int) -> None:
         for point in marking[n]:
@@ -885,12 +860,15 @@ async def _on_stack(
     with exhaustive, overridden("content_writer_idle_release_seconds", HOLD_S):
         from bench import content_scale_loaders  # it reads this module's run and helpers
 
-        started = time.time()
         loaded = await content_scale_loaders.load_over_processes(
             run, total, sorted(marking), at_mark
         )
         results["loaded"] = loaded
-        run.load_window = (started, time.time())
+        since, until = loaded["window"]
+        run.load_window = (since, until)
+        # The run's own writes after the load keep in flight what its loaders kept.
+        if args.in_flight is None:
+            args.in_flight = loaded["in_flight"] or 1
         # Every slice a later leg reads, trained on its rows while the load's writers hold
         # their buckets; then the whole corpus's point, unless the last checkpoint already
         # measured every row.
@@ -932,6 +910,36 @@ async def _on_stack(
         await content_scale_lexical.leg(run, rng)
 
 
+Mark = Callable[[Run, int], Awaitable[None]]
+
+
+def marks_left(run: Run, chosen: Collection[str]) -> dict[int, list[Mark]]:
+    """What each leg of `chosen` measures as the first namespace's rows pass each of its
+    marks: the growth and org legs at each checkpoint, the exhaustive leg at each of its
+    sweep's sizes. A mark where the run it resumes saved a leg's measure is left out for
+    that leg, and one the load's rows passed with a measure not saved runs once the load
+    goes on, at the rows it holds then."""
+    marking: dict[int, list[Mark]] = defaultdict(list)
+
+    def mark(point: Mark, marks: Iterable[int], saved: Collection[float]) -> None:
+        for n in marks:
+            if n not in saved:
+                marking[n].append(point)
+
+    checkpoints = run.args.checkpoints or CHECKPOINTS[run.args.rung]
+    if "growth" in chosen:
+        mark(checkpoint, checkpoints, {p.n for p, _ in run.points})
+    if "org" in chosen:
+        mark(org_point, checkpoints, {p["rows"] for p in run.org_points})
+    if "exhaustive" in chosen:
+        swept: dict[int, set[str]] = defaultdict(set)
+        for row in run.results.get("exhaustive", {}).get("sweep", []):
+            swept[row["rows"]].add(row["path"])
+        both = {n for n, paths in swept.items() if paths >= {"exhaustive", "lists"}}
+        mark(sweep_point, sweep_rows(run.exhaustive_rows), both)
+    return marking
+
+
 def _by_namespace(docs: Sequence[corpus.Document]) -> dict[str, list[corpus.Document]]:
     by: dict[str, list[corpus.Document]] = defaultdict(list)
     for d in docs:
@@ -939,19 +947,41 @@ def _by_namespace(docs: Sequence[corpus.Document]) -> dict[str, list[corpus.Docu
     return by
 
 
+def lag_bound_s() -> float:
+    """The loop lag past which a loader stops: half the product's Postgres statement
+    timeout, past which a statement waiting on the loop fails as if Postgres did not
+    answer."""
+    return settings.pg_statement_timeout_ms / 2000
+
+
+def in_flight_for(batch_cpu_s: float) -> int:
+    """The writes a loader keeps in flight once its first batch, written alone, took
+    `batch_cpu_s` of its loop's CPU: as many as hold the loop no longer than `lag_bound_s`
+    should their batches' work on it come due at once, as after a wait every write in flight
+    shared, at least one and at most `MOST_IN_FLIGHT`."""
+    if batch_cpu_s * MOST_IN_FLIGHT <= lag_bound_s():
+        return MOST_IN_FLIGHT
+    return max(1, int(lag_bound_s() / batch_cpu_s))
+
+
 async def load_corpus(
-    run: Run, marks: Sequence[int], at_mark: Callable[[int], Awaitable[None]]
+    run: Run, batches: Batches, marks: Sequence[int], at_mark: Callable[[int], Awaitable[None]]
 ) -> dict[str, Any]:
-    """The source's documents written, a loader's (`content_scale_loaders`), each into its
-    namespace in its layout's group: `--in-flight` batches at once (`load.bounded`), each
-    batch's namespaces at once, the next batch drawn and embedded while those write, and
-    each of index below `Run.copy_below` into each neighbour org's namespace of the same
-    name. Once the batches sent take the first namespace's rows past each of `marks`, the
-    writes in flight drain and `at_mark` runs with the mark, the load waiting; a mark the
-    load never reaches is left out. A namespace takes no documents once the batches sent
-    hold its cap's rows (`Run.caps`), and those left out are counted. The cap counts the
-    ladder's own rows: the neighbours' copies of a namespace are on its shard beside them."""
+    """The documents of `batches` written, a loader's (`content_scale_loaders`), each into
+    its namespace in its layout's group: `--in-flight` batches at once (`load.bounded`),
+    each batch's namespaces at once, the next batch drawn and embedded while those write,
+    and each of index below `Run.copy_below` into each neighbour org's namespace of the same
+    name. With no `--in-flight`, the first batch is written alone and the CPU it took of the
+    loop's thread sets how many go at once after it (`in_flight_for`): a content write
+    builds its batch on the loop. Once the batches sent take the first namespace's rows past
+    each of `marks`, the writes in flight drain and `at_mark` runs with the mark, the load
+    waiting; a mark the load never reaches is left out. A namespace takes no documents once
+    the batches sent hold its cap's rows (`Run.caps`), and those left out are counted. The
+    cap counts the ladder's own rows: the neighbours' copies of a namespace are on its shard
+    beside them."""
     pending = sorted(marks)
+    in_flight: int | None = run.args.in_flight
+    batch_cpu_s: float | None = None
     done, started = load.Loaded(), time.monotonic()
     shown = started
     # Each namespace's rows in the batches sent, from the rows the run holds already: a
@@ -968,7 +998,7 @@ async def load_corpus(
         left_out += 1
         return False
 
-    batches = run.source.batches(wanted)
+    drawn = batches(wanted)
 
     async def write(batch: Batch) -> None:
         nonlocal shown
@@ -992,21 +1022,31 @@ async def load_corpus(
 
     def writes() -> Iterator[Awaitable[None]]:
         """The next batches' writes, up to the one that takes the first namespace's rows
-        sent past the next mark."""
+        sent past the next mark, or the first alone while the writes in flight are not
+        known."""
         nonlocal ended
-        for batch in batches:
+        for batch in drawn:
             for ns in load.NAMESPACES:
                 sent[ns] += batch.rows(ns)
             yield write(batch)
-            if pending and sent[FIXED] >= pending[0]:
+            if in_flight is None or pending and sent[FIXED] >= pending[0]:
                 return
         ended = True
 
     while not ended:
-        await load.bounded(writes(), run.args.in_flight)
+        cpu = time.thread_time()
+        await load.bounded(writes(), in_flight or 1)
+        if in_flight is None and not ended:
+            batch_cpu_s = time.thread_time() - cpu
+            in_flight = in_flight_for(batch_cpu_s)
         while pending and run.rows[FIXED] >= pending[0]:
             await at_mark(pending.pop(0))
-    return {**{k: v for k, v in vars(done).items() if k != "counts"}, "left_out": left_out}
+    return {
+        **{k: v for k, v in vars(done).items() if k != "counts"},
+        "left_out": left_out,
+        "in_flight": in_flight,
+        "batch_cpu_s": batch_cpu_s,
+    }
 
 
 async def mirror(run: Run, docs: Sequence[corpus.Document]) -> None:
@@ -1721,6 +1761,9 @@ async def sweep_point(run: Run, n: int) -> None:
         for q in run.source.queries[: len(texts)]
     ]
     section = run.results.setdefault("exhaustive", {"sweep": [], "setting": run.exhaustive_rows})
+    # A run killed between the two paths left the first's row: measured again with the
+    # other.
+    section["sweep"] = [row for row in section["sweep"] if row["rows"] != n]
     for path, threshold in (("exhaustive", EVERY_ROW), ("lists", 0)):
         with overridden("content_exhaustive_rows", threshold):
             figures = sweep_figures(await swept(run, texts), truth)
@@ -2246,8 +2289,10 @@ async def service_vcpu(client: ch.ContentShardClient) -> float | None:
 
 async def ingest_cpu_s_a_chunk(run: Run, client: ch.ContentShardClient) -> float | None:
     """The writer service's CPU-seconds a chunk row the load wrote, the neighbours' copies
-    included, with its merges and trainings, from every replica's metric log over the load;
-    None when the log no longer holds the load's start."""
+    included, with its merges and trainings, from every replica's metric log over the load
+    from its deal to its end (`Run.load_window`); None when the log no longer holds the
+    load's start. A resumed load's window holds the time it stopped, whose idle CPU the
+    figure counts too: it errs high, never low."""
     if run.load_window is None or not run.chunks + run.copies:
         return None
     since, until = run.load_window
@@ -3048,60 +3093,77 @@ async def masking_from_now(writer: ch.ContentShardClient, shard: int) -> None:
 async def erasure_leg(run: Run) -> dict[str, Any]:
     """The erasure_passes section. The shard's masking watermarks are moved to the leg's
     start (`masking_from_now`), then one document in `ENDED_EVERY` of the directory
-    namespace the load wrote has its live version ended, half deleted and half superseded
-    by a new version; once they are past the recount's settle time, up to which the pass
-    stages heads, the masking pass runs on the shard, then the compaction pass. Its figures
-    come from the passes' statements and the parts the tables gained (`mask_figures`); the
+    namespace the load wrote has its live version ended, half deleted and half superseded by
+    a new version; once they are past the recount's settle time, up to which the pass stages
+    heads, the masking pass runs on the shard, then the compaction pass. Its figures come
+    from the passes' statements and the parts the tables gained (`mask_figures`); the
     superseded versions' rows in the patched tables read before the masking pass, after it
     and after the compaction with no patch part applied; whether a patch part still masks a
     part; once `old_parts_lifetime` and `CACHE_MARGIN_S` passed, the cached keys of parts
-    gone and a cache-key drop (`cache_keys`); and the merge rates (`merge_rates`)."""
+    gone and a cache-key drop (`cache_keys`); and the merge rates (`merge_rates`).
+
+    The versions it ends are saved before it ends them (`ERASURE_ENDS`): a resumed run whose
+    killed run saved them ends those still live alone, and counts them all. Once the masking
+    pass starts it cannot run again on the same versions, and a resume is refused
+    (`content_scale_loaders.resume_refusal`)."""
     entry, spec = run.entries[DIRECTORY], own_spec(run)
     shard = entry.shard_ids()[0]
     search, writer = await _clients(run, DIRECTORY)
     clients = await services([search, writer])
     [row] = await writer.query_all("SELECT currentDatabase() AS db")
     database = str(row["db"])
-    live = await load.live_versions(entry, [d for d, _ in run.ended[1::2]])
+    ends = run.results.get(ERASURE_ENDS)
+    if ends is None:
+        live = await load.live_versions(entry, [d for d, _ in run.ended[1::2]])
+        if not live:
+            raise RuntimeError("the erasure leg found no live version to supersede")
+        deleted = await load.live_versions(entry, [d for d, _ in run.ended[::2]])
+        await masking_from_now(writer, shard)
+        ends = {"superseded": [[d, v] for d, v in live.items()], "deleted": sorted(deleted)}
+        run.results[ERASURE_ENDS] = ends
+        run.save(run.results)
+    old = dict(ends["superseded"])
+    now = await load.live_versions(entry, old)
+    directory = dict(run.ended)
 
     def drawn() -> list[corpus.Document]:
         return [
-            replace(corpus.document(spec, SUPERSEDING_BASE + d), index=d, directory=directory)
-            for d, directory in run.ended[1::2]
-            if d in live
+            replace(corpus.document(spec, SUPERSEDING_BASE + d), index=d, directory=directory[d])
+            for d, version in old.items()
+            if now.get(d) == version
         ]
 
     superseding = await asyncio.to_thread(drawn)
-    if not superseding:
-        raise RuntimeError("the erasure leg found no live version to supersede")
-    await masking_from_now(writer, shard)
-    ended = await load.end_versions(entry, {corpus.uri_of(d) for d, _ in run.ended[::2]})
+    await load.end_versions(entry, {corpus.uri_of(d) for d in ends["deleted"]})
+    ended = len(ends["deleted"]) - len(await load.live_versions(entry, ends["deleted"]))
     if not ended:
         raise RuntimeError("the erasure leg deleted no version")
     for part in itertools.batched(superseding, run.args.batch):
         await load.write_batch(entry, part, run.layouts[DIRECTORY], upserts=True)
-    old = [live[d.index] for d in superseding]
     # A second past the settle time, so the servers' clock puts the heads before the cutoff.
     await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
-    before = await version_rows(search, entry, old)
+    versions = list(old.values())
+    before = await version_rows(search, entry, versions)
     since = await load.server_now_us(writer)
+    ends["masked"] = True
+    run.save(run.results)
     started = time.monotonic()
     await masking_pass(shard)
     masking_s = time.monotonic() - started
-    after = await version_rows(search, entry, old)
+    after = await version_rows(search, entry, versions)
     # A task of its own: the pass sets its query tag on the context it runs in. The shortest
     # bound makes the shard's rewrite due.
     bound = settings.content_compaction_interval_hours
     await asyncio.create_task(
         content_compaction.compact_shard(shard, content_compaction.Result(), bound)
     )
-    left = await version_rows(search, entry, old, patched=False)
+    left = await version_rows(search, entry, versions, patched=False)
     folded = not any([await content_passes.patched_parts(writer, t) for t in MASKED_PATCHED])
     statements, parts = await pass_logs(writer, clients, database, since)
     section = mask_figures(statements, parts, masking_s)
     section["patch_parts"] |= {"applied": before > 0 and after == 0, "folded": folded}
     section |= {
-        "ended": {"deleted": ended, "superseded": len(superseding)},
+        "ended": {"deleted": ended, "superseded": len(old)},
         "compacted_left": left,
         "merge_rates": await merge_rates(clients, database),
     }

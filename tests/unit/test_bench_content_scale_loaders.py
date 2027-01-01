@@ -7,39 +7,52 @@ go largest first to the loader with the fewest documents; a loader's share of ea
 at H2 its caps; a bucket's record counts a batch written once every batch before it landed;
 a bucket resumes only when its live documents lie within its record; each mark runs once
 every loader with a share reported it or is done; each loader in a process of its own, one
-that exits without a word stopping the load and one whose starter is gone exiting; a
-loader counts what landed, writes again what may not have, then the rest, its copies in
-the neighbour orgs too, and leaves out a capped namespace's documents past its cap; the
-loaders' figures add up as the legs read them; and the load deals its buckets over the
-loaders, a resume keeps the deal, and a load that ended is read back with no loader. Fakes
-stand in for the services: no server."""
+that exits without a word stopping the load and one whose starter is gone exiting; a loader
+counts what landed, writes again what may not have, then the rest, its copies in the
+neighbour orgs too, and leaves out a capped namespace's documents past its cap; at H2 the
+buckets deal the documents each namespace writes, from a sample's chunks a document; a real
+document chunked as its batch is drawn and embedded only when the load wants it; a loader
+records its loop's lag p99 and its peak RSS, and stops once a wake comes half the Postgres
+statement timeout late; the loaders' figures add up as the legs read them; a deal that fails
+leaves no file; a resume with an erasure leg whose masking pass started is refused; and the
+load deals its buckets over the loaders, a resume keeps the deal, and a load that ended is
+read back, from figures saved whole, with no loader. Fakes stand in for the services: no
+server."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import math
 import multiprocessing
 import os
 import signal
 import sys
+import threading
 import time
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from bench import content_scale_corpus as corpus
+from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench import content_scale_loaders as loaders
 from server.core import content_directory, pg
+from server.embedding import content as content_embedding
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import vector_training
 from server.settings import settings
+from tests.unit.embedder_tokens import TokenEmbedder, unit_vector
 from tests.unit.test_bench_content_scale_hosted import (
     READY,
     SPEC,
@@ -101,6 +114,8 @@ def _found(documents: int = 1, **more: Any) -> dict[str, Any]:
         "ended": [],
         "mirrored": {},
         "copies": 0,
+        "loader": {"in_flight": 2, "batch_cpu_s": 0.1, "lag_p99_s": 0.0, "peak_rss_mb": 100},
+        "lag_ms": {0: 1},
         **more,
     }
 
@@ -113,12 +128,13 @@ async def _no_mark(*_: Any) -> None:
 def test_each_namespace_takes_enough_buckets_that_none_holds_more_than_a_loaders_share() -> None:
     # H1's corpus over 30 loaders: the first namespace's 3 documents in 10 over 9 buckets,
     # each other's 1 in 10 over 3, a bucket a loader.
-    assert loaders.bucket_counts(10**8, 30) == {
+    assert loaders.bucket_counts(hosted.dealt(10**8), 30) == {
         ns: 9 if ns == FIXED else 3 for ns in load.NAMESPACES
     }
-    assert loaders.bucket_counts(2000, 1) == dict.fromkeys(load.NAMESPACES, 1)
+    assert loaders.bucket_counts(hosted.dealt(2000), 1) == dict.fromkeys(load.NAMESPACES, 1)
     # No more buckets than a namespace on one shard takes.
-    assert loaders.bucket_counts(1000, 100)[FIXED] == content_directory.ONE_SHARD_BUCKETS
+    most = content_directory.ONE_SHARD_BUCKETS
+    assert loaders.bucket_counts(hosted.dealt(1000), 100)[FIXED] == most
 
 
 @pytest.mark.parametrize("documents", [10**8, 10**9])
@@ -127,7 +143,7 @@ def test_the_busiest_loader_holds_about_its_even_share_up_to_the_one_shard_bucke
 ) -> None:
     def spread(n: int) -> float:
         """The busiest of `n` loaders' documents over their mean."""
-        counts = loaders.bucket_counts(documents, n)
+        counts = loaders.bucket_counts(hosted.dealt(documents), n)
         sizes = {
             (ns, b): k
             for ns, m in hosted.dealt(documents).items()
@@ -138,6 +154,56 @@ def test_the_busiest_loader_holds_about_its_even_share_up_to_the_one_shard_bucke
     assert max(spread(n) for n in range(1, 35)) <= 1.04
     # Past that, the first namespace's 16 buckets each hold more than a loader's share.
     assert max(spread(n) for n in range(35, 65)) <= 1.2
+
+
+def test_at_h2_the_buckets_deal_the_documents_each_namespace_writes_not_those_dealt() -> None:
+    # At 8.7 chunks a document the first namespace writes a full shard's 1.15 x 10^8 of the
+    # 3 x 10^8 documents dealt to it; every other namespace all of its 10^8.
+    written = loaders.to_write("H2", 10**9, 8.7)
+    full = math.ceil(gates.FULL_SHARD_ROWS / 8.7)
+    assert written == {ns: full if ns == FIXED else 10**8 for ns in load.NAMESPACES}
+    assert loaders.to_write("H1", 10**8, 8.7) == dict(hosted.dealt(10**8))
+    assert loaders.to_write("H2", 10**9, 0.0) == dict(hosted.dealt(10**9))
+    dealt = dict(hosted.dealt(10**9))
+
+    def spread(basis: Mapping[str, int], n: int) -> float:
+        """The busiest of `n` loaders' documents written over their mean, with each
+        namespace's buckets counted for the documents of `basis`."""
+        counts = loaders.bucket_counts(basis, n)
+        sizes = {
+            (ns, b): k
+            for ns, m in dealt.items()
+            for b, k in enumerate(loaders._even(m, counts[ns]))
+        }
+        weights = loaders.weighed(sizes, written)
+        return loaders.busiest(weights, n) / (sum(written.values()) / n)
+
+    assert max(spread(written, n) for n in range(1, 65)) <= 1.08
+    # Counted by the documents dealt, the first namespace's loaders stop early and the rest
+    # load about a fifth longer.
+    assert spread(dealt, 30) > 1.2
+    # A bucket's weight is its dealt documents at its namespace's share written.
+    sizes = {(FIXED, 0): 30, (FIXED, 1): 30, ("x", 0): 10}
+    assert loaders.weighed(sizes, {FIXED: 20, "x": 10}) == {
+        (FIXED, 0): 10,
+        (FIXED, 1): 10,
+        ("x", 0): 10,
+    }
+
+
+def test_a_capped_loads_chunks_a_document_come_from_the_first_documents_past_the_queries(
+    tmp_path, monkeypatch
+) -> None:
+    embedder = TokenEmbedder(limit=64, dim=8)
+    monkeypatch.setattr(content_embedding, "content_embedder", lambda model: embedder)
+    monkeypatch.setattr(loaders, "SAMPLED", 2)
+    words = ["one", "two two", "three three three", "four four four four"]
+    path = Path(_texts(tmp_path, *({"text": w, "path": "a.md"} for w in words)))
+    chunks = [len(hosted.chunk_texts(w, embedder)) for w in words]
+
+    # Line 0 is the held-out query: the next two documents are sampled.
+    assert loaders.chunks_a_document(path, 0, "m") == (chunks[1] + chunks[2]) / 2
+    assert loaders.chunks_a_document(path, 3, "m") == 0.0
 
 
 async def test_a_namespace_of_another_count_has_its_buckets_changed_before_the_load(
@@ -219,6 +285,48 @@ def test_the_generators_deal_writes_each_index_once_to_its_buckets_file(tmp_path
     assert sorted(seen) == list(range(40))
     assert len([k for k in dealt.sizes if k[0] == FIXED]) == 2
     assert (dealt.copy_below, dealt.texts) == (5, {})
+
+
+async def test_the_real_corpus_is_chunked_as_drawn_and_embeds_only_what_the_load_wants(
+    tmp_path, monkeypatch
+) -> None:
+    embedder = TokenEmbedder(limit=64, dim=8)
+    asked: list[str] = []
+    embed_many = embedder.embed_many
+
+    async def recorded(texts: list[str]) -> list[list[float]]:
+        asked.extend(texts)
+        return await embed_many(texts)
+
+    monkeypatch.setattr(embedder, "embed_many", recorded)
+    monkeypatch.setattr(content_embedding, "content_embedder", lambda model: embedder)
+    words = ["held out query", "first document", "second document", "third document"]
+    rows = [{"text": w, "path": f"repo/d{i}/f.md"} for i, w in enumerate(words)]
+    path = Path(_texts(tmp_path, *rows))
+    entries = _entries()
+    folder = tmp_path / "deal"
+    folder.mkdir()
+    loaders.deal_texts(path, 0, 3, entries, folder, 0)
+    keys = sorted({(load.namespace_of(i), 0) for i in (1, 2, 3)})
+    job = _job(folder, entries, keys, spec=None, texts=str(path), model="m", batch=3)
+    progress = {k: loaders.Progress(folder, k) for k in keys}
+    streams = {k: loaders.dealt_pairs(folder, k) for k in keys}
+
+    with loaders.reading(job) as reader:
+        assert isinstance(reader, loaders.Texts)
+        # The second document is left out: never chunked, embedded or recorded as sent.
+        batches = list(
+            loaders._job_batches(job, reader, streams, progress, lambda: None, lambda i: i != 2)
+        )
+        assert [b.chunks for b in batches] == [[(1, ["first document"]), (3, ["third document"])]]
+        assert asked == []  # embedded only once its documents are awaited
+        docs = await batches[0].documents()
+
+    assert asked == ["first document", "third document"]
+    assert [(d.index, d.directory) for d in docs] == [(1, "repo/d1"), (3, "repo/d3")]
+    want = corpus.unit(np.asarray([unit_vector("first document", 8)], dtype=np.float32))
+    assert np.allclose(docs[0].vectors, want)
+    assert sum(p.record.sent for p in progress.values()) == 2
 
 
 async def test_a_reader_counts_each_documents_chunks_as_its_batch_draws_them() -> None:
@@ -491,6 +599,15 @@ async def test_a_loader_counts_what_landed_writes_again_what_may_not_have_then_t
     monkeypatch.setattr(vector_training, "lowest_bucket", lambda entry, shard: 0)
     monkeypatch.setattr(cw, "held_bucket", lambda org, ns, b: trainer)
     monkeypatch.setattr(cw, "release", release)
+    # What landed is counted off the loop, which renews the leases meanwhile.
+    counted_in: set[int] = set()
+    counted = loaders.Generated.counted
+
+    def counted_off(self: Any, pairs: Any) -> Any:
+        counted_in.add(threading.get_ident())
+        yield from counted(self, pairs)
+
+    monkeypatch.setattr(loaders.Generated, "counted", counted_off)
     job = _job(
         tmp_path,
         entries,
@@ -502,6 +619,7 @@ async def test_a_loader_counts_what_landed_writes_again_what_may_not_have_then_t
 
     found = await loaders.load_buckets(job, at_mark, told.append)
 
+    assert counted_in and threading.get_ident() not in counted_in
     everything = [i for k in mine for i in dealt[k]]
     rows = {
         ns: sum(len(docs[i].texts) for k in mine if k[0] == ns for i in dealt[k]) for ns, _ in mine
@@ -575,6 +693,50 @@ async def test_a_capped_loader_takes_no_document_of_its_namespace_past_its_cap(
     assert (found["loaded"]["documents"], found["loaded"]["written"]) == (2, 0)
 
 
+def test_the_lags_p99_is_the_wake_a_hundredth_of_them_are_later_than() -> None:
+    assert loaders.lag_p99_s({}) is None
+    assert loaders.lag_p99_s({3: 99, 800: 1}) == 0.003
+    assert loaders.lag_p99_s({3: 98, 800: 2}) == 0.8
+    assert loaders.lag_p99_s({12: 1}) == 0.012
+
+
+async def test_a_loader_records_its_loops_lag_and_peak_rss_and_stops_past_the_bound(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(loaders, "LAG_TICK_S", 0.01)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 400)  # a bound of 0.2 s
+
+    async def work(block_s: float) -> dict[str, Any]:
+        for _ in range(5):
+            await asyncio.sleep(0.02)
+        time.sleep(block_s)  # noqa: ASYNC251 — the loop held, as a batch build holds it
+        await asyncio.sleep(0.05)
+        return {"loaded": {}, "loader": {"in_flight": 2}}
+
+    found = await loaders.watched(work(0.05))
+
+    assert found["loader"]["in_flight"] == 2
+    assert 0 <= found["loader"]["lag_p99_s"] < 0.2
+    assert found["loader"]["peak_rss_mb"] > 10
+    assert sum(found["lag_ms"].values()) > 5 and max(found["lag_ms"]) >= 30
+
+    # Past half the Postgres timeout the loader stops, naming the lag, its work cancelled.
+    cancelled = asyncio.Event()
+
+    async def held() -> dict[str, Any]:
+        try:
+            await work(0.3)
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return {}
+
+    with pytest.raises(loaders.LoopLagged, match=r"lagged 0\.\d s, past half the Postgres"):
+        await loaders.watched(held())
+    assert cancelled.is_set()
+
+
 def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
     monkeypatch.setattr(hosted, "DEAL_SAMPLE", 1)
     run = _run()
@@ -601,6 +763,10 @@ def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
     )
     one["loaded"] |= {"written": 2, "cpu_s": 1.0}
     two["loaded"] |= {"written": 2, "cpu_s": 0.5}
+    one["loader"] = {"in_flight": 3, "batch_cpu_s": 0.5, "lag_p99_s": 0.2, "peak_rss_mb": 900}
+    two["loader"] = {"in_flight": 2, "batch_cpu_s": 0.7, "lag_p99_s": 0.9, "peak_rss_mb": 700}
+    # 99 wakes at most 10 ms late and one 900 ms late: one in a hundred is past the p99.
+    one["lag_ms"], two["lag_ms"] = {10: 60, 900: 1}, {10: 39}
 
     loaded = loaders.tallied(run, [one, two], 12.5)
 
@@ -613,6 +779,11 @@ def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
         "seconds": 12.5,
         "loaders": 2,
         "cpu_s_a_document": 0.375,
+        "in_flight": 2,
+        "lag_p99_s": 0.01,
+        "lag_bound_s": settings.pg_statement_timeout_ms / 2000,
+        "peak_rss_mb": 900,
+        "by_loader": [one["loader"], two["loader"]],
     }
     assert run.rows == Counter({FIXED: 10, "x": 3}) and run.chunks == 13
     assert run.group_rows[FIXED] == Counter({0: 5, 1: 3})
@@ -696,24 +867,32 @@ async def test_the_load_deals_its_buckets_over_the_loaders_and_a_resume_keeps_th
     monkeypatch.setattr(cw, "change_buckets", change_buckets)
     monkeypatch.setattr(loaders, "in_processes", in_processes)
 
+    before = time.time()
     loaded = await loaders.load_over_processes(run, 40, [5, 50], _no_mark)
 
     # The first namespace's 12 documents over 6 buckets, each other's 4 over 2: 20 buckets
     # of about 2 documents, 5 a loader.
-    counts = loaders.bucket_counts(40, 4)
+    counts = loaders.bucket_counts(hosted.dealt(40), 4)
     assert counts == {ns: 6 if ns == FIXED else 2 for ns in load.NAMESPACES}
     assert sorted(changed) == sorted(load.NAMESPACES)
     assert run.entries[FIXED].writer_buckets == 6
     folder = tmp_path / "h1.deal"
     sizes = loaders.deal_indices(40, run.entries, tmp_path, 0).sizes
     dealt = [[ns, b, n] for (ns, b), n in sorted(sizes.items())]
+    dealt_at = saved[-1]["deal"].pop("started")
     assert saved[-1]["deal"] == {
         **loaders.deal_record(run.args),
         "copy_below": 0,
         "buckets": counts,
+        "written": dict(hosted.dealt(40)),
         "sizes": dealt,
     }
     assert saved[-1]["deal"]["spec"] == asdict(SPEC)
+    saved[-1]["deal"]["started"] = dealt_at
+    # The load's window runs from its deal to its end, saved whole beside the deal.
+    assert before <= dealt_at == loaded["window"][0] <= loaded["window"][1] <= time.time()
+    assert json.loads((folder / loaders.LOADED).read_text())["loaded"] == loaded
+    assert not list(folder.glob("*.part"))
     [(jobs, marks)] = started
     assert folder.is_dir() and marks == [5, 50]
     assert [job.number for job in jobs] == [0, 1, 2, 3]
@@ -746,18 +925,22 @@ async def test_the_load_deals_its_buckets_over_the_loaders_and_a_resume_keeps_th
     assert "the load ended before the resume" in capsys.readouterr().err
 
     # The run stopped before the loaders were done, its first bucket's rows past the first
-    # mark: a resume keeps the deal and the buckets' loaders, and skips the mark.
+    # mark: a resume keeps the deal and the buckets' loaders, and runs each mark it is
+    # given, the first as the loaders go on (the run leaves out a mark whose every point it
+    # saved: `hosted.marks_left`).
     (folder / loaders.LOADED).unlink()
     first = (FIXED, 0)
     loaders.record_path(folder, first).write_text(json.dumps({"written": 3, "rows": 7, "sent": 4}))
     live[first] = 3
 
-    await loaders.load_over_processes(resumed, 40, [5, 50], _no_mark)
+    again_loaded = await loaders.load_over_processes(resumed, 40, [5, 50], _no_mark)
 
     [(again, marks)] = started
-    assert marks == [50] and [j.buckets for j in again] == [j.buckets for j in jobs]
-    assert "checkpoints passed before the resume: [5]" in capsys.readouterr().err
+    assert marks == [5, 50] and [j.buckets for j in again] == [j.buckets for j in jobs]
+    assert [j.shares for j in again] == [j.shares for j in jobs]
     assert saved == [] and sorted(changed) == sorted(load.NAMESPACES)
+    # Its window still starts at the deal: the cost leg reads the writer's CPU from there.
+    assert again_loaded["window"][0] == dealt_at
 
     # A bucket with more live documents than its record sent refuses, before any loader.
     (folder / loaders.LOADED).unlink()
@@ -770,6 +953,30 @@ async def test_the_load_deals_its_buckets_over_the_loaders_and_a_resume_keeps_th
     with pytest.raises(RuntimeError, match=f"{FIXED} changed writer buckets since"):
         await loaders.load_over_processes(resumed, 40, [5, 50], _no_mark)
     assert started == []
+
+
+async def test_a_deal_that_fails_removes_its_files_so_a_retry_is_not_refused(
+    monkeypatch, tmp_path
+) -> None:
+    rows = [{"text": f"t{i}", "path": f"repo/f{i}.md"} for i in range(30)]
+    texts = _texts(tmp_path, *rows, {"text": "no path"})
+    run = _run()
+    run.entries = _entries()
+    run.args = _deal_args(tmp_path, corpus="real", texts=texts, documents=31)
+    run.source = hosted.Source(fits.SELF_HOSTED, [])
+
+    async def change_buckets(org: str, namespace: str, count: int) -> Any:
+        return SimpleNamespace(**{**vars(run.entries[namespace]), "writer_buckets": count})
+
+    monkeypatch.setattr(cw, "change_buckets", change_buckets)
+
+    # The deal reads each line the load writes before any write, and stops at one it cannot.
+    with pytest.raises(ValueError, match="line 31: a document names its path"):
+        await loaders.load_over_processes(run, 31, [], _no_mark)
+
+    assert "deal" not in run.results
+    assert not any((tmp_path / "h1.deal").iterdir())
+    assert loaders.deal_refusal(run.args) is None
 
 
 async def test_at_h2_each_neighbour_takes_the_loads_bucket_counts_and_each_loader_its_caps(
@@ -796,7 +1003,7 @@ async def test_at_h2_each_neighbour_takes_the_loads_bucket_counts_and_each_loade
 
     await loaders.load_over_processes(run, 40, [], _no_mark)
 
-    counts = loaders.bucket_counts(40, 4)
+    counts = loaders.bucket_counts(hosted.dealt(40), 4)
     assert changed == [(org, ns, counts[ns]) for org in ("o", neighbour) for ns in load.NAMESPACES]
     assert {ns: e.writer_buckets for ns, e in run.neighbours[neighbour].items()} == counts
     deal = run.results["deal"]
@@ -858,3 +1065,18 @@ def test_a_run_resumes_only_a_dealt_load_of_the_same_stack_and_corpus(
     assert hosted.refusal(_args(*resume, "--texts", texts, "--deal-dir", other)) == (
         f"the load resumes from its deal in {other}: --deal-dir"
     )
+    # An erasure leg whose masking pass started and saved no section cannot run again on the
+    # versions it ended; the run's other legs can.
+    deal = json.loads((tmp_path / "h.json").read_text())["deal"]
+    masked = {"deal": deal, hosted.ERASURE_ENDS: {"superseded": [], "deleted": [], "masked": True}}
+    (tmp_path / "h.json").write_text(json.dumps(masked))
+    assert hosted.refusal(args) == (
+        "h.json's erasure leg ran its masking pass and saved no section: it needs a fresh"
+        " load, or leave it out with --leg"
+    )
+    assert hosted.refusal(_args(*resume, "--texts", texts, "--leg", "growth")) is None
+    (tmp_path / "h.json").write_text(json.dumps({**masked, "erasure_passes": {}}))
+    assert hosted.refusal(args) is None
+    unmasked = {**masked[hosted.ERASURE_ENDS], "masked": False}
+    (tmp_path / "h.json").write_text(json.dumps({**masked, hosted.ERASURE_ENDS: unmasked}))
+    assert hosted.refusal(args) is None

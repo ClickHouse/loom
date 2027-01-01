@@ -2810,13 +2810,27 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   its topic. How far a group follows topic rests on the corpus: the namespace holds one
   document in ten of each directory, so where most directories hold a few files, as in code,
   a group gathers several directories and the deal comes near the index deal. The filtered
-  leg records how far it went. The load deals the directory namespace for every leg, so
-  `run` reads every line of `--texts` and refuses a file at a line that is not UTF-8 or not
-  a JSON object, or a document that names no path, rather than stopping the load partway.
-  Blank lines are skipped. The read is a pass of one core over the file, an hour or more at
-  rung `H2`'s 10^9 documents, so it comes after every other refusal. The load writes
-  `--in-flight` batches at once, each batch's namespaces at once, and embeds the next
-  batches while those write, in `--embed-concurrency` calls a batch.
+  leg records how far it went. Blank lines are skipped. The load deals the directory
+  namespace for every leg, so the deal reads every line the load writes before anything is
+  written, and stops the run at a line that is not UTF-8 or not a JSON object, or a document
+  that names no path, removing the deal files it wrote. The load writes `--in-flight`
+  batches at once, each batch's namespaces at once, and embeds the next batches while those
+  write, in `--embed-concurrency` calls a batch. A content write builds its batch on the
+  loader's loop, and a Postgres statement waiting on the loop past `pg_statement_timeout_ms`
+  fails as if Postgres did not answer. With no `--in-flight`, a loader writes its first
+  batch alone and then keeps as many in flight as that batch's CPU on the loop fits in half
+  the timeout, at least one and at most eight. Each loader wakes its loop every 50 ms and
+  stops the run, naming the lag, once a wake comes half the timeout late: lower `--batch` or
+  `--in-flight`.
+- On 10^4 long web pages of about 10.6 windows each, with the fake embedder, a loader spends
+  about 104 ms of CPU a document (`cpu_s_a_document`), 15 ms of it the embedder's, and about
+  90 ms on its loop, so a batch's CPU fits half the default 5-second timeout at about 25
+  documents. At `--batch 200` the first batch alone held the loop 2.6 s and the run stopped;
+  at `--batch 25` a loader keeps one write in flight and loads about 2 documents a second.
+  The target is rung `H1`'s 10^8 documents in 48 hours over 30 loaders, about 52 ms of a
+  loader a document: at 104 ms the loaders' CPU alone takes about 96 hours, and documents
+  this long need the writer's batch work off the loader's loop to load faster than one write
+  in flight allows.
 - The load runs over `--loaders` processes, the host's cores less two by default, at either
   hosted rung. Before anything is written, each namespace takes the writer-bucket count that
   deals the corpus most evenly over the loaders, up to the 16 a namespace on one shard
@@ -2841,10 +2855,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   the point, lets it go again, and then lets the loaders go on. The results record the deal
   (the digest and length of the bytes of `--texts` it read, or the generator's spec, the
   documents, queries, seed and services, each namespace's buckets and each bucket's
-  documents) and the loaders' CPU seconds a document they wrote afresh (`cpu_s_a_document`).
-  Once every loader is done, the load's figures are saved in the deal folder
-  (`loaded.json`). A fresh run refuses a `--deal-dir` that holds an earlier run's files:
-  remove it or name another.
+  documents) and the loaders' CPU seconds a document they wrote afresh (`cpu_s_a_document`),
+  and for each loader its writes in flight, its loop's lag p99 (`lag_p99_s`) and its peak
+  RSS (`peak_rss_mb`). Once every loader is done, the load's figures are saved whole in the
+  deal folder (`loaded.json`), with the load's window from its deal to its end. A fresh run
+  refuses a `--deal-dir` that holds an earlier run's files: remove it or name another; a
+  deal that fails removes the files it wrote.
 - A loader exits once the run's process is gone. Stop a run by killing its process group
   (`kill -- -<pgid>`), and wait out the writers' lease (`content_writer_lease_ttl_seconds`)
   before `--resume`, or a loader finds its bucket still held.
@@ -2855,10 +2871,14 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   each bucket's documents with a live version are counted, and a bucket with fewer than its
   record says landed, or more than it says were sent, is refused. Each loader counts the
   documents that landed, writes again those sent and not known to have landed, sending only
-  the vectors that did not land, and then writes the rest. A checkpoint that the records'
-  rows passed is not measured again. A load that ended before the resume is read back from
-  `loaded.json`, with no loader started, and a leg that writes into the store and saved its
-  section once it ended (`visibility`, `statements`, `erasure`) is not run again. The
+  the vectors that did not land, and then writes the rest. A growth, org or sweep mark whose
+  measure the run it resumes saved is not measured again; one the records' rows passed with
+  no measure saved is measured once the loaders go on, at the rows then. A load that ended
+  before the resume is read back from `loaded.json`, with no loader started, and a leg that
+  writes into the store and saved its section once it ended (`visibility`, `statements`,
+  `erasure`) is not run again. The erasure leg saves the versions it ends before it ends
+  them, so a resumed leg ends those still live; once its masking pass started, `run` refuses
+  to resume with the leg, which needs a fresh load. The
   resumed run keeps the results and points of the run it resumes, and adds to the spend the
   hours that run kept its services or, when it was killed before it logged its spend, the
   hours since it started, at `--hourly-usd`.
@@ -3067,7 +3087,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   rescoring past the first round, a cold search's GETs and the bytes a GET fetched, and the
   bytes its statements returned. Beside them it reads the search service's vCPU before the
   load, idle, the inserting service's CPU over the load a chunk row written, the neighbours'
-  copies and the slices' trainings included, and the first namespace's code bytes a live
+  copies and the slices' trainings included, over the window from the load's deal to its
+  end, so a resumed load's idle hours count too and the figure errs high, and the first
+  namespace's code bytes a live
   row, the scanned bytes a chunk. Each component is priced a PB-month at the E6 mix from the
   model file's `cost_rates`, the rates and prices `COST_RATES` in
   `bench/content_scale_gates.py` names, and the run refuses to start while the model lacks
@@ -3077,7 +3099,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   below 300,000 dollars a PB-month and the scanned bytes a chunk within 10% of the model's.
 - `lexical`, last, after the cost leg, on the first namespace at its full shard's rows
   (`bench/content_scale_lexical.py`): the labelled set's passages written among its real
-  text as documents of their own, dealt by its layout; one more than half as many namespaces
+  text as documents of their own, dealt by its layout, those a killed run wrote not written
+  again; one more than half as many namespaces
   as a statement holds pair reads (`knowledge_content_lexical_pair_reads`) placed on its
   shard, the labelled set dealt over them in turn, each passage into one; and the shard's
   term statistics refreshed. At each share the lexical gate reads, a reader granted groups
