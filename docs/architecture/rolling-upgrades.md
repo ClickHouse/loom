@@ -36689,7 +36689,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_hints_store_figures.py` and `tests/unit/test_pg_records.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1135. **A read that scans a namespace and can take a row its caller is not served holds
+1383. **A read that scans a namespace and can take a row its caller is not served holds
       the request's store figures back** (no migration, no setting, no stored form, no
       wire field; `request_work.withhold_store_parts_under`,
       `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
@@ -36725,7 +36725,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1136. **The scans by namespace name of documents, conversations and records, and the scans
+1384. **The scans by namespace name of documents, conversations and records, and the scans
       of `loom.memory` `labels.md` names beside them, hold the request's store figures
       back** (no migration, no setting, no stored form, no wire field;
       `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
