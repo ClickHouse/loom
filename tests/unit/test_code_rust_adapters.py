@@ -174,6 +174,9 @@ async def test_another_subject_does_not_select_an_adapter(query: str) -> None:
     ("name", "before", "after"),
     [
         ("Pulse::pair", "Pair<Self, U>", "Pair<Other, U>"),
+        ("Pulse::pair", "Pair<Self, U>", "Pair<Self, String>"),
+        ("Pulse::pair", "U: Pulse", "U: Clone"),
+        ("Pulse::pair", "pair<U: Pulse>", "pair<U>"),
         ("Pulse::pair", "use beacons::Pulse;", "use beacons::PulseRate;"),
         ("Pulse::dial", "Dial<Self>", "Dial<Other>"),
         ("Pair::impl Pulse", "Pulse for", "legacy::Pulse for"),
@@ -328,6 +331,39 @@ async def test_qualified_calls_can_supply_an_independent_receiver(argument: str)
         "Given other: Clock, I use beacons::Pulse::delay(clock, 2). "
         f"What does Pulse::signal({argument}) return?"
     )
+    assert (await _order(st, rows, query))[:5] == rows[:5]
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "What does Pulse::signal return for a Clock?",
+        "I call signal() on another Clock. What happens?",
+    ],
+)
+async def test_another_receiver_need_not_appear_in_the_hits(request_text: str) -> None:
+    rows = _delay_calls()
+    st = _state()
+    query = "I use beacons::Pulse::delay. " + request_text
+    assert (await _order(st, rows, query))[:5] == rows[:5]
+    assert not st.body_group
+
+
+async def test_a_raw_identifier_can_override_a_default() -> None:
+    source = _CLOCKS.replace("fn signal(", "fn r#signal(")
+    rows = [
+        u
+        for u in _delay_calls()
+        if not u.symbol.endswith(("::Delay::signal", "::Delay::impl Pulse"))
+    ]
+    rows.extend(
+        unit_from_chunk(asdict(c) | {"chunk_id": c.chunk_id("ns")})
+        for c in chunk_file(parse_rust("src/clocks.rs", source.encode()))
+        if c.scope.endswith(("::Delay::impl Pulse", "::Delay::r#signal"))
+    )
+    st = _state()
+    query = "I use beacons::Pulse::delay. I call signal() on a Delay. What happens?"
     assert (await _order(st, rows, query))[:5] == rows[:5]
     assert not st.body_group
 

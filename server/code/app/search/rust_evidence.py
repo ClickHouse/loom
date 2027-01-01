@@ -731,7 +731,7 @@ class _Adapter:
     arity: int
 
 
-def _adapter_type(code: str, pool: _Pool) -> _Adapter | None:
+def _adapter_type(code: str, pool: _Pool, trait: str) -> _Adapter | None:
     # A factory taking self by value ties the next receiver to its return type.
     head = code.partition("{")[0]
     match = re.search(
@@ -740,6 +740,21 @@ def _adapter_type(code: str, pool: _Pool) -> _Adapter | None:
         head,
     )
     if not match or not (shape := pool.one(match[1])) or shape.kind != "class_skeleton":
+        return None
+    # The implementation can require the same trait of every type argument.
+    # The factory proves that for Self, and for its own bounded parameters.
+    extra = [p.strip() for p in match[2].split(",")[1:]]
+    generics = re.search(r"\bfn\s+\w+<([^<>]+)>", head)
+    if extra:
+        if not generics:
+            return None
+        bounds = [p.strip() for p in generics[1].split(",")]
+        if len(bounds) != len(extra) or any(
+            not re.fullmatch(rf"{name}\s*:\s*{trait}", bound)
+            for name, bound in zip(extra, bounds, strict=True)
+        ):
+            return None
+    elif generics:
         return None
     params = re.fullmatch(rf"(?:pub )?struct {match[1]}<([\w, ]+)>\s*{{[^{{}}]*}}", _source(shape))
     if not params or params[1].count(",") != match[2].count(","):
@@ -751,7 +766,7 @@ def _complete_impl(block: CodeUnit) -> bool:
     # The marker replaces everything after the first line of a method,
     # including its closing brace. A one-line method keeps both braces.
     source = _ELIDED_METHOD.sub("\n", block.body)
-    if re.search(r'\b[bc]?r#*"|/\*', source):
+    if re.search(r'\b[bc]?r#*"|/\*', source) or re.search(r"\br#\w", block.body):
         return False
     return _one_block(_INERT.sub(" ", source).rstrip(), implementation=True)
 
@@ -841,7 +856,9 @@ def _other_receiver(
     hits: list[CodeUnit], words: set[str], prose: str, owner: str, traits: set[str]
 ) -> bool:
     # An explicit receiver can be absent from the ranking altogether.
-    explicit = re.findall(r"\bon (?:a |an |the |my )?(?:\w+::)*([A-Z]\w*)\b", prose)
+    explicit = re.findall(
+        r"\b(?:on|for) (?:(?:a|an|the|another|my|our|this|that) )?(?:\w+::)*([A-Z]\w*)\b", prose
+    )
     if set(explicit) - {owner}:
         return True
     candidates = words - traits - {owner}
@@ -891,7 +908,7 @@ def _adapters(
         or not (entry := pool.one(f"{trait}::{name}", first.path))
         or entry.via != "both"
         or not _unique_name(hits, entry, f"{trait}::{name}")
-        or not (shape := _adapter_type(_function(entry, leaf=True, receiver=True), pool))
+        or not (shape := _adapter_type(_function(entry, leaf=True, receiver=True), pool, trait))
         or not _factory_scope(modules, entry, trait)
     ):
         return None
@@ -926,7 +943,7 @@ def _adapters(
             selected.add(default.unit_id)
         # A method that consumes the adapter can change the receiver again.
         if i + 1 < len(names) and re.search(r"\(\s*(?:mut )?self\b", code.partition("{")[0]):
-            if not (next_shape := _adapter_type(code, pool)):
+            if not (next_shape := _adapter_type(code, pool, trait)):
                 return None
             shape = next_shape
     members = [u for u in ranked if u.unit_id in selected]
