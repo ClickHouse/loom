@@ -2751,30 +2751,37 @@ LABEL_HEADS_KEPT_MAX: Final = 10_000  # not a setting: keys one statement carrie
 LABEL_HEADS_LEFT_PAGE: Final = 10_000  # not a setting: keys one statement carries
 
 
+# The scope's label head rows stamped (`ingested_at`) by the census of the saga that may
+# have left them: a head the erasure left copies a row written before its census.
+_BY_CENSUS: Final = "ingested_at <= {cut:DateTime}"
+
+
 async def label_heads_left(
     org: str,
     scope_type: str,
     scope: str | Sequence[str],
     *,
+    before: datetime,
     reach: pg_steps.LabelReach | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """How many of the scope's label head rows have no row of their document at that
-    version in `loom.documents`: what an erasure run by a build with no
-    `document_label_heads.delete` step left, or a release of held documents by such a
-    build. With `reach`, of the scope's one namespace only the heads of the rows a label
-    reach reached and its plan admits there, as the step takes them
-    (`steps_labels.reached_where`): what such a build's label reach left in a namespace
-    it reached, and no more.
-    Read as a decision, sequentially consistent: a replica behind a document written
-    since would count its head, and the delete would take it."""
+    """How many of the scope's label head rows stamped at or before `before`, the census
+    of the saga, have no row of their document at that version in `loom.documents`: what
+    an erasure run by a build with no `document_label_heads.delete` step left (a release
+    of held documents after the census: `label_heads_left_at`). A document written after
+    the census keeps its head, whatever became of its row. With `reach`, of the scope's
+    one namespace only the heads of the rows a label reach reached and its plan admits
+    there, as the step takes them (`steps_labels.reached_where`): what such a build's
+    label reach left in a namespace it reached, and no more. Read as a decision,
+    sequentially consistent: a replica behind a document written since would count its
+    head, and the delete would take it."""
     client = ch or _default_client()
     where, params = _heads_scope(scope_type, scope, reach)
     with sequential_reads(), decision_reads():
         row = await client.query_one(
             f"SELECT count() AS n FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} "
-            f"AND {where} AND NOT {_heads_kept(where)}",
-            params={"org": org, **params},
+            f"AND {where} AND {_BY_CENSUS} AND NOT {_heads_kept(where)}",
+            params={"org": org, **params, "cut": before},
         )
     return int((row or {}).get("n") or 0)
 
@@ -2784,44 +2791,45 @@ async def delete_label_heads_left(
     scope_type: str,
     scope: str | Sequence[str],
     *,
+    before: datetime,
     reach: pg_steps.LabelReach | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Delete the scope's label head rows `label_heads_left` counts, with `reach` those of
-    the rows a label reach reached and its plan admits alone. One delete binds the keys of
-    the scope's rows that stay (`_heads_kept`), usually few, and holds none of the rows it
-    deletes: it takes the scope's other heads stamped (`ingested_at`) no later than the
-    second its read of those keys began, so a document stamped after that second keeps
-    its head. Past `LABEL_HEADS_KEPT_MAX` of them, the keys of the rows left are read in
-    key order and deleted a page at a time, each page after the last key of the one
-    before, so the reads end whatever a delete takes; a document written after a page's
-    read holds a version, and so a key, the page does not name. Both reads take the legal
-    hold filter the run is under (`beside_holds`), as the delete does: a run of a held
-    scope's pages lists only the rows it may delete, and under one page's filter the rows
-    that stay are that page's alone. Every statement is a decision, its reads
-    sequentially consistent. A document stamped no later than that second whose row
-    lands after the read, as a publication the Postgres authority makes late, loses its
-    head until its next write, which keeps its held values out. The rows deleted."""
+    the rows a label reach reached and its plan admits alone. Every statement keeps to the
+    heads stamped at or before `before`, the saga's census, so a document written after
+    it keeps its head, whatever a read saw of it. One delete binds the keys of those heads
+    that stay (`_heads_kept`), usually few, and holds none of the rows it deletes; past
+    `LABEL_HEADS_KEPT_MAX` of them, the keys of the rows left are read in key order and
+    deleted a page at a time, each page after the last key of the one before, so the reads
+    end whatever a delete takes. Both reads take the legal hold filter the run is under
+    (`beside_holds`), as the delete does: a run of a held scope's pages lists only the
+    rows it may delete, and under one page's filter the rows that stay are that page's
+    alone. Every statement is a decision, its reads sequentially consistent. A row stamped
+    before the census that lands after the read, as a publication the Postgres authority
+    makes late, loses its head until its next write, which keeps its held values out. The
+    rows deleted."""
     client = ch or _default_client()
     where, params = _heads_scope(scope_type, scope, reach)
+    params = {**params, "cut": before}
+    bound = f"{where} AND {_BY_CENSUS}"
     held, held_params = doc_filter_sql(LABEL_HEADS_TABLE)
     scoped = {"org": org, **params, **held_params}
     with sequential_reads(), decision_reads():
-        read = await client.query_one(
-            "SELECT toUnixTimestamp(now()) AS at, groupArray(k) AS ks FROM ("
+        kept = await client.query_all(
             f"SELECT DISTINCT {_HEAD_KEY} AS k FROM {LABEL_HEADS_TABLE} "
-            f"WHERE org = {{org:String}} AND {where} AND {_heads_kept(where)}{held} "
-            "LIMIT {n:UInt32})",
+            f"WHERE org = {{org:String}} AND {bound} AND {_heads_kept(where)}{held} "
+            "LIMIT {n:UInt32}",
             params={**scoped, "n": LABEL_HEADS_KEPT_MAX + 1},
         )
-        kept = [int(k) for k in (read or {}).get("ks") or ()]
         if len(kept) <= LABEL_HEADS_KEPT_MAX:
-            term, bound = none_of(_HEAD_KEY, sorted(kept), "kept", of="UInt64")
+            keys = sorted(int(r["k"]) for r in kept)
+            term, bind = none_of(_HEAD_KEY, keys, "kept", of="UInt64")
             return await delete_scoped(
                 LABEL_HEADS_TABLE,
                 org=org,
-                scope_where=f"{where} AND {term} AND ingested_at <= toDateTime({{cut:UInt32}})",
-                params={**params, **bound, "cut": int((read or {}).get("at") or 0)},
+                scope_where=f"{bound} AND {term}",
+                params={**params, **bind},
                 ch=client,
             )
         deleted, past = 0, ""
@@ -2829,7 +2837,7 @@ async def delete_label_heads_left(
         while True:
             page = await client.query_all(
                 f"SELECT DISTINCT {_HEAD_KEY} AS k FROM {LABEL_HEADS_TABLE} "
-                f"WHERE org = {{org:String}} AND {where} AND NOT {_heads_kept(where)}"
+                f"WHERE org = {{org:String}} AND {bound} AND NOT {_heads_kept(where)}"
                 f"{held}{past} ORDER BY k LIMIT {{n:UInt32}}",
                 params=paged,
             )
@@ -2839,7 +2847,7 @@ async def delete_label_heads_left(
             deleted += await delete_scoped(
                 LABEL_HEADS_TABLE,
                 org=org,
-                scope_where=f"{where} AND {_HEAD_KEY} IN {{keys:Array(UInt64)}}",
+                scope_where=f"{bound} AND {_HEAD_KEY} IN {{keys:Array(UInt64)}}",
                 params={**params, "keys": keys},
                 ch=client,
             )

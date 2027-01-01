@@ -1296,7 +1296,7 @@ def _no_lineage_edges(monkeypatch) -> None:
     async def none_named(org, namespaces, *, before, left, **_):
         return 0
 
-    async def no_heads(org, scope_type, scope, *, reach=None, ch=None):
+    async def no_heads(org, scope_type, scope, *, before, reach=None, ch=None):
         return 0
 
     async def none_released(since, *, org=None, after=None, limit, ch=None):

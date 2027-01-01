@@ -204,6 +204,13 @@ async def _merged(ch: clickhouse_local.KeptCH) -> None:
     await ch.execute(f"OPTIMIZE TABLE {HEADS} FINAL")
 
 
+async def _census_time(ch: clickhouse_local.KeptCH) -> datetime:
+    """The census of an erasure whose steps just ran, by the store's clock: at or after
+    the stamp (`ingested_at`) of every row its steps deleted, as a saga records it."""
+    row = await ch.query_one("SELECT now() AS t")
+    return cast(datetime, row["t"])
+
+
 async def _census(ch: clickhouse_local.KeptCH, scope_type: str, params: dict[str, Any]) -> int:
     """The heads' rows the erasure census counts in the scope, by its own predicates."""
     (sub,) = [s for s in census._CENSUS if s.table == HEADS]
@@ -372,9 +379,10 @@ def test_re_verify_deletes_the_heads_a_saga_completed_without_their_step_left(
         await _merged(ch)
         await erased("acme", scope, ch=ch)
         await _write(ch, (("doc://d", 11, "u1"),))
-        counted = await hygiene._label_heads_left(ch, older, scope_type, scope, resume=False)
-        skipped = await hygiene._label_heads_left(ch, this, scope_type, scope, resume=True)
-        after = await hygiene._label_heads_left(ch, older, scope_type, scope, resume=True)
+        cut = await _census_time(ch)
+        counted = await hygiene._label_heads_left(ch, older, scope_type, scope, cut, resume=False)
+        skipped = await hygiene._label_heads_left(ch, this, scope_type, scope, cut, resume=True)
+        after = await hygiene._label_heads_left(ch, older, scope_type, scope, cut, resume=True)
         return counted, skipped, after, await ch.query_all(_STORED)
 
     assert asyncio.run(scenario()) == (found, 0, 0, _stored(*left))
@@ -383,35 +391,15 @@ def test_re_verify_deletes_the_heads_a_saga_completed_without_their_step_left(
     assert f"deleted {found}; left 0" in out
 
 
-class _WrittenAfterRead:
-    """`ch`, in which a document `doc://e` is written, stamped the second after, right
-    after the delete's read of the rows that stay."""
-
-    def __init__(self, ch: clickhouse_local.KeptCH) -> None:
-        self.ch = ch
-
-    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
-        row = await self.ch.query_one(sql, params, **kw)
-        if "groupArray(k)" in sql:
-            await self.ch.execute(
-                "INSERT INTO loom.documents (org, namespace, source_uri, version, user_id,"
-                " ingested_at) VALUES ('acme', 'team', 'doc://e', 3, 'u3',"
-                " now() + INTERVAL 1 SECOND)"
-            )
-        return row
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.ch, name)
-
-
 @_LOCAL
-def test_the_delete_of_the_heads_left_keeps_a_head_written_after_its_read(
+def test_the_delete_of_the_heads_left_keeps_a_head_stamped_after_the_census(
     tmp_path: Path,
 ) -> None:
     """Fails when the delete of the label heads a namespace erasure left, which binds the
-    keys of the rows it read as staying, takes the head of a document written after that
-    read: `doc://e`, stamped the second after, keeps its head beside `doc://d`'s, written
-    before the read, and the erased documents' heads go."""
+    keys of the heads stamped by the census that stay, takes the head of a document
+    written after the census: `doc://e`, stamped the second after it and written before
+    the delete's read, keeps its head beside `doc://d`'s, written before the census, and
+    the erased documents' heads go."""
 
     async def scenario() -> tuple[int, list[dict[str, Any]]]:
         ch = _client(tmp_path)
@@ -419,9 +407,15 @@ def test_the_delete_of_the_heads_left_keeps_a_head_written_after_its_read(
         await _merged(ch)
         await steps_memory.delete_documents_by_namespace("acme", ["team"], ch=ch)
         await _write(ch, (("doc://d", 11, "u1"),))
-        written = cast(Any, _WrittenAfterRead(ch))
+        cut = await _census_time(ch)
+        await ch.execute(
+            "INSERT INTO loom.documents (org, namespace, source_uri, version, user_id,"
+            " ingested_at) VALUES ('acme', 'team', 'doc://e', 3, 'u3',"
+            " {cut:DateTime} + INTERVAL 1 SECOND)",
+            {"cut": cut},
+        )
         deleted = await steps_memory.delete_label_heads_left(
-            "acme", "namespace", ["team"], ch=written
+            "acme", "namespace", ["team"], before=cut, ch=ch
         )
         return deleted, await ch.query_all(_STORED)
 
@@ -472,6 +466,7 @@ def test_under_an_exclude_filter_the_paged_delete_keeps_the_held_head_and_takes_
         await _merged(ch)
         await steps_memory.delete_documents_by_namespace("acme", ["team"], ch=ch)
         await _write(ch, (("doc://d", 11, "u1"),))
+        cut = await _census_time(ch)
         first = await ch.query_one(
             "SELECT source_uri, cityHash64(namespace, source_uri) AS address FROM"
             f" {HEADS} WHERE source_uri != 'doc://d'"
@@ -480,7 +475,7 @@ def test_under_an_exclude_filter_the_paged_delete_keeps_the_held_head_and_takes_
         held.update(first)
         counted = _PageReads(ch)
         left = await hygiene._label_heads_left(
-            cast(Any, counted), older, "namespace", ["team"], resume=True
+            cast(Any, counted), older, "namespace", ["team"], cut, resume=True
         )
         return left, counted.pages, await ch.query_all(_STORED)
 
@@ -528,13 +523,14 @@ def test_each_run_of_a_held_scopes_pages_lists_only_the_heads_it_may_delete(
         await _merged(ch)
         await steps_memory.delete_documents_by_namespace("acme", ["team"], ch=ch)
         await _write(ch, (("doc://d", 11, "u1"),))
+        cut = await _census_time(ch)
         for r in await ch.query_all(
             f"SELECT DISTINCT source_uri, cityHash64(namespace, source_uri) AS k FROM {HEADS}"
         ):
             keys[str(r["source_uri"])] = int(r["k"])
         counted = _PageReads(ch)
         left = await hygiene._label_heads_left(
-            cast(Any, counted), older, "namespace", ["team"], resume=True
+            cast(Any, counted), older, "namespace", ["team"], cut, resume=True
         )
         return left, counted.pages, await ch.query_all(_STORED)
 
@@ -654,10 +650,13 @@ def test_re_verify_deletes_the_heads_a_label_reach_left_in_the_namespaces_it_rea
         await ch.execute(
             "DELETE FROM loom.documents WHERE source_uri IN ('doc://a', 'doc://g', 'doc://x')"
         )
+        cut, legal = await _census_time(ch), ["legal"]
         with erasure_mutations.recorded_scope(at):
-            none = await hygiene._label_heads_left(ch, plain, "namespace", ["legal"], resume=True)
-            counted = await hygiene._label_heads_left(ch, row, "namespace", ["legal"], resume=False)
-            after = await hygiene._label_heads_left(ch, row, "namespace", ["legal"], resume=True)
+            none = await hygiene._label_heads_left(ch, plain, "namespace", legal, cut, resume=True)
+            counted = await hygiene._label_heads_left(
+                ch, row, "namespace", legal, cut, resume=False
+            )
+            after = await hygiene._label_heads_left(ch, row, "namespace", legal, cut, resume=True)
         return none, counted, after, await ch.query_all(_REACHED_HEADS)
 
     none, counted, after, heads = asyncio.run(scenario())
@@ -703,9 +702,12 @@ def test_re_verify_takes_no_head_of_a_label_set_the_reachs_plan_does_not_admit(
         await ch.execute(
             "DELETE FROM loom.documents WHERE source_uri IN ('doc://a', 'doc://g', 'doc://x')"
         )
+        cut, legal = await _census_time(ch), ["legal"]
         with erasure_mutations.recorded_scope(datetime(2026, 12, 3, 9, 30, 5)):
-            counted = await hygiene._label_heads_left(ch, row, "namespace", ["legal"], resume=False)
-            after = await hygiene._label_heads_left(ch, row, "namespace", ["legal"], resume=True)
+            counted = await hygiene._label_heads_left(
+                ch, row, "namespace", legal, cut, resume=False
+            )
+            after = await hygiene._label_heads_left(ch, row, "namespace", legal, cut, resume=True)
         return counted, after, await ch.query_all(_REACHED_HEADS)
 
     counted, after, heads = asyncio.run(scenario())

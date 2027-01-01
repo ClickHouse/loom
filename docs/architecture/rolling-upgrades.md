@@ -35357,10 +35357,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       such saga by its steps, each label reach by its step, and each such release by its
       waits in `loom.erasure_hold_waits` that finished since that time, which are kept 90
       days after the release whether or not the saga's ledger row still is. It deletes the
-      head rows whose document holds no row at that version: of the saga's scope; of the
-      rows the label reach reached whose label set its plan admitted, found from the label
-      state at the erasure's incarnation as a rerun of the step finds them; and at the
-      released addresses (a user's alone for a user's erasure); beside the documents a
+      head rows whose document holds no row at that version: those stamped by the saga's
+      census of its scope, and of the rows the label reach reached whose label set its
+      plan admitted, found from the label state at the erasure's incarnation as a rerun of
+      the step finds them; and those at the released addresses (a user's alone for a
+      user's erasure); beside the documents a
       legal hold keeps. Without `--resume` it counts them. An address with no row there
       keeps none of its held values for a reader whose labels hide rows of the namespace,
       which fails closed. Once no N-1 process runs, take the setting out of the
