@@ -3,15 +3,16 @@ under the Postgres authority (docs/architecture/content-shards.md#postings-and-t
 a retried delta adds nothing; the marked namespace's recount corrects a delta counted twice,
 in one term range or several and with heavy terms read in document slices, finds nothing in
 exact counts, clears the mark in the check that ends the sweep, and repeats a pass killed
-before it clears the mark; the start check finds a mark beside a shard that does not answer;
-a pass whose lease went stale after its reads writes nothing; a pass's reads are bounded by
-half of its time, not the read class's deadline, and a pass without twice that deadline left
-sends none; a batch in flight at a read holds back only the keys its document holds; the
-statistics leave out what a reader of the namespace may not see; and the lexical leg,
-planned from the cell's term statistics, reads a bounded range of a term at any number of
-parts, a stale posting count changes only what it reads, and a narrow reader's leg finds its
-best rows. A retried delta adds no second row of an hour to `term_changes` either, on any
-server profile."""
+before it clears the mark; a restore's recount reads its ranges at once and writes what it
+writes reading them one at a time; the start check finds a mark beside a shard that does not
+answer; a pass whose lease went stale after its reads writes nothing; a pass's reads are
+bounded by half of its time, not the read class's deadline, and a pass without twice that
+deadline left sends none; a batch in flight at a read holds back only the keys its document
+holds; the statistics leave out what a reader of the namespace may not see; and the lexical
+leg, planned from the cell's term statistics, reads a bounded range of a term at any number
+of parts, a stale posting count changes only what it reads, and a narrow reader's leg finds
+its best rows. A retried delta adds no second row of an hour to `term_changes` either, on
+any server profile."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ import json
 import logging
 import math
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -235,6 +236,68 @@ async def test_heavy_terms_read_in_document_slices_end_exact(
     assert result.recounted == 1 and result.held == 0
     assert await documents.term_df(c, ns) == want
     assert not await _marked(c, ns)
+
+
+async def test_a_recount_now_reads_its_ranges_at_once_and_writes_what_one_at_a_time_does(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two namespaces of the same documents, each with every delta counted twice and heavy
+    terms read in slices: `recount_now` at 4 ranges at a time on one and at 1 on the other
+    writes the same corrections of each range and leaves both exact. Run again with the
+    same run it writes nothing, and its corrections sent again add nothing."""
+    shard = shards.pooled[0]
+    monkeypatch.setattr(settings, "knowledge_content_recount_range_postings", 2)
+    insert, recount = store.insert_term_counts, store.recount
+    sent: dict[int, list[tuple[list[postings.TermCount], str]]] = {}
+    # Range statements running now, and the most at once.
+    running = most = 0
+
+    async def recorded(
+        c: ch.ContentShardClient, rows: Sequence[postings.TermCount], token: str
+    ) -> None:
+        sent.setdefault(rows[0].ns_id, []).append((list(rows), token))
+        await insert(c, rows, token)
+
+    async def counted(*args: Any) -> list[postings.TermCount]:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        try:
+            return await recount(*args)
+        finally:
+            running -= 1
+
+    monkeypatch.setattr(store, "recount", counted)
+    # Each range's corrections, by its first term, as the same rows of either namespace.
+    corrections: dict[int, dict[int, list[tuple[int, int, int, int]]]] = {}
+    for concurrency, label in ((4, "tp-now-a"), (1, "tp-now-b")):
+        c, ns = await _namespace(shard, label)
+        rows = await documents.write(c, ns, "a", ["alpha beta", "alpha gamma"])
+        rows += await documents.write(c, ns, "b", ["alpha delta epsilon", "zeta eta"])
+        want = await documents.term_df(c, ns)
+        twice = postings.term_counts(rows, chunk_sign=1, posting_sign=1)
+        await insert(c, twice, f"{ns.org}:retried")
+        found = await store.plan(c, ns.org_id, ns.ns_id, 2)
+        # 18 postings as the doubled term_df counts them, alpha's 6 apart, 2 a range.
+        assert (
+            len(postings.recount_steps(found.postings, found.heavy, 2, 0, postings.LAST_TERM)) == 6
+        )
+        monkeypatch.setattr(settings, "knowledge_content_recount_now_concurrency", concurrency)
+        monkeypatch.setattr(store, "insert_term_counts", recorded)
+        most = 0
+        assert await content_recount.recount_now(c, ns.org_id, ns.ns_id, "it-now") > 0
+        assert most == concurrency
+        assert await documents.term_df(c, ns) == want
+        assert await content_recount.recount_now(c, ns.org_id, ns.ns_id, "it-now") == 0
+        monkeypatch.setattr(store, "insert_term_counts", insert)
+        for written, token in sent[ns.ns_id]:
+            await insert(c, written, token)
+        assert await documents.term_df(c, ns) == want
+        corrections[concurrency] = {
+            int(token.rsplit(":", 2)[1]): [(r.term, r.level, r.chunks, r.postings) for r in written]
+            for written, token in sent[ns.ns_id]
+        }
+    assert len(corrections[1]) > 1 and corrections[4] == corrections[1]
 
 
 async def test_a_sweeps_last_check_clears_its_mark_before_the_next_check(

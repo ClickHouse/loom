@@ -239,7 +239,11 @@ async def test_the_stale_since_page_holds_the_served_documents_and_no_hidden_one
 @needs_clickhouse
 @pytest.mark.parametrize(
     ("kept", "listed"),
-    [({"a.md", "b.md", "c.md", "d.md"}, [NS]), ({"b.md"}, [NS]), ({"c.md", "d.md"}, [])],
+    [
+        ({"a.md", "b.md", "c.md", "d.md"}, [NS, SHADOW]),
+        ({"b.md"}, [SHADOW]),
+        ({"c.md", "d.md"}, []),
+    ],
     ids=["every document", "a served document in the shadow", "hidden documents alone"],
 )
 async def test_a_repo_candidate_is_kept_only_for_a_mark_the_scope_serves(
@@ -247,8 +251,8 @@ async def test_a_repo_candidate_is_kept_only_for_a_mark_the_scope_serves(
 ) -> None:
     """A `repo` list's readable candidate namespace counts toward its cap only when it
     holds an open mark in the repository that the scope serves, under its name or its
-    shadow's: fails when a namespace whose marks are all on hidden documents is kept, or
-    one whose only served mark is stored in its shadow is dropped."""
+    shadow's, each name judged by the marks stored under it: fails when a name whose
+    marks are all on hidden documents is kept, or one holding a served mark is dropped."""
     rows = [
         statement
         for n, (namespace, uri, label, removed) in enumerate(DOCS, start=1)
@@ -259,20 +263,22 @@ async def test_a_repo_candidate_is_kept_only_for_a_mark_the_scope_serves(
             _episode(n, namespace, uri, label),
         )
     ]
-    found = await document_marks.served_mark_namespaces(ORG, [NS], "r1", ch=_local(*rows))
+    found = await document_marks.served_mark_namespaces(ORG, [NS, SHADOW], "r1", ch=_local(*rows))
     assert found == listed
 
 
 @needs_clickhouse
-@pytest.mark.parametrize(("withheld", "listed"), [(1, []), (0, [NS])], ids=["withheld", "served"])
+@pytest.mark.parametrize(
+    ("withheld", "listed"), [(1, []), (0, [SHADOW])], ids=["withheld", "served"]
+)
 async def test_a_repo_candidates_shadow_mark_counts_only_with_a_served_episode(
     withheld: int, listed: list[str]
 ) -> None:
-    """A candidate whose own mark is on a document the scope hides is kept for a document
-    in its shadow the scope serves only when that document's mark is served too: an open
-    row carries no label, so its episode decides (`served_open_rows`). Fails when the
-    mark of a served shadow document whose episode is withheld keeps the candidate, or
-    one whose episode is served does not."""
+    """A candidate whose own mark is on a document the scope hides is kept by its shadow's
+    name for a document in its shadow the scope serves only when that document's mark is
+    served too: an open row carries no label, so its episode decides
+    (`served_open_rows`). Fails when the mark of a served shadow document whose episode
+    is withheld keeps the shadow's name, or one whose episode is served does not."""
     rows = [
         _doc(NS, "d.md", 0, (REMOVAL,)),
         _mark(4, NS, "d.md"),
@@ -281,7 +287,7 @@ async def test_a_repo_candidates_shadow_mark_counts_only_with_a_served_episode(
         _mark(2, SHADOW, "b.md"),
         _episode(2, SHADOW, "b.md", READ, withheld=withheld),
     ]
-    found = await document_marks.served_mark_namespaces(ORG, [NS], "r1", ch=_local(*rows))
+    found = await document_marks.served_mark_namespaces(ORG, [NS, SHADOW], "r1", ch=_local(*rows))
     assert found == listed
 
 
@@ -318,6 +324,76 @@ async def test_a_repo_candidate_no_scope_can_drop_sends_no_statement(
     monkeypatch.setattr(label_scope, "_loader", load)
     ch = AsyncMock()
     assert await document_marks.served_mark_namespaces(ORG, [NS], "r1", ch=ch) == [NS]
+    assert ch.mock_calls == []
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("names", "kept", "listed"),
+    [
+        ([SHADOW], {"b.md"}, [SHADOW]),
+        ([SHADOW], {"c.md"}, []),
+        ([SHADOW], {"a.md", "c.md"}, []),
+    ],
+    ids=[
+        "a served document in the shadow",
+        "a hidden document in the shadow",
+        "a served document under the target's name alone",
+    ],
+)
+async def test_a_repo_candidates_shadow_name_is_kept_only_for_a_mark_served_under_it(
+    names: list[str], kept: set[str], listed: list[str]
+) -> None:
+    """A derived shadow's name, judged alone, stands for its target under the target's
+    scope and is judged by the marks stored under it: fails when it is kept for a mark on
+    a document the scope hides, or for one under its target's name."""
+    rows = [
+        statement
+        for n, (namespace, uri, label, removed) in enumerate(DOCS, start=1)
+        if uri in kept
+        for statement in (
+            _doc(namespace, uri, label, removed),
+            _mark(n, namespace, uri),
+            _episode(n, namespace, uri, label),
+        )
+    ]
+    found = await document_marks.served_mark_namespaces(ORG, names, "r1", ch=_local(*rows))
+    assert found == listed
+
+
+@pytest.mark.parametrize(
+    ("found", "names", "listed"),
+    [
+        (LabelScope(targets=(NS,)), [SHADOW], []),
+        (LabelScope(targets=(NS,), unheld={NS: (REMOVAL,)}), [SHADOW], []),
+        (
+            LabelScope(
+                targets=(NS,), shadows={SHADOW: (READ,)}, loaded={SHADOW: frozenset({READ})}
+            ),
+            [NS, SHADOW],
+            [NS],
+        ),
+    ],
+    ids=[
+        "a shadow the plain filter reads no set of",
+        "a shadow a scope of removals alone reads no set of",
+        "a shadow whose target its own name keeps",
+    ],
+)
+async def test_a_repo_candidates_shadow_name_no_read_can_keep_sends_no_statement(
+    found: LabelScope, names: list[str], listed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow's name is dropped with no statement where its target's scope reads no set
+    of it, the plain filter or one that leaves the target's removed rows out, and where
+    its target's own name is kept unread in the same judgement: fails when any of them
+    sends a statement, or such a name is kept."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return dataclasses.replace(found, targets=tuple(targets or ()))
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = AsyncMock()
+    assert await document_marks.served_mark_namespaces(ORG, names, "r1", ch=ch) == listed
     assert ch.mock_calls == []
 
 

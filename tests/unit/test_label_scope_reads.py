@@ -834,11 +834,22 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.knowledge.store.documents:_judged_sql": (
         "the term of the deleted list, of the lists that keep deleted documents "
         "(`include_superseded`), and of the reads that answer from a deleted document "
-        "(`moved_and`), that judges an address across its target and shadow whatever label "
-        "each row carries, as `label_split` does, less another person's kept version the "
-        "request does not read (`unkept_and`); the second flags the shadow's rows the "
-        "request's label condition admits, to judge by, and filters by none: it serves no "
-        "row, and each read applies the request's label condition to the rows it answers"
+        "(`moved_and`, `deleted_heads_and`), that judges an address across its target and "
+        "shadow whatever label each row carries, as `label_split` does, less another "
+        "person's kept version the request does not read (`unkept_and`); the second flags "
+        "the shadow's rows the request's label condition admits, to judge by, and filters by "
+        "none: it serves no row, and each read applies the request's label condition to the "
+        "rows it answers"
+    ),
+    "server.knowledge.store.documents:deleted_heads_and": (
+        "the term of a legal hold's page of documents and its counts per source "
+        "(`legal_holds._served_heads_and`) that judges a deleted document of the namespace "
+        "by the derived shadow's newest row at its address whatever label that row carries, "
+        "as `label_hidden` with `deleted_heads` does, less another person's kept version "
+        "the request does not read (`_unkept_sql`): it reads both names' rows only at the "
+        "namespace's deleted addresses, and takes the request's label condition only to pick "
+        "out the shadow's rows it leaves out, to judge by, never to serve one: it serves no "
+        "row, and the read applies the request's removal condition to the rows it answers"
     ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "
@@ -1217,6 +1228,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
+    "server.memory.store.pg_memory:_unpublished_sql": (
+        "builds the statement of `unpublished`, which binds the caller's condition as "
+        "`admitted` and keeps a parked head only where it holds, and of `own_unpublished`, "
+        "which reads the calling writer's own deliveries and markers alone (`actor`) for a "
+        "read that waits for its caller's own writes; either answers revision numbers and a "
+        "parked flag, never row content"
+    ),
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": (
         f"{_WRITER_TESTED}, and its read of the writer's memory row at the key "
@@ -1508,6 +1526,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
 LABEL_ORDERED: frozenset[str] = frozenset(
     {
         "server.knowledge.store.documents:_judged_sql",
+        "server.knowledge.store.documents:deleted_heads_and",
         "server.memory.store.reads:live_heads_of_key",
         "server.memory.store.reads:read_chunks",
         "server.memory.store.reads:read_entity_summaries",

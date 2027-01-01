@@ -16,6 +16,7 @@ from server.code.app.search.state import CodeSearchResult
 from server.code.app.search_fanout import FANOUT_MEMBER
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.search_scope import build_scope
+from server.code.domain.units import budget_units, estimate_unit_tokens
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
@@ -226,6 +227,79 @@ async def test_short_return_chain_keeps_the_first_result_and_follows_the_named_f
     assert len(repo.reads) == 3
 
 
+async def test_a_complete_chain_fits_when_the_first_hit_stays_a_pointer() -> None:
+    repo = _Packets()
+    repo.leaders = list(repo.rows)
+    repo.leaders[0] = {
+        **repo.leaders[0],
+        "content": "def send(bucket, key):\n    return bucket.transport.send(key)\n",
+        "end_line": 2,
+    }
+    repo.defs[-1]["content"] = (
+        "function enabled() {\n  return flags.header && flags.transport === 'binary';\n}\n"
+    )
+    full = await _find(repo, bodies="auto", token_budget=0)
+    cards, _ = budget_units(full.units, 0, bodies="none")
+    expected = [cards[0], *full.units[1:]]
+    cap = sum(map(estimate_unit_tokens, expected))
+    assert budget_units(full.units, cap)[0] != expected
+    limited = await _find(repo, bodies="auto", token_budget=cap)
+    assert limited.units == expected
+    assert limited.tokens_returned == cap
+    assert limited.pool == full.pool
+    # A shorter page should not make room for only part of the chain.
+    short_cap = cap - estimate_unit_tokens(expected[-1])
+    short = await _find(repo, top_k=4, bodies="auto", token_budget=short_cap)
+    assert short.units == budget_units(full.units[:4], short_cap)[0]
+    assert short.pool == full.pool
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which functions wrap trimPrefix(bytes)?",
+        "Which methods delegate to trimPrefix(bytes)?",
+        "What wraps trimPrefix(bytes)?",
+        "What wraps trimPrefix?",
+        "What wraps `trimPrefix`?",
+        "What delegates to trimPrefix?",
+        "What delegates to 'trimPrefix'?",
+        "What delegates to trimPrefix(bytes)?",
+        "What forwards requests to trimPrefix(bytes)?",
+        "Which helper wraps trimPrefix?",
+        "Which exported function wraps trimPrefix?",
+        "Which of the higher-level helpers wrap trimPrefix(bytes)?",
+        "What forwards its arguments to trimPrefix?",
+        "What forwards all its UTF8 bytes to trimPrefix?",
+        "Which helper passes the raw bytes to trimPrefix?",
+        "Which public API delegates to trimPrefix?",
+        "Which function is responsible for wrapping trimPrefix?",
+        "Which public API depends on trimPrefix?",
+        "What returns the result of trimPrefix?",
+        "How does send handle an exception from trimPrefix(bytes)?",
+    ],
+)
+async def test_a_helper_chain_cannot_hide_the_requested_caller(query: str) -> None:
+    repo = _Packets()
+    repo.leaders = [dict(row, path="app/a.ts") for row in repo.rows]
+    repo.leaders[0].update(
+        content="export function send(bytes: number[]) {\n  return trimPrefix(bytes);\n}\n",
+        end_line=3,
+    )
+    repo.defs[-1]["content"] = (
+        "function enabled() {\n  return flags.header && flags.transport === 'binary';\n}\n"
+    )
+    full = await _find(repo, query, bodies="auto", token_budget=0)
+    assert [u.symbol for u in full.units[:2]] == ["app.a::send", repo.root["scope"]]
+    cards, _ = budget_units(full.units, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [cards[0], *full.units[1:]]))
+    expected = budget_units(full.units, cap)
+    assert expected[0][0].body
+    limited = await _find(repo, query, bodies="auto", token_budget=cap)
+    assert (limited.units, limited.tokens_returned) == expected
+    assert limited.pool == full.pool
+
+
 def _worker() -> _Packets:
     repo = _Packets()
     path = "lib/queue.py"
@@ -403,6 +477,50 @@ def _callback() -> _Packets:
 
 
 _CALLBACK = "What does Queue.process return if my callback throws an exception?"
+
+
+@pytest.mark.parametrize("reason", ["timeout", "page", "cost"])
+@pytest.mark.parametrize("spelling", ["process", "process(job)"])
+async def test_an_unavailable_group_cannot_let_the_outline_hide_the_named_method(
+    monkeypatch: pytest.MonkeyPatch, reason: str, spelling: str
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 1.0)
+    repo = _callback()
+    repo.root["content"] = repo.root["content"].replace(
+        "this.prepare(job);", "this.prepare(job); " * 12
+    )
+    outline = {
+        **_row(
+            "lib.queue::Queue",
+            19,
+            "class Queue {\n" + "  next(): void;\n" * 13 + "}\n",
+            "lib/queue.ts",
+        ),
+        "kind": "class_skeleton",
+    }
+    repo.leaders = [outline, repo.root, *repo.rows]
+    query, top_k = _CALLBACK.replace("process", spelling), 5
+    if reason == "timeout":
+        repo.edges_for_symbols = AsyncMock(side_effect=TimeoutError())
+    else:
+        top_k = 2 if reason == "page" else 3
+        helper = repo.defs[2]
+        helper["content"] = helper["content"].replace(
+            "return job();", "log(job); " * 18 + "return job();"
+        )
+    page = await _find(repo, query, top_k=top_k, bodies="auto", token_budget=0)
+    assert [u.symbol for u in page.units][:2] == [outline["scope"], repo.root["scope"]]
+    if reason != "timeout":
+        assert page.pool[2].symbol == "lib.tasks::unwrap"
+    cards, _ = budget_units(page.units, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [cards[0], page.units[1], *cards[2:]]))
+    assert budget_units(page.units, cap)[0][1].elided
+    with degradations.scoped():
+        short = await _find(repo, query, top_k=top_k, bodies="auto", token_budget=cap)
+        assert degradations.keepable() is (reason != "timeout")
+    assert short.units[1].body == page.units[1].body
+    assert short.pool == page.pool
+    assert short.tokens_returned <= cap
 
 
 @pytest.mark.parametrize("modifier", ["", "async ", "public ", "private static async "])

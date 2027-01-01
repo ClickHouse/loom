@@ -11,7 +11,8 @@ refused between brackets, or gives their count. A text that wrote a plain name b
 quotes reads the same. A text that names an org alone writes it as a quoted name, and the
 `loom_op` refusal of a key it does not read lists its keys as quoted names, or names none
 when they cannot be listed together. Each refusal of the router's org directory over an
-org's version or state names its reason, which the cell raises.
+org's version or state names its reason, which the cell raises; every router refusal of
+that code names one, and the cell raises none it was not sent.
 
 `memory.copy_to`, `memory.cross_promote` and `procedure.fork` run behind the real router,
 the real MCP tool call and the real `/mcp` endpoint (`tests.unit.nesting_transports`),
@@ -28,10 +29,12 @@ the scope `server/memory/app/code_grounding.py` logs."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -1307,8 +1310,8 @@ def test_each_router_refusal_of_a_version_or_state_names_its_reason(
     monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
     """Fails when the router's 409 `PRECONDITION_FAILED` over an org's version or state
-    names no reason, or the cell raises another one: the cell reads `version` for an answer
-    that names none."""
+    names no reason, or the cell raises another one: the cell raises the reason it was
+    sent."""
     rows, change, _ = _ROUTER[text]
     reason = _ROUTER_REASONS[text]
     monkeypatch.setattr(router_directory, "session", rows.session)
@@ -1321,6 +1324,100 @@ def test_each_router_refusal_of_a_version_or_state_names_its_reason(
     with pytest.raises(PreconditionFailedError) as raised:
         tenancy._raise_router_refusal("acme", sent.status, answer, None)
     assert raised.value.extra["reason"] == reason
+
+
+def test_a_router_refusal_naming_no_reason_is_raised_with_none() -> None:
+    """Fails when the cell raises a reason the router did not send: `version` would ask the
+    caller for a read that no retry at another version satisfies."""
+    answer = {"code": "PRECONDITION_FAILED", "error": "x"}
+    with pytest.raises(PreconditionFailedError) as raised:
+        tenancy._raise_router_refusal("acme", 409, answer, None)
+    assert "reason" not in raised.value.extra
+
+
+_PRECONDITION = "PRECONDITION_FAILED"
+
+
+def _router_precondition_sites(source: str) -> tuple[int, list[int]]:
+    """How many calls in `source` answer `PRECONDITION_FAILED` with a reason, and the line
+    of each other use of the code. A counted call names the code as its `code=` keyword and
+    a non-empty string `reason` in an `extra=` dict literal; a code passed another way, or
+    an `extra` built elsewhere, is a use this census cannot read."""
+    tree = ast.parse(source)
+    counted: set[ast.AST] = set()
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        given = {k.arg: k.value for k in call.keywords}
+        code, extra = given.get("code"), given.get("extra")
+        if not (isinstance(code, ast.Constant) and code.value == _PRECONDITION):
+            continue
+        if not isinstance(extra, ast.Dict):
+            continue
+        reason = next(
+            (
+                v
+                for k, v in zip(extra.keys, extra.values, strict=True)
+                if isinstance(k, ast.Constant) and k.value == "reason"
+            ),
+            None,
+        )
+        if isinstance(reason, ast.Constant) and isinstance(reason.value, str) and reason.value:
+            counted.add(code)
+    others = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and node.value == _PRECONDITION and node not in counted
+    ]
+    return len(counted), others
+
+
+def test_every_router_precondition_refusal_names_a_reason() -> None:
+    """Fails when the router answers 409 `PRECONDITION_FAILED` without a string reason, or
+    builds that answer in a way the census cannot read: the cell passes on the reason it was
+    sent and guesses none. It also fails when it counts fewer than today's eight sites, as
+    it would if the router's files moved or the code's text changed."""
+    counted, others = 0, []
+    for path in sorted(Path(router_orgs.__file__).parent.glob("*.py")):
+        found, unread = _router_precondition_sites(path.read_text())
+        counted += found
+        others += [f"{path.name}:{line}" for line in unread]
+    assert others == []
+    assert counted >= 8
+
+
+# Module texts for the census, each with its answer: how many refusals of the code it
+# counts, and the line of each other use of the code.
+_CENSUS = {
+    "named": ('OrgRefused(code="PRECONDITION_FAILED", extra={"reason": "state"})', (1, [])),
+    "no-extra": ('OrgRefused(code="PRECONDITION_FAILED")', (0, [1])),
+    "no-reason": ('OrgRefused(code="PRECONDITION_FAILED", extra={"move_id": m})', (0, [1])),
+    "empty-reason": ('OrgRefused(code="PRECONDITION_FAILED", extra={"reason": ""})', (0, [1])),
+    "reason-not-a-string": (
+        'OrgRefused(code="PRECONDITION_FAILED", extra={"reason": 1})',
+        (0, [1]),
+    ),
+    "reason-from-a-name": (
+        'OrgRefused(code="PRECONDITION_FAILED", extra={"reason": why})',
+        (0, [1]),
+    ),
+    "extra-built-elsewhere": ('OrgRefused(code="PRECONDITION_FAILED", extra=extra)', (0, [1])),
+    "code-positional": ('_refused(409, "x", "PRECONDITION_FAILED")', (0, [1])),
+    "code-from-a-name": ('code = "PRECONDITION_FAILED"', (0, [1])),
+    "one-named-one-not": (
+        'OrgRefused(code="PRECONDITION_FAILED", extra={"reason": "state"})\n'
+        'OrgRefused(code="PRECONDITION_FAILED")',
+        (1, [2]),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_CENSUS))
+def test_the_router_census_counts_only_a_refusal_whose_reason_it_reads(case: str) -> None:
+    """Fails when the census counts a use of the code whose reason it cannot read, or names
+    one whose reason it reads: each use it does not count is named by its line."""
+    source, answer = _CENSUS[case]
+    assert _router_precondition_sites(source) == answer
 
 
 class _NothingPlaced(_RouterRows):
