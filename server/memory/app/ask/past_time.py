@@ -9,10 +9,10 @@ text and the instant asked as its now, less those probation holds out: an `exter
 version no attestation of that version covers, while
 `memory_ask_exclude_unverified_external` is on. Every hit stays in `results`. A
 synthesized answer lists the keys it cites among the hits the model was given, or each
-of them where it marks none; an answer made without a model call lists every hit, and
-an abstention lists none. The answer reads `recount` and `personalize` of its own
-request, as an ask with no time field does. The model is handed the intent the grammar
-reads from the retrieval text, and a synthesized answer reports its one synthesis call.
+of them where it marks none; a `retrieval_only` answer lists every hit, and an
+abstention lists none. The answer reads `recount` and `personalize` of its own request,
+as an ask with no time field does. The model is handed the intent the grammar reads
+from the retrieval text, and a synthesized answer reports its one synthesis call.
 """
 
 from __future__ import annotations
@@ -108,7 +108,7 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
         return MemoryAskOutput(
             source="abstained", abstain=True, abstain_reason=found.abstain_reason, **served
         )
-    # An answer made without a model call lists every hit.
+    # A `retrieval_only` answer lists every hit.
     recalled = _citations(keys, found.results, input, retrieval_query)
     if not input.allow_synthesis:
         return MemoryAskOutput(source="retrieval_only", **served, **recalled)

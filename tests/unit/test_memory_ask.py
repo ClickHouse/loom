@@ -778,14 +778,14 @@ async def test_a_past_time_answer_lists_the_keys_it_cites(
 ) -> None:
     """A synthesized answer of memory.ask at another time lists in `memory_keys` the keys
     its text cites among the hits the model was given, or each of those hits where the
-    text marks none. An answer made without a model call lists every hit, and an
-    abstention lists none beside its hits in `results`. `memory_key_versions` names the
-    version of the hit the answer was written from, `cited_sessions` the sessions of the
-    listed keys, and the two citation scores score the list. Fails when a synthesized
-    answer lists a hit the model was not given (one served without its text, one
-    probation holds out), lists nothing where its text marks no key, or names under a
-    cited key the version of a hit served without its text; when an abstention lists its
-    hits; and when an answer that lists keys reports no score."""
+    text marks none. A `retrieval_only` answer lists every hit, and an abstention lists
+    none beside its hits in `results`. `memory_key_versions` names the version of the hit
+    the answer was written from, `cited_sessions` the sessions of the listed keys, and
+    the two citation scores score the list. Fails when a synthesized answer lists a hit
+    the model was not given (one served without its text, one probation holds out), lists
+    nothing where its text marks no key, or names under a cited key the version of a hit
+    served without its text; when an abstention lists its hits; and when an answer that
+    lists keys reports no score."""
     import server.memory.app.ask.handler as handler
     from server.core.past_time import Instants
     from server.memory.app.ask import past_time
@@ -839,13 +839,20 @@ async def test_a_past_time_answer_lists_the_keys_it_cites(
     out = await ask()
     assert listed(out) == (["m0", "m1"], ["11", "12"], ["s0", "s1"])
     assert out.citation_concentration == 0.5
-    # Without a model call: every hit, whether or not its text is served.
+    # `retrieval_only`: every hit, whether or not its text is served.
     asked = len(llm.calls)
     unread = await ask(allow_synthesis=False)
     budget.capped = True
     over = await ask()
     budget.capped = False
-    for made in (unread, over):
+
+    async def down(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("the model is down")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(llm, "complete", down)
+        failed = await ask()
+    for made in (unread, over, failed):
         assert made.source == "retrieval_only"
         assert listed(made)[:2] == (["m0", "m1", "m2", "m3"], ["11", "12", "13", "14"])
         assert made.citation_concentration == 0.25
