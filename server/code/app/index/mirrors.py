@@ -28,7 +28,7 @@ import random
 import shutil
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -386,11 +386,11 @@ async def host_round() -> None:
                 continue
             for cfg in cfgs:
                 await restrict_if_restricted(cfg)
-            async with _host_lock(fetch_lock_path(git_dir)) as fd:
+            with _host_lock(fetch_lock_path(git_dir)) as fd:
                 if fd is not None:
                     async with fetching(git_dir, fd):
                         await _fetch_round(git_dir, cfgs)
-            async with _host_lock(gc_lock_path(git_dir)) as fd:
+            with _host_lock(gc_lock_path(git_dir)) as fd:
                 if fd is not None:
                     await gc_if_due(git_dir, hold=hold_fds(fd))
     # Each sweep derives the entries itself: it reads the errors of that derivation.
@@ -399,10 +399,11 @@ async def host_round() -> None:
     await _publish_mirror_bytes(entries)
 
 
-@contextlib.asynccontextmanager
-async def _host_lock(path: str) -> AsyncIterator[int | None]:
-    """A non-blocking whole-file lock: its descriptor when this process holds it."""
-    fd = await asyncio.to_thread(try_lock, path)
+@contextlib.contextmanager
+def _host_lock(path: str) -> Iterator[int | None]:
+    """A non-blocking whole-file lock: its descriptor when this process holds it. Taken on
+    the loop: a thread a cancellation abandons would leak it until the process exits."""
+    fd = try_lock(path)
     try:
         yield fd
     finally:
@@ -726,7 +727,7 @@ async def sweep() -> list[str]:
     root = settings.code_repos_root
     if not await asyncio.to_thread(os.path.isdir, root):
         return []
-    async with _host_lock(f"{root.rstrip('/')}/.sweep-lock") as fd:
+    with _host_lock(f"{root.rstrip('/')}/.sweep-lock") as fd:
         if fd is None:
             return []
         named = await _named_paths()

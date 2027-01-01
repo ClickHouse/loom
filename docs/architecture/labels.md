@@ -2968,12 +2968,16 @@ The other labelled tables follow the same placement:
   The rule runs an identity's versions under both names as one history, so an end past
   `LADDER_VERSIONS`, or a hidden version with a readable one below it under its name or a
   list read to its limit, cuts the identity under both names, the versions of both at or
-  below it left out: the run of that name below it is not known. A list whose head is
-  hidden answers as missing and leaves the identity as its other list reads, so an
-  identity's newest version under one name that a reader may not read, such as another
-  person's newer kept version beside the shared one, never hides or cuts the row the reader
-  reads under the other, nor ends its line there, nor changes which statements the read
-  sends. A hidden version with nothing readable below it under its name cuts nothing: its
+  below it left out: the run of that name below it is not known. A list whose head is hidden
+  answers as missing and leaves the identity as its other list reads, so an identity's
+  newest version under one name that a reader may not read, such as another writer's own row
+  in the shadow, never hides or cuts the row the reader reads under the other, nor ends its
+  line there, nor changes which statements the read sends. Another person's kept version is
+  left out before a list is judged (`label_scope.unkept_and`), beside the shared one or
+  stored over the shared line under the shadow, so it ends no list; under the Postgres
+  authority the heads read beside the ladder are read under the whole condition, so such a
+  kept version stored as an identity's head under the shadow is a hidden head there. A
+  hidden version with nothing readable below it under its name cuts nothing: its
   name held no head the reader may read at its time, so the live read then served the other
   name's head, and another writer's older own row in the shadow leaves the identity's list
   whole. Each name's limit counts the versions the caller may not read too, as any cap on a
@@ -3283,22 +3287,32 @@ The other labelled tables follow the same placement:
   user erasure drops for a version a consolidation wrote, as the read by key judges that
   fence over the versions it read. The reads that test the whole condition on each row
   (the list's reduction, the history the list's heads are checked against, the start of
-  retained history, the change read's narrow pass, heads and span end) leave such a
-  version out already. Among the versions they group, such a reader gets the answer a
+  retained history, the change read's narrow pass and span end) leave such a version
+  out already. Among the versions they group, such a reader gets the answer a
   namespace that never held the kept version gives: it is no delete, bound, change,
-  `high` version, ladder rung, holder, as-of head or fenced key. A head is not among
-  them: a key's head under a name is its newest row there, read under the whole condition
-  as above, so where it is another person's kept version the head is hidden and that name
-  adds nothing to the key. A key held under that name alone then answers as one that
-  never existed at every bound, from `memory.get`, `memory.list`, `memory.search`,
-  `memory.changes` and the guards of `memory.history` alike: a search ranks the key by
-  the as-of head the term leaves it, and then judges it under each name
-  (`app.past_time.read_ranked`). A kept version stored over a readable delete under the
-  same name and identity does that: the reader loses the readable version's value at a
-  time before the delete, and the delete after it, which it reads where the kept version
-  was never written. A kept version under another name than the shared one leaves the
-  shared one's head as it is. A holder whose past-time read reads the kept set is served
-  the kept version or the shared one as a read by key picks across the names
+  `high` version, ladder rung, holder, as-of head or fenced key. Nor is it a head: a row
+  key keeps one stored row, so a kept version stored over a readable version or delete
+  under the same name and identity is that name's stored head. On ClickHouse, the heads
+  `memory.get`, `memory.list`, `memory.search`, `memory.changes`,
+  `namespace.history_coverage` and the guards of `memory.history` check, those of the keys
+  a list reads for a hidden version among them, take the head of such a row key from its
+  history instead: its newest version the term keeps, judged under the whole condition
+  once taken (`store.past_time._heads_taken`). The reader then gets the readable version's
+  value at a time before the delete, and the delete after it, as where the kept version
+  was never written. A row key whose history holds no version at or above its stored head
+  gives no head, and the key is dropped under that name, as for a version the history does
+  not hold yet, which may be a delete. That guard sees only a history behind the stored
+  head: a write cut off between its row and its history row below a kept head the history
+  holds is not seen, and the history's newest version the term keeps stands in for it.
+  Under the Postgres authority those heads are read under the whole condition, the
+  authority's for the reads by key and ClickHouse's stored heads for the changes and the
+  keys a list reads for a hidden version: where one is another person's kept version,
+  that name adds nothing to the key, and a key held under that name alone answers as one
+  that never existed at every bound and is no change. A search
+  ranks the key by the as-of head the term leaves it, and then judges it under each name
+  (`app.past_time.read_ranked`). A kept version under another name than the shared one
+  leaves the shared one's head as it is. A holder whose past-time read reads the kept set
+  is served the kept version or the shared one as a read by key picks across the names
   (`app.past_time.judge_names`). A holder that reads the set only on its own rows, a set
   that carries items under `include_per_item: "own"` or one read on its own rows alone
   (`LabelScope.own_only`), reads the versions of it that it wrote: `loom.memory_versions`
@@ -10003,14 +10017,15 @@ test fails any function under `server/` that calls `pair_of` without either.
   take a keyed read of every hit's versions on each search. At a past time, a reader who
   does not read the kept set reads the key's other versions alone: the kept version is
   left out of its versions, its bounds, the keys a list or a search names and the changes
-  `memory.changes` lists. A kept version that is a key's newest version under its name
-  is still that name's hidden head, so that name adds nothing to the key for such a
-  reader. A document read
-  at a past time, by time or by revision, and the ingestions a search at a past time
-  judges its hits by, find a document's newest ingestion without another person's kept
-  revision. Both planes leave each such version or revision out, save one whose set the
-  scope's copy of the sets lacks where no subquery reads the sets
-  ([reading labelled rows](#reading-labelled-rows)).
+  `memory.changes` lists. A kept version stored as a key's head under its name is no
+  head either: on ClickHouse that name's head is taken from its history, its newest
+  version the reader does not leave out. Under the Postgres authority the reads check
+  heads read under the whole condition, where such a kept head is hidden, so that name
+  adds nothing to the key for such a reader. A document read at a past time, by time or
+  by revision, and the ingestions a search at a past time judges its hits by, find a
+  document's newest ingestion without another person's kept revision. Both planes leave
+  each such version or revision out, save one whose set the scope's copy of the sets lacks
+  where no subquery reads the sets ([reading labelled rows](#reading-labelled-rows)).
   `namespace.worklist` lists each stored version that waits, so it can list both too, and
   every read beside its ranking keys an item by the name its row is stored in
   (`Listed.namespace`): its trust fields (`decision_trust.trust_by_row` reads one call,

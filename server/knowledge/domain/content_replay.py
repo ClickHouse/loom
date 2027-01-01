@@ -37,7 +37,9 @@ again inserts the same rows in the same order, which leaves each key's newest.
 then rebuilds each holder's row with its count of code rows
 (`vector_codes.rebuild_bitmaps`), which a row inserted twice would have summed twice.
 `embed_queue` rows go in whole too: the writer sets their `ins_time`, which their key holds,
-so a copy in the backup is the same row and the table folds the two.
+so a copy in the backup is the same row and the table folds the two. So do the rows of the
+per-document tables a ReplacingMergeTree keeps by their own `version`: the table keeps each
+key's row of the highest version, whatever order they arrive in.
 `term_df` and `metering` deltas are not replayed: a backup copies a sum and the rows it
 counts at different times, and a sum has no key to cut by, so the restore recounts each
 namespace's `term_df` from its postings and its counts of chunks without a vector from its
@@ -50,7 +52,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Final, Protocol
 from uuid import UUID
 
@@ -68,7 +70,8 @@ CLOSING: Final = "closing"
 KEY: Final = "key"  # a MergeTree table: a row whose key the table does not hold
 HEAD: Final = "head"  # `heads`: a row whose key and head version the table does not hold
 NEWEST: Final = "newest"  # versioned by insert time: each key's newest logged row
-WHOLE: Final = "whole"  # every row: bitmaps that only union, rows keyed by their own time
+# every row: bitmaps that only union, rows keyed by their own time or replaced by version
+WHOLE: Final = "whole"
 
 
 @dataclass(frozen=True)
@@ -114,11 +117,18 @@ TABLES: Final[Mapping[str, Table]] = {
         _table("vectors", ("content_version", *_IDS, "doc_key", "chunk", "model"), KEY, _VERSION),
         _table("chunk_terms", ("content_version", *_IDS, "doc_key", "chunk"), KEY, _VERSION),
         *(_table(t, _POSTING_KEY, KEY, _POSTING) for t in POSTING_TABLES),
+        _table("dataset_rows", (*_IDS, *cb.PER_DOCUMENT["dataset_rows"]), KEY, _DOC),
+        # The per-document tables a ReplacingMergeTree keeps by their row's `version`.
+        *(
+            _table(t, (*_IDS, *key), WHOLE)
+            for t, key in cb.PER_DOCUMENT.items()
+            if t not in ("dataset_rows", "document_mark_events")
+        ),
         _table(
-            "dataset_rows",
-            (*_IDS, "doc_key", "content_version", "dataset_id", "snapshot_id", "row_id"),
+            "document_mark_events",
+            (*_IDS, *cb.PER_DOCUMENT["document_mark_events"]),
             KEY,
-            _DOC,
+            (("repo_id",), "String"),
         ),
         _table(
             "embed_queue",
@@ -290,6 +300,8 @@ def _text(value: Any) -> str:
         return value.encode().hex().upper()
     if isinstance(value, UUID | int):
         return str(value).encode().hex().upper()
+    if isinstance(value, date):
+        return value.isoformat().encode().hex().upper()
     raise TypeError(f"a key column holds a {type(value).__name__}")
 
 

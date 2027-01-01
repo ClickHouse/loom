@@ -415,6 +415,12 @@ open. The head stores the document key wrapped by AES key wrap under its source 
 subkey, 40 bytes, with the source key's `key_no`; the source keys are in Postgres ([storage
 authority](storage-authority.md#content-shard-keys)).
 
+A per-document row a write or a carry brings (`content_batch.PER_DOCUMENT`) names each
+sealed column plain, under its `_enc` name, and its writer seals it under the version's
+document key at the row's place (`content_batch.seal_carried`), so the batch log holds it
+sealed too. A column keyed by an HMAC, a turn's `speaker_keys` or a text facet's value,
+comes from the caller as it is stored.
+
 A reader reads the source keys its heads name by number in one Postgres statement, a deleted
 key an active legal hold keeps included, unwraps each document key it needs and opens the
 rows, holding the keys for that request alone. A version whose source key the statement does
@@ -2877,11 +2883,14 @@ A content namespace's writer checks its org's quotas in each batch, before any i
 documents limit of [org quotas](org-quotas.md) (the org's own, else
 `org_default_max_documents`), `content_org_max_bytes` stored and
 `content_org_max_written_bytes_per_hour` written in a UTC hour. An entry that would take the
-org past one of them is refused `QUOTA_EXCEEDED` with the unit it passes (`documents`,
-`stored_bytes` or `written_bytes_per_hour`) and nothing of it is written; one that adds no
-document and no bytes (a deletion, a metadata change, a new version past the documents limit
-alone) is admitted whatever the org holds. An erasure step (an erasure or a scrub) is never
-refused and makes no room for the entries after it in its batch.
+org past one of them is refused and nothing of it is written: 409 `QUOTA_EXCEEDED` with the
+unit it passes (`documents` or `stored_bytes`), or, as the hourly bytes free themselves when
+the hour turns, 429 `RATE_LIMITED` with `reason` `written_bytes_per_hour` and a wait until
+then. Either names the org's usage only where the answering process has read it, since the
+refusing writer may be another process's. One that adds no document and no bytes (a
+deletion, a metadata change, a new version past the documents limit alone) is admitted
+whatever the org holds. An erasure step (an erasure or a scrub) is never refused and makes
+no room for the entries after it in its batch.
 
 The check reads the org's usage as this process last read it, plus what its batches
 committed since: its live documents, the running count of its content namespaces plus the
