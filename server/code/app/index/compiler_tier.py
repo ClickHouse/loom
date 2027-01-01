@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
-from server.code.app.index import erasing, shards, tier_health
+from server.code.app.index import erasing, git_locks, shards, tier_health
 from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockLost,
@@ -137,7 +137,8 @@ async def run_tier[R: TierResult](
     attempted nothing: the entry was not due) the entry gets an ok record only if it
     holds none (`tier_health.owned`), so the tier's records count the entries it owns.
     An entry the tier does not own, or one another Loom instance indexes (no tier of
-    this deployment runs it), drops its record (`tier_health.forget`)."""
+    this deployment runs it), drops its record (`tier_health.forget`). In both modes an
+    entry whose checkout another process works in is a skip too (`_visit`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
 
@@ -202,7 +203,9 @@ async def run_tier[R: TierResult](
             result.repos_checked += 1
             pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
             pass_context.check_stop()
-            await _visit(worker, tier, repo, cfg, result, run_entry, entry_locked=entry_locked)
+            await _visit(
+                worker, tier, producer, repo, cfg, result, run_entry, entry_locked=entry_locked
+            )
         else:
             if entries:  # a full sweep: the next pass starts where this one did
                 pass_context.set_cursor(cut_key(entries[0]))
@@ -239,6 +242,7 @@ def _entry_held(
 async def _visit[R: TierResult](
     worker: str,
     tier: str,
+    producer: str,
     repo: CodeRepo,
     cfg: RepoConfig,
     result: R,
@@ -246,14 +250,22 @@ async def _visit[R: TierResult](
     *,
     entry_locked: bool,
 ) -> None:
-    """Run one entry under what it holds (`_entry_held`): a held entry is a skip, any
-    other failure the entry's error. A run that applied a delta or failed is noted with
-    how long it took (`_note_run`). The mirror sweep keeps the entry's mirror and checkout
-    while it runs (`shards.running`)."""
+    """Run one entry under what it holds (`_entry_held`) and, inside that, its `producer`
+    checkout's lock (`git_locks.holding`), taken without waiting once the tier accepted the
+    checkout (`_prepare_checkout`) or at its first git step there: a held entry or checkout
+    is a skip, any other failure the entry's error. Under that lock a git lock a stopped git
+    left in the checkout is removed once it is older than the git steps' timeout
+    (`git_locks.before_git`). A run that applied a delta or failed is noted with how long it
+    took (`_note_run`). The mirror sweep keeps the entry's mirror and checkout while it runs
+    (`shards.running`)."""
     applied, failed, started = result.deltas_applied, len(result.errors), time.monotonic()
+    checkout = checkout_for(cfg, producer)
     try:
         with shards.running([cfg]):
-            async with _entry_held(tier, cfg, entry_locked=entry_locked):
+            async with (
+                _entry_held(tier, cfg, entry_locked=entry_locked),
+                git_locks.holding(checkout, worker),
+            ):
                 await run_entry(repo, cfg)
     except EntryLockHeld as held:
         reason = (
@@ -261,6 +273,10 @@ async def _visit[R: TierResult](
             if entry_locked
             else f"{cfg.namespace}: entry lease held (another process runs it)"
         )
+        logger.warning("%s: %s — skipped (%s)", worker, reason, held.path)
+        result.skipped.append(reason)
+    except git_locks.CheckoutHeld as held:
+        reason = f"{cfg.namespace}: checkout held (another process runs git in it)"
         logger.warning("%s: %s — skipped (%s)", worker, reason, held.path)
         result.skipped.append(reason)
     except Exception as e:
@@ -315,7 +331,10 @@ async def _record_success(
 async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     """`gc_if_due` of the `producer` tier's checkout of `cfg`, when it is a standalone
     repository (`_checkout_metadata_error`), then of each of its submodule stores; a
-    failure is logged, never raised."""
+    failure is logged, never raised. In a pass that holds the checkout's lock the stale
+    git locks there go first and each gc holds the lock too (`git_locks.before_git`). A
+    checkout another process holds is a skip: the entry's run took no lock there (it was
+    current), and a later pass that finds the checkout free runs the gc."""
     import asyncio
 
     from server.code.app.index.mirrors import gc_if_due
@@ -324,9 +343,14 @@ async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     git_dir = checkout / ".git"
     try:
         if await asyncio.to_thread(_checkout_metadata_error, checkout) is None:
-            await gc_if_due(str(git_dir))
+            hold = await git_locks.before_git(checkout, fetch_timeout_s())
+            await gc_if_due(str(git_dir), hold=hold)
             for store in await asyncio.to_thread(submodule_stores, git_dir):
-                await gc_if_due(str(store))
+                await gc_if_due(str(store), hold=hold)
+    except git_locks.CheckoutHeld:
+        logger.debug(
+            "%s: checkout gc of %s skipped: another process holds the checkout", producer, git_dir
+        )
     except Exception as e:  # noqa: BLE001 — housekeeping never fails the tier: a pass not due records nothing to clear it
         logger.warning(
             "%s: checkout gc of %s failed: %s: %s", producer, git_dir, type(e).__name__, e
@@ -574,9 +598,10 @@ def _share_mirror_packs(checkout: Path, bare: Path) -> None:
 
 
 def _prepare_checkout(checkout: Path, bare: Path) -> str | None:
-    """Initialize only empty directories; an existing tree must own its Git root. With
-    `code_compiler_share_mirror_packs`, a valid checkout shares the mirror `bare`'s
-    packs (`_share_mirror_packs`)."""
+    """Initialize only empty directories; an existing tree must own its Git root. A pass
+    `holding` the checkout takes its lock once it is valid (`git_locks.take`: `CheckoutHeld`
+    when another process holds it). With `code_compiler_share_mirror_packs`, a valid
+    checkout shares the mirror `bare`'s packs (`_share_mirror_packs`)."""
     from server.code.app.index.gitrepo import auth_env
 
     if not checkout.exists():
@@ -607,6 +632,8 @@ def _prepare_checkout(checkout: Path, bare: Path) -> str | None:
         return f"checkout unavailable: {caller_text(e)}"
     except subprocess.TimeoutExpired:
         return "checkout Git command timed out"
+    # Accepted: a checkout another process holds is a skip before anything is written.
+    git_locks.take(checkout)
     if settings.code_compiler_share_mirror_packs:
         _share_mirror_packs(checkout, bare)
     return None
@@ -969,9 +996,11 @@ async def git(
     it read-only, the network only with `network`. `token` authenticates to the owner of
     `remote` (the repository's own https remote), so a private submodule of that owner
     can be fetched; with an operator's git proxy the network job goes through it as
-    `proxy_identity` (the entry's git_proxy_identity). On timeout, name the command (a
-    bare TimeoutError says nothing) and retry `retries` times — a stall is usually
-    transient contention on the shared bare clone."""
+    `proxy_identity` (the entry's git_proxy_identity). In a pass that holds the
+    checkout's lock, the stale git locks there go first and the job holds the lock too
+    (`git_locks.before_git`), so the lock outlives no git of the pass. On timeout, name
+    the command (a bare TimeoutError says nothing) and retry `retries` times — a stall
+    is usually transient contention on the shared bare clone."""
     import asyncio
 
     from server.code.app.index.gitrepo import auth_env
@@ -995,6 +1024,8 @@ async def git(
     if network:
         # It follows the URLs .gitmodules names, not the entry's remote: no remote to name.
         job["network_git"] = NetworkGit(identity=proxy_identity)
+    if hold := await git_locks.before_git(cwd, fetch_timeout_s()):
+        job["hold_fds"] = hold
 
     attempt = 0
     while True:

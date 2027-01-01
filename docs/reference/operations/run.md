@@ -185,7 +185,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `misled_applied` | `int` | memories_misled keys with a live memory row that the run had not reported so before (each got `misled`). |
 | `likely_used_applied` | `int` | memories_likely_used keys with a live memory row that the run had not reported before (each got `likely_used`). |
 | `memories_written` | `list[str]` | memory_keys written under this run_id (derived from loom.memory). |
-| `recalled` | `int` | distinct memory_keys memory.search returned under this run_id — needs LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off. |
+| `recalled` | `int` | Distinct keys searches returned under the run that your labels read, counted from a minute before the run's start; -1 when the trace log is off (LOOM_SEARCH_TRACE_LOG_ENABLED), the server closed the run, or any wait for Postgres failed. |
 | `observations` | `int` | episodic observations (observe.record) tagged with this run_id. |
 | `procedure_runs_recorded` | `int` | procedural memories in memories_used that got a procedure.record_run row (path empty, ok = the run's outcome) — the ledger procedure.evolve reads. 0 on a `none` outcome. |
 | `reflection_key` | `str` | memory_key of the reflection written from `reflection`; "" when none. |
@@ -219,13 +219,13 @@ Replay one run: goal, status, final response, the memories it used, the memory_k
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when no run with this id exists in the namespace; every other field is then empty. |
 | `run` | `RunRow \| None` | The run row, its `memories_written` read live; `None` when not found. |
-| `recalled` | `int` | Live derivations (not stored on the row): what the run recalled, observed and cost. |
-| `recalled_keys` | `list[str]` | Keys memory.search returned under the run plus keys the hooks reported as served; empty when neither is known. |
+| `recalled` | `int` | How many `recalled_keys` there are; -1 when the trace log is off and none of the keys the hooks reported is served to you. |
+| `recalled_keys` | `list[str]` | Keys memory.search returned under the run, from searches logged from a minute before its start, plus keys the hooks reported as served, each only while your labels read its rows now; empty when none is known or served. |
 | `observations` | `int` | Episodic observations (`observe.record`) tagged with this run's id. |
 | `turns` | `int` | The session's turns in loom.agent_turn_usage (the plugin's Stop hook writes them) made while the run was open; 0 when the run has no session or the hook is not installed. |
 | `unpriced_turns` | `int` | Those turns whose model the price table does not know: each costs 0, so `cost_usd` and a cost budget leave them out. |
 | `cost_usd` | `float` | Summed model cost in USD of those turns; 0 as for `turns`. |
-| `elapsed_seconds` | `int` | Seconds from started_at to completed_at (to now while active), on the server's clock; not duration_ms. |
+| `elapsed_seconds` | `int` | Seconds from started_at to completed_at (to now while active), on the server's clock; not duration_ms. 0 on a curator pass whose `counts_withheld` is true. |
 | `over_budget` | `list[Literal['cost', 'time']]` | The budgets the run has gone past: `cost` (cost_usd > budget_usd) and `time` (elapsed_seconds > budget_seconds). |
 | `summary` | `RunSummary \| None` | What the run did and dropped, from run.complete or a session brief saved under the run; null when it has none. |
 | `requirements` | `list[RequirementView]` | The requirements run.begin stored, in the order given. |
@@ -330,7 +330,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `q` | `str` | `''` | Only runs whose goal, run id or agent holds this text, in any case; "" is no filter. |
 | `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds closed runs that neither used nor wrote a memory, unless they went off the record. |
 | `grade` | `Literal['', 'ungraded', 'graded', 'pass', 'fail']` | `''` | `ungraded` / `graded` / a verdict (`pass`, `fail`); "" = every run. |
-| `served_key` | `str` | `''` | Only the runs whose read receipts name this item: a memory key, a document's source URI or a skill's name, by `served_kind`. "" is no filter. |
+| `served_key` | `str` | `''` | Only the runs whose read receipts name this item, a memory key or by `served_kind` a document's source URI or a skill's name, while you are served it; "" is no filter. |
 | `served_kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `served_key` names; default `memory`. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -338,9 +338,9 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `runs` | `list[RunRow]` | Matching runs in `order_by` order (newest `started_at` first by default), projected to `fields` when given. |
+| `runs` | `list[RunRow]` | Matching runs in `order_by` order (newest first by default), projected to `fields` when given; stored key lists not judged in time, after a failed wait, or past 5,000 keys a page answer empty with `stored_keys_unread` in `degraded`. |
 | `total` | `int \| None` | How many runs match the filters; null on a full page after the first. |
-| `coverage` | `Coverage \| None` | With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs. |
+| `coverage` | `Coverage \| None` | With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs and an `access_unchecked` gap when the item was not judged. |
 
 ## `run.progress`
 
@@ -407,10 +407,10 @@ What run `run_id`, or the one request `request_id`, was served, at which revisio
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `found` | `bool` | False when the namespace holds no run with this id, or no receipt of the request id that is the caller's to list; `items` is then empty. |
+| `found` | `bool` | False when the namespace holds no run with this id, or no receipt of the request id that is the caller's to list and that `items` may list; `items` is then empty. |
 | `items` | `list[RunRelianceItem]` | One entry per item: `returned` (served, not reported), `reported` (the client's claim, for an item the record holds), `reported_and_served` (the claim names a version the record holds for the item), `not_recorded` (reported, no record: not… |
-| `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, 500 recorded items in all (200 with `include_content`), and 32 recorded (content hash, version) pairs of each: those of the version its report… |
-| `coverage` | `Coverage \| None` | What the answer covers and every reason it may be incomplete: a run with no receipt is never `complete`, so an empty list is not read as "nothing was served". |
+| `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, of those it lists, 500 recorded items in all (200 with `include_content`), and 32 recorded (content hash, version) pairs of each: those of the… |
+| `coverage` | `Coverage \| None` | What the answer covers and every reason it may be incomplete: a run with no receipt is never `complete`, so an empty list is not read as "nothing was served", and an answer whose memory items, documents and skills are unread names the gap… |
 
 ## `run.retract_credit`
 

@@ -1003,7 +1003,7 @@ export function MemoryInspector({
   const repository = trunk.repository;
   const reading = loading || trunk.loading;
   // On a code namespace, a trunk or a branch's, the role is the repository's own, as the
-  // trunk's page reads it: an org or platform admin's own reach covers no repository.
+  // trunk's page reads it: an org admin's own reach covers no repository.
   const isCode = kindOf(identity.namespace, myNamespaces) === "code";
   const roleRead = useRoleRead(identity.org, identity.namespace, isCode);
   const showActions = !reading && detail?.found;
@@ -1022,7 +1022,6 @@ export function MemoryInspector({
   const restoreReason = why("memory.restore");
   const lockReason = why(detail?.lock_mode ? "memory.unlock" : "memory.lock");
   const rejectReason = why("memory.reject");
-  const shareReason = why("memory.promote");
   const unshareReason = why("memory.demote");
   // The server also refuses a definition past its expiry or one whose value reads medium.
   const namespaceWide = [detail?.agent, detail?.user_id, detail?.session_id].every((v) => !v || v === "-");
@@ -1037,6 +1036,11 @@ export function MemoryInspector({
   const governed = isDefinition || underDefinitionKey;
   const shareable =
     detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
+  // The shared layer carries no expiry, so the server refuses a row whose expiry anonymizes
+  // it. Listed with that reason, not hidden: the drawer shows nothing else of what an expiry does.
+  const anonymizes = !!detail?.expires_at && detail?.on_expire === "anonymize";
+  const shareReason =
+    why("memory.promote") ?? (anonymizes ? "A memory whose text is removed when it expires cannot be shared." : null);
   const redactReason = why("memory.redact");
   // Shown only to a role that can send it: the form is a rare, deliberate write.
   const mayAmend = !repository && why("memory.amend") === null;
@@ -4607,7 +4611,8 @@ function applyEverywhereRefusal(e: unknown): string | null {
   return `Not changed: ${e.serverMessage || e.message}`;
 }
 
-/** One More-menu item: `reason` is why the caller's role cannot use it, if it cannot. */
+/** One More-menu item: `reason` is why the caller cannot use it now (their role, or a state
+ *  of the row), if they cannot. */
 interface MoreItem {
   label: string;
   icon: IconName;

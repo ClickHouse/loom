@@ -316,15 +316,19 @@ async def _left_decisions(
 ) -> list[Left]:
     """The decisions left, each with the hashes of the person's words the texts of its
     versions hold (`every_text_of`), of those it was found by and its erased sources give:
-    a page of texts and of their sources' runs read at a time. One that quotes the person
-    by none of them now (its texts changed since) is not recorded: as one found by its key
-    alone, it is counted only, never listed as quoting them with nothing a later judgement
-    could meet."""
+    a page of rows, texts and their sources' runs read at a time. Each is recorded under
+    the namespace its row is stored in, with that row's label set (`stored_rows`), as a
+    derived row is: one a labelled write stored in the derived shadow keeps the shadow's
+    name in its row key, so a preview lists it only where its caller reads the label
+    (`_label_readable`). One that quotes the person by none of them now (its texts changed
+    since) is not recorded: as one found by its key alone, it is counted only, never listed
+    as quoting them with nothing a later judgement could meet."""
     out: list[Left] = []
     keys = sorted(left)
     for i in range(0, len(keys), PAGE):
         page = keys[i : i + PAGE]
-        texts = await speaker_decisions.every_text_of(run.org, page)
+        rows = await speaker_decisions.stored_rows(run.org, page)
+        texts = await speaker_decisions.every_text_of(run.org, rows)
         sources = runs()
         await sources.load(s for k in page for s in left[k].sources)
         for k in page:
@@ -335,8 +339,17 @@ async def _left_decisions(
             if one.quoting and not hashes:
                 continue
             basis: Basis = "quotes" if one.quoting else "names"
-            out.append(Left(k[0], key_text(k), DECISION, basis, hashes))
+            row = rows.get(k)
+            stored, label = (row.namespace, row.label_set_id) if row else (k[0], 0)
+            out.append(Left(k[0], key_text((stored, *k[1:])), DECISION, basis, hashes, label))
     return out
+
+
+def _decision_of(row_key: str) -> MemoryKey:
+    """The decision a recorded row names, by its key under the namespace's name: the row
+    key of one stored in the derived shadow holds the shadow's name (`_left_decisions`)."""
+    ns, agent, user_id, session_id, memory_key = key_of(row_key)
+    return (target_of(ns), agent, user_id, session_id, memory_key)
 
 
 async def _judged(
@@ -370,9 +383,10 @@ async def _judged(
         quoted_of,
         person_keys=await run.person_keys(),
         needles=run.person.needles,
+        apart=True,
     )
     whole = [k for k, j in judged.items() if not j.versioned]
-    texts = await speaker_decisions.texts_of(run.org, whole) if whole else {}
+    texts = await speaker_decisions.texts_of(run.org, whole, apart=True) if whole else {}
     include_naming = run.scope.include_naming_decisions
     items: list[speaker_items.Item] = []
     outside: dict[MemoryKey, bool] = {}
@@ -458,7 +472,7 @@ async def _judge_held(run: saga.SpeakerRun, rows: Sequence[OutsideRow]) -> None:
     (`_judged`), and recorded."""
     hashes: dict[MemoryKey, set[str]] = defaultdict(set)
     for r in rows:
-        hashes[key_of(r.row_key)].update(r.runs_sha256)
+        hashes[_decision_of(r.row_key)].update(r.runs_sha256)
     items, _outside = await _judged(run, hashes)
     await run.record(items)
 
@@ -535,13 +549,14 @@ async def preview(
         rows += [_listed(r) for r in page if await _label_readable(r, labels)]
         if len(page) < LISTED_MAX:
             break
-        after = (page[-1].namespace, page[-1].row_key)
+        after = (page[-1].namespace, page[-1].cursor)
     rows = rows[:LISTED_MAX]
     return PreviewRows(rows=rows, more=max(0, sum(counts.values()) - len(rows)))
 
 
 def _stored_namespace(r: outside_rows.Listed) -> str:
-    """The namespace a recorded row is stored in: a shadow row's shadow."""
+    """The namespace a recorded row is stored in, which its row key holds: a shadow row's
+    shadow, and a decision's shadow for one a labelled write stored there."""
     return key_of(r.row_key)[0] if r.kind == DECISION else derived_rows.parse_key(r.row_key)[1][0]
 
 

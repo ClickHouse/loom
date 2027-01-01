@@ -35,20 +35,31 @@ runs the workers.
 starts one asyncio task per enabled spec and owns its loop:
 
 - **First pass after a restart.** A worker with a recorded last pass in
-  `loom.worker_status` runs its first pass one interval after that pass
+  `loom.worker_status` runs its first pass the wait that pass chose after it
   finished, or at once when that time has passed, plus a phase its name picks
   within 300 s, so the workers a boot finds due do not start in one tick. The
-  last pass is the newest any process of this deployment ran; a sharded worker
-  on a workers pod takes its own pod's when it has one. The plain interval
-  counts, not a shorter or longer wait the last pass chose (idle, behind, a
-  failed leg's or a failure's backoff). A pass an operator ran
+  wait is kept on the pass's row (`next_wait_s`): its interval, idle or behind
+  wait, a failed leg's retry or a failure's backoff. It is the wait the loop
+  then slept, except for a worker held for an LLM, which sleeps the held wait
+  and records the one before it, since a held worker reads no last pass at
+  start. A wait no longer than the interval the pass ran with counts at most the
+  current interval, and a longer one at most the current idle interval (for a
+  worker with none, its interval or behind wait, whichever is longer). A setting
+  changed before the restart reaches the first pass only through that bound, so
+  a changed failed leg retry or backoff applies from the pass after it. The last
+  pass is the newest any process of this deployment ran; a sharded worker on a
+  workers pod takes its own pod's when it has one. A pass an operator ran
   (`trigger = 'manual'`) sets no due time.
-- **A pass a stop cut.** The next pass is due at once, plus the same name
-  phase, and resumes from its cursor; a sharded worker on a workers pod with no
-  cursor of its own starts over. When a stop cuts that rerun too, the worker
-  waits its interval, so a pass that keeps losing the workers lease does not
-  stop the workers every few minutes. A pass that did work in a private source
-  scope records only `ok` or `failed`, at its start, so a cut one waits its
+- **A pass a stop cut.** Its row records no wait, so the next pass is due at
+  once, plus the same name phase, and resumes from its cursor; a sharded worker
+  on a workers pod with no cursor of its own starts over. A rerun a stop cuts
+  again is due at once too, unless a lapse of the workers lease cut it when a
+  hold of the event loop may have caused the lapse: then it records its
+  interval. A pass a lapse cuts shortly after it held the loop itself is
+  recorded `failed` with `LoopHeld` and waits at least its interval
+  ([background workers](../architecture/failure-and-recovery.md#background-workers)
+  gives the rule). A pass that did work in a private source scope records only
+  `ok` or `failed`, at its start, with its interval as its wait, so it waits its
   interval from that start.
 - **Boot stagger.** A worker with no recorded pass waits
   `crc32(name) % interval` seconds, a hash stable across processes and
@@ -374,6 +385,7 @@ adding its row.
 | `discussion_turn_backfill` | Gives the transcripts an older build wrote their turn maps: a Zoom transcript by one read of the store while it has the transcript, a Meet export from its stored text… | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | fixed | 600 |
 | `doc_decision_links` | Decision links: marks every document resting on a decision that changed since the document was written or confirmed, within a minute of the change; a namespace whose memory and record writes, edges… | `LOOM_CODE_DOC_ANCHORS_ENABLED` | True | `LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS` | 20 |
 | `document_blob_gc` | Document-original sweep: `loom.document_blobs` rows no live document names, and bucket objects no row names. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
+| `embedding_route_recheck` | Re-verifies every org's embedding route against the deployment's vectors (docs/architecture/embedding-routes.md#rechecks). | always on |  | fixed | 60 |
 | `embedding_worker` | Embedding recovery worker. | `LOOM_EMBEDDING_WORKER_ENABLED` | True | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | 5 |
 | `entities_vector_index` | Build, verify and drop the entity vector index (entity vectors) of each namespace whose entity method is `hnsw`. | always on |  | fixed | 60 |
 | `entity_catalog` | Refresh each entity catalogue an approved live source spec declares, every `knowledge_entity_catalog_refresh_s` (docs/features/knowledge.md#entity-catalogues). | always on |  | fixed | 60 |
@@ -443,6 +455,7 @@ adding its row.
 | `query_history` | Opt-in query groups become private drafts; the supervisor persists source rotation. | `LOOM_KNOWLEDGE_QUERY_HISTORY_ENABLED`; needs a server-side LLM | False | `LOOM_KNOWLEDGE_QUERY_HISTORY_INTERVAL_SECONDS` | 3600 |
 | `recalibration` | Recalibration worker — re-runs the embedder calibration probe so threshold values stay aligned if the vendor silently revises the embedder. | `LOOM_RECALIBRATION_ENABLED` | True | `LOOM_RECALIBRATION_INTERVAL_SECONDS` | 604800 |
 | `record_relabel` | The record relabel worker: under the Postgres authority, sends each record head again once whose projection carries another label than its writer's row or than the label the head stores… | always on under the Postgres memory authority |  | fixed | 60 |
+| `redacted_operand_sweep` | The redacted operand sweep: once every live process stores an operand's content hash, deletes, at each key with a redacted version, the operands stated beside redacted text or stored with no hash. | always on |  | fixed | 60 |
 | `reflection_distill` | Reflection distillation worker (default-off). | `LOOM_REFLECTION_DISTILL_ENABLED`; needs a server-side LLM | False | `LOOM_REFLECTION_DISTILL_INTERVAL_SECONDS` | 3600 |
 | `retention_backfill` | Retention backfill worker: sets every row's retention stamps from the directory before a table's TTL reads them, then lets the reconcile pass switch that table to the clause that reads them. | `LOOM_RETENTION_RECONCILE_ENABLED` | True | `LOOM_RETENTION_RECONCILE_INTERVAL_SECONDS` | 300 |
 | `retention_recalc` | Retention recalculation worker: the partitions holding a lowered namespace's rows recalculate the expiry their parts record. | `LOOM_RETENTION_RECONCILE_ENABLED` | True | `LOOM_RETENTION_RECONCILE_INTERVAL_SECONDS` | 300 |

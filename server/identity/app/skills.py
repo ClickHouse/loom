@@ -64,7 +64,7 @@ import copy
 import functools
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -74,7 +74,7 @@ from server.auth.directory import repositories_read_once
 from server.auth.fanout import namespaces_to_search
 from server.code.domain.index.remote import stored_reference
 from server.core.ch import own_write_reads, sequential_reads
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import PastTimeUnsupportedError
 from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR, SHIPPED_ROOT
 from server.core.read_envelope import fanout_coverage
@@ -98,12 +98,13 @@ from server.identity.api.models_skills import (
     SkillRow,
     SkillSource,
 )
-from server.identity.app import past_reads, skill_evidence, skill_from_memories
+from server.identity.app import past_reads, skill_descriptions, skill_evidence, skill_from_memories
 from server.identity.app.skill_approvals import reviews_for
 from server.identity.app.skill_publishers import Publishing, publishing_of
 from server.identity.domain import skill_catalog
 from server.identity.domain.skill_arguments import argument_findings
-from server.identity.domain.skill_decide import evidence_of
+from server.identity.domain.skill_decide import evidence_of, is_restorable
+from server.identity.domain.skill_descriptions import ListedSkill
 from server.identity.domain.skill_drafts import by_skill
 
 # `_load_frontmatter` is the rules' one frontmatter loader. A read answers the mapping
@@ -140,6 +141,7 @@ from server.identity.domain.skill_state import (
     SkillState,
     fold,
     lineage_of,
+    restored_seqs,
     serving_ended,
 )
 from server.identity.store import skills as repo
@@ -240,13 +242,14 @@ def _check(
 
 
 async def checked(
-    files: Sequence[SkillFile], namespace: str
+    files: Sequence[SkillFile], namespace: str, *, org: str = ""
 ) -> tuple[PackageReport, list[SkillOperation]]:
     """The package rules' report on `files`, checked for `namespace`, and the operations
     their text names: what `skill.check` answers and `skill.save` stores by. A package
     with no refusal also carries the findings of `skill_arguments.argument_findings`,
-    and a `SKILL.md` within the limits those of `skill_format.builtin_findings`. Raises
-    when a built-in skill cannot be read: the two findings are never left out."""
+    and a `SKILL.md` within the limits those of `skill_format.builtin_findings` and, when
+    `org` is given, `skill_descriptions.close_description_findings`. Raises when a
+    built-in skill cannot be read: the built-in findings are never left out."""
     # Imported here: the registry imports the op modules, which import this one.
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -258,6 +261,28 @@ async def checked(
     taken = taken_arguments(OPERATIONS_BY_NAME, code_upload_tools=upload)
     builtins = _builtin_lines()
     report, mentions = await asyncio.to_thread(_check, pairs, groups, namespace, taken, builtins)
+    skill = next((f.text for f in files if f.path == SKILL_FILE), None)
+    if (
+        org
+        and skill is not None
+        and _within_package_limits(report.file_count, (report.bytes,))
+        and len(_utf8(skill)) <= FILE_BYTES_MAX
+    ):
+        builtin_listed = [
+            ListedSkill(namespace="", name=b.name, description=b.description, builtin=True)
+            for b in _builtins().values()
+            if asks_to_be_listed(b.content)
+        ]
+        report.findings.extend(
+            await skill_descriptions.close_description_findings(
+                org,
+                namespace,
+                report.name,
+                report.description,
+                listed=asks_to_be_listed(skill),
+                builtins=builtin_listed,
+            )
+        )
     return report, operations_report(mentions, OPERATIONS_BY_NAME, code_upload_tools=upload)
 
 
@@ -296,7 +321,7 @@ async def _drafted(input: SkillCheckInput) -> SkillCheckOutput:
 async def handle_skill_check(input: SkillCheckInput) -> SkillCheckOutput:
     if input.from_memories:
         return await _drafted(input)
-    report, operations = await checked(input.files, input.namespace)
+    report, operations = await checked(input.files, input.namespace, org=input.org)
     content = next((f.text for f in input.files if f.path == SKILL_FILE), "")
     return SkillCheckOutput(
         ok=report.ok,
@@ -684,6 +709,7 @@ def stored_operations(names: Sequence[str]) -> list[SkillOperation]:
 def _history(rows: Sequence[Row], state: SkillState) -> list[SkillHistoryEntry]:
     """Every act recorded on the skill, oldest first, without the rows a void revision
     left behind: its `delete` row is the record of it."""
+    restores = restored_seqs(rows)
     return [
         SkillHistoryEntry(
             act=str(row["act"]),
@@ -692,6 +718,8 @@ def _history(rows: Sequence[Row], state: SkillState) -> list[SkillHistoryEntry]:
             actor=str(row["actor"]),
             at=row["at"],
             note=str(row["note"]),
+            restored=int(row["seq"]) in restores,
+            replaced_revision=restores.get(int(row["seq"]), 0),
         )
         for row in sorted(rows, key=lambda row: int(row["seq"]))
         if row["act"] in (ARCHIVE, DELETE) or int(row["revision"]) in state.revisions
@@ -912,7 +940,7 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
             input.org, input.namespace, input.name, revision, hides_answer=False
         )
         skill["approvals"] = reviews.approvals
-        if revision.revision == state.open_draft:
+        if revision.revision == state.open_draft or is_restorable(state, revision):
             skill["can_approve"] = reviews.can_approve
             skill["can_publish_approved"] = bool(reviews.approved_by)
     evidence = await _evidence_fields(input.org, revision) if input.include_evidence else {}
@@ -1087,6 +1115,39 @@ class SkillAsServed(NamedTuple):
     now: tuple[int, datetime] | None = None
     # The text served now, read when a returned revision is no longer the served one.
     now_content: str | None = None
+
+
+async def stored_names(org: str, namespace: str, names: Collection[str]) -> set[str]:
+    """Of `names`, the namespace's skills a read of one finds for the caller, by the
+    rule of a read of a skill's revisions (`revisions_as_served`): each with an act
+    stored, none of which the request's label scope hides (`repo.acts_of`), and for a
+    caller below writer a revision served now; none while an erasure that may be
+    removing the namespace's rows is unfinished, or finished since 60 seconds before the
+    oldest act of a skill kept (`past_reads.fenced`,
+    `ledger_reads.LEDGER_CLOCK_MARGIN_S`). A skill that is hidden, never saved, or
+    withdrawn from a reader below writer answers alike, its acts outside the fence's
+    start too. A writer is answered a skill whose every revision was deleted, as a read
+    of its revisions answers it. Its callers are run.reliance and run.list's served key,
+    whose package may not import the skills store.
+
+    The acts of every skill named are read sequentially, as a read of a skill is, in one
+    statement for each slice of the names a parameter holds (`query_all_sliced`), and the
+    erasure ledger once after them. The ledger is read whatever the acts held, so whether
+    it runs follows `names` alone, never which skills the scope hides."""
+    if not names:
+        return set()
+    readable, writable, _ = await reach(org, [namespace])
+    if not readable:
+        return set()
+    with sequential_reads():
+        acts = await repo.acts_of(org, namespace, sorted(names))
+    writer = bool(writable)
+    found = {name for name, rows in acts.items() if writer or fold(rows).served}
+    at = [as_aware_utc(row["at"]) for name in found for row in acts[name]]
+    # After the rows were read: an erasure registered meanwhile is seen.
+    if await past_reads.fenced(org, namespace, min(at, default=utc_now())):
+        return set()
+    return found
 
 
 async def revisions_as_served(

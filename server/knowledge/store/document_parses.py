@@ -12,15 +12,19 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, NamedTuple, NotRequired, TypedDict, cast
+from typing import Any, Final, NamedTuple, NotRequired, TypedDict, cast
 
-from server.core import label_scope
+from server.core import label_scope, request_work
+from server.core.ch import decision_reads, sequential_reads
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.knowledge.domain.anchor_rows import version_after
 from server.knowledge.domain.sections import SectionCol
 
 TABLE = "loom.document_parses"
+# The `doc_version` of a tombstone no parse carries on from (`left_behind`): the version of
+# no document, as a document's version is a clock.
+LEFT_BEHIND: Final = 0
 # not a setting: a record per document; one write or outline reads a handful
 _RECORDS_MAX = 1_000
 # The elements of an `md_links` tuple, in column order.
@@ -356,6 +360,38 @@ _NAMES_DECISIONS = (
 )
 
 
+async def text_stamps(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], TextStamp]:
+    """(namespace, source_uri) -> which text the record of each of `keys` that has one was
+    parsed from, tombstones included, the keys bound a slice at a time. A decision
+    statement read sequentially consistent: it decides whether a new mark episode of a
+    document stored in a derived shadow takes its head's label (`mark_writes.write_wave`),
+    and a replica behind reads the record of the document the head replaced."""
+    wanted = sorted(set(keys))
+    with decision_reads(), sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            f"""
+            SELECT namespace, source_uri, content_sha256, doc_version, tombstoned_at
+            FROM {TABLE} FINAL
+            WHERE org = {{org:String}}
+              AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
+            LIMIT {{n:UInt32}}
+            """,
+            {"org": org, "keys": wanted, "n": len(wanted)},
+            "keys",
+        )
+    return {
+        (str(r["namespace"]), str(r["source_uri"])): TextStamp(
+            content_sha256=str(r["content_sha256"]),
+            doc_version=int(r["doc_version"]),
+            tombstoned_at=r["tombstoned_at"],
+        )
+        for r in rows
+    }
+
+
 class Currency(TypedDict):
     """What decides whether a record is behind its document, read narrowly."""
 
@@ -435,10 +471,13 @@ async def decisions_behind_page(
 ) -> list[tuple[str, str]]:
     """Up to `batch` (namespace, source_uri) keys after `after`, in key order, whose live
     record has `parse_version = version` and names decisions (`_NAMES_DECISIONS`): the
-    records the opening of the decision links gate re-parses. The PREWHERE is explicit, as
-    ClickHouse does not move a FINAL read's conditions there: `org` and `parse_version`
-    are read first, the other columns only for the rows at `version`. A key whose newest
-    version is later but an older one matches may come back; the caller re-reads it."""
+    records the opening of the decision links gate re-parses. The PREWHERE is explicit so
+    that `org` and `parse_version` are read first and the other columns only for the rows at
+    `version`: under FINAL the planner moves only sort-key conditions there, and only where
+    `optimize_move_to_prewhere_if_final` is on (not the default on every supported release);
+    `parse_version` is not in the sort key. As `parse_version` is checked ahead of FINAL, a
+    key whose newest version is later but an older one matches may come back; the caller
+    re-reads it."""
     since = (
         f" AND {after_key_sql(('namespace', 'source_uri'), ('String', 'String'))}" if after else ""
     )
@@ -466,28 +505,31 @@ async def repos_of_namespaces(
     not the caller reads the repository: the first `limit` by id, so a cut list is the
     same at every read. A record holds no label column and is stored under the name its
     document is, a labelled one's under the target's shadow, so the records are read
-    under every name the request's label scope reads (`label_scope.key_sql`) and, for a
-    scope that leaves rows out, only those of the documents its condition admits: no
-    repository, nor the cut, depends on a document the caller cannot read. That read of
-    the documents is bounded by the addresses of the records scoped to a repository."""
+    under every name the request's label scope reads (`label_scope.key_sql`), and only
+    those of a live document its condition admits at their namespace and address, under a
+    scope that keeps every row too: the record a document left where it was deleted or
+    moved into the shadow, which stays live until that tombstone's effects tombstone it,
+    names no repository, so no repository, nor the cut, depends on a document the caller
+    cannot read. That read of the documents is bounded by the addresses of the records
+    scoped to a repository. Both reads take the rows of a hidden document in the granules
+    they read, so the request's store figures are decided by the scope and the org before
+    the statement (`request_work.decided_scope`), whatever it finds."""
     if not namespaces:
         return []
-    scope = await label_scope.scope(org, namespaces)
+    scope = await request_work.decided_scope(org, namespaces)
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
     scoped = (
         f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
         " AND tombstoned_at IS NULL AND notEmpty(repo_ids)"
     )
-    admitted = ""
-    if not scope.plain:
-        admits = label_scope.namespaces_sql(scope, params, prefix="rd")
-        admitted = (
-            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
-            f" FINAL WHERE org = {{org:String}} AND {admits} AND (namespace, source_uri) IN"
-            f" (SELECT namespace, source_uri {scoped}))"
-        )
+    admits = label_scope.namespaces_sql(scope, params, prefix="rd")
+    live = (
+        " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+        f" FINAL WHERE org = {{org:String}} AND {admits} AND superseded_at IS NULL"
+        f" AND (namespace, source_uri) IN (SELECT namespace, source_uri {scoped}))"
+    )
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id {scoped}{admitted}"
+        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id {scoped}{live}"
         " ORDER BY repo_id LIMIT {limit:UInt32}",
         params,
     )
@@ -499,6 +541,46 @@ def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
     write parses again."""
     version = version_after(row["version"], at)
     return cast(ParseRow, {**row, "actor": actor, "tombstoned_at": at, "version": version})
+
+
+def left_behind(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
+    """A tombstone version of `row`, written by `actor`, that no later parse at its
+    address carries on from (`carried_on`): the record of a deleted document a writer
+    who is not served it writes over. Its `doc_version` is `LEFT_BEHIND`; a write whose
+    row is known not to have landed puts the version back (`carried_again`). A
+    tombstone keeps its instant, by which a restore of that document within the revive
+    window finds what its delete tombstoned and sets the version again
+    (`anchoring.revive`). Past that window, or when the revive fails, the record stays
+    as it is: the restored document's next parse and its owner's next write over the
+    deleted document both read it as none and key every section anew."""
+    return cast(
+        ParseRow,
+        {
+            **row,
+            "actor": actor,
+            "tombstoned_at": row["tombstoned_at"] or at,
+            "doc_version": LEFT_BEHIND,
+            "version": version_after(row["version"], at),
+        },
+    )
+
+
+def carried_again(left: ParseRow, doc_version: int, *, at: datetime) -> ParseRow:
+    """`left`, a record `left_behind` wrote, as one a parse at its address carries on from
+    again: `doc_version`, the version of its document it held, back, a version above
+    `left`'s. It stays the tombstone `left` is, at its instant: the end of a deleted
+    document stores `left` only once the delete's effects it writes are in
+    (`document_effects.end_left_behind`), so the record agrees with them."""
+    return cast(
+        ParseRow,
+        {**left, "doc_version": doc_version, "version": version_after(left["version"], at)},
+    )
+
+
+def carried_on(rec: ParseRow) -> bool:
+    """Whether a parse at `rec`'s address reads `rec` as its previous record: every
+    record but a tombstone `left_behind` wrote."""
+    return rec["tombstoned_at"] is None or rec["doc_version"] != LEFT_BEHIND
 
 
 async def insert(rows: Sequence[ParseRow], *, ch: _CHClient | None = None) -> None:
@@ -533,8 +615,10 @@ async def _scoped(
 ) -> tuple[str, str]:
     """The namespace's documents the request reads (`label_scope.namespaces_sql`), and the
     same namespaces by name for the parse records beside them, under `alias`
-    (`label_scope.key_sql`), each bound in `params`."""
-    scope = await label_scope.scope(org, [namespace])
+    (`label_scope.key_sql`), each bound in `params`. The reads that take them scan the
+    namespace by its names, so the request's store figures are held back by its scope
+    (`request_work.decided_scope`) before either is built."""
+    scope = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(scope, params)
     return names, label_scope.key_sql(scope, params, alias=alias)
 
@@ -624,9 +708,11 @@ async def warned(
     limit: int,
     source_uri: str = "",
     ch: _CHClient | None = None,
-) -> list[tuple[str, str]]:
-    """(source_uri, anchor_warnings) of each document whose current record holds a
-    warning, from `after_uri` on, in order, at most `limit`."""
+) -> list[tuple[str, str, str]]:
+    """(namespace, source_uri, anchor_warnings) of each document whose current record holds
+    a warning, from `after_uri` on, in order, at most `limit`: the name that stores the
+    record (the report's namespace, or its derived shadow) tells a kept pair's two records
+    at one address apart."""
     params: dict[str, Any] = {
         "org": org,
         "uri": source_uri,
@@ -636,20 +722,21 @@ async def warned(
     names, keys = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT p.source_uri AS uri, p.anchor_warnings AS warnings
+        SELECT p.namespace AS namespace, p.source_uri AS uri, p.anchor_warnings AS warnings
         FROM {TABLE} AS p FINAL
         WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
           AND p.anchor_warnings != '[]' AND {current_of_live(source_uri, names)}
           AND p.source_uri >= {{after:String}}
-        ORDER BY p.source_uri
+        ORDER BY p.source_uri, p.namespace
         LIMIT {{limit:UInt32}}
         """,
         params,
     )
-    return [(str(r["uri"]), str(r["warnings"])) for r in rows]
+    return [(str(r["namespace"]), str(r["uri"]), str(r["warnings"])) for r in rows]
 
 
 class MdLinkRow(TypedDict):
+    namespace: str  # the name that stores the record: the report's namespace, or its derived shadow
     source_uri: str
     ordinal: int  # 1-based in the record's `md_links`, which are in text order
     section_key: str
@@ -662,6 +749,7 @@ class MdLinkRow(TypedDict):
 def _link_rows(rows: Sequence[dict[str, Any]]) -> list[MdLinkRow]:
     return [
         MdLinkRow(
+            namespace=str(r["namespace"]),
             source_uri=str(r["uri"]),
             ordinal=int(r["ordinal"]),
             section_key=str(r["section_key"]),
@@ -686,9 +774,10 @@ def _links_of_live(source_uri: str, where: str, scoped: tuple[str, str]) -> str:
     of a deleted document)."""
     names, keys = scoped
     return f"""
-        SELECT p.source_uri AS uri, i AS ordinal, l.section_key AS section_key, l.line AS line,
-               l.raw AS raw, l.target_namespace AS target_namespace, l.target_uri AS target_uri
-        FROM (SELECT source_uri, md_links FROM {TABLE} AS p FINAL
+        SELECT p.namespace AS namespace, p.source_uri AS uri, i AS ordinal,
+               l.section_key AS section_key, l.line AS line, l.raw AS raw,
+               l.target_namespace AS target_namespace, l.target_uri AS target_uri
+        FROM (SELECT namespace, source_uri, md_links FROM {TABLE} AS p FINAL
               WHERE p.org = {{org:String}} AND {keys}
                 AND p.tombstoned_at IS NULL AND p.parse_version >= {{since:UInt16}}
                 AND {current_of_live(source_uri, names)}) AS p
@@ -701,16 +790,18 @@ async def unresolved_links(
     namespace: str,
     *,
     links_since: int,
-    after: tuple[str, int] | None,
+    after: tuple[str, str, int] | None,
     limit: int,
     source_uri: str = "",
     ch: _CHClient | None = None,
 ) -> list[MdLinkRow]:
     """The links of current records (at `links_since` or later) into their own namespace
     whose address and second address are both no live document, after `after` (source_uri,
-    ordinal) in that order, at most `limit`. The anti-join runs in ClickHouse; a one-user
-    document exists for every reader of the namespace, as knowledge.get serves it."""
-    since = f" AND {after_key_sql(('p.source_uri', 'i'), ('String', 'UInt32'))}" if after else ""
+    the name that stores the record, ordinal) in that order, at most `limit`. The anti-join
+    runs in ClickHouse; a one-user document exists for every reader of the namespace, as
+    knowledge.get serves it."""
+    by, types = ("p.source_uri", "p.namespace", "i"), ("String", "String", "UInt32")
+    since = f" AND {after_key_sql(by, types)}" if after else ""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -727,7 +818,7 @@ async def unresolved_links(
     rows = await (ch or _default_client()).query_all(
         f"""{_links_of_live(source_uri, _OWN_NAMESPACE, scoped)} AND l.target_uri NOT IN ({live})
           AND (l.alt_uri = '' OR l.alt_uri NOT IN ({live})){since}
-        ORDER BY uri, ordinal
+        ORDER BY uri, namespace, ordinal
         LIMIT {{limit:UInt32}}
         """,
         params,
@@ -745,8 +836,8 @@ async def cross_links(
     ch: _CHClient | None = None,
 ) -> list[MdLinkRow]:
     """The links of current records (at `links_since` or later) into other namespaces, in
-    (source_uri, ordinal) order, at most `limit`: whether each target exists for the caller
-    is decided by its reader."""
+    (source_uri, the name that stores the record, ordinal) order, at most `limit`: whether
+    each target exists for the caller is decided by its reader."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -757,7 +848,7 @@ async def cross_links(
     scoped = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""{_links_of_live(source_uri, f"NOT ({_OWN_NAMESPACE})", scoped)}
-        ORDER BY uri, ordinal
+        ORDER BY uri, namespace, ordinal
         LIMIT {{limit:UInt32}}
         """,
         params,
@@ -770,6 +861,7 @@ class OverBudgetRow(TypedDict):
     section budget (their keys, heading paths, sizes and 0-based indexes), and what says
     where its text is owned."""
 
+    namespace: str  # the name that stores the record: the report's namespace, or its derived shadow
     source_uri: str
     content_bytes: int
     big_keys: list[str]
@@ -813,7 +905,8 @@ async def over_budget(
     names, keys = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT p.source_uri AS source_uri, p.content_bytes AS content_bytes,
+        SELECT p.namespace AS namespace, p.source_uri AS source_uri,
+               p.content_bytes AS content_bytes,
                arrayFilter((k, b) -> b > {{sec:UInt32}}, p.sections.key, p.section_bytes)
                    AS big_keys,
                arrayFilter((s, b) -> b > {{sec:UInt32}}, p.sections.path, p.section_bytes)
@@ -836,13 +929,14 @@ async def over_budget(
           AND (p.content_bytes > {{doc:UInt32}} OR arrayExists(b -> b > {{sec:UInt32}},
                                                                p.section_bytes))
           AND p.source_uri >= {{after:String}}{_one("p.source_uri", source_uri)}
-        ORDER BY p.source_uri
+        ORDER BY p.source_uri, p.namespace
         LIMIT {{limit:UInt32}}
         """,
         params,
     )
     return [
         OverBudgetRow(
+            namespace=str(r["namespace"]),
             source_uri=str(r["source_uri"]),
             content_bytes=int(r["content_bytes"]),
             big_keys=[str(k) for k in r["big_keys"]],

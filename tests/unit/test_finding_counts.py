@@ -145,25 +145,27 @@ def validate_answer(
 def waiting_answer(*, unavailable: tuple[str, ...] = (), listed: bool = False) -> Waiting:
     """A worklist read as an admin: a row kind and an admin kind counted, the second at
     its scan cap, and each kind of `unavailable` not read. `listed`: the read also
-    lists a row and an entry, as one that names kinds does."""
+    lists a row and an entry, as one that names kinds does. Every answer names a
+    fallback steward and what keeps it from acting, as a pass's count-only read does."""
     row = Listed(
-        ROW_KIND.kind,
-        _KEY,
-        "id-1",
-        3,
-        _AGENT,
-        _USER,
-        "s1",
-        "user",
-        "low",
-        AT,
-        _USER,
-        AT,
-        9,
-        2,
-        AT,
-        1,
-        0,
+        kind=ROW_KIND.kind,
+        memory_key=_KEY,
+        memory_id="id-1",
+        namespace="team",
+        version=3,
+        agent=_AGENT,
+        user_id=_USER,
+        session_id="s1",
+        source_class="user",
+        sensitivity="low",
+        updated_at=AT,
+        verified_by=_USER,
+        verified_at=AT,
+        served_count=9,
+        served_agents=2,
+        last_served_at=AT,
+        used_count=1,
+        harm_count=0,
     )
     entry = Entry(ADMIN_KIND.kind, "report", _KEY, _AGENT, "ref-1", None, "open", _REASON, AT)
     return Waiting(
@@ -174,8 +176,8 @@ def waiting_answer(*, unavailable: tuple[str, ...] = (), listed: bool = False) -
         unknown_kinds=[],
         served_total=12,
         runs_evidence="recorded",
-        fallback_steward="",
-        fallback_problem="",
+        fallback_steward=_USER,
+        fallback_problem="steward_revoked",
     )
 
 
@@ -311,13 +313,16 @@ def test_an_unavailable_worklist_kind_is_skipped_by_name() -> None:
 
 def test_the_row_holds_no_key_sample_user_or_agent() -> None:
     """The table is kept 400 days and no erasure removes its rows: a key, a sample or a
-    user in it would outlive the memory it came from."""
+    user in it would outlive the memory it came from, and a steward's account would
+    outlive its stewardship."""
     found = fold(audit_answer(), validate_answer(), waiting_answer(listed=True), knowledge_answer())
     row = store.row(ORG, "team", 1_800_000_000, AT, found)
     text = json.dumps({**asdict(found), **row}, default=str)
     for secret in SECRETS:
         assert secret not in text
     assert "id-1" not in text and "ref-1" not in text and "ab" * 32 not in text
+    # The fallback steward is the user the loop covers; this is what keeps it from acting.
+    assert "steward_revoked" not in text
     # Codes, kind names, numbers and severities only.
     assert all(isinstance(v, int) for v in found.counts.values())
     assert set(found.severity.values()) <= {"info", "warning", "critical", "error"}

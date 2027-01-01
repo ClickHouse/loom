@@ -135,6 +135,40 @@ adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-termi
 | `code.map`                | you want an orientation map of the repository's modules                                                                                                                                                             |
 | `code.trace`              | you have a stack trace: each frame resolved to its unit                                                                                                                                                             |
 
+For a repository tour, call `code.context_pack` without a task or PR number.
+A whole-repository question such as `where does this project start?` in
+`task` also returns the map. A specific change still gets a task briefing.
+When the root map has no summaries or caller rankings yet, Loom looks for
+TypeScript and JavaScript package entries and conventional start files.
+It follows up to three levels of imports and re-exports and shows selected
+definitions, call paths, numbered source lines and related tests.
+Each arrow links a call line to a definition. A bare line number in
+parentheses stays in the caller's file. A file and line switch to that
+file for the next step. Each path shows up to three static calls.
+With paths from multiple files, the tour leads with up to four of them.
+If the tour exceeds the token budget, Loom puts up to three paths first.
+For large factory functions, the tour also lists selected local bindings
+with their declaration lines. These locations do not imply a call.
+A test can import the module or match a file or symbol name. For example,
+`request-queue.test.ts` can match `RequestQueue`. Neither link proves coverage.
+The map uses the indexed revision. Check local changes before editing.
+
+A root map with file counts and no summary text can also show a short example.
+Loom looks for a ranked JavaScript or TypeScript entry and a test linked by
+an indexed import. When both excerpts fit by shortening the count labels, the map keeps the
+file order and counts and shows numbered lines from each file. Check the
+arguments and assertions in the test before relying on its title.
+
+A coding client bound to a repository with `X-Loom-Code-Scope` can request
+`/mcp?toolset=coding&schema_profile=graph`. This profile lists one tool,
+`loom_op`. Use `{"op":"code.context_pack","arguments":{}}` for a tour.
+The profile changes tool discovery. Each operation keeps its permission checks.
+
+For an unpaged tour without a task or PR, the compact MCP result can include
+`evidence` and `next.action`. An action of `answer` means the tour includes
+call paths, nearby code and test examples and fits the budget. Check the
+revision and look up any details the question needs beyond those examples.
+
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
 text search cannot answer about the definition they found. It covers one
 definition: the first function, method, class or type definition outside test
@@ -788,12 +822,36 @@ no site.
 
 For a prose question, `code.search` favors implementation files over tests,
 benchmarks, lockfiles, CI workflows and documentation trees. A question that
-names a file or asks about one of those categories keeps its usual ranking.
+asks about one of those categories keeps its usual ranking. Naming a source
+file keeps the penalty for test filenames. For example, if a long bug report
+names both `test_requests.py` and `requests/sessions.py` in a traceback,
+search lowers the test file's score unless the opening asks for tests.
+Naming only `test_requests.py` keeps its usual score.
+
 For a repository tour, search can lead with the source entry declared in the
 root `package.json` or a published workspace package. It favors a package whose
-directory matches the repository name. Path filters, exact symbol lookups and
+directory matches the repository name. A tour also ranks licenses, locale
+tables and scripts below implementation files. When a word of a prose question
+is the name of a source file that defines that word, search can lead with
+that file. The match ignores case, a class counts as a definition, and a generated
+file does not lead. Path filters, exact symbol lookups and
 a reranker's picks keep their order. If search finds no matches, it skips the
 package lookup.
+
+For a question about a named constructor, the default search can show its
+implementation where the class outline would appear. Both search methods
+must find the outline and the method in the same file. The index must place
+the method inside the class. This applies to Python `__init__` and JavaScript
+or TypeScript `constructor`. The file order stays the same. An ambiguous match,
+a question about the class itself or a file preview keeps the usual order.
+
+For a question about one Go method, the first result can be a method that
+only returns a call on its receiver. When both searches find it, the default
+ranking can bring the method it calls onto the page. The helper must be a
+unique match from the same file and receiver type in the ranked pool. It
+can take another method's place from that type. The first result and the
+file order stay the same. The displaced method moves to the helper's old
+position in the pool.
 
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
@@ -947,9 +1005,10 @@ memory was written against. Where the branch's files cannot be read, the lesson
 carries trunk's last `code_state` and `rev`, and its `use_guidance` is decided
 with the code state unknown, so it never reads `follow_if_applicable`.
 
-`code.search` has no response token cap by default. Set
-`LOOM_CODE_SEARCH_TOKEN_BUDGET` to a positive token count to set a deployment default;
-`0` means unlimited. A request's `token_budget` overrides that default, including
+HTTP `code.search` and explicit MCP source requests have no response token
+cap by default. Set `LOOM_CODE_SEARCH_TOKEN_BUDGET` to a positive token
+count to set a deployment default. The value `0` means unlimited.
+A request's `token_budget` overrides that default, including
 `token_budget: 0` for an unlimited response. This applies to HTTP and to an MCP reply
 with source, cursor pages and searches across repositories. `top_k` still limits the
 number of results per page, and `bodies: "none"` still returns pointers without code bodies.
@@ -1059,10 +1118,41 @@ results. Use `bodies: "auto"` for the regular page and its cursor.
 
 ### Search replies over MCP
 
-Over MCP a `code.search` reply lists places unless the call passes
-`bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
-A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
-two matching `lines` of at most 120 characters:
+Over MCP, `code.search` lists places for location, test and documentation
+lookups. On a `coding` connection, a clear behavior question such as
+`What does read(0) return?` can bring back source on the first page.
+The question can describe a test input. If it also asks for the test,
+callers or a definition, Loom lists places.
+
+For a behavior question that omits both `bodies` and `token_budget`, Loom
+uses `bodies: "auto"` with a budget of 2,400 estimated tokens or the
+deployment's smaller positive `LOOM_CODE_SEARCH_TOKEN_BUDGET`. The budget
+includes linked lessons.
+
+This default applies to a single index. A cursor, namespace list or repository
+group keeps the usual places reply. So does a deployment that sets
+`LOOM_CODE_SEARCH_BODIES_DEFAULT=none` or changes the default value of
+`LOOM_CODE_SEARCH_PLACES_TOKEN_BUDGET` or `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES`.
+To keep places for a behavior question, pass only a `token_budget` with your
+query. To request source on any page, pass `bodies: "auto"`.
+
+Keep the full behavior question in `query`. Leaving out an input or a
+second call can hide the code that determines the answer. The `graph`
+profile's `loom_op` example sets a budget for the source and locations.
+
+```json
+{
+  "op": "code.search",
+  "arguments": { "query": "What does read(0) return?", "bodies": "auto", "token_budget": 2400 }
+}
+```
+
+If the result leaves a branch or return value unclear, use `code.read`
+with `ranges` to request just the missing lines. If you already know the
+file and line range, call `code.read` directly.
+
+A place has `path`, `start_line`, `end_line`, `symbol`, `kind` and a `reason`.
+It normally shows up to two matching `lines` of at most 120 characters each.
 
 ```json
 {
@@ -1079,10 +1169,65 @@ two matching `lines` of at most 120 characters:
 - `reason` is the unit's rank in the lexical leg's pool (`words`) and the vector
   leg's (`meaning`), or the leg that proposed it: `exact name` for a symbol-table
   match, `named in the query` for a definition the query names.
-- `lines` are the lines that hold most of the query's words. Each has its line number
-  when the indexed body covers the span line for line; a class skeleton's lines have none.
+- `lines` are the lines that hold most of the query's words. A line has its file
+  number when the index can map it to source. A comment prepended to a function
+  has no number. The source after it keeps its file numbers. Class skeletons and
+  chunks marked with `… line continues` have no line numbers. A number locates
+  the matching text even when the index holds only the end of a long line.
 - The first place has `body` in place of `lines` when the source is at most 30 lines
-  and it is the only result or its score is at least twice the second's.
+  and it is the only result or its score is at least twice the second's. The body
+  must cover the source span line for line and fit alongside every place before
+  MCP adds matching lines.
+- A question about one function's behavior, such as `How does Account.apply_quota reject a request?`,
+  can use the space for matching lines to show more of that function. The name
+  must pick out one result and any written owner must match. A class name can
+  distinguish two methods. MCP keeps the locations in order and tries the
+  indexed source span first, up to 30 lines. A large definition can span chunks.
+  If the span does not fit, MCP can show up to 14 numbered `lines` around a matching branch,
+  assignment or return. A separate option or comment can bring its neighbors too.
+  The lines keep their indentation and source order. A jump in numbers means
+  lines were omitted. Use `code.read` for the surrounding code.
+- In a question such as `What does Cache.load("config.json") return on a miss?`,
+  the quoted path can be a method input. A request to find the file keeps the
+  ordinary matches. If a Python function sets a default from another argument
+  and later rejects a combination of the two, naming both arguments can put
+  the default and the exception in the same excerpt. Both must fit.
+- When a Python class outline and the next result repeat a method signature,
+  MCP can show the method body once. After a call with a path argument,
+  a question can ask both what a later call shows and what value a field
+  will have. If the method assigns that field and its indexed span
+  reaches the end of the class, its body can
+  take the space of other outlines and secondary matches. The class keeps
+  its declaration and every result keeps its location.
+- When a Python docstring leaves a branch cut off, the excerpt can instead
+  show all nonblank lines after the docstring in the indexed span. It keeps
+  matching documentation. A signature match with default values stays
+  unless the question supplies those arguments by name.
+- Caller questions keep the ordinary matches. For a behavior question, MCP
+  reserves matching lines in possible helpers before expanding the source.
+  Other results can still show matching lines that mention the function by name.
+  A mention alone does not establish a call.
+- A test can supply the inputs. For example,
+  `In my test I await Queue.message(). What happens if the next item is an exception?`
+  can show the method's source. Asking which tests cover it keeps the ordinary matches.
+- When a short Python method takes its result from another method on `self`,
+  MCP can include that method's body too. It must already appear later in the
+  results under the same class and in the same file. Both bodies must fit.
+- For a Go method whose only statement returns a call on its receiver, MCP
+  can show the other method's body in its own place. Both must have the same
+  receiver type and path. When there is room, the helper's `reason` also gives
+  the caller and line of the call.
+- For Python names such as `client.message` and `client.Queue.message`, Loom
+  can follow explicit imports through up to two package initializers to a
+  function or method already on the page. For a method it checks that the
+  imported class declares the method itself. The class and method must have
+  no decorators. This checks static declarations and cannot predict runtime
+  changes. Loom checks the files against the indexed commit in the local
+  mirror. This needs a whole-repository index and an unfiltered search.
+  A wildcard, conflicting binding or unavailable source keeps the ordinary matches.
+- This choice fits within the ordinary page's estimated cost. It applies only
+  with a finite budget, one namespace in the results and no `cursor` or `bodies`
+  option. `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES` caps both forms of extra source.
 - A place also has `description` on the first three results when the index holds one,
   `lessons` when memories are linked to it, `lessons_unread` when the read of them did
   not finish, and `namespace` in a search across repositories. They count toward the
@@ -1091,9 +1236,10 @@ two matching `lines` of at most 120 characters:
   callees by default. The search still reports `retrieval_risk` and `retrieval_confidence`.
 - The places fit 600 tokens by the server's estimate of four characters a token.
   Matching lines leave the last places first, then the last places leave and
-  `has_more` is true. A call's `token_budget` replaces the 600; `0` is no limit.
-  The budget bounds the places alone: the op reads every body without one, so a place
-  that fits keeps its lines, and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does not apply.
+  `has_more` is true. A call's `token_budget` replaces the 600. The value
+  `0` means no limit. This budget applies to the places alone. The op reads
+  every body without a budget, and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does
+  not apply.
 - The reply has no `next_cursor` unless the call passes `cursor`, a fresh index is
   `as_of.commit` alone, and `abstain` and `matched_files` appear when set. A stale or
   lagging index keeps every `as_of` field.
@@ -1296,31 +1442,54 @@ when more than 2,000 lay past the cursor it counts no further, and `remaining_lo
 is true. The index page lists the first 500 modules, each with its first purpose sentence
 or `not drafted yet`, then how many more. Each purpose is read from the module's newest
 open draft from code, else from its live document, so every caller is given the same page.
-The page is stored with the strictest class its purposes are read by. A draft records in
-its metadata where the purpose it prints came from, in the word its row answers
-(`purpose_from`: `docstring`, `readme`, `model` or `none`). A purpose a model wrote for the
-caller's own open draft is read by the class that draft stores. Any other is read as
-`imported`: a purpose quoted from the repository, one whose draft records no origin, and
-one of another caller's draft or of a live document, since the row that states it does not
-show that the caller wrote it. A page that prints no purpose is stored `derived`. A drafts
-cap stops a tree with `stopped` and the rows written so far. A document a person protected
-against agents' writes refuses an agent's call before any model is asked: a tree passes it
-over and reports `protected_skipped` in `degraded`, and a one-path call answers 423. A
-module whose path a document's `paths` entry cannot hold is passed over with
-`paths_refused_skipped`, and a one-path call on it answers 422.
+The page is stored with the strictest class its purposes are read by. A draft records
+in its metadata where the purpose it prints came from, in the word its row answers
+(`purpose_from`: `docstring`, `readme`, `model` or `none`). A purpose a model wrote
+for the caller's own open draft is read by the class that draft stores. Any other is
+read as `imported`: a purpose quoted from the repository, one whose draft records no
+origin, and one of another caller's draft or of a live document, since the row that
+states it does not show that the caller wrote it. A page that prints no purpose is
+stored `derived`. A drafts cap stops a tree with `stopped` and the rows written so
+far. A document a person protected against agents' writes refuses an agent's call
+before any model is asked: a tree passes it over and reports `protected_skipped` in
+`degraded`, and a one-path call answers 423. A document you do not read counts as
+none, its protection too: a draft at an address whose live document you do not read is
+held as at an address that holds nothing and removes that document, as any write of
+yours there does, with a model or without one. Under a protected prefix it is refused
+as at an address that holds nothing, the 423 naming the prefix's setter. The document
+goes when the draft is stored, before anyone reviews it, and rejecting the draft does
+not bring it back. Where a legal hold covers that document, the draft is refused
+before any model is asked: a tree passes it over with `row_key_held_skipped`, and a
+one-path call answers 422 `row_key_held`. A module whose path a document's `paths`
+entry cannot hold is passed over with `paths_refused_skipped`, and a one-path call on
+it answers 422.
 
-Refusals: a repository the caller cannot read answers as missing (404); a path that is not
-indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed paths;
-a repository with no indexed head answers 409 with `reason: index_not_ready`, and one whose
-index could not be read answers a retryable 503 with `reason: index_unread`; a caller who
-may not write the target answers 403 with `reason: namespace_role`, in maintainer words on a
-trunk. Until every replica runs a build that reads drafts of new documents, the op answers
-503 with `retry_after_s` ([rolling upgrades](../../architecture/rolling-upgrades.md), rule
-350). For a repository another Loom instance indexes, a document is drafted only while no
-shipped index is half applied, since the index then holds rows of two commits: the op
-answers 503 with `reason: shipment_unfinished` and `retry_after_s` 60. A shipment whose
-apply failed stays half applied until a complete snapshot is shipped. A shipment applied
-while a document's files and facts are read has them read again.
+Refusals: a repository the caller cannot read answers as missing (404); while the label
+state of the target cannot be read or verified, every call answers a retryable 503 with
+`reason: label_state_unavailable` before it reads a document or asks a model, since it
+could not tell a document you read from one you do not and would remove it, and so it
+does while the org holds more label removals than `label_removals_max`, until the org
+holds fewer or an operator raises it past them. Where the target's derived shadow holds
+more label sets than one read loads (50,000), or more label sets that carry items than
+one request checks (1,000) or item rows (20,000), the label sets of the documents at
+each address are judged by their ids before any model is asked for it, or at its write
+where none is. The call then answers the retryable 503 only where those sets could not
+be read or a document was stored at the address since under another set, and a 503 with
+that reason that is not retryable and carries no `retry_after_s` where those sets
+themselves pass the item bounds: no setting raises them, so the same call is refused
+again, and a tree passes such a module over with `labels_past_bound_skipped`; a path
+that is not indexed answers 404 with `reason: path_not_indexed`, the head and the
+closest indexed paths; a repository with no indexed head answers 409 with
+`reason: index_not_ready`, and one whose index could not be read answers a retryable 503
+with `reason: index_unread`; a caller who may not write the target answers 403 with
+`reason: namespace_role`, in maintainer words on a trunk. Until every replica runs a
+build that reads drafts of new documents, the op answers 503 with `retry_after_s`
+([rolling upgrades](../../architecture/rolling-upgrades.md), rule 350). For a repository
+another Loom instance indexes, a document is drafted only while no shipped index is half
+applied, since the index then holds rows of two commits: the op answers 503 with
+`reason: shipment_unfinished` and `retry_after_s` 60. A shipment whose apply failed
+stays half applied until a complete snapshot is shipped. A shipment applied while a
+document's files and facts are read has them read again.
 
 `code.draft_targets` is the read behind the dashboard's draft buttons: for one indexed
 file of the repository's trunk it lists the file's directory and, when the file sits
@@ -1352,6 +1521,12 @@ missing one, and a role that could not be checked answers 503.
 | `code.examples`         | real call sites of a symbol                                                                                                                                                                                                            |
 | `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                                                                          |
 | `code.rename_plan`      | rename a definition: a diff for `git apply`, and the references the plan could not bind                                                                                                                                                |
+
+In an MCP graph reply, read each edge from `from_symbol` to `to_symbol`.
+When every caller points to the same unambiguous seed, `code.callers` can
+name that destination once in `seed` and omit `to_symbol` on each edge.
+`code.callees` keeps the destination on the edge even for a single call.
+When different symbols share a name in the reply, their IDs distinguish them.
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
 grade (compiler edges are always 1.0). `candidate_sites` lists apart from the edges the
@@ -1988,6 +2163,25 @@ most 12,000 effective over MCP.
 
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.
+The budget covers the estimated tokens in the code excerpts and their source labels,
+repository history and related memory. A prompt that fits and already contains
+source or history stays unchanged.
+
+If all the model would see is a list of pointers, the first result can supply
+its function body instead. The body must fit alongside its source label. A body
+larger than the pointer list must also contain the requested function name
+and another identifier from the question.
+
+When extra functions or records would take the prompt over budget, the answer
+model sees only the evidence that fits. If most search results are pointers,
+a function named in the question can replace the pointers. A short excerpt
+can start at a named identifier when a whole function would be too large.
+Its citation covers the lines shown. If no code or history fits, Loom abstains.
+
+`context_tokens` reports that estimate for a fresh synthesis. It is zero for a cache
+hit, an abstention or a call without synthesis. The question, fixed instructions and
+output are separate. A provider's tokenizer can count the same text differently.
+
 Attached file lessons use `code_result_lessons_tokens`, also unlimited by default. A
 `code.search` call's `token_budget` caps its lessons too: they take at most what its page
 leaves of it, or over MCP, for a call that lists places (no `bodies: "auto"`), what its

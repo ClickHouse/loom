@@ -82,7 +82,7 @@ import {
   takesRetention,
   takesTermsAttestation,
   termsAttested,
-  typedCounts,
+  pendingWhat,
   revocationLine,
   revokedSourceLines,
   silentLine,
@@ -98,6 +98,7 @@ import {
   syncRequestWords,
   STORE_WORDS,
   startedStoreCheck,
+  SOURCE_COUNTS_WITHHELD,
   storeCheckRowLine,
   storeHeldLines,
   unconvertedDetail,
@@ -113,12 +114,13 @@ import {
   type SourceForm,
   type SourceSwitches,
   type SyncTone,
+  syncCountsWithheld,
 } from "../lib/knowledgeSources";
 import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
 import { SET_THE_TIER, tierLine } from "../lib/environmentTiers";
-import { administersOrg, hasOrgAdminClaim } from "../lib/role";
+import { administersOrgOf, hasOrgAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { NameBadge } from "../components/AgentBadge";
 import { ColumnValue } from "../components/ColumnValue";
@@ -126,11 +128,13 @@ import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
 import type { LegalHold } from "../api/legalHolds";
 import { schemesFor } from "../api/sourcePush";
 import {
+  DEFERRED_WITHHELD,
   holdLink,
   openHoldItems,
   placeHoldItems,
   useHoldFacts,
   usePlacement,
+  WAITING_WITHHELD,
   waitingDeletions,
 } from "../lib/legalHolds";
 import { momentAhead } from "../lib/format";
@@ -342,7 +346,10 @@ function SourceRow({
   const turn = typeof s.worker?.status === "string" ? s.worker : null;
   // Its copies are stored and no read serves them: how many, since when, and when they go.
   const withheld = assigned ? copiesWithheld(s.sync, s.created_at) : "";
-  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, { tierCheck: s.tier_check });
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, {
+    tierCheck: s.tier_check,
+    countsWithheld: syncCountsWithheld(s),
+  });
   // Its last full listing dropped more copies than one turn may retire: they stay in
   // search until someone accepts the loss.
   const held = assigned ? absentHeldLine(s.sync) : "";
@@ -368,8 +375,12 @@ function SourceRow({
   // Its own rhythm is slower than a copy bound: every copy goes between two turns.
   const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
-  const counts = syncCounts(s.sync);
-  const reasons = unconvertedDetail(s.sync.unconverted_reasons);
+  // The server sends a mirrored assignment's turn counts to no reader, and withholds a
+  // namespace assignment's from a caller whose labels may hide a document of the
+  // namespace (`syncCountsWithheld`): their zeros are no count, so no counts line is drawn.
+  const turnCounted = !(assigned && (syncCountsWithheld(s) || s.access === "mirrored"));
+  const counts = turnCounted ? syncCounts(s.sync) : "";
+  const reasons = turnCounted ? unconvertedDetail(s.sync.unconverted_reasons) : "";
   // A recording source read by scope: where its listing stands, in days and users.
   const windowLines = s.kind === "recording" ? recordingWindowLines(s.sync, s.config) : [];
   // A source whose copies live in a mirror: whether media waits for the transcriber and
@@ -377,8 +388,9 @@ function SourceRow({
   const transcriptionLines = transcriptionCodeLines(s.kind, s.sync.transcription_codes);
   // An assigned source read from a manifest of bucket objects: its rows by media type, and
   // how many their objects kept out. The counts line's tip says why.
-  const failed = assigned ? failedObjects(s.sync.unconverted_reasons) : 0;
-  const objectLines = assigned ? [objectCounts(s.sync), failed ? `Failed objects: ${failed}` : ""].filter(Boolean) : [];
+  const failed = assigned && turnCounted ? failedObjects(s.sync.unconverted_reasons) : 0;
+  const objectLines =
+    assigned && turnCounted ? [objectCounts(s.sync), failed ? `Failed objects: ${failed}` : ""].filter(Boolean) : [];
   // How many documents its exclusion list keeps out, for every reader; its details list
   // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);
@@ -410,6 +422,9 @@ function SourceRow({
   const daysLine = retentionLine(s);
   const retention = daysLine || retentionSummary(s);
   const undated = daysLine ? (s.retention_unknown_time ?? 0) : 0;
+  // The server did not count the source's documents for a caller whose labels may hide
+  // one: its 0 is not a count.
+  const uncounted = !!daysLine && s.counts_withheld === true;
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
@@ -506,8 +521,8 @@ function SourceRow({
             </span>
           )}
           {excluded && <span className="text-xs text-text-muted">{excluded}</span>}
-          {/* An admin's link to the values its documents hold aside; a mirrored source,
-              whose count is not answered, opens them from its row menu. */}
+          {/* An admin's link to the values its documents hold aside; a mirrored source, or
+              one whose count was not read, opens them from its row menu. */}
           {admin && (s.sync.held_now ?? 0) > 0 && (
             <Link component="button" type="button" size="sm" disabled={!idle} onClick={onHeld}>
               {heldLinkText(s.sync.held_now ?? 0)}
@@ -563,7 +578,7 @@ function SourceRow({
             {changes.map((c, i) => (
               <span key={c.id}>
                 {retention || i > 0 ? " · " : ""}
-                {typedCounts(c.by_type, c.documents)} will be deleted {momentAhead(c.deletes_at)}
+                {pendingWhat(c)} will be deleted {momentAhead(c.deletes_at)}
                 {admin && (
                   <>
                     {" · "}
@@ -572,7 +587,7 @@ function SourceRow({
                       type="button"
                       size="sm"
                       disabled={!idle}
-                      aria-label={`Cancel the deletion of ${typedCounts(c.by_type, c.documents)} from ${s.name}`}
+                      aria-label={`Cancel the deletion of ${pendingWhat(c)} from ${s.name}`}
                       onClick={() => onStopDeletion(c)}
                     >
                       Cancel
@@ -583,7 +598,8 @@ function SourceRow({
             ))}
           </div>
         )}
-        {undated > 0 && (
+        {uncounted && <div className="text-xs text-text-muted">{SOURCE_COUNTS_WITHHELD}</div>}
+        {!uncounted && undated > 0 && (
           <div className="text-xs text-text-muted">
             {undated} {undated === 1 ? "document has" : "documents have"} no date and {undated === 1 ? "is" : "are"}{" "}
             kept.
@@ -654,12 +670,22 @@ function SourceRow({
             )}
           </div>
         )}
-        {deferred.total > 0 && (
+        {s.hold_counts_withheld && s.on_hold ? (
+          // Deferred deletions count every document's records, read or not: a withheld count
+          // is never shown as none.
           <div className="text-xs text-text-muted">
-            <TipTarget tip={deferred.byCause} underline>
-              {deferred.total} {deferred.total === 1 ? "deletion" : "deletions"} deferred by legal holds
+            <TipTarget tip={WAITING_WITHHELD} underline>
+              {DEFERRED_WITHHELD}
             </TipTarget>
           </div>
+        ) : (
+          deferred.total > 0 && (
+            <div className="text-xs text-text-muted">
+              <TipTarget tip={deferred.byCause} underline>
+                {deferred.total} {deferred.total === 1 ? "deletion" : "deletions"} deferred by legal holds
+              </TipTarget>
+            </div>
+          )
         )}
         {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
         {tipLine && <div className="text-xs text-text-muted break-words">{tipLine}</div>}
@@ -895,7 +921,7 @@ function ScopedSourcesList({
     subject,
     admin: manageable,
     writer: manageable || connectedManageable,
-    orgAdmin: administersOrg(whoami) && whoami?.org === org,
+    orgAdmin: administersOrgOf(whoami, org),
     closed,
   };
   // Whether a namespace admin may place a legal hold here: read as a menu first opens.
@@ -924,12 +950,13 @@ function ScopedSourcesList({
     // A namespace admin's, on a source Loom reads with its own client, and on a connected
     // source its owner's alone; an assigned source's rate is in Edit assignment.
     const rate: RowMenuItem = { label: "Rate…", icon: "speed", onSelect: act("rate") };
-    // A mirrored source's list answers no held count, so its row has no Held link: an
-    // admin opens its held values here, before Privacy and retention….
+    // An admin opens held values here for a source with no Held link: a mirrored one, or a
+    // namespace one whose count was not read (null; an older server answers none).
     const held: RowMenuItem = { label: "Held values…", icon: "lock", onSelect: act("held") };
+    const uncounted = s.access === "mirrored" || (s.access === "namespace" && s.sync.held_now === null);
     const withPrivacy = (items: SourceMenuItem[]): SourceMenuItem[] => {
       const at = items.findIndex((item) => item.label === retire.label);
-      const added = s.access === "mirrored" ? [held, privacy] : [privacy];
+      const added = uncounted ? [held, privacy] : [privacy];
       return manageable && at >= 0 ? [...items.slice(0, at), ...added, ...items.slice(at)] : items;
     };
     // An ended session gives every item a reason, which keeps each focusable; otherwise

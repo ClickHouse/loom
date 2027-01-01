@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { Identity, MyNamespaceEntry, WhoAmI } from "../api";
+import type { Identity, MineRows, MyNamespaceEntry, WhoAmI } from "../api";
 import {
   getSavedNamespace,
   hasToken,
@@ -14,9 +14,17 @@ import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
 import type { EarlierCheck } from "./earlierCheck";
-import { invalidateReviewWork } from "./sharedReads";
-import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
-import { hasOwnReach, readsOrg } from "./role";
+import { openedOrg } from "./openedOrg";
+import { invalidateOtherMemberships, invalidateReviewWork } from "./sharedReads";
+import {
+  NAMESPACE_NAME,
+  canReadNamespace,
+  isCollectionName,
+  referenceKinds,
+  sameAnswer,
+  withReached,
+} from "./namespace";
+import { readsEveryNamespace, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
   patchEntry,
@@ -251,7 +259,7 @@ const NAMESPACE_KEY = "namespace";
 
 /** The namespace the address names: the page's, or the one a link asked for while the
  *  account cannot read it. */
-function pageNamespace(): string {
+export function pageNamespace(): string {
   const s = useStore.getState();
   return s.deniedNamespace ?? s.identity?.namespace ?? "";
 }
@@ -753,7 +761,8 @@ export interface AppState {
   setAuthed: (v: boolean) => void;
   setGateReason: (r: GateReason) => void;
   setSessionExpired: (v: boolean) => void;
-  setMyNamespaces: (rows: MyNamespaceEntry[] | null) => void;
+  // A reach check can refine the shared list without invalidating its request.
+  setMyNamespaces: (rows: MyNamespaceEntry[] | null, source?: MyNamespaceEntry[] | null) => void;
   addReachedNamespace: (row: MyNamespaceEntry) => void;
   setOrgNamespaces: (rows: MyNamespaceEntry[]) => void;
   setReachRefused: (namespace: string) => void;
@@ -891,7 +900,12 @@ export const useStore = create<AppState>((set, get) => ({
   setAuthed: (authed) => set({ authed }),
   setGateReason: (gateReason) => set({ gateReason }),
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
-  setMyNamespaces: (rows) => set((s) => ({ myNamespaces: rows && withReached(rows, s.reachedNamespaces) })),
+  setMyNamespaces: (rows, source = rows) =>
+    set((s) => {
+      if (rows && !(rows as MineRows).listUnread) referenceKinds.clear();
+      invalidateOtherMemberships(s.identity?.org ?? openedOrg(s.whoami) ?? s.whoami?.org, source);
+      return { myNamespaces: rows && withReached(rows, s.reachedNamespaces) };
+    }),
   // Once per namespace: a second boot (StrictMode's) asks namespace.get again. Neither
   // reach setter keeps anything once whoami lacks the reach (gone while the read was out).
   addReachedNamespace: (row) =>
@@ -900,14 +914,14 @@ export const useStore = create<AppState>((set, get) => ({
       const reachedNamespaces = [...s.reachedNamespaces, row];
       return { reachedNamespaces, myNamespaces: s.myNamespaces && withReached(s.myNamespaces, reachedNamespaces) };
     }),
-  setOrgNamespaces: (orgNamespaces) => set((s) => (hasOwnReach(s.whoami) ? { orgNamespaces } : {})),
+  setOrgNamespaces: (orgNamespaces) => set((s) => (readsEveryNamespace(s.whoami) ? { orgNamespaces } : {})),
   setReachRefused: (reachRefused) => set((s) => (readsOrg(s.whoami) ? { reachRefused } : {})),
   // What the reach found (its rows) or refused lasts only while whoami holds it;
   // withReached put these very row objects in myNamespaces. A whoami read counts the
   // requests naming the caller afresh, so the count Labelled outputs listed gives way to it.
   setWhoami: (whoami) =>
     set((s) => {
-      const orgNamespaces = hasOwnReach(whoami) ? s.orgNamespaces : [];
+      const orgNamespaces = readsEveryNamespace(whoami) ? s.orgNamespaces : [];
       return readsOrg(whoami)
         ? { whoami, orgNamespaces, requestsListed: null }
         : {
@@ -1131,16 +1145,16 @@ export function reviewDecided(): void {
 }
 
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the
- *  person's agent calls that name no namespace. An org admin's pick becomes that
- *  default only once a fresh list_mine has an active row for it, while it is still the pick,
- *  so their own reach (`hasOwnReach`) never moves those calls. list_mine lists each live claim as a token
- *  row, so a claim that outlived its grant does not count. A namespace the person has just
- *  created, accepted or opened from their own tracker list is theirs: those callers save it
- *  with `setSavedNamespace`. */
+ *  person's agent calls that name no namespace. An org admin's pick becomes that default only
+ *  once a fresh list_mine has an active row for it, while it is still the pick, so the reach
+ *  its claim has over the org (`readsEveryNamespace`) never moves those calls. list_mine lists
+ *  each live claim as a token row, so a claim that outlived its grant does not count. A
+ *  namespace the person has just created, accepted or opened from their own tracker list is
+ *  theirs: those callers save it with `setSavedNamespace`. */
 export function savePick(ns: string): void {
   const { whoami, identity } = useStore.getState();
   // Auth off keeps the pick in this browser alone (`setSavedNamespace`), so it asks nothing.
-  if (!hasOwnReach(whoami) || isAuthDisabled()) return setSavedNamespace(ns);
+  if (!readsEveryNamespace(whoami) || isAuthDisabled()) return setSavedNamespace(ns);
   keepSavedNamespace(ns);
   if (!identity) return;
   listMine(identity.org).then(

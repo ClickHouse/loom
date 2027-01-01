@@ -3,20 +3,23 @@ holds that ClickHouse may lack (`doctor_rollback._PG_LABELLED_STATE`), run on a 
 database of its own: a memory revision whose `loom.memory` row a delivery still owes
 counts by its journal row, a document delivery not yet published by its own copy of the
 row and every working-memory block by its columns, while a revision whose row was
-delivered and a published document count nowhere. Needs only LOOM_PG_DSN."""
+delivered and a published document count nowhere. A doctor Postgres read whose pool
+close outlasts the read's bound still closes the pool, so the next read on a loop of its
+own closes its own. Needs only LOOM_PG_DSN."""
 
 from __future__ import annotations
 
+import asyncio
+import os
+import time
 import uuid
 from typing import Any
 
 import pytest
 
-from server.cli import doctor_rollback
+from server.cli import doctor, doctor_rollback
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_connection
-
-pytestmark = pytest.mark.asyncio
 
 SHADOW = "team~derived"
 REMOVED = {"reach_removed": ["finance#1"]}
@@ -86,3 +89,51 @@ async def test_the_count_reads_what_clickhouse_may_lack_and_nothing_delivered() 
         await _block(conn, "team", "todo", [])
         row = await conn.fetchrow(doctor_rollback._PG_LABELLED_STATE)
         assert dict(row) == {"shadow_rows": 3, "reach_removed_rows": 3}
+
+
+def test_a_doctor_postgres_read_whose_pool_close_outlasts_its_bound_closes_the_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`doctor._doctor_pg_read` under a 0.5 s bound, on this Postgres with no ClickHouse:
+    the read opens its loop's pool and leaves a pooled connection in a one-second statement,
+    so the pool's close waits for it past the bound. The read answers, its close ends and
+    forgets the pool, and the next read, on a loop of its own, closes its own: a pool the
+    first left on its closed loop would make that close refuse with ProcessStopping. Fails
+    with the first read's TimeoutError."""
+    dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
+    from server.core import ch, pg
+    from server.settings import settings
+
+    class Client:
+        async def disconnect(self) -> None:
+            return None
+
+    async def connect(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "pg_dsn", dsn)
+    monkeypatch.setattr(doctor, "connect_declared", connect)
+    monkeypatch.setattr(ch, "get_client", Client)
+    # A 0.5 s bound: the statement's 0.25 s and 0.25 s to open the session.
+    monkeypatch.setattr(doctor, "_DOCTOR_PG_READ_S", doctor._DOCTOR_PG_STATEMENT_S + 0.25)
+    held: list[asyncio.Task[None]] = []  # a reference, so the holding task is kept
+
+    async def hold(taken: asyncio.Event) -> None:
+        async with pg.connection() as pooled:
+            taken.set()
+            await pooled.execute("SELECT pg_sleep(1)")
+
+    async def read(conn: Any) -> Any:
+        taken = asyncio.Event()
+        held.append(asyncio.create_task(hold(taken)))
+        await taken.wait()
+        return await conn.fetchval("SELECT 7")
+
+    async def again(conn: Any) -> Any:
+        return await conn.fetchval("SELECT 8")
+
+    started = time.monotonic()
+    assert doctor._doctor_pg_read(read, statement_s=0.25) == 7
+    assert time.monotonic() - started > 0.5  # the close ran past the bound
+    assert not pg._pools and not pg._closing
+    assert doctor._doctor_pg_read(again, statement_s=0.25) == 8

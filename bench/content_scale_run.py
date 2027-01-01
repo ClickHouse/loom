@@ -1,7 +1,10 @@
 """Rung L's run (`bench/content_scale.py run`): the corpus, drawn from the generator the rig
-calibrated and checked, loaded onto a stack of the ladder's own, the exact hybrid truth
-computed from the same stream, then every class and readable share searched warm, cold-data
-and fully cold.
+calibrated, loaded onto a stack of the ladder's own, the exact hybrid truth computed from
+the same stream, then every class and readable share searched warm, cold-data and fully
+cold. The generator is load, not evidence: the run takes it whether the rig's check passed
+or not, and its results' load_generator section holds the spec with the rig's checks,
+marked as load (`rig_generator`). The growth file's generator section is another, which
+rung H3's gate reads.
 
 The stack keeps the shards' parts on an object store behind a filesystem cache, as
 ClickHouse Cloud does, and the run refuses one that does not and records which object store
@@ -20,7 +23,17 @@ documents while the searches run, each batch on its schedule, into a namespace a
 no reader is granted, so the truth holds and the shard still takes the writes; the rate it
 reached is recorded. The writer is a process of its own (`start_writer`): its documents'
 drawing and its batches' work never hold up the loop that times the searches, which start
-once its first batch has landed.
+once its first batch has landed. Beside the batches, which it does not time, the writer adds
+one document and then writes it again as a new version every `TIMED_EVERY_S`, each a write
+of one document as a knowledge.add and an upsert are. It times each one's batch from once it
+holds its bucket's lock (`content_writer.run`), so its wait behind the batches is not
+counted, and the writer's steps (1) to (6) within it, each around the writer's function that
+makes its store call. The write_chain section holds each step's p50 and p99 in the order the
+steps ran, the chain's p50, p99 and count, and the p99 and count of adds and of upserts
+apart. The writer draws its documents and builds their writes and vectors in threads, off
+the loop that times the writes, so a timed write that resumes during that work waits a few
+milliseconds for the interpreter's lock, not for the whole of the work. Without
+`--ingest-rate` no writer runs and the run writes no write_chain section.
 
 Each (class, share, cache) cell searches every query for its early page in one pass, then
 for its complete answer in another. A warm cell first runs every complete search once,
@@ -33,6 +46,17 @@ early page with the early page's recall, how often the complete top 10 differs f
 early one, how many answers came back short with no coverage note, and whether the writer
 was ingesting throughout. The results are saved again after each row, so a run that stops
 keeps the rows it finished.
+
+After the cells, the one-namespace class's readers of f = 1 and f = 0.01 each get up to
+1,000 documents they read by address (`shard_reads.get`), warm: every get once untimed, then
+each one timed. The get section holds each reader's p50, p99 and count.
+
+Once the writer has stopped, this process counts three more sections, in this order: each
+op's most statements a call (`statement_counts`), the masking pass's deletes
+(`erasure_section`) and each search's keyed reads and rounds (`keyed_section`). A resumed
+run keeps the statements section of the run it resumes, when its file holds one. Right after
+the load, vector_layout holds the most parts a `vector_codes` partition of the run's
+namespaces holds, which the vector-growth gate records.
 """
 
 from __future__ import annotations
@@ -40,16 +64,23 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import functools
+import itertools
+import json
 import multiprocessing
 import queue
 import secrets
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field, replace
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
+from pathlib import Path
 from typing import Any, NamedTuple
+from unittest import mock
 
 import numpy as np
 
@@ -57,8 +88,13 @@ from bench import content_scale_corpus as corpus
 from bench import content_scale_gates as gates
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
+from bench import content_scale_slices as slices
 from server.core import ch, content_directory, pg
-from server.knowledge.app import content_search
+from server.erasure.app import content_masking
+from server.erasure.store import content_passes
+from server.knowledge.app import content_search, shard_reads
+from server.knowledge.app import content_writer as cw
+from server.knowledge.domain.content_seal import doc_address
 from server.settings import settings
 
 SCOPES = {
@@ -72,6 +108,45 @@ TRUTH_BATCH = 4096  # documents a truth batch
 # give up its leases before it is killed.
 STOP_POLL_S = 1.0
 STOP_WAIT_S = 120.0
+# Beside its batches, the writer adds one document and then writes it again as a new version
+# every `TIMED_EVERY_S`: the write chain's timed writes, one document each, as a
+# knowledge.add and an upsert are. A pair waits for its vectors' batch twice, so up to
+# `TIMED_IN_FLIGHT` run at once. Their documents lie `TIMED_PAST` past the batches' first,
+# farther than any batches of a run reach.
+TIMED_EVERY_S = 2.0
+TIMED_IN_FLIGHT = 32
+TIMED_PAST = 1 << 40
+# The content writer's steps (1) to (6), as its module docstring numbers them, under the
+# write_chain gate's names: each is timed around the writer's function that makes its store
+# call.
+STEP_CALLS = {
+    "heads read": "_heads",
+    "keys and holds": "_keys",
+    "batch log": "_write_log",
+    "rows": "_send_before_heads",
+    "heads": "_insert_heads",
+    "lease re-check": "_recheck",
+}
+GETS = 1000  # documents each reader of the get gate gets at most
+# The keyed reads' refill and worst cases each search the first `KEYED_SEARCHES` queries in
+# `KEYED_NAMESPACE`, read whole, once a first search's page had its documents' versions
+# ended; the erasure section ends versions there too. No get reads that namespace, and every
+# cell that reads it and the statements section run before. A resumed run has the masking
+# pass take the ended versions' code rows, postings and chunk terms before it writes their
+# documents again, so the keyed searches it counts again read each of their chunks once from
+# the namespace's lists (`mask_ended`).
+KEYED_NAMESPACE = SCOPES["five"][1]
+KEYED_SEARCHES = 20
+# The rescoring margin of a worst-case search, in deviations: no stopping rule holds under
+# it, so the search rescores up to `content_rescore_limit`.
+WORST_MARGIN = 1e9
+# The keyed rounds whose statements the keyed_reads section times.
+KEYED_ROUNDS = ("vectors", "heads", "completion", "segments")
+# The ops the statements section counts, each called `STATEMENT_CALLS` times.
+STATEMENT_OPS = ("content.search", "content.get", "content.write")
+STATEMENT_CALLS = 20
+# The documents of `KEYED_NAMESPACE` whose versions the run ends before its masking pass.
+MASKED_DOCUMENTS = 100
 
 Results = dict[str, Any]
 
@@ -153,7 +228,8 @@ def _last_ms(shape: str, stage: content_search.Stage) -> float:
 
 
 def _q(values: Sequence[float], q: float) -> float:
-    return float(np.quantile(values, q)) if values else 0.0
+    found = load.quantile(values, q)
+    return 0.0 if found is None else found
 
 
 async def search_cell(
@@ -238,13 +314,130 @@ class BatchLanded(NamedTuple):
     documents: int
 
 
+class StepTimed(NamedTuple):
+    """A writer step of a timed write: when it first started within the write, and its time
+    in all, in ms."""
+
+    step: str
+    start_ms: float
+    ms: float
+
+
+class ChainTimed(NamedTuple):
+    """A timed write's batch (`content_writer.run`), from once it holds its bucket's lock:
+    its kind, an upsert when its entry names a head, its time in ms, and each step it ran,
+    in the order the steps started."""
+
+    kind: str
+    ms: float
+    steps: tuple[StepTimed, ...]
+
+
 class WriterFailed(NamedTuple):
     """The error that stopped the writer."""
 
     error: str
 
 
-Told = BatchLanded | WriterFailed
+Told = BatchLanded | ChainTimed | WriterFailed
+
+
+@dataclass
+class _Chain:
+    started: float
+    steps: dict[str, tuple[float, float]] = field(default_factory=dict)  # first start, seconds
+
+
+# Set in a timed write's task (`timed_pair`): the content writer batch it runs is timed.
+_TIMED: ContextVar[bool] = ContextVar("content_ladder_timed", default=False)
+# The timed batch a step's call runs within, in the task that runs it; None outside one.
+_CHAIN: ContextVar[_Chain | None] = ContextVar("content_ladder_chain", default=None)
+
+
+def _timed_step(step: str, call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    async def timed(*args: Any, **kwargs: Any) -> Any:
+        chain = _CHAIN.get()
+        if chain is None:
+            return await call(*args, **kwargs)
+        started = time.monotonic()
+        try:
+            return await call(*args, **kwargs)
+        finally:
+            first, seconds = chain.steps.get(step, (started - chain.started, 0.0))
+            chain.steps[step] = (first, seconds + time.monotonic() - started)
+
+    return timed
+
+
+def _timed_run(
+    run: Callable[..., Awaitable[list[Any]]], tell: Callable[[Told], None]
+) -> Callable[..., Awaitable[list[Any]]]:
+    async def timed(bucket: Any, entries: list[Any]) -> list[Any]:
+        if not _TIMED.get():
+            return await run(bucket, entries)
+        chain = _Chain(time.monotonic())
+        token = _CHAIN.set(chain)
+        try:
+            refused = await run(bucket, entries)
+        finally:
+            _CHAIN.reset(token)
+        if all(r is not None for r in refused):
+            return refused  # refused whole: nothing written, so nothing to time
+        ms = (time.monotonic() - chain.started) * 1000
+        kind = "upsert" if any(e.over is not None for e in entries) else "add"
+        steps = tuple(
+            StepTimed(step, first * 1000, seconds * 1000)
+            for step, (first, seconds) in chain.steps.items()
+        )
+        tell(ChainTimed(kind, ms, steps))
+        return refused
+
+    return timed
+
+
+@contextlib.contextmanager
+def timed_chain(tell: Callable[[Told], None]) -> Iterator[None]:
+    """Each timed write's batch in this process (`timed_pair`) told as it returns, timed
+    from once it holds its bucket's lock (`content_writer.run`) and by step (`STEP_CALLS`).
+    The batches' writes are not timed, nor a write's wait for the lock, and a write that
+    raises, or whose every entry is refused, is not told."""
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(cw, "run", _timed_run(cw.run, tell)))
+        for step, name in STEP_CALLS.items():
+            timed = _timed_step(step, getattr(cw, name))
+            stack.enter_context(mock.patch.object(cw, name, timed))
+        yield
+
+
+def chain_section(timed: Sequence[ChainTimed]) -> Results | None:
+    """The write_chain section from the writes `timed`: each step's p50 and p99, the steps
+    in the order they ran, by their median start; the chain's p50, p99 and count; and each
+    kind's p99 and count. None when nothing was timed."""
+    if not timed:
+        return None
+    starts: defaultdict[str, list[float]] = defaultdict(list)
+    times: defaultdict[str, list[float]] = defaultdict(list)
+    for t in timed:
+        for s in t.steps:
+            starts[s.step].append(s.start_ms)
+            times[s.step].append(s.ms)
+    order = sorted(times, key=lambda s: float(np.median(starts[s])))
+    kinds = {k: [t.ms for t in timed if t.kind == k] for k in gates.WRITE_KINDS}
+    return {
+        "steps": [
+            {"step": s, "p50_ms": _q(times[s], 0.5), "p99_ms": _q(times[s], 0.99)} for s in order
+        ],
+        "p50_ms": _q([t.ms for t in timed], 0.5),
+        "p99_ms": _q([t.ms for t in timed], 0.99),
+        "count": len(timed),
+        "kinds": {k: {"p99_ms": _q(ms, 0.99), "count": len(ms)} for k, ms in kinds.items() if ms},
+    }
+
+
+async def draw(spec: corpus.Spec, start: int, count: int) -> list[corpus.Document]:
+    """`count` documents of the corpus from `start` on, drawn in a thread: the writer's loop
+    times the writes (`timed_chain`)."""
+    return await asyncio.to_thread(lambda: list(corpus.documents(spec, start, count)))
 
 
 async def ingest(
@@ -261,7 +454,7 @@ async def ingest(
         due = k * job.batch / job.rate
         started = max(due, time.monotonic() - began)
         await asyncio.sleep(max(0.0, began + due - time.monotonic()))
-        docs = list(corpus.documents(job.spec, job.start + k * job.batch, job.batch))
+        docs = await draw(job.spec, job.start + k * job.batch, job.batch)
         got = await load.write_batch(entry, docs, job.layout, group_index=hidden)
         landed(BatchLanded(k, started, got.documents))
 
@@ -272,6 +465,42 @@ async def ingest(
             k += 1
 
     await load.bounded(batches(), job.in_flight)
+
+
+@contextlib.contextmanager
+def timing() -> Iterator[None]:
+    """The content writer batches this task runs in the block timed (`timed_chain`)."""
+    token = _TIMED.set(True)
+    try:
+        yield
+    finally:
+        _TIMED.reset(token)
+
+
+async def timed_pair(entry: content_directory.Entry, job: Ingest, j: int) -> None:
+    """The timed writes of pair `j` (`timed_chain`), in the group `ingest` writes: document
+    `job.start + TIMED_PAST + 2j` added alone, then written alone again as a new version,
+    with the content of the document after it. A refused add is not written again."""
+    hidden = job.layout.groups
+    added, again = await draw(job.spec, job.start + TIMED_PAST + 2 * j, 2)
+    with timing():
+        landed = await load.write_batch(entry, [added], job.layout, group_index=hidden)
+        if landed.refused:
+            return  # the upsert reads the add's head: none landed
+        again = replace(again, index=added.index)
+        await load.write_batch(entry, [again], job.layout, group_index=hidden, upserts=True)
+
+
+async def timed_writes(entry: content_directory.Entry, job: Ingest) -> None:
+    """The timed writes beside `ingest`'s batches until cancelled: pair j is due
+    `TIMED_EVERY_S` times j seconds in, at most `TIMED_IN_FLIGHT` at once."""
+    began = time.monotonic()
+
+    async def pair(j: int) -> None:
+        await asyncio.sleep(max(0.0, began + j * TIMED_EVERY_S - time.monotonic()))
+        await timed_pair(entry, job, j)
+
+    await load.bounded((pair(j) for j in itertools.count()), TIMED_IN_FLIGHT)
 
 
 def reached_rate(landed: Mapping[int, BatchLanded], batch: int, rate: float) -> float:
@@ -297,27 +526,40 @@ def reached_rate(landed: Mapping[int, BatchLanded], batch: int, rate: float) -> 
 async def write_until(
     job: Ingest, tell: Callable[[Told], None], stopped: Callable[[], bool]
 ) -> None:
-    """The writer process's work: its own Postgres pool and ClickHouse clients, the INGEST
-    namespace's writer leases taken and given up (`load.writing`), and `ingest` run until
-    `stopped`. It tells each landed batch, and the error that stopped it."""
+    """The writer process's work: `writes` on a Postgres pool and ClickHouse clients of its
+    own. It tells the error that stopped it."""
     await pg.open_pool()
     cell = ch.get_client()
     try:
         await cell.connect()
-        async with load.writing():
-            entry = (await content_directory.resolve(load.ORG, [INGEST])).placed[INGEST]
-            task = asyncio.create_task(ingest(entry, job, tell))
-            while not task.done() and not stopped():
-                await asyncio.wait({task}, timeout=STOP_POLL_S)
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        await writes(job, tell, stopped)
     except Exception as e:  # noqa: BLE001 — a dead writer is told, and the searches go on
         tell(WriterFailed(f"{type(e).__name__}: {e}"))
     finally:
         await ch.disconnect_content_shard_clients()
         await cell.disconnect()
         await pg.close_pool()
+
+
+async def writes(job: Ingest, tell: Callable[[Told], None], stopped: Callable[[], bool]) -> None:
+    """The INGEST namespace's writer leases taken and given up (`load.writing`), and
+    `ingest` run until `stopped`, and `timed_writes` beside it, telling each landed batch
+    and each timed write (`timed_chain`)."""
+    async with load.writing():
+        entry = (await content_directory.resolve(load.ORG, [INGEST])).placed[INGEST]
+        with timed_chain(tell):
+            tasks = [
+                asyncio.create_task(ingest(entry, job, tell)),
+                asyncio.create_task(timed_writes(entry, job)),
+            ]
+            while not stopped() and not any(t.done() for t in tasks):
+                await asyncio.wait(tasks, timeout=STOP_POLL_S, return_when=asyncio.FIRST_COMPLETED)
+            for t in tasks:
+                t.cancel()
+            # A cancelled task's CancelledError is no Exception.
+            for ended in await asyncio.gather(*tasks, return_exceptions=True):
+                if isinstance(ended, Exception):
+                    raise ended
 
 
 def _writer_main(job: Ingest, events: Queue[Told], stop: Event) -> None:
@@ -333,7 +575,7 @@ def _writer_main(job: Ingest, events: Queue[Told], stop: Event) -> None:
 @dataclass
 class Writer:
     """The writer process that adds documents while the searches run, and what it told: each
-    landed batch's start and documents, and the error that stopped it."""
+    landed batch's start and documents, each timed write, and the error that stopped it."""
 
     process: BaseProcess
     events: Queue[Told]
@@ -341,6 +583,7 @@ class Writer:
     rate: float
     batch: int
     landed: dict[int, BatchLanded] = field(default_factory=dict)
+    chains: list[ChainTimed] = field(default_factory=list)
     error: str = ""
 
     def poll(self) -> None:
@@ -353,6 +596,8 @@ class Writer:
             match event:
                 case BatchLanded():
                     self.landed[event.k] = event
+                case ChainTimed():
+                    self.chains.append(event)
                 case WriterFailed(error):
                     self.error = error
 
@@ -372,6 +617,10 @@ class Writer:
             "docs_per_s": reached_rate(self.landed, self.batch, self.rate),
             "error": error,
         }
+
+    def write_chain(self) -> Results | None:
+        """The write_chain section, as of the last poll."""
+        return chain_section(self.chains)
 
     def close(self) -> None:
         """The process stopped: asked to give up its leases, killed when it does not."""
@@ -394,43 +643,51 @@ def start_writer(job: Ingest) -> Writer:
     return Writer(process, events, stop, job.rate, job.batch)
 
 
-class Unchecked(ValueError):
-    """A rig's generator that is not evidence: its check failed or never ran."""
-
-
-def calibrated(found: Mapping[str, Any]) -> corpus.Spec:
-    """The generator spec of a rig's output (`content_scale.py rig`); Unchecked when a
-    corpus drawn from it is not evidence."""
-    checks = found.get("generator_check") or []
-    if not checks:
-        raise Unchecked("the rig ran without real vectors, so its generator is unchecked")
-    failed = [c["name"] for c in checks if c["verdict"] != "pass"]
-    if failed:
-        raise Unchecked(f"the rig's generator check failed on {', '.join(failed)}")
-    return corpus.Spec(**found["spec"])
+def rig_generator(path: str) -> tuple[corpus.Spec, Results]:
+    """The generator of the rig's output at `path` (`content_scale.py rig`): its spec, and
+    its section of a run's results, the spec with the rig's check and filtered check. A
+    check that failed or never ran does not refuse it: a corpus drawn from it is load, not
+    evidence, and its points join no fit unless its check passed (`content_scale_fit.fit`).
+    ValueError when the file names no spec."""
+    found = json.loads(Path(path).read_text())
+    if not found.get("spec"):
+        raise ValueError(f"{path} names no generator spec: --rig takes the rig's output")
+    spec = corpus.Spec(**found["spec"])
+    section = {
+        "spec": asdict(spec),
+        "generator_check": found.get("generator_check") or [],
+        "filtered_check": found.get("filtered_check") or [],
+        "load": True,
+    }
+    return spec, section
 
 
 def drawn(args: argparse.Namespace) -> dict[str, Any]:
-    """What sets a run's documents, readers, queries, truth and writer beside the generator:
-    a resumed run must be given the same."""
+    """What sets a run's documents, readers, queries, truth and writer beside the generator,
+    and the lexical weight the build searches at: a resumed run must be given the same. No
+    flag sets the weight, so a file saved at another one needs a fresh run."""
     return {
         "documents": args.documents or gates.RUNGS["L"].documents,
         "seed": args.seed,
         "queries": args.queries,
         "ingest_rate": args.ingest_rate,
+        "lexical_weight": rig.LEXICAL_WEIGHT,
     }
 
 
 async def rung_l(
     args: argparse.Namespace,
     spec: corpus.Spec,
+    generator: Results,
     save: Callable[[Results], None],
-    kept: Sequence[Results] = (),
+    earlier: Results,
 ) -> Results:
     """Rung L on the ClickHouse and Postgres this process's settings name, both the ladder's
-    own and migrated: content shards live under the Postgres authority. `save` takes the
-    results after each row; `kept` are the rows of the run this one resumes, whose cells are
-    not searched again."""
+    own and migrated: content shards live under the Postgres authority. Its corpus is drawn
+    from the generator at `spec`, whose section (`rig_generator`) the results hold. `save`
+    takes the results after each row; `earlier` holds the results of the run this one
+    resumes, empty for a fresh run: its rows' cells are not searched again, and its
+    statements section is kept."""
     if not pg.enabled():
         raise SystemExit("rung L needs the Postgres authority: set LOOM_PG_DSN")
     await pg.open_pool()
@@ -440,7 +697,7 @@ async def rung_l(
         writer = args.writer or f"{settings.ch_host}:{settings.ch_port}"
         stack = load.Stack(writer, args.search or writer, args.database, args.target_bytes)
         [shard] = await load.register(stack, resume=args.resume)
-        return await _on_stack(args, spec, shard, cell, save, kept)
+        return await _on_stack(args, spec, generator, shard, cell, save, earlier)
     finally:
         await ch.disconnect_content_shard_clients()
         await cell.disconnect()
@@ -457,8 +714,11 @@ async def _loaded(
     """The corpus loaded by this process as the readable namespaces' writer, their term
     statistics refreshed and their slices trained; the path a search takes in each. The
     writer leases are given up once the training caught up, so nothing writes here while the
-    searches run."""
+    searches run. A resumed load starts once the masking pass took the code rows, postings
+    and chunk terms of the versions an earlier run ended (`mask_ended`)."""
     async with load.writing():
+        if args.resume:
+            await mask_ended(shard, readable.values())
         loaded = await load.load(
             readable,
             spec,
@@ -478,26 +738,65 @@ async def _loaded(
         return loaded, await load.trained(shard, readable)
 
 
+async def mask_ended(shard: int, entries: Iterable[content_directory.Entry]) -> None:
+    """When a deletion ended a version in one of `entries`' namespaces, as an earlier run's
+    last sections do, the masking pass run on `shard` once that version is past the
+    recount's settle time, up to which the pass stages heads, then its daily step: they take
+    the version's code rows, chunk terms, postings and pairs, and of a pass that run cut
+    short, what that pass left. The pass leaves a deleted version's org list rows
+    (`census.CONTENT_MASKS`). A run that ended nothing runs no pass, as a fresh run runs none
+    before its last sections."""
+    if not await load.any_ended(shard, entries):
+        return
+    # A second past the settle time, so the servers' clock puts the heads before the cutoff.
+    await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
+    await masking_pass(shard)
+    await daily_step(shard)
+
+
+async def masking_pass(shard: int) -> None:
+    """The masking pass run on `shard`; SystemExit when it failed there."""
+    # A task of its own: the pass sets its query tag on the context it runs in.
+    done = await asyncio.create_task(content_masking.run([shard]))
+    if done.shards != 1:
+        raise SystemExit("the masking pass failed on the shard: its warning says why")
+
+
+async def daily_step(shard: int) -> None:
+    """The masking pass's daily step on `shard`, its statements under the pass's query tag
+    and the caller's tag kept for its own."""
+    with ch.query_tag(load.MASKING_TAG):
+        c = await content_directory.writer_client(shard)
+        await content_masking.mask_postings(c, shard, await content_passes.now(c))
+
+
 async def _on_stack(
     args: argparse.Namespace,
     spec: corpus.Spec,
+    generator: Results,
     shard: int,
     cell: Any,
     save: Callable[[Results], None],
-    kept: Sequence[Results],
+    earlier: Results,
 ) -> Results:
-    storage = await load.shard_storage(await content_directory.search_client(shard), args.database)
+    search_client = await content_directory.search_client(shard)
+    storage = await load.shard_storage(search_client, args.database)
     if storage.refusal is not None:
         raise SystemExit(
             f"refused: {storage.refusal}; build the stack as docs/benchmarks/running.md says"
         )
     results: Results = {
         "rung": "L",
-        "spec": asdict(spec),
+        "load_generator": dict(generator),
         "drawn": drawn(args),
         "object_stores": list(storage.stores),
-        "searches": list(kept),
+        "searches": list(earlier.get("searches") or []),
     }
+    # Saved with the first save, so a later resume keeps them too. The run that counted them
+    # had ended no version yet, and a masking pass since left the ended versions' org list
+    # rows, which this run's whole-org searches would read.
+    if earlier.get("statements"):
+        results["statements"] = earlier["statements"]
     save(results)  # before the load, so a resumed run can check it loads the same corpus
     total = results["drawn"]["documents"]
     entries = await load.place(shard, (*load.NAMESPACES, INGEST))
@@ -507,6 +806,8 @@ async def _on_stack(
         raise SystemExit(f"the rig's generator is {spec.dims} wide, the namespaces' model {width}")
     layout = corpus.Layout(total)
     loaded, paths = await _loaded(args, spec, shard, readable, layout)
+    parts = [await slices.parts(search_client, e.ns_id) for e in readable.values()]
+    results["vector_layout"] = {"parts_per_partition": max(parts)}
     grants = draw_grants(layout, loaded.counts, args.seed)
     queries = corpus.queries(spec, args.queries)
     terms = [t for q in queries for t in rig.query_terms(q.text)]
@@ -521,7 +822,7 @@ async def _on_stack(
     )
     servers = await reached(shard, cell)
     results["loaded"] = {k: v for k, v in asdict(loaded).items() if k != "counts"}
-    searched = {(r["class"], r["share"], r["cache"]) for r in kept}
+    searched = {(r["class"], r["share"], r["cache"]) for r in results["searches"]}
     writer = None
     if args.ingest_rate > 0:
         # Past the corpus at a base drawn afresh each run: a resumed run's writer must not
@@ -552,12 +853,256 @@ async def _on_stack(
                         writer.poll()
                     row["ingesting"] = writer is not None and writer.alive
                     results["searches"].append(row)
-                    results["ingest"] = None if writer is None else writer.summary()
+                    _writers(results, writer)
                     save(results)
+        results["get"] = await timed_gets(layout, grants["one"], args.seed)
+        if writer is not None:
+            writer.poll()
+        _writers(results, writer)
+        save(results)
     finally:
         if writer is not None:
             writer.close()
+    # The last sections write through this process, once the writer let the INGEST namespace
+    # go. The statements come first: the other two end versions in `KEYED_NAMESPACE`, whose
+    # refused heads make a search send more. The masking pass runs before the keyed
+    # searches end theirs, so it stages its own documents' versions alone.
+    async with load.writing():
+        with load.generator_embeds(queries):
+            if "statements" not in results:
+                written = total + secrets.randbelow(1 << 40)
+                gets = get_documents(layout, range(layout.groups), STATEMENT_CALLS, args.seed)
+
+                async def counted(tag: str) -> int:
+                    return (await load.reads(servers, tag)).statements
+
+                results["statements"] = await statement_counts(
+                    entries[INGEST], spec, layout, written, queries, gets, counted
+                )
+                save(results)
+            results["erasure_lookup"] = await erasure_section(
+                shard, readable[KEYED_NAMESPACE], layout, servers, args.seed
+            )
+            save(results)
+            results["keyed_reads"] = await keyed_section(
+                readable[KEYED_NAMESPACE], range(layout.groups), queries, servers
+            )
+    save(results)
     return results
+
+
+def _writers(results: Results, writer: Writer | None) -> None:
+    """The writer's sections as of its last poll; without a writer, none."""
+    results["ingest"] = None if writer is None else writer.summary()
+    results["write_chain"] = None if writer is None else writer.write_chain()
+
+
+def _keyed_row(case: str, found: load.Keyed) -> Results:
+    return {
+        "case": case,
+        "reads": found.reads,
+        "refill_rounds": found.refill_rounds,
+        "extra_rounds": found.extra_rounds,
+    }
+
+
+async def keyed_section(
+    entry: content_directory.Entry,
+    groups: Sequence[int],
+    queries: Sequence[corpus.Query],
+    servers: Sequence[Any],
+) -> Results:
+    """The keyed_reads section of a reader granted `groups`: each search's keyed reads and
+    rounds (`load.Keyed`) in the normal, refill and worst cases, and each keyed round's GETs
+    and p50 and p99 fully cold and warm (`load.summary`) from the normal searches, a round
+    left out unless its statements ran both cold and warm. The refill and worst cases end
+    versions in `KEYED_NAMESPACE` (`entry`) first, so the head check refuses them."""
+    rows: list[Results] = []
+    taken: dict[load.Cache, list[load.Statement]] = {load.Cache.COLD: [], load.Cache.WARM: []}
+
+    def normal(text: str) -> load.Search:
+        return load.search_of(SCOPES["one"], text, groups, whole_org=False, early=False)
+
+    for cache, statements in taken.items():
+        if cache is load.Cache.WARM:
+            # An untimed pass first, as a warm cell runs one (`search_cell`).
+            for q in queries:
+                await normal(q.text)()
+        for q in queries:
+            found, sent = await load.keyed(normal(q.text), servers, cache)
+            rows.append(_keyed_row("normal", found))
+            statements.extend(sent)
+    # Refill: a first page and its margin ended, so the margin runs out. Worst: a first page
+    # deeper by as many heads as the refill rounds check, and a rescoring no margin stops.
+    past = rig.TOP + settings.content_page_margin
+    worst = past + settings.content_refill_rounds * settings.content_refill_heads
+    cases = (("refill", past, settings.content_rescore_margin), ("worst", worst, WORST_MARGIN))
+
+    def keyed_search(text: str, limit: int) -> load.Search:
+        return load.search_of(
+            [KEYED_NAMESPACE], text, groups, whole_org=False, early=False, limit=limit
+        )
+
+    for case, first, margin in cases:
+        for q in queries[:KEYED_SEARCHES]:
+            shown = await keyed_search(q.text, first)()
+            await load.end_versions(entry, {h.source_uri for h in shown.hits})
+            with mock.patch.object(settings, "content_rescore_margin", margin):
+                search = keyed_search(q.text, rig.TOP)
+                found, _ = await load.keyed(search, servers, load.Cache.WARM)
+            rows.append(_keyed_row(case, found))
+    cold, warm = taken[load.Cache.COLD], taken[load.Cache.WARM]
+    rounds = [
+        load.summary(name, load.of_round(cold, name), load.of_round(warm, name))
+        for name in KEYED_ROUNDS
+        if load.of_round(cold, name) and load.of_round(warm, name)
+    ]
+    return {"searches": rows, "rounds": rounds}
+
+
+def bucket_firsts(entry: content_directory.Entry, start: int) -> list[int]:
+    """The first document from `start` on of each of `entry`'s writer buckets."""
+    first: dict[int, int] = {}
+    d = start
+    while len(first) < entry.writer_buckets:
+        bucket = content_directory.doc_bucket(doc_address(corpus.uri_of(d)), entry.writer_buckets)
+        first.setdefault(bucket, d)
+        d += 1
+    return sorted(first.values())
+
+
+async def statement_counts(
+    ingest: content_directory.Entry,
+    spec: corpus.Spec,
+    layout: corpus.Layout,
+    start: int,
+    queries: Sequence[corpus.Query],
+    gets: Sequence[int],
+    counted: Callable[[str], Awaitable[int]],
+) -> dict[str, int]:
+    """The statements section: the most initial statements a call of each op of
+    `STATEMENT_OPS` sent over every server it reached (`counted`, from a call's tag), each
+    call under a tag that names the op first, as a request's `log_comment` does
+    (`bench/ch_cost_by_op.py`). content.search: `STATEMENT_CALLS` complete searches of each
+    class by a reader of every group of `layout`; content.get: a get by address of each of
+    `gets`, documents of the one-namespace class that reader reads; content.write:
+    `STATEMENT_CALLS` new documents from `start` on, with their vectors' batch, in the
+    INGEST namespace in a group no reader is granted. An op with no call is left out of
+    the section, and its gate reports it as not measured."""
+    most: dict[str, int] = {}
+
+    async def call(op: str, run: Callable[[], Awaitable[Any]]) -> None:
+        tag = f"{op} content-ladder:{secrets.token_hex(8)}"
+        with ch.query_tag(tag):
+            await run()
+        most[op] = max(most.get(op, 0), await counted(tag))
+
+    everyone = range(layout.groups)
+    for cls, namespaces in SCOPES.items():
+        for q in queries[:STATEMENT_CALLS]:
+            search = load.search_of(
+                namespaces, q.text, everyone, whole_org=cls == "org", early=False
+            )
+            await call("content.search", search)
+    caller = load.reader(everyone)
+    for d in gets:
+        await call("content.get", functools.partial(_get, SCOPES["one"][0], d, caller))
+    # A write to each bucket first, untagged: the first one starts the bucket's writer (its
+    # lease, placement and batch-log replay), which a write to a running writer does not.
+    warm = bucket_firsts(ingest, start)
+    docs = [corpus.document(spec, d) for d in warm]
+    await load.write_batch(ingest, docs, layout, group_index=layout.groups)
+    for doc in corpus.documents(spec, warm[-1] + 1, STATEMENT_CALLS):
+        written = functools.partial(
+            load.write_batch, ingest, [doc], layout, group_index=layout.groups
+        )
+        await call("content.write", written)
+    return most
+
+
+async def erasure_section(
+    shard: int,
+    entry: content_directory.Entry,
+    layout: corpus.Layout,
+    servers: Sequence[Any],
+    seed: int,
+) -> Results:
+    """The erasure_lookup section: `MASKED_DOCUMENTS` random documents of `KEYED_NAMESPACE`
+    (`entry`) have their versions ended, and once they are past the recount's settle time,
+    up to which the pass stages heads, the masking pass runs on the shard. A row for each
+    delete the servers logged under the pass's tag: its plan (`load.planning`) and the rows
+    it and its mutation read (`load.masking_deletes`)."""
+    docs = [d for d in range(layout.documents) if load.namespace_of(d) == KEYED_NAMESPACE]
+    picked = np.random.default_rng(seed).choice(len(docs), min(MASKED_DOCUMENTS, len(docs)), False)
+    await load.end_versions(entry, {corpus.uri_of(docs[int(i)]) for i in picked})
+    # A second past the settle time, so the servers' clock puts the heads before the cutoff.
+    await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
+    since = [await load.server_now_us(s) for s in servers]
+    plans: dict[str, load.Planned] = {}
+    with load.planning(plans):
+        await masking_pass(shard)
+    rows = []
+    for server, at in zip(servers, since, strict=True):
+        for d in await load.masking_deletes(server, at):
+            plan = plans[d.table]
+            rows.append(
+                {
+                    "table": d.table,
+                    "by_primary_key": plan.by_primary_key,
+                    "rows_read": d.rows_read,
+                    "rows_priced": plan.rows_priced,
+                }
+            )
+    return {"deletes": rows}
+
+
+def get_documents(
+    layout: corpus.Layout, groups: Collection[int], count: int, seed: int
+) -> list[int]:
+    """`count` documents, or every one when fewer, drawn at random from those of the
+    one-namespace class's namespace that a reader granted `groups` reads."""
+    namespace = SCOPES["one"][0]
+    held = set(groups)
+    readable = [
+        d
+        for d in range(layout.documents)
+        if load.namespace_of(d) == namespace and ((g := layout.group_of(d)) is None or g in held)
+    ]
+    picked = np.random.default_rng(seed).choice(len(readable), min(count, len(readable)), False)
+    return [readable[int(i)] for i in picked]
+
+
+async def _get(namespace: str, d: int, caller: frozenset[bytes]) -> None:
+    found = await shard_reads.get(load.ORG, namespace, corpus.uri_of(d), caller)
+    if found.document is None:
+        raise SystemExit(f"a get of document {d}, which its reader reads, found nothing")
+
+
+async def timed_gets(
+    layout: corpus.Layout, grants: Mapping[float, list[int] | None], seed: int
+) -> list[Results]:
+    """The get section: the one-namespace class's reader of each of `gates.GET_SHARES`, as
+    `grants` grant them, getting up to `GETS` documents it reads by address
+    (`shard_reads.get`), warm: every get once untimed, then each one timed. Each share's
+    p50, p99 and count."""
+    namespace = SCOPES["one"][0]
+    rows = []
+    for share in gates.GET_SHARES:
+        granted = grants[share]
+        groups = range(layout.groups) if granted is None else granted
+        caller = load.reader(groups)
+        docs = get_documents(layout, groups, GETS, seed)
+        for d in docs:
+            await _get(namespace, d, caller)
+        ms = []
+        for d in docs:
+            started = time.monotonic()
+            await _get(namespace, d, caller)
+            ms.append((time.monotonic() - started) * 1000)
+        rows.append(
+            {"share": share, "p50_ms": _q(ms, 0.5), "p99_ms": _q(ms, 0.99), "count": len(ms)}
+        )
+    return rows
 
 
 async def reached(shard: int, cell: Any) -> list[Any]:

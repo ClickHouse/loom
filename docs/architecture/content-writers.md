@@ -82,13 +82,15 @@ past.
   finds it taken over.
 - **Release.** A holder that ran no batch under a lease for
   `content_writer_idle_release_seconds` releases it, unless a training check is due or runs
-  under it, and a process releases every lease at shutdown, all at once, within 10 seconds:
-  no batch starts, a training stops, the running batch ends, every unanswered send ends, a
-  batch that did not land is closed ([epochs](#epochs)), the closing record is written while
-  the lease is held (else the next take writes it), and the row goes back to the released
-  form (`WRITER_RELEASE`), so the next take under synchronous durability waits for nothing.
-  A lease not released by then expires. A release that fails stops the renewals all the
-  same: the row expires, and its next take waits the full wait.
+  under it; a lease of an org a move between cells fences goes once its queue is empty, a
+  training check stopped ([moving an org](cells.md#content-shards)); and a process releases
+  every lease at shutdown, all at once, within 10 seconds: no batch starts, a training
+  stops, the running batch ends, every unanswered send ends, a batch that did not land is
+  closed ([epochs](#epochs)), the closing record is written while the lease is held (else
+  the next take writes it), and the row goes back to the released form (`WRITER_RELEASE`),
+  so the next take under synchronous durability waits for nothing. A lease not released by
+  then expires. A release that fails stops the renewals all the same: the row expires, and
+  its next take waits the full wait.
 - **Handover.** An operation that needs a namespace's writers stopped (a move, a restore, a
   change of bucket count, a namespace erasure, the compaction pass's deletion of an
   unreferenced access group) asks each holder over the listener to hand its lease over
@@ -96,24 +98,24 @@ past.
   holder, nonce and address with a new token (`WRITER_HAND_OVER`). Its answer carries what
   is left of its take's wait, which the operation waits before its first insert: none once
   the holder's bucket started. An org deletion's content key step skips that wait and a
-  take's, both of which the org's stop wait has outlasted ([deleting an
-  org](content-shards.md#deleting-an-org)). The operation reads the row each second and asks
-  each holder the row names once, so a write's take that won the row after the operation
-  read it is asked too. A request that arrives while the holder's take of the row runs,
-  after the take committed the row and before it made the bucket, waits for the take, at
-  most half the TTL, then hands over the bucket the take made. A write that waited for the
-  same take writes no batch: the take's end wakes the request first, so the write finds the
-  bucket let go and answers `writer_starting`. A request that arrives once the bucket is
-  made can find a write's epoch started; it closes it as a release does, and the write's
-  batch answers `writer_starting`. A holder that does not answer within the TTL, or whose
-  stop fails and answers an error, is waited out, and the operation takes the lease once the
-  row expires, with the full wait. While an operation holds the lease, a write forwarded to
-  it answers `writer_starting`. An operation that writes rows, a namespace erasure under a
-  legal hold, writes a bucket's as one batch under the lease it holds, in an epoch it opens
-  as a take does (`write_as_operation`). Its hand-back releases the row. An operation
-  cancelled inside its wait stops renewing the lease and lets the row go as a failed take
-  does: released when the row it read was missing or released, else left to expire, keeping
-  the wait.
+  take's for its own leases, both of which the org's stop wait has outlasted ([deleting an
+  org](cells.md#deleting-an-org)), but not for a move's abort. The operation reads the row
+  each second and asks each holder the row names once, so a write's take that won the row
+  after the operation read it is asked too. A request that arrives while the holder's take
+  of the row runs, after the take committed the row and before it made the bucket, waits for
+  the take, at most half the TTL, then hands over the bucket the take made. A write that
+  waited for the same take writes no batch: the take's end wakes the request first, so the
+  write finds the bucket let go and answers `writer_starting`. A request that arrives once
+  the bucket is made can find a write's epoch started; it closes it as a release does, and
+  the write's batch answers `writer_starting`. A holder that does not answer within the TTL,
+  or whose stop fails and answers an error, is waited out, and the operation takes the lease
+  once the row expires, with the full wait. While an operation holds the lease, a write
+  forwarded to it answers `writer_starting`. An operation that writes rows, a namespace
+  erasure under a legal hold, writes a bucket's as one batch under the lease it holds, in an
+  epoch it opens as a take does (`write_as_operation`). Its hand-back releases the row. An
+  operation cancelled inside its wait stops renewing the lease and lets the row go as a
+  failed take does: released when the row it read was missing or released, else left to
+  expire, keeping the wait.
 - **Sweep.** The leader's lease sweep (`ROW_SWEEP`) leaves rows named `content-writer:*`:
   a released row stays until its namespace's deletion deletes it, so a namespace idle for
   hours still takes its lease with no wait.
@@ -196,49 +198,55 @@ bug leaves.
    of the batch writes the same document first; and `conflict` when its
    `expected_revision` is not the live revision. An erasure step, and a carry, which moves
    no head (step 4), are refused only for a version with no head row, whatever its newest
-   head's state. Every other entry that acts on a stored version is refused for one whose
-   newest head is `withdrawn` or `taken_back`, as for a version with no head, and refused
-   `HeadMoved` unless the head it read is of that version: a row of another version would
-   sort above the head and replace it. A document's head is the newest row of its newest
-   version, as readers take it, so an erasure step's row of an older version leaves it in
-   place, and a document whose head would be `erased` or `taken_back` has none, as no read
-   serves either.
+   head's state, but for a carry of per-document rows: it is refused `DocumentErased` for an
+   `erased` version and as for a version with no head for a `withdrawn` or `taken_back`
+   one, as the masking pass takes an ended version's rows by the head rows that end it and
+   a carry writes none. A turn's sync entries alone are never refused. Every other entry
+   that acts on a stored version is refused for one whose newest head is `withdrawn` or
+   `taken_back`, as for a version with no head, and refused `HeadMoved` unless the head it
+   read is of that version: a row of another version would sort above the head and replace
+   it. A document's head is the newest row of its newest version, as readers take it, so an
+   erasure step's row of an older version leaves it in place, and a document whose head
+   would be `erased` or `taken_back` has none, as no read serves either.
 2. **Keys and holds.** One Postgres statement reads the key that seals each write's new
-   version, the keys of the stored versions the batch opens and the namespace's active
-   holds (`source_keys.batch_keys`; a mirror's are its namespace's, projected to their
-   source targets). A new source address's first key is made by one more statement. An
-   entry that deletes a held document, or drops a `source:<name>` tag a hold keeps it by,
-   is refused 423 `LEGAL_HOLD`: a write's head drops every tag it does not name, and a
-   head change keeps the stored tags unless it names others. With the holds unreadable, or
-   more active than a build takes, every such entry is refused 503 `HOLDS_UNREADABLE`. An
-   entry whose key was not read, its source's keys deleted, is refused `DocumentErased`
-   alone: a write's sealing key, or the stored version's key a sealed head change seals
-   again. Then an entry that would take its org past its documents limit or its byte
-   limits is refused `QUOTA_EXCEEDED` with the unit it passes, checked against the org's
-   usage as this process last read it plus what its batches committed since, so the check
-   sends no statement ([quotas](content-shards.md#quotas)).
+   version, the keys of the stored versions the batch opens and the namespace's active holds
+   (`source_keys.batch_keys`; a mirror's are its namespace's, projected to their source
+   targets). A new source address's first key is made by one more statement. An entry that
+   deletes a held document, or drops a `source:<name>` tag a hold keeps it by, is refused
+   423 `LEGAL_HOLD`: a write's head drops every tag it does not name, and a head change
+   keeps the stored tags unless it names others. With the holds unreadable, or more active
+   than a build takes, every such entry is refused 503 `HOLDS_UNREADABLE`. An entry whose
+   key was not read, its source's keys deleted, is refused `DocumentErased` alone: a write's
+   sealing key, or the stored version's key a sealed head change or a carry of per-document
+   rows seals under. Then an entry that would take its org past its documents limit or its
+   byte limits is refused with the unit it passes (`QUOTA_EXCEEDED`, or `RATE_LIMITED` for
+   the bytes written in an hour), checked against the org's usage as this process last read
+   it plus what its batches committed since, so the check sends no statement
+   ([quotas](content-shards.md#quotas)).
 3. **Batch log.** The batch's row of `loom.content_batch_logs`, written and acknowledged
    before any shard insert ([the batch log](#the-batch-log)), each attempt only while the
    lease is held. A log that fails stops the batch with an error: while the cell's
    ClickHouse takes no write, writes stop and reads go on.
 4. **Rows.** In parallel, every one answered before the heads: the new versions' segments,
-   their postings, `chunk_terms` rows and `term_df` deltas (each version's delta under its
-   own deduplication token), the `vectors` rows reused from the document's live version by
-   input digest and the `embed_queue` rows of the other chunks, under each model the
-   namespace's directory row queues a chunk under (`model_switch.queued_models`), the row as
-   this process caches it at the batch, none for a document outside its org's embedding cap
-   ([the embedding drain](content-shards.md#the-embedding-drain)); the `metering` rows of
-   the namespace's counts of chunks without a vector ([unembedded
+   their postings and pairs, `chunk_terms` rows and `term_df` deltas (each version's delta
+   under its own deduplication token), the `vectors` rows reused from the document's live
+   version by input digest and the `embed_queue` rows of the other chunks, under each model
+   the namespace's directory row queues a chunk under (`model_switch.queued_models`), the
+   row as this process caches it at the batch, none for a document outside its org's
+   embedding cap ([the embedding drain](content-shards.md#the-embedding-drain)); the
+   `metering` rows of the namespace's counts of chunks without a vector ([unembedded
    chunks](content-shards.md#unembedded-chunks)), of its live documents and of the text
    bytes the batch writes, under the batch's token ([metering](content-shards.md#metering));
    the live versions' vectors are read at
    once; the `access_groups`, `access_members` and `access_principal_groups` rows of every
    group the batch names ([bitmaps](content-shards.md#bitmaps)); a `vector_codes` row for
    each `vectors` row and for each stored vector of a version the batch narrows, widens or
-   restores ([code rows](content-shards.md#code-rows)); and the per-document rows an entry
-   carries (`dataset_rows`, `held_keys`, `hold_waits`, `document_blobs`). A carry
-   (`Op.CARRY`) writes those rows alone, and no head, for a version of its document with any
-   head row, so a legal hold's kept keys and waits reach the batch log too. A new version's
+   restores ([code rows](content-shards.md#code-rows)); and the rows an entry carries
+   (`content_batch.CARRIED`): the per-document tables a version keeps, each sealed column
+   sealed under the version's document key ([sealing](content-shards.md#sealing)), a legal
+   hold's `held_keys` and `hold_waits`, and `document_blobs`. A carry (`Op.CARRY`) writes
+   those rows alone, and no head, for a version of its document with a head row (step 1), so
+   a legal hold's kept keys and waits reach the batch log too. A new version's
    `content_version` is the writer's clock in nanoseconds, past every version of its
    document that step 1 read a head row of, `withdrawn`, `taken_back` and `erased` ones too.
    Every earlier batch of the bucket is closed before step 1, so a write retried after its
@@ -284,6 +292,57 @@ which keeps the version's keys, address, revision and content hashes and nothing
 its row, and a scrub, a head row of the version in its state that sets only the person
 columns it names to `<erased>` ([erasure](content-shards.md#erasure)).
 
+## Knowledge writes
+
+`server/knowledge/app/content_documents.py` submits each knowledge write as a batch of its
+namespace's writers, built from what the Postgres commit (`pg_documents.commit`) takes: the
+loom.documents rows of one namespace, each over the content version its writer read, with
+the chunker's cut of each row that stores new text. No op calls it yet; the switch to
+content shards routes each knowledge write here. Each row is one entry:
+
+- a row with a cut writes a new version (`Op.WRITE`): its segments from the chunker's
+  windows, with their contexts and the row's hidden spans, the group its access list names
+  (`content_cutover.document_group`), the head's plain columns and sealed metadata as the
+  [cutover copy](content-shards.md#the-cutover-copy) builds them, the per-document rows it
+  carries and an upload's original, `document_blobs` rows of at most 64 MiB sealed under the
+  namespace's source-0 sealing subkey (`content_seal.seal_original`);
+- a row that keeps its text changes the head (`Op.METADATA`);
+- a tombstone deletes the version its writer read (`Op.DELETE`).
+
+An entry is refused as the Postgres commit refuses its row: `HeadMoved` for a head past the
+one read, before anything is sent; `DocumentErased`; 423 `LEGAL_HOLD` and 503
+`HOLDS_UNREADABLE` from step 2, which is the hold check, worded by what the row would do
+(delete or move the document, or drop its source tags); `QUOTA_EXCEEDED`, or 429
+`RATE_LIMITED` for the bytes an org may write in an hour
+([quotas](content-shards.md#quotas)). A refusal of one row leaves the call's other rows
+written, where the Postgres transaction writes all or none, so `commit` answers the error of
+each refused row by its address, and the op answers each beside the rows written.
+
+`restore` makes a deleted head's version live again with its stored segments and group, so
+step 4 indexes them and codes its kept vectors. `move` writes the copy in the target
+namespace, then the tombstone in the source, two batches: a crash between them leaves two
+copies and never none, and a rerun reads the copy's head and moves again. A tombstone
+refused with nothing of it sent (`HeadMoved`, `DocumentErased`, `LEGAL_HOLD`,
+`HOLDS_UNREADABLE`, or `ERASURE_RUNNING` for the source's namespace) takes the copy back,
+as main's move does, and the delete and its take-back run to their end however the caller
+ends meanwhile. A source erased meanwhile, or whose namespace an erasure is dropping
+(`ERASURE_RUNNING`), gets each version the move wrote erased (`Op.ERASE`), so the
+[masking pass](content-shards.md#the-masking-pass) deletes its rows, which hold the erased
+text; any other refusal takes the copy back (`Op.TAKE_BACK`) while it is still the
+document's head, its rows left on the shard unserved. The address then has no head, as on
+main, whose take-back deletes the Postgres head. `carry` writes a stored version's
+per-document rows alone.
+
+A source's sync turn passes its `sync_entries` rows (`shard_sync.entry_rows`) with its
+document rows, as an entry of their own (`Op.SYNC`) beside the first row, which its batch
+inserts after its heads (step 7) whatever the rows' refusals; a turn that changed only its
+maps sends them alone (`sync_turn`). The turn writes its cursor head with `shard_sync.put`
+once the batch answered ([sync state](content-shards.md#sync-state)).
+`shard_heads.head_lists` and `head_lists_with_metadata` answer `documents.committed_lists`
+and `committed_lists_with_parts` with the same signatures. `loom authority migrate` writes
+a ClickHouse-authority deployment's documents onto shards through these batches once the
+switch routes the ops here.
+
 ## Embedding
 
 The embedding drain ([content shards](content-shards.md#the-embedding-drain)) returns each
@@ -315,8 +374,11 @@ next check.
 
 ## A change of bucket count
 
-`content_writer.change_buckets` changes a namespace's writer-bucket count while its writers
-are stopped:
+`content_writer.change_buckets` (`loom content buckets`) changes a namespace's writer-bucket
+count while its writers are stopped. Before it stops any, it refuses a count the namespace's
+shard entries cannot take and a namespace with an unfinished
+[move](content-shards.md#moving-a-namespace) (`content_directory.bucket_plan`), as its dry
+run does:
 
 1. It takes every writer lease of the namespace at once, each by a [handover](#leases) on
    request, or after the full wait from a holder that does not answer or whose stop fails,
@@ -328,8 +390,8 @@ are stopped:
    released lease row for each bucket that has none
    (`content_directory.set_writer_buckets`). A document never changes shard: each shard
    entry's first and last key must fall on a bucket edge of both counts
-   (`content_directory.bucket_change`). Only an `active` namespace changes, and only to
-   another count.
+   (`content_directory.bucket_change`). Only an `active` namespace with no unfinished
+   [move](content-shards.md#moving-a-namespace) changes, and only to another count.
 4. Only then does it release the old buckets' leases.
 
 A bucket's next holder starts above every epoch of its namespace on the shard
@@ -368,9 +430,10 @@ insert (`prev_landed`). A holder that ends an epoch writes a `closing` row with 
 batch's outcome. A replay reads one (namespace, writer bucket) since a time in one statement
 (`batch_logs.since`).
 
-The table carries `(org_id, ns_id)` and no identity strings, the one exception to the
-identity tuple on every row: a batch holds many documents' rows, each with its own identity
-tuple in the payload, as the shard row it replays carries it.
+The table carries `(org_id, ns_id)` and the org's name, and no other identity strings, the
+one exception to the identity tuple on every row: a batch holds many documents' rows, each
+with its own identity tuple in the payload, as the shard row it replays carries it. A move
+of the org between cells finds its rows by `org` ([moving an org](cells.md#content-shards)).
 
 The insert is a waited async insert (`quorum_async_insert_settings`): it returns once the
 part holding the row is written, by a majority of the replicas on a replicated service, and

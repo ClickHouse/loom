@@ -413,7 +413,7 @@ def test_a_reflection_is_written_for_the_org_of_its_pair(
             return [neg]
 
         async def query_one(self, sql: str, params: Any) -> Any:
-            return pos
+            return pos if "q" in params else None  # the neighbour; no fact holds the key
 
     class _LLM:
         async def complete(self, *a: Any, **k: Any) -> Any:
@@ -1327,7 +1327,10 @@ def test_a_batch_embed_refuses_before_reading_the_cache(metered, monkeypatch, pr
         else gemini_mod.GeminiEmbedder(model="gemini-embedding-001", dim=8, api_key="k")
     )
     with pytest.raises(customer.Unattributed):
-        asyncio.run(embedder._embed_many_raw(["text"]))
+        if isinstance(embedder, embed_mod.OpenAIEmbedder):  # its cache's model is the call's
+            asyncio.run(embedder._embed_many_raw(["text"], embedder.model_name))
+        else:
+            asyncio.run(embedder._embed_many_raw(["text"]))
 
 
 def test_settings_refuse_a_feature_header_without_the_customer_header(monkeypatch) -> None:

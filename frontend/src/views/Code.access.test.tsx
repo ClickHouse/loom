@@ -577,8 +577,8 @@ describe("AccessTab for a caller with no row on the repository", () => {
     useStore.setState({ myNamespaces: null });
   });
 
-  // An org or platform admin's own reach covers no repository above viewer
-  // (`authz._reach_covers`): a platform admin reads the readers and manages nothing.
+  // An org admin's own reach covers no repository above viewer (`authz._reach_covers`), and
+  // platform_admin gives no reach: a platform admin reads the readers and manages nothing.
   it("offers a platform admin none of a maintainer's controls, and sends nothing", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "pat", org: "dev", roles: ["PLATFORM_ADMIN"], reads_org: true },
@@ -665,7 +665,14 @@ describe("AccessTab for a caller with no row on the repository", () => {
   // other admin op there: the join rule, the settings and the retirement stay a maintainer's.
   it("offers an org admin's own token the readers' controls, and no other maintainer control", async () => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "olga", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
+      whoami: {
+        authenticated: true,
+        subject: "olga",
+        org: "dev",
+        roles: ["ORG_ADMIN"],
+        reads_org: true,
+        org_reach: true,
+      },
       myNamespaces: noRow(),
     });
     render(<AccessTab id={{ org: "dev", namespace: "code-app" }} repo={repo} />);

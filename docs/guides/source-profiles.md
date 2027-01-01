@@ -647,13 +647,15 @@ change still strips text and reads blocks over the whole stored text, so the pre
 list fewer strips and blocks than a write under the change gives, such as a block
 written as an HTML comment, with the links and facet values that block gives. A range
 check in a preview reads the highest number among the sampled items you can read. Of a
-mirrored source, the sample is the first 200 copies your listing of the source shows
-you, newest written first; of any other source, a stable sample of up to 200 items you
-can read. An item written again or deleted while the dry run plans it is left out. A dry
-run leaves a [read receipt](../architecture/read-receipts.md) of each item it lists, as
-a read of the item would. Each listed item names its `source_class`, and over MCP what
-the preview quotes of a copied item (its title, matches and the text around them, keys,
-facet values, stripped passages and block authors) is fenced as the item's own text is
+mirrored or observed source, the sample is the first 200 copies your listing of the
+source shows you, newest written first; of any other source, the first 200 items you
+can read in a stable order, looked for past the items you cannot read among the first
+2,000 of the source's stored items in that order. An item written again or
+deleted while the dry run plans it is left out. A dry run leaves a [read
+receipt](../architecture/read-receipts.md) of each item it lists, as a read of the item
+would. Each listed item names its `source_class`, and over MCP what the preview quotes
+of a copied item (its title, matches and the text around them, keys, facet values,
+stripped passages and block authors) is fenced as the item's own text is
 ([provenance](../features/provenance.md#copied-text-reaching-a-model)). A writer of the
 namespace may preview a change, and a namespace administrator applies it. A refused rule
 names its place, such as `profile.links[1].relation`. A change that sends neither
@@ -733,22 +735,28 @@ the start.
 Open Review queue → **Link audits**, pick the extractor and label each sample. A sample
 shows the text that matched, with the item it was found in, the relation and both ends.
 **Skip** leaves a sample for later. The header shows the counts, the interval and, while
-the version's links are leads, how many more correct labels would make them strong. A
-shipped rule below the floor needs only enough to lift its share of correct labels to
-the floor, fewer than a pass needs. A sample whose item no longer holds the
-match shows no text and offers only **Skip**, and no later draw shows it again; nor does
-one whose item was deleted. The server refuses a label of a sample whose item changed
-after the draw (409 `audit_sample_stale`): a card whose label is refused so, or whose
-sample is gone, leaves without a skip, and a later draw cuts a changed one again from the
-item's text when the match is still there. Only items you can read are sampled.
+the version's links are leads, how many more correct labels the samples you can read would
+need to pass. It shows no number where your own labels would make the links strong: an
+inline rule's labels that pass, or a shipped rule's that are not below the floor, none
+included. The counts, the interval and that number are of the samples you can read.
+Whether the links are strong or leads, and whether the version is below the floor, are
+decided over every label of the version, including labels on items you cannot read, so
+they can differ from what your interval shows. A shipped rule below the floor needs only
+enough to lift its share of correct labels to the floor, fewer than a pass needs. A sample
+whose item no longer holds the match shows no text and offers only **Skip**, and no later
+draw shows it again; nor does one whose item was deleted. The server refuses a label of a
+sample whose item changed after the draw (409 `audit_sample_stale`): a card whose label is
+refused so, or whose sample is gone, leaves without a skip, and a later draw cuts a
+changed one again from the item's text when the match is still there. Only items you can
+read are sampled.
 
-Fix an extractor below the floor by narrowing its pattern or adding a validator, check
-the change with a dry run and apply it with a new `version`; a shipped rule is narrowed by
+Fix an extractor below the floor by narrowing its pattern or adding a validator, check the
+change with a dry run and apply it with a new `version`; a shipped rule is narrowed by
 holding it inline, under its id, at a version above the shipped one. The admins' worklist
-lists each version that serves leads (`loom worklist --kind extractor_audit_due`), and
-`knowledge.source.list` shows each extractor's `serving`, `labels`, `lower_bound` and
-`labels_to_promote` to an administrator. `sample` and `label` take a person's own
-`loom login` session; an agent's or a service token gets 403 `person_only`. From a
+lists each version that serves leads (`loom worklist --kind extractor_audit_due`) as
+`undecided` or `below_floor`, and `knowledge.source.list` shows each extractor's `serving`
+to an administrator; neither shows a count of labels. `sample` and `label` take a person's
+own `loom login` session; an agent's or a service token gets 403 `person_only`. From a
 terminal, read the counts, draw five samples, and label one by the `sample_id` the draw
 answered:
 
@@ -771,9 +779,9 @@ rule; in **Extractors** it also offers each rule Loom ships that the profile doe
 name, added by its id, and in **Facets** a template of each rule kind. **Container**
 holds one rule, and removing it clears the key. **Content** also lists the extractors
 the stored profile runs, with what each matched, linked and dropped since its version
-first ran and the items its scan read in part, and for an administrator how its links
-are read, its labels, its lower bound and the correct labels it still needs, with
-**Audit links** on each one. **Dry run** sends only the keys you changed, and its
+first ran and the items its scan read in part, and for an administrator whether its
+links are read as strong or as leads, with **Audit links** on each one, which opens its
+counts on Review queue → Link audits. **Dry run** sends only the keys you changed, and its
 preview marks each match in its context with its outcome and lists each item's **Keys**,
 with "+N more" past the 20 listed, and says how many items the apply would re-derive;
 **Apply** is enabled once a dry run of exactly those changes succeeded, and any edit asks
@@ -835,15 +843,15 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/knowledge.source.update" \
        "profile": {"links": [{"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}]}}'
 ```
 
-The answer holds `preview`. The same call without `dry_run` answers `profile` with the
-stored version, its digest and whether it changed. A server that does not run profiles
-yet writes nothing for either call: it refuses the dry run with 422 `UNKNOWN_ARGUMENT`,
-naming `dry_run` and `profile` in `ignored_args`, and reads the apply as an update that
-names no change, which it refuses (403 for a writer, 422 `BAD_CONFIG` for an
-administrator). Such a server stores a source that `knowledge.source.add` registers
-without its profile and names `profile` in `ignored_args`;
-`loom knowledge source add --profile-file` then exits 1 with the command that sets the
-profile after the upgrade.
+The answer holds the source's name and `preview`, and nothing of its registration. The
+same call without `dry_run` answers `profile` with the stored version, its digest and
+whether it changed. A server that does not run profiles yet writes nothing for either
+call: it refuses the dry run with 422 `UNKNOWN_ARGUMENT`, naming `dry_run` and
+`profile` in `ignored_args`, and reads the apply as an update that names no change,
+which it refuses (403 for a writer, 422 `BAD_CONFIG` for an administrator). Such a
+server stores a source that `knowledge.source.add` registers without its profile and
+names `profile` in `ignored_args`; `loom knowledge source add --profile-file` then
+exits 1 with the command that sets the profile after the upgrade.
 
 ## Recipes
 

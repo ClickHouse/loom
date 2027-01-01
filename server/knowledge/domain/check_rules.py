@@ -113,6 +113,9 @@ class Place:
     line: int = 0
     group: int = 0  # near_duplicate_sections: places of one group are near-identical
     boilerplate: bool = False  # the group is shared boilerplate: listed, never counted
+    # the name that stores the record `section_key` is named through: the report's
+    # namespace, or its derived shadow for a labelled document's place
+    namespace: str = ""
 
 
 class CursorError(ValueError):
@@ -278,7 +281,9 @@ def precision(rows: Iterable[PartCount], *, open_old: int = 0) -> PrecisionFold:
     """Fold a repository's closed parts. A part the code had returned to when it closed is
     counted as `returned` of its channel and enters no ratio, whatever closed it. A moved
     part counts under its state alone. A confirm counts by who confirmed: an agent (a
-    person through the CLI without a terminal is stored as one) or a person."""
+    person through the CLI without a terminal is stored as one) or a person. A `replaced`
+    close counts under no closer: its closer is the replacer's writer, and a close event
+    names no edge by which to tell whether the caller reads the replacer."""
     fold = PrecisionFold(open_old=open_old)
     for row in rows:
         if row.how in CONFIRM_CLOSES:
@@ -292,7 +297,8 @@ def precision(rows: Iterable[PartCount], *, open_old: int = 0) -> PrecisionFold:
             continue
         kinds: list[tuple[Dimension, str]] = [("state", row.state)]
         if row.state != "moved":
-            kinds += [("channel", row.channel), ("closer", row.closer)]
+            kinds.append(("channel", row.channel))
+            kinds += [("closer", row.closer)] if row.how != "replaced" else []
             kinds += [("def_kind", row.def_kind)] if row.def_kind else []
             if row.state == "changed" and row.change_kind in _CHANGE_KINDS:
                 kinds.append(("change_kind", row.change_kind))

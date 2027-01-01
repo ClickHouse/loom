@@ -12,14 +12,14 @@ row for a sealed head change; a version whose source key nothing keeps gets no r
 erased. The embedding drain embeds a held version's queued chunks after the erasure, through
 either hold's key, and ends the unheld version's. A held step cut after its key transaction
 runs again to the same end. A user erasure skips a held document with a `hold_waits` row and
-the release leg runs it once the hold is released. A restore from a backup taken before
-those erasures brings the wait and the `held_keys` row back from the batch logs and ends the
-unheld versions again. The masking pass reads no holds and masks a held namespace as any
-other, which leaves what a reader opens. Holds that name more targets than one form field
-carries keep and erase as a few do, and tens of thousands of targets run each statement
-under a memory cap. Holds that cannot be read stop every step, which leaves the namespace as
-it was. The release leg reads the holds let go in key order from the one its start picks,
-wrapping round to the first."""
+the release leg runs it once the hold is released, and runs more waits of a namespace than
+its page in one pass. A restore from a backup taken before those erasures brings the wait
+and the `held_keys` row back from the batch logs and ends the unheld versions again. The
+masking pass reads no holds and masks a held namespace as any other, which leaves what a
+reader opens. Holds that name more targets than one form field carries keep and erase as a
+few do, and tens of thousands of targets run each statement under a memory cap. Holds that
+cannot be read stop every step, which leaves the namespace as it was. The release leg reads
+the holds let go in key order from the one its start picks, wrapping round to the first."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ from server.core import ch, content_directory, leases, pg
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.erasure.app import content_masking
-from server.erasure.store import key_retirement
+from server.erasure.store import content_passes, key_retirement
 from server.erasure.workers import content_key_retire
 from server.knowledge.app import (
     content_erasure,
@@ -233,7 +233,7 @@ async def test_a_source_and_a_repository_hold_keep_their_documents_through_an_er
     assert [s for _, s in await _newest(entry, HELD)] == ["superseded", "live"]
     assert [s for _, s in await _newest(entry, FREE)] == ["erased"]
     [erased] = [h for h in await _heads(entry, FREE) if h.state == "erased"]
-    assert {c: erased.row[c] for c in cb.ERASED_COLUMNS} == {**cb.ERASED_COLUMNS, "enc": b""}
+    assert {c: erased.row[c] for c in cb.ERASED_COLUMNS} == cb.ERASED_COLUMNS
 
     # A direct write after the erasure takes the next key number and reads under it.
     assert await cw.submit(entry, [_write(entry, LATER, "written after")]) == [None]
@@ -452,6 +452,51 @@ async def test_a_user_erasure_skips_a_held_document_until_the_release_runs_it(
     assert await shard.query_all(f"SELECT done FROM {waits}", ids) == []
 
 
+async def test_a_release_runs_more_waits_of_a_namespace_than_a_page_in_one_pass(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More waiting rows of a namespace on one shard than `content_hold_release_page`, which
+    the leg reads a page at a time, round from one it draws: a pass with time runs the user
+    step on each and writes each wait's done row, and the pass after it finds none."""
+    page = 2
+    monkeypatch.setattr(settings, "content_hold_release_page", page)
+    entry = await _namespace("ch-waits")
+    org = entry.org
+    held = [f"doc://drive/plan-{n}" for n in range(5)]
+    writes = [
+        _write(entry, uri, f"ann's plan {n}", user_id="ann", tags=[source_tag("drive")])
+        for n, uri in enumerate(held)
+    ]
+    writes.append(_write(entry, FREE, "ann's notes", user_id="ann"))
+    assert await cw.submit(entry, writes) == [None] * len(writes)
+    # The namespace has one writer bucket, so one shard holds its five waits, over a page.
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    await _place(org, 1, Target("source", "drive"))
+    saga = str(uuid.uuid4())
+    assert await content_erasure.erase_user(org, "ann", ["ann"], saga=saga) == 1
+
+    async def done_rows() -> list[int]:
+        """The namespace's waits: the `done` of each one's newest row."""
+        rows = await shard.query_all(
+            "SELECT done FROM hold_waits FINAL WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64}",
+            {"o": entry.org_id, "n": entry.ns_id},
+        )
+        return [int(r["done"]) for r in rows]
+
+    assert await done_rows() == [0] * len(held)
+    # While the hold is active the leg runs nothing.
+    assert await _finish() == 0
+
+    await _release(org, 1)
+    result = content_holds.Released()
+    await content_erasure.finish_waits(result, FOREVER)
+    assert (result.waits, result.left, result.failed, result.unreadable) == (5, False, [], 0)
+    assert await done_rows() == [1] * len(held)
+    for uri in held:
+        assert [s for _, s in await _newest(entry, uri)] == ["erased"]
+    assert await _finish() == 0
+
+
 async def test_holds_that_name_more_targets_than_one_field_carries_keep_and_erase_as_few_do(
     shards: Shards,
 ) -> None:
@@ -643,8 +688,8 @@ async def _finish() -> int:
 
 
 async def _version_rows(c: ch.ContentShardClient, entry: Any, uri: str, version: int) -> int:
-    """The document version's chunk terms and postings, which masking deletes once a version
-    is superseded."""
+    """The document version's chunk terms and postings, which the masking pass and its daily
+    step delete once a version is superseded."""
     key = {"o": entry.org_id, "n": entry.ns_id, "v": version}
     by_key = "org_id = {o:UInt64} AND ns_id = {n:UInt64} AND content_version = {v:UInt64}"
     terms = await c.query_one(
@@ -684,6 +729,7 @@ async def test_the_masking_pass_masks_a_held_namespace_as_any_other(shards: Shar
 
     result = content_masking.Result()
     await content_masking.mask_shard(shard_id, result)
+    assert await content_masking.mask_postings(c, shard_id, await content_passes.now(c)) == 1
     assert result.namespaces >= 1
     assert not await _version_rows(c, entry, HELD, old.content_version)
     assert await _segments(c, entry, HELD, old.content_version) == 1

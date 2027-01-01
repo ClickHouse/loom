@@ -68,8 +68,7 @@ def _bot(*, isolates: bool = False) -> AuthInfo:
 
 
 async def _open() -> str:
-    """The run record's gate, open as for a current fleet, without the deployment-wide key
-    the real gate stores: this process sends no heartbeat."""
+    """The run record's gate, open as for a current fleet: this process sends no heartbeat."""
     return "open"
 
 

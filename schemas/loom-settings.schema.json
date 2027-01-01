@@ -786,7 +786,7 @@
         "ch_caller_shaped_max_execution_s": {
           "default": 30.0,
           "type": "number",
-          "description": "Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so the loom_reader profile's cap applies."
+          "description": "Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so a read run as the reader user takes the loom_reader profile's cap. It also bounds run.reliance's receipt read, which runs as ch_user under no other ceiling of this group and no profile cap: at 0 that read has only ch_timeout_read_s, and no bound when that is 0 too."
         },
         "ch_caller_shaped_max_memory_bytes": {
           "default": 4000000000,
@@ -807,7 +807,7 @@
           "default": "default",
           "pattern": "^[A-Za-z0-9_.-]*$",
           "type": "string",
-          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name, and an org deletion reads every replica's cache of a dedicated warehouse it drops there, waiting on a service that does not know the name rather than read one replica. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold."
+          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name, the compaction pass counts the writer replicas that answer there, and an org deletion reads every replica's cache of a dedicated warehouse it drops there, waiting on a service that does not know the name rather than read one replica. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold. A failed knowledge write waits for its unanswered sends on every replica of this cluster, and on self-hosted ReplicatedMergeTree reads whether its document landed on each of them. On a replicated or Shared ClickHouse the write keeps its chunks, with a warning, when this is '' or a name the server does not know, a cluster of more than one shard, or on ReplicatedMergeTree one that lists fewer replicas than Loom's tables have (`default` on ClickHouse Cloud lists every replica)."
         },
         "ch_database": {
           "default": "loom",
@@ -833,7 +833,7 @@
         "ch_log_comment_statement_digest": {
           "default": false,
           "type": "boolean",
-          "description": "Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment` (\"<op> <request_id>\"), so query_log rows group by shape. A statement that carries a secret, or one run as the analyst, gets its shape alone. Off by default: readers that split log_comment on spaces gain tokens."
+          "description": "Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment` (\"<op> <request_id> <call tag>\"), so query_log rows group by shape. A statement that carries a secret, or one run as the analyst, gets its shape alone. Off by default: readers that split log_comment on spaces gain tokens."
         },
         "ch_pool_maxsize": {
           "default": 64,
@@ -870,7 +870,7 @@
         "ch_read_your_writes_window_s": {
           "default": 20.0,
           "type": "number",
-          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way, and under Postgres so do the conversation reads after a tombstone of its turns landed. Under Postgres a memory search reads no window: its gap read decides, and it reads sequentially only when an unconfirmed marker stands or it waited for a namespace past the overlay's cap. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
+          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way, and under Postgres so do the conversation reads after a tombstone of its turns landed. Under Postgres a memory search reads no window: its gap read decides, and it reads sequentially only when an unconfirmed marker stands or it waited for a write it did not overlay. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
         },
         "ch_reader_user": {
           "default": "",
@@ -2219,7 +2219,7 @@
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Missing and stale paths ingested per run, the missing ones first; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
+          "description": "Missing and stale paths ingested per run, the missing ones first; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off, and the orphan and oversize paths a scan retires."
         },
         "code_reconcile_interval_seconds": {
           "default": 3600,
@@ -2850,7 +2850,7 @@
           "default": 30,
           "minimum": 0,
           "type": "integer",
-          "description": "Maximum lines in the full body of the leading search place. 0 = omit the full body."
+          "description": "Maximum lines of extra source in an MCP search place: a full body, or the excerpt around a statement of a named function. 0 = no extra source."
         },
         "code_search_places_token_budget": {
           "default": 600,
@@ -3316,10 +3316,10 @@
         },
         "content_compaction_interval_hours": {
           "default": 24,
-          "maximum": 720,
+          "maximum": 336,
           "minimum": 1,
           "type": "integer",
-          "description": "Hours between the starts of the compaction passes on content shards, and within which a pass rewrites a shard's masked rows out of its parts (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to 720 hours. Read at each look."
+          "description": "Hours between the starts of the compaction passes on content shards, and within which a pass rewrites a shard's masked rows out of its parts (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to 720 hours. The setting takes at most 336 hours, so two intervals and two days fit in the 30-day TTL of the masking runs' keys that the daily step reads once an interval: a shard whose step one pass missed loses none. Read at each look."
         },
         "content_compaction_part_batch": {
           "default": 64,
@@ -3553,6 +3553,44 @@
           "type": "integer",
           "description": "Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends."
         },
+        "content_move_check_attempts": {
+          "default": 3,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The times a move copies an insert-time range again when its check still finds source rows the target lacks; past them the run stops and a run started again goes on from its last finished step. Read at each range."
+        },
+        "content_move_native_port": {
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The native protocol port a move's copy reads the source shard's writer service at, when the target's is another service; 0 derives it from the service's HTTP port, 9440 for 8443 (TLS) and 9000 otherwise. Read at each move."
+        },
+        "content_move_postings_rows": {
+          "default": 20000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The `postings` or `pair_postings` rows of a content namespace a move copies in one statement, a range in the order of their key that ends at the key the source reads that many rows on: the copy holds the hash of each target row of its range in memory, about 16 bytes a row. Read at each range; the default is an estimate."
+        },
+        "content_move_range_seconds": {
+          "default": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "The insert-time span of a content namespace's rows a move copies and checks in one statement a table, from the source shard to the target (docs/architecture/content-shards.md#moving-a-namespace). Read at each range; the default is an estimate."
+        },
+        "content_move_statement_seconds": {
+          "default": 3600,
+          "minimum": 10,
+          "type": "integer",
+          "description": "The deadline of each statement of a content namespace's move: a range's copy or check, the read of where a postings range ends, a whole table's copy. Read at each statement; the default is an estimate."
+        },
+        "content_move_term_df_rows": {
+          "default": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The `term_df` rows, one a (term, level), a split reads at once from its target at the flip and inserts negated on its source, so the source's counts leave out the buckets it moved (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). Read at each page; the default is an estimate."
+        },
         "content_org_lists_state_ttl_s": {
           "default": 60.0,
           "exclusiveMinimum": 0,
@@ -3570,7 +3608,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Text bytes one org's content writers may write in a UTC hour: a write that adds text is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's own bytes pass it. 0: no limit."
+          "description": "Text bytes one org's content writers may write in a UTC hour: a write that adds text is refused with RATE_LIMITED, until the hour turns, once what the org wrote in the hour and the write's own bytes pass it. 0: no limit."
         },
         "content_org_tree_beam": {
           "default": 4,
@@ -3589,7 +3627,7 @@
         "content_probe_table": {
           "default": "{\"lists\": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], \"slope\": 0.75, \"shares\": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], \"slices\": [[1, 1.0], [3, 0.89], [6, 0.85], [12, 0.81]], \"coarse\": 64}",
           "type": "string",
-          "description": "JSON: the IVF lists a search probes in a slice (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a lone slice read whole, interpolated in log space and grown at `slope` past its ends; `shares` and `slices`: [x, factor] on them by the caller's readable share and by the slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at shares down to 0.1; the factors below it are estimates."
+          "description": "JSON: the IVF lists a search probes in a slice (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a lone slice read whole, interpolated in log space, held at the first point's probes below it and grown at `slope` past the last; `shares` and `slices`: [x, factor] on them by the caller's readable share and by the slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at shares down to 0.1; the factors below it are estimates."
         },
         "content_quota_read_seconds": {
           "default": 3600.0,
@@ -3691,7 +3729,7 @@
           "default": 4.0,
           "minimum": 0,
           "type": "number",
-          "description": "Residual standard deviations of the code score's fit to the int8 score that the best unrescored candidate is given: rescoring stops once that estimate is less than the 10th rescored score. A calibration of the codes' error against int8."
+          "description": "Residual standard deviations of the code score's fit to the int8 score that the best unrescored candidate is given: rescoring stops once the rounds have sent the search's fusion depth and that estimate is less than the 10th rescored score. A calibration of the codes' error against int8."
         },
         "content_rescore_round": {
           "default": 200,
@@ -3703,14 +3741,14 @@
           "default": 67108864,
           "minimum": 1,
           "type": "integer",
-          "description": "Logged payload bytes a content shard's restore reads at once while it replays a namespace, shared by its writer buckets, and holds of the batches it decided before it inserts what the shard lacks of them; a read or a page passes this by at most one batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and the heads of the batches whose outcome no record names; a parsed batch takes several times its payload. Read at each namespace; the default is an estimate."
+          "description": "Logged payload bytes a content shard's restore reads at once while it replays a namespace, shared by its writer buckets, and holds of the batches it decided before it inserts what the shard lacks of them; a read or a page passes this by at most one batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and the heads of the batches whose outcome no record names; a parsed batch takes several times its payload. Each namespace the restore brings back at once holds its own. Read at each namespace; the default is an estimate."
         },
         "content_restore_page_rows": {
           "default": 100,
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Batch log rows a content shard's restore reads at once while it replays a namespace (docs/architecture/content-shards.md#restore), shared by its writer buckets as content_restore_page_bytes is: each bucket holds the rows it read until their batches are decided. One row is one batch, whose size no setting bounds. Read at each namespace; the default is an estimate."
+          "description": "Batch log rows a content shard's restore reads at once while it replays a namespace (docs/architecture/content-shards.md#restore), shared by its writer buckets as content_restore_page_bytes is: each bucket holds the rows it read until their batches are decided. One row is one batch, whose size no setting bounds. Each namespace the restore brings back at once (knowledge_content_recount_now_concurrency) reads its own. Read at each namespace; the default is an estimate."
         },
         "content_restore_queue_page_rows": {
           "default": 10000,
@@ -3736,6 +3774,18 @@
           "default": true,
           "type": "boolean",
           "description": "Whether a content search runs the glossary leg when its request sends no `glossary` (docs/architecture/content-shards.md#the-glossary-leg): on, each one scores a matched governed definition's other names as its term's words in its lexical leg; off, only a request that sends `glossary: true` does. On: on a measured corpus the leg raised alias recall@10 from 0.15 to 0.39 and kept canonical recall@10 (0.79 to 0.82)."
+        },
+        "content_shard_chunks": {
+          "default": 1000000000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Chunks a content shard holds: an org whose chunks pass a tenth of them while it has chunks on pooled shards is reported for dedicated shards by `loom content status`, and by `loom doctor` while it has none (docs/architecture/content-directory.md#dedicated-shards), and a namespace that holds more of them on one shard is reported by both to spread over shards (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). The default is an estimate, not yet measured on a shard."
+        },
+        "content_shard_target_bytes": {
+          "default": 3675000000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Bytes a content shard is registered to hold when `loom content shard add` names no `--target-bytes`: placement weighs the bytes it stores against them (docs/architecture/content-directory.md#placement-at-creation). The default, 10^9 chunks at 3,675 B a chunk, is an estimate, not yet measured on a shard."
         },
         "content_shared_read_budgets": {
           "default": 4.0,
@@ -4265,6 +4315,81 @@
           "type": "number",
           "description": "Seconds an embedding call and its retries may take before it fails PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout (http_client_timeout_s, or llm_request_timeout_s on Bedrock)."
         },
+        "embedding_route_allow_loopback_http": {
+          "default": false,
+          "type": "boolean",
+          "description": "True lets a platform admin admit a loopback host (a range inside 127.0.0.0/8) for one org's embedding route, reached over plain http: for development and the integration suite only."
+        },
+        "embedding_route_breaker_failures": {
+          "default": 3,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Failed calls in a row that open an embedding route's breaker in a process: nothing is sent to the route while it is open. As many searches' queries in a row the route does not answer in their short wait send that process's searches to the deployment's embedder for embedding_route_breaker_open_s."
+        },
+        "embedding_route_breaker_open_s": {
+          "default": 30.0,
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "number",
+          "description": "Seconds an embedding route's breaker stays open before one call tries the route again."
+        },
+        "embedding_route_connect_timeout_s": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "type": "number",
+          "description": "Seconds an embedding route's connection has to open."
+        },
+        "embedding_route_job_timeout_s": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "type": "number",
+          "description": "Seconds a background job's call to an embedding route may take, with no retry."
+        },
+        "embedding_route_max_concurrency": {
+          "default": 32,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most calls at once one Loom process sends an org's embedding route; an org admin picks its route's own number from 1 to this."
+        },
+        "embedding_route_min_cosine": {
+          "default": 0.99,
+          "maximum": 1.0,
+          "minimum": 0.5,
+          "type": "number",
+          "description": "An org's embedding route (org.set_embedding_endpoint, docs/architecture/ embedding-routes.md): the least cosine each verification canary's vector from the org's endpoint must reach against the deployment embedder's vector of the same text."
+        },
+        "embedding_route_recheck_interval_s": {
+          "default": 3600.0,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "number",
+          "description": "Seconds between the re-verifications of every embedding route against the deployment's vectors; a queued model change, or a content model switch, re-verifies at once. A route that fails serves nothing until one passes."
+        },
+        "embedding_route_reply_buffer_mb": {
+          "default": 256,
+          "maximum": 4096,
+          "minimum": 4,
+          "type": "integer",
+          "description": "Megabytes of reply buffers one process gives the calls to every org's embedding route at once, each up to about 3.2 MB: 256 runs at most 83 route calls at once."
+        },
+        "embedding_route_request_timeout_s": {
+          "default": 10.0,
+          "exclusiveMinimum": 0,
+          "maximum": 120,
+          "type": "number",
+          "description": "Seconds a request's call to an embedding route may take, with no retry."
+        },
+        "embedding_route_scope_refresh_s": {
+          "default": 30.0,
+          "maximum": 300,
+          "minimum": 1,
+          "type": "number",
+          "description": "Seconds a process keeps its copy of which namespaces of a routed org the route may carry: its repositories, and the namespaces whose own admin opted them in. A new repository leaves the route's scope in another process within it, and an opt-out stops routing there within it."
+        },
         "embedding_send_dimensions": {
           "default": false,
           "type": "boolean",
@@ -4451,7 +4576,7 @@
         "erasure_mutation_wait_s": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation."
+          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations until every replica lists it done); past it the saga fails naming the mutation. A wait inside a worker pass ends a minute before the worker pass's deadline at the latest, without counting the attempt, so in the erasure recovery worker a value over about 840 has no effect."
         },
         "erasure_preview_org_max_namespaces": {
           "default": 100000,
@@ -5072,7 +5197,7 @@
           "maximum": 10000,
           "minimum": 1,
           "type": "integer",
-          "description": "How many of each leg's best a content search fuses by reciprocal rank, whatever the number of rescoring rounds (docs/architecture/content-shards.md#a-content-search)."
+          "description": "The least of each leg's best a content search fuses by reciprocal rank, whatever the number of rescoring rounds: it fuses three times the page, at least 20, when that is more, as knowledge.search does. The vector leg sends at least as many to rescoring, up to `content_rescore_limit`, and the lexical leg fuses at most the C candidates it completes (docs/architecture/content-shards.md#a-content-search)."
         },
         "knowledge_content_grep_candidates": {
           "default": 1000,
@@ -5122,6 +5247,13 @@
           "maximum": 1,
           "type": "number",
           "description": "The share of a search scope's chunks above which a query term draws no lexical candidates on content shards: the leg reads none of its postings, and its IDF stays in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_pair_reads": {
+          "default": 6,
+          "maximum": 12,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Reads of the query's adjacent-term pairs one shard's candidate statement holds, fewer when its words leave less room under the parse limits; 0 reads none (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_lexical_postings_per_term": {
           "default": 16384,
@@ -5176,6 +5308,13 @@
           "minimum": 600,
           "type": "integer",
           "description": "Seconds between passes of the recount that corrects the term counts of each content namespace marked after a retried or lost count write (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_now_concurrency": {
+          "default": 8,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Statements a content restore runs at once across its namespaces, and term ranges a split's or a cutover's recount reads at once. In a restore, a namespace's steps hold one slot, and during its term_df recount each of its term ranges holds one instead. At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. A restore brings back at most LOOM_PG_POOL_MAX_SIZE namespaces at once, each holding one pooled Postgres connection at a time. The restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones its recount takes about 5 hours and slows the shard's other writes (docs/architecture/content-shards.md#restore)."
         },
         "knowledge_content_recount_pass_seconds": {
           "default": 3600,
@@ -6031,7 +6170,7 @@
           "default": 1000,
           "minimum": 10,
           "type": "integer",
-          "description": "A page of a mirrored Drive source's permission feed in a content namespace gives each corpus the source reads (each shared drive item's, and the account's own for its other items) an even share of this many changes, at least 1, and reads it up to the request that passes the share: at most the share and one request's 1,000 from each corpus."
+          "description": "A page of a mirrored Drive source's permission feed in a content namespace gives each corpus the source reads (each shared drive item's, and the account's own for its other items) an even share of this many changes, at least 1. Each request asks for one more than the share, at most 1,000, so a corpus gives at most twice its share and one more. A drain whose first page's own list reads do not fit its time halves the feed's page size, down to one change for each corpus, and one that applies pages with none cut doubles it back toward this."
         },
         "knowledge_source_feed_listing_max_age_seconds": {
           "default": 604800,
@@ -6497,7 +6636,7 @@
           "maximum": 1000000,
           "minimum": 100,
           "type": "integer",
-          "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed)."
+          "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed), and every document write and delete of the org is refused 503 until it holds fewer entries or this is raised past them."
         },
         "labels_token_run_window_s": {
           "default": 28800,
@@ -7282,7 +7421,7 @@
         "memory_ask_precedents": {
           "default": false,
           "type": "boolean",
-          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks or the request's recent turns neither reuses nor stores one, nor does an ask that shows source passages or one for an audience that narrows the read, and an ask that read a raw session turn stores none. A per-request precedents field overrides."
+          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key, and for a superseded row the same replacing row and day); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks or the request's recent turns neither reuses nor stores one, nor does an ask that shows source passages or one for an audience that narrows the read, and an ask that read a raw session turn stores none. A per-request precedents field overrides."
         },
         "memory_ask_precedents_fast_max_age_hours": {
           "default": 1,
@@ -7437,7 +7576,7 @@
           "default": 5000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most memories one blacklist sweep takes from ClickHouse's match (under the Postgres authority it also reads the heads ClickHouse keeps refusing, this many at a time)."
+          "description": "Most memories one blacklist sweep takes of the matches its caller reads, and of the rest: ClickHouse's rows, or under the Postgres authority the authority's live heads."
         },
         "memory_bm25_cache_ttl_s": {
           "default": 300.0,
@@ -7901,6 +8040,11 @@
           "type": "integer",
           "description": "Existing memories (fact rows only) an extraction in the compact-prompt tier (`memory_extract_compact_prompt_max_chars`) sees for update detection (sized on an extraction eval); 0 lets it see the caller's full limit. A longer transcript sees none: shown the namespace's facts, the extractor links later details to them instead of writing them."
         },
+        "memory_extract_model": {
+          "default": "",
+          "type": "string",
+          "description": "Model for extracting facts from messages. \"\" uses llm_model."
+        },
         "memory_extract_observation_date_default": {
           "default": "request_time",
           "enum": [
@@ -8198,7 +8342,7 @@
         "memory_search_abstain_top_sim_scope": {
           "default": "first",
           "type": "string",
-          "description": "Which cosine the abstain gate reads: \"first\" = the fused rank-1 row, \"window\" = the best cosine among returned rows."
+          "description": "The abstain gate reads the first cosine in fused order (\"first\") or the highest cosine (\"window\"). With no cosine, both use the first row's score."
         },
         "memory_search_asserted_boost_scale": {
           "default": 0.03,
@@ -8403,7 +8547,7 @@
             "off"
           ],
           "type": "string",
-          "description": "Key-embedding axis on the fact leg: \"on\" scores least(value_dist, key_dist) and reads both vector columns (measured 399 vs 203 MB/query on a 30k-row namespace); \"off\" reads the value vector only; \"auto\" turns it on per namespace when its key-reuse share is at or above memory_search_key_axis_auto_reuse_share (re-read in the background once memory_search_key_axis_auto_ttl_seconds old; a failed first probe reads as off). A per-request `key_axis` wins."
+          "description": "Key-embedding axis on the fact leg: \"on\" scores least(value_dist, key_dist) and reads both vector columns (measured 399 vs 203 MB/query on a 30k-row namespace); \"off\" reads the value vector only; \"auto\" turns it on per namespace when its key-reuse share is at or above memory_search_key_axis_auto_reuse_share (re-read in the background once memory_search_key_axis_auto_ttl_seconds old; a failed first probe reads as off), and is off for a caller bound below the namespace or whose labels hide rows of it. A per-request `key_axis` wins."
         },
         "memory_search_key_axis_auto_reuse_share": {
           "default": 0.05,
@@ -9761,7 +9905,7 @@
           "default": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs; a search of a namespace with more waits for the publication of those not parked."
+          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs, in a namespace its caller's label scope reads whole; a search of such a namespace with more waits for the publication of those not parked. Under a read scope narrowed to a user or a session only that user's or session's revisions count, and no more than 1000 of a kind: past 1000 owed deliveries, or markers on self-managed replicas, in the namespace, whoever's, the search waits until fewer are pending or answers 503 PROJECTION_BEHIND, and past 1000 parked deliveries it names writes_parked."
         },
         "pg_statement_timeout_ms": {
           "default": 5000,
@@ -9903,7 +10047,7 @@
         "ratelimit_actor_fraction": {
           "default": 1.0,
           "type": "number",
-          "description": "Per-actor rate-limit bucket, keyed (namespace, token subject), as a fraction of the namespace limit. 1.0 = no actor bucket; 0.6 leaves a second credential budget while one sweeps."
+          "description": "Per-actor rate-limit bucket, keyed (token org, namespace, actor), as a fraction of the namespace limit; the actor is a delegation token's bot, else the token's subject as it is in the org the call acts in. 1.0 = no actor bucket; 0.6 leaves a second credential budget while one sweeps."
         },
         "ratelimit_class_fractions": {
           "default": "{\"bench\": 0.5}",
@@ -10431,7 +10575,7 @@
         "self_signup_org": {
           "default": "dev",
           "type": "string",
-          "description": "Default org for self-signed tokens, and the only org a sign-up without an org admin's invitation link makes accounts in."
+          "description": "Default org for self-signed tokens, and the only org a sign-up without an org admin's invitation link makes accounts in. A blank value takes the default; `*` and `-` are refused: neither names an org."
         },
         "self_signup_orgs_per_domain": {
           "default": 20,
@@ -10455,7 +10599,7 @@
         "sensitivity_sweep_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Daily sweep: re-label live rows written `sensitivity = ''` by a path that skipped the detector, as a new version per row; `high` rows' embeddings are tombstoned, never ALTER UPDATE. Covers the trailing window; the backlog is `loom sensitivity-sweep --apply`."
+          "description": "Daily sweep: re-label live rows written `sensitivity = ''` by a path that skipped the detector, as a new version per row; `high` rows' embeddings are tombstoned, never ALTER UPDATE. Covers the trailing window; the backlog is `loom sensitivity-sweep --apply`. A pass also retires the embedding rows and chunks under live `high` rows, whatever the window; off turns that off too."
         },
         "sensitivity_sweep_interval_seconds": {
           "default": 86400,
@@ -10466,7 +10610,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Rows one sensitivity sweep pass re-labels, and the keys per page it reads (at least 1)."
+          "description": "Rows one sensitivity sweep pass re-labels, the keys per page it reads, and the keys of live `high` rows one pass retires embedding rows and chunks for; also the page size of that retire in `loom sensitivity-sweep --apply` (at least 1)."
         },
         "sensitivity_sweep_pages_per_pass": {
           "default": 10,

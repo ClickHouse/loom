@@ -52,6 +52,7 @@ from server.core.listed_names import quoted_name, shown_name
 from server.core.logging_config import log_value, request_id_var
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
+from server.core.numbers import FROM_THE_WIRE
 from server.core.read_envelope import Applied
 from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
@@ -128,6 +129,7 @@ from server.transport.mcp_config import (
     _ok,
 )
 from server.transport.mcp_defaults import (
+    behavior_search_budget,
     coerce_read_arguments,
     coerce_search_arguments,
     mcp_argument_defaults,
@@ -1560,10 +1562,10 @@ def _validated_input(
         )
         return _ok(req_id, refused_result(op, refused.error_detail()))
 
-    # Validate input via Pydantic
+    # Validate input via Pydantic, as a call's body
     try:
         input_obj = op.input_model.model_validate(
-            mcp_default_arguments(op.name, arguments, toolset=toolset)
+            mcp_default_arguments(op.name, arguments, toolset=toolset), context=FROM_THE_WIRE
         )
     except ValidationError as e:
         # The failing field on the row, and a code.* trace row (each once a batch).
@@ -1596,6 +1598,21 @@ def _validated_input(
     ):
         input_obj.example_context_lines = 0
     if isinstance(input_obj, CodeSearchInput) and search_reply_is_places(arguments):
+        if (budget := behavior_search_budget(input_obj, toolset)) is not None:
+            input_obj.bodies = "auto"
+            input_obj.token_budget = budget
+            return input_obj
+
+        from server.transport.code_lean import _places_budget
+        from server.transport.code_place_source import public_spelling
+
+        if (
+            not input_obj.cursor
+            and not input_obj.splits_audience()
+            and not input_obj.bodies
+            and _places_budget(arguments)
+        ):
+            input_obj._public_spelling = public_spelling(input_obj.query)
         # The call's budget bounds the places. The op's own would elide the bodies
         # their matching lines come from.
         input_obj.token_budget = 0

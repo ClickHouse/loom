@@ -27,7 +27,7 @@ import {
 } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { sharedOrgNamespaces } from "../lib/ownReach";
-import { hasOwnReach } from "../lib/role";
+import { readsEveryNamespaceOf } from "../lib/role";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { joinsThroughCreator } from "../lib/joinActions";
 import { MembersDialog } from "../flows/MembersDialog";
@@ -211,7 +211,9 @@ export function Browse() {
       // could not be checked.
       sharedMine(identity.org).catch(() => null),
       // The boot's read for an org admin, shared; null when it fails, which keeps the last.
-      hasOwnReach(useStore.getState().whoami) ? sharedOrgNamespaces(identity.org).catch(() => null) : null,
+      readsEveryNamespaceOf(useStore.getState().whoami, identity.org)
+        ? sharedOrgNamespaces(identity.org).catch(() => null)
+        : null,
     ]).then(([browseRows, mineResult, orgResult]) => {
       if (!live() || read !== loads.current) return;
       setRefreshing(false);
@@ -272,7 +274,6 @@ export function Browse() {
     setJoining(ns);
     try {
       const r = await joinMembership(identity.org, ns, { role });
-      invalidateShared("mine:");
       load();
       const isPending = r.status === "pending";
       if (isPending) {
@@ -444,7 +445,6 @@ export function Browse() {
     try {
       await withdrawRequest(identity.org, ns);
       toast(`Withdrew request on ${ns}`, "ok");
-      invalidateShared("mine:");
       load();
     } catch (e) {
       toastError("Cancel failed", e);
@@ -466,7 +466,6 @@ export function Browse() {
     try {
       await leaveMembership(identity.org, ns);
       toast(`Left ${ns}`, "ok");
-      invalidateShared("mine:");
       load();
     } catch (e) {
       toastError("Leave failed", e);
@@ -1338,7 +1337,6 @@ function RequestAccessCard({
     setError(null);
     try {
       const r = await joinMembership(org, typedName, { role });
-      invalidateShared("mine:");
       if (r.status === "pending") {
         const admins =
           (r.pending_admins || []).slice(0, 3).join(", ") + ((r.pending_admins?.length || 0) > 3 ? ", …" : "");

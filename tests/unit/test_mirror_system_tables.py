@@ -15,6 +15,7 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from string import Formatter
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -60,6 +61,7 @@ SITES = {
     "server/cli/cell_move_fence.py::shown": "system.tables, no mirror",
     "server/cli/cell_move_fence.py::unproved": "system.tables, no mirror",
     "server/cli/backup.py::_cmd_restore": "a message",
+    "server/cli/backup.py::_foreign_refusal": "a message",
     "server/cli/backup.py::_next_steps": "a message",
     "server/cli/backup.py::_print_plan": "a message",
     "server/cli/backup.py::_read_unsure": (
@@ -289,7 +291,7 @@ def _functions(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
     return [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
 
 
-def _server_modules() -> list[tuple[str, str, ast.AST]]:
+def _server_modules() -> list[tuple[str, str, ast.Module]]:
     out = []
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text()
@@ -316,6 +318,43 @@ def _built_from_names(fn: ast.AST) -> bool:
         for node in ast.walk(fn)
         if isinstance(node, ast.JoinedStr)
     )
+
+
+def _templates(tree: ast.Module) -> dict[str, str]:
+    """The string constants of `tree`'s module, by name, annotated or not."""
+    out = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign | ast.AnnAssign):
+            continue
+        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            out |= {t.id: node.value.value for t in targets if isinstance(t, ast.Name)}
+    return out
+
+
+def _formats_table(fn: ast.AST, templates: dict[str, str]) -> bool:
+    """A named field of a SQL template can take the same table name as an f-string."""
+    for call in ast.walk(fn):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+            continue
+        receiver = call.func.value
+        if call.func.attr != "format" or not isinstance(receiver, ast.Name):
+            continue
+        if receiver.id not in templates:
+            continue
+        dynamic = {
+            kw.arg
+            for kw in call.keywords
+            if kw.arg and not isinstance(kw.value, ast.Constant) and not _constant(kw.value)
+        }
+        # Parse escaped braces as literals: {{orgs:Array(String)}} binds a query parameter.
+        sql = "".join(
+            text + ("" if field is None else _RUN if field in dynamic else _CONSTANT_PART)
+            for text, field, _, _ in Formatter().parse(templates[receiver.id])
+        )
+        if _NAMED_AT_RUN_TIME.search(sql):
+            return True
+    return False
 
 
 def _sends(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
@@ -345,8 +384,9 @@ def _sites() -> set[str]:
     for path, text, tree in _server_modules():
         if "system.tables" not in text:
             continue
+        templates = _templates(tree)
         for fn in _functions(tree):
-            if _built_from_names(fn):
+            if _built_from_names(fn) or _formats_table(fn, templates):
                 found.add(f"{path}::{fn.name}")
     return found
 
@@ -499,6 +539,21 @@ def test_a_table_named_at_run_time_is_found_bare_or_qualified() -> None:
     # A message that says "table" before a value names no table.
     message = 'def f(kind, on):\n    return f"a {kind} table{on}: attach it"\n'
     assert not _built_from_names(_function(message))
+
+
+def test_only_a_template_field_naming_a_table_counts() -> None:
+    templates = {
+        "COUNT": "SELECT count() FROM {table} WHERE org IN {{orgs:Array(String)}}",
+        "BY_KEY": "SELECT key FROM loom.memory WHERE key = {table}",
+    }
+    assert _formats_table(_function("def f(t): return COUNT.format(table=t)"), templates)
+    assert not _formats_table(_function("def f(t): return BY_KEY.format(table=t)"), templates)
+    assert not _formats_table(_function("def f(): return COUNT.format(table=MEMORY)"), templates)
+
+
+def test_a_modules_templates_are_read_annotated_or_not() -> None:
+    tree = ast.parse('A = "x {table}"\nB: Final = "y {table}"\nC: str\nD = 1\nE.f = "z"\n')
+    assert _templates(tree) == {"A": "x {table}", "B": "y {table}"}
 
 
 def test_every_driver_statement_method_is_a_statement_call() -> None:

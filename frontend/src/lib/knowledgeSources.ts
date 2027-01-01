@@ -44,8 +44,8 @@ export interface HeldDocument {
 }
 
 /** The purge of a rolling source's copies after its credential was revoked. The counts are
- *  the server's once the purge is done (0 before, and for a mirrored source to anyone but a
- *  namespace admin). */
+ *  the server's once the purge is done (0 before); absent to a signed-in caller, since they
+ *  count copies that caller may not read. */
 export interface KnowledgeSourceRevocation {
   state: "pending" | "done" | "not_rolling" | "cancelled";
   learned_at: string;
@@ -54,7 +54,7 @@ export interface KnowledgeSourceRevocation {
   removed?: number;
   purged?: number;
   deferred?: number;
-  /** The holds that defer copies ("H-7"), to a namespace admin; null for anyone else. */
+  /** The holds that defer copies ("H-7"); null where the counts are absent, and beside them for a caller without a verified admin grant on the namespace. */
   hold_ids?: string[] | null;
 }
 
@@ -81,11 +81,13 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: when its worker subject last read it without an error. */
   verified_at?: string;
   /** Only on an assigned source: when its copies were last removed because its connection
-   *  had not been verified within the deployment's bound; "" = never. */
+   *  had not been verified within the deployment's bound; "" = never, and where its turn
+   *  counts are withheld (a mirrored assignment, and `syncCountsWithheld`). */
   copies_expired_at?: string;
   /** When a sync pass that lists every document last completed its listing; "" when none
-   *  has, and for an assigned source while one has started and not completed. Absent
-   *  from an older server, which answers it for an assigned source alone. */
+   *  has, for an assigned source while one has started and not completed, and where its
+   *  turn counts are withheld. Absent from an older server, which answers it for an
+   *  assigned source alone. */
   last_full_at?: string;
   /** When the source's first complete listing ended, set once; "" until then, and absent
    *  from an older server. */
@@ -235,9 +237,10 @@ export interface KnowledgeSourceSync {
   checks_held?: HeldDocument[];
   /** How many files a suite holds, the ones `checks_held` does not list included. */
   checks_held_total?: number;
-  /** How many values the source's documents hold aside, counted to 201; null for a
-   *  source whose copies are in a mirror or when the count could not be read, absent
-   *  from an older server. */
+  /** How many values the source's documents hold aside, counted to 201, for a namespace
+   *  admin whose read no audience narrows; null for any other caller, for a source whose
+   *  copies are in a mirror or when the count could not be read, absent from an older
+   *  server. */
   held_now?: number | null;
   /** Credential-shaped values the last turn masked. Absent from an older server. */
   secrets_masked?: number;
@@ -697,12 +700,13 @@ export interface RetentionByType {
 
 /** A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
  *  evidence deleting what Zoom deleted is turned on against. `stale`: done more than 7 days
- *  ago. A later server may send another state. */
+ *  ago. A later server may send another state. The counts are null where the caller's
+ *  labels may hide a transcript of the namespace. */
 export interface StoreCheck {
   state: "none" | "running" | "done" | "failed" | "stale" | (string & {});
-  checked: number;
-  total: number;
-  missing_at_store: number;
+  checked: number | null;
+  total: number | null;
+  missing_at_store: number | null;
   started_at?: string | null;
   finished_at?: string | null;
   usable_until?: string | null;
@@ -711,13 +715,14 @@ export interface StoreCheck {
 
 /** What a retention change deletes for good when it applies, counted as of `as_of`. */
 export interface WouldDelete {
-  documents: number;
-  by_type: RetentionByType;
-  decisions_deleted: number;
+  /** Every count is null when `counts_withheld`. */
+  documents: number | null;
+  by_type: RetentionByType | null;
+  decisions_deleted: number | null;
   restorable: false;
-  decisions_kept: number;
+  decisions_kept: number | null;
   /** False past 5,000 documents: the decision counts are then lower bounds. */
-  decisions_exact: boolean;
+  decisions_exact: boolean | null;
   /** Counted documents under a legal hold: namespace admins only. */
   documents_on_hold?: number | null;
   /** Chat threads kept with their newer messages that lose those past retention, every
@@ -726,7 +731,10 @@ export interface WouldDelete {
   /** Chat threads under a legal hold that lose them when the hold is released: namespace
    *  admins only. */
   shortened_on_hold?: number | null;
-  unknown_time: number;
+  unknown_time: number | null;
+  /** The caller's labels may hide a document of the namespace: no count is answered, the
+   *  hash binds the change alone, and applying it takes the typed confirm. */
+  counts_withheld?: boolean;
   as_of: string;
   expires_at: string;
   preview_sha256: string;
@@ -742,8 +750,11 @@ export interface PendingChange {
    *  server may send another. */
   cause: string;
   deletes_at: string;
-  documents: number;
-  by_type: RetentionByType;
+  /** Both null where the caller's labels may hide a document of the namespace. 0 for a
+   *  change that found nothing when it was confirmed: in an org with labelled documents
+   *  every change that may delete waits its hour, and deletes what it reaches then. */
+  documents: number | null;
+  by_type: RetentionByType | null;
   previous?: Record<string, unknown> | null;
   next?: Record<string, unknown> | null;
   confirmed_by?: string | null;
@@ -762,11 +773,12 @@ export interface RuleOut {
   note: string;
   created_by: string;
   created_at: string | null;
-  /** Stored items the rule deleted for good. */
-  removed: number;
+  /** Stored items the rule deleted for good. Each count is null where the caller's labels
+   *  may hide a document of the namespace. */
+  removed: number | null;
   /** Items it kept out of the store's current listing window. */
-  excluded: number;
-  unchecked: number;
+  excluded: number | null;
+  unchecked: number | null;
   /** The id of its pending change; "" when none. */
   pending_change: string;
 }
@@ -789,14 +801,18 @@ export interface RulePreview {
    *  an added rule was written under. */
   rule_id: string;
   kind: string;
-  /** Stored items the rule deletes whole. */
-  matches: number;
-  /** Stored items some, not all, of whose messages it matches. */
-  partial: number;
-  /** The first 20 matches. */
+  /** Stored items the rule deletes whole; null when `counts_withheld`. */
+  matches: number | null;
+  /** Stored items some, not all, of whose messages it matches; null when `counts_withheld`. */
+  partial: number | null;
+  /** The first 20 matches; none when `counts_withheld`. */
   sample: RuleSample[];
-  /** Stored items the rule cannot be decided on, and why; they stay. */
-  unchecked: { count: number; reason: string };
+  /** Stored items the rule cannot be decided on, and why; they stay. Null when
+   *  `counts_withheld`. */
+  unchecked: { count: number; reason: string } | null;
+  /** The caller's labels may hide a stored item of the namespace: the preview counts
+   *  nothing and the rule takes the typed confirm. */
+  counts_withheld?: boolean;
   /** name_only, over_half; a later server may send another. */
   warnings: string[];
   /** A document rule on a recording transcript: its series' meeting id; "" otherwise. */
@@ -889,6 +905,17 @@ export interface KnowledgeSource {
   hold_ids?: string[];
   documents_on_hold?: number;
   deferred_deletions?: Record<string, number> | null;
+  /** True when the admin's labels may hide a document of the namespace: the documents a
+   *  hold preserves count only those they read, and `deferred_deletions` is left out. */
+  hold_counts_withheld?: boolean | null;
+  /** True when the caller's labels may hide a document of the namespace, or could not be
+   *  read: the counts the source's retention, rules, store check and turn maps make over
+   *  every document were not made, so `retention_pending`, `retention_unknown_time`,
+   *  `excluded_items` and `time_precision_counts` read 0 or {} and the others null. Of a
+   *  source assigned with namespace access, its sync block's turn counts and held files
+   *  then read 0 or empty, its access and unread counts are left out and its progress
+   *  names no figure (`syncCountsWithheld`). Absent otherwise and from an older server. */
+  counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good (0: none), and what that
    *  reaches: "discussions" or "all", "" for a source whose copies live elsewhere. Absent
    *  from an older server. */
@@ -1121,14 +1148,10 @@ export interface SourceExtractor {
   /** The items its scan stopped short in, so the rest of each went unread; absent from an
    *  older server. */
   read_in_part?: number;
-  /** Its audit, to a namespace admin: how its links are read (strong or lead), its
-   *  correct and incorrect labels, the lower bound of their interval (null with no label)
-   *  and the further correct labels that would promote it (null when it passes or none
-   *  would). Absent for anyone else, from an older server, or while the audit is unread. */
+  /** How its links are read (strong or lead), to a namespace admin; its labels and
+   *  interval are the Link audits screen's, over the samples the admin can read. Absent
+   *  for anyone else, from an older server, or while the audit is unread. */
   serving?: string | null;
-  labels?: number | null;
-  lower_bound?: number | null;
-  labels_to_promote?: number | null;
 }
 
 /** A reference extractor Loom ships, which a profile names as `{default: id}`. */
@@ -1937,6 +1960,7 @@ export const NO_SOURCE_SWITCHES: SourceSwitches = {
 };
 
 export interface CopyCounts {
+  /** Of the sources whose `copies_expired_at` the list shows. */
   expired_sources_week: number;
   silent_sources: number;
   /** Absent from an older server. */
@@ -1985,16 +2009,18 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
 }
 
 /** What a source's row says of the purge a credential revocation started: when it is
- *  due while it runs, when it ended, and the copies a legal hold defers with the holds an
- *  admin is shown. "" when none was started, for a source that was not rolling, whose
- *  copies are retired as any revoked source's are, and for a purge cancelled because the
- *  source read its upstream again. */
+ *  due while it runs, when it ended, and the copies a legal hold defers with the holds, or
+ *  that the counts are withheld where the server leaves them out (a signed-in caller).
+ *  "" when none was started, for a source that was not rolling, whose copies are retired
+ *  as any revoked source's are, and for a purge cancelled because the source read its
+ *  upstream again. */
 export function revocationLine(sync: Pick<KnowledgeSourceSync, "revocation">): string {
   const r = sync.revocation;
   if (!r) return "";
   if (r.state === "pending") return `Purging after revocation, due ${listTimeTitle(r.due_by)}`;
   if (r.state !== "done") return "";
   const purged = `Purged ${listTimeTitle(r.done_at)}`;
+  if (r.removed == null) return `${purged}; counts withheld`;
   const deferred = r.deferred ?? 0;
   if (deferred <= 0) return purged;
   const ids = r.hold_ids ?? [];
@@ -2342,12 +2368,15 @@ export function notRemovedForGoodMessage(name: string): string {
 
 export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"> {
   name: string;
-  /** Live documents the recorded delete request covers; 0 when they are kept. */
-  documents_pending: number;
+  /** Live documents the recorded delete request covers; 0 when they are kept. Null when
+   *  `documents_withheld`. */
+  documents_pending: number | null;
   /** Of the source's live documents, those a legal hold preserves: they stay until the
-   *  hold is released. 0 without the delete request; absent from an older server. */
-  documents_on_hold?: number;
-  /** A removal for good of a mirrored source's documents: no count is answered. */
+   *  hold is released. 0 without the delete request; absent from an older server. Null
+   *  when `documents_withheld`. */
+  documents_on_hold?: number | null;
+  /** No count is answered: a removal for good of a mirrored source's documents, or a
+   *  caller whose labels may hide a document of the namespace. */
   documents_withheld?: boolean;
   /** A removal for good: the change that records it. */
   change_id?: string;
@@ -3080,13 +3109,40 @@ export function utcDay(iso: string | null | undefined): string {
   return at.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 }
 
-function count(n: number | undefined): string {
+function count(n: number | null | undefined): string {
   return (n ?? 0).toLocaleString("en-US");
 }
 
-/** A Zoom check's counts in words: "Zoom no longer has 412 of 1,030 transcripts." */
+/** A Zoom check's counts in words: "Zoom no longer has 412 of 1,030 transcripts."; "" when
+ *  the server withholds them. */
 export function storeMissingLine(check: StoreCheck): string {
+  if (check.missing_at_store === null || check.total === null) return "";
   return `Zoom no longer has ${count(check.missing_at_store)} of ${count(check.total)} transcripts.`;
+}
+
+/** A running Zoom check in words: "Checked 512 of 1,030.", or "Checking Zoom." when the
+ *  server withholds the counts. */
+export function storeProgressLine(check: StoreCheck): string {
+  if (check.checked === null || check.total === null) return "Checking Zoom.";
+  return `Checked ${count(check.checked)} of ${count(check.total)}.`;
+}
+
+/** The toast after deleting what Zoom deleted was turned on: the deletion it opened, or
+ *  that it is on. */
+export function storeFollowToast(name: string, change: PendingChange | null | undefined, changed: boolean): string {
+  if (!change || !changed) return `${name} now deletes the transcripts Zoom has deleted.`;
+  if (foundNothing(change))
+    return `${name} starts deleting the transcripts Zoom has deleted ${momentAhead(change.deletes_at)}.`;
+  const what =
+    change.documents === null ? "The transcripts Zoom deleted" : `${count(change.documents)} transcripts Zoom deleted`;
+  return `${what} will be deleted from ${name} in 1 hour.`;
+}
+
+/** A failed Zoom check in words, with why it stopped; without, where the server withholds
+ *  its error from a caller whose labels may hide a transcript. */
+function stoppedLine(check: StoreCheck): string {
+  const why = check.error.replace(/\.$/, "");
+  return why ? `Zoom check stopped: ${why}.` : "Zoom check stopped.";
 }
 
 /** Until when a done check turns deletion on, as a sentence; "" without the date. */
@@ -3099,7 +3155,7 @@ export function storeUsableLine(check: StoreCheck): string {
  *  the last one is not usable. `held`: the transcripts Loom holds now. */
 export function storeCheckIntro(check: StoreCheck | null | undefined, held: number): string[] {
   const lines: string[] = [];
-  if (check?.state === "failed") lines.push(`Zoom check stopped: ${check.error.replace(/\.$/, "")}.`);
+  if (check?.state === "failed") lines.push(stoppedLine(check));
   if (check?.state === "stale") lines.push(STORE_WORDS.stale);
   const each = held > 0 ? `each of the ${count(held)} transcripts it holds` : "each transcript it holds";
   lines.push(
@@ -3118,14 +3174,24 @@ export function storeCheckRowLine(
   if (!check || following) return null;
   switch (check.state) {
     case "running":
-      return { text: `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`, action: null };
-    case "done":
       return {
-        text: ["Zoom check finished:", storeMissingLine(check), storeUsableLine(check)].filter(Boolean).join(" "),
+        text:
+          check.checked === null || check.total === null
+            ? "Checking Zoom."
+            : `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`,
+        action: null,
+      };
+    case "done": {
+      // Both are "" for an admin whose labels may hide a transcript: the check's counts and
+      // its date are withheld.
+      const parts = [storeMissingLine(check), storeUsableLine(check)].filter(Boolean);
+      return {
+        text: parts.length ? `Zoom check finished: ${parts.join(" ")}` : "Zoom check finished.",
         action: "review",
       };
+    }
     case "failed":
-      return { text: `Zoom check stopped: ${check.error.replace(/\.$/, "")}.`, action: "again" };
+      return { text: stoppedLine(check), action: "again" };
     case "stale":
       return { text: STORE_WORDS.stale, action: "again" };
     default:
@@ -3219,6 +3285,12 @@ export function previewSentences(
   /** The documents are what a Zoom check found Zoom deleted, not past retention. */
   deletedAtZoom = false,
 ): string[] {
+  if (w.counts_withheld || w.documents === null || w.by_type === null) {
+    const what = deletedAtZoom ? "Every transcript Zoom deleted" : `Everything older than ${plural(days, "day")}`;
+    return [
+      `${PREVIEW_COUNTS_WITHHELD} ${what}, including what you cannot read, will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.`,
+    ];
+  }
   const atLeast = w.decisions_exact ? "" : "at least ";
   const transcriptsOnly = Object.entries(w.by_type).every(([t, n]) => !n || t === "meeting_transcript");
   const lines: string[] = [];
@@ -3237,9 +3309,10 @@ export function previewSentences(
       `${what} ${why}. ${decisions} will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.`,
     );
   }
-  if (w.decisions_kept > 0) {
-    const one = w.decisions_kept === 1;
-    const kept = plural(w.decisions_kept, "decision");
+  const decisionsKept = w.decisions_kept ?? 0;
+  if (decisionsKept > 0) {
+    const one = decisionsKept === 1;
+    const kept = plural(decisionsKept, "decision");
     lines.push(
       `${w.decisions_exact ? kept : `At least ${kept}`} a person kept (pinned, confirmed, edited or with an outcome) ${one ? "stays, with its quotes" : "stay, with their quotes"} from these ${transcriptsOnly ? "transcripts" : "documents"}, and ${one ? "is" : "are"} marked 'Source gone'.`,
     );
@@ -3266,22 +3339,34 @@ export function previewSentences(
       `${plural(heldThreads, "thread")} on legal hold ${heldThreads === 1 ? "loses its" : "lose their"} messages older than ${plural(days, "day")} when the hold is released.`,
     );
   }
-  if (w.unknown_time > 0)
+  const undated = w.unknown_time ?? 0;
+  if (undated > 0)
     lines.push(
-      `${documentsWord(w.unknown_time)} ${w.unknown_time === 1 ? "has" : "have"} no date and ${w.unknown_time === 1 ? "is" : "are"} kept.`,
+      `${documentsWord(undated)} ${undated === 1 ? "has" : "have"} no date and ${undated === 1 ? "is" : "are"} kept.`,
     );
   return lines;
 }
 
+/** Why a preview gives no count (`counts_withheld`). */
+export const PREVIEW_COUNTS_WITHHELD = "Your labels may hide documents of this namespace, so no count is shown.";
+
+/** Why a source's retention counts are not shown (its `counts_withheld`). */
+export const SOURCE_COUNTS_WITHHELD =
+  "Your labels may hide documents of this namespace, so the counts of its documents past retention or with no date are not shown.";
+
 /** Whether a preview asks for the typed confirm: it deletes at least one document, or
- *  older messages of a chat thread, held ones included. */
+ *  older messages of a chat thread, held ones included, or its counts are withheld, which
+ *  the server confirms whatever it deletes. */
 export function previewDeletes(w: WouldDelete): boolean {
-  return w.documents + (w.documents_on_hold ?? 0) + (w.shortened ?? 0) + (w.shortened_on_hold ?? 0) > 0;
+  if (w.counts_withheld) return true;
+  return (w.documents ?? 0) + (w.documents_on_hold ?? 0) + (w.shortened ?? 0) + (w.shortened_on_hold ?? 0) > 0;
 }
 
 /** A preview that deletes nothing now: "No meeting transcript is older than 30 days. They
- *  will be deleted as they pass 30 days." */
-export function quietSentence(kind: string, scope: RetentionScope, days: number): string {
+ *  will be deleted as they pass 30 days." Without `would`, the server withheld the preview
+ *  of a change that reaches nothing the retention in force keeps (a longer or narrower
+ *  one), so the sentence says that rather than a count. */
+export function quietSentence(kind: string, scope: RetentionScope, days: number, would = true): string {
   const noun =
     kind === "slack"
       ? "thread"
@@ -3289,6 +3374,8 @@ export function quietSentence(kind: string, scope: RetentionScope, days: number)
         ? "meeting transcript"
         : "document";
   const span = plural(days, "day");
+  if (!would)
+    return `This change deletes no ${noun} the retention in force keeps. They will be deleted as they pass ${span}.`;
   return `No ${noun} is older than ${span}. They will be deleted as they pass ${span}.`;
 }
 
@@ -3296,16 +3383,58 @@ type ChangeCounts = Pick<PendingChange, "cause" | "by_type" | "documents" | "del
 
 /** What a pending change deletes: its documents by type, or, for a chat source's retention
  *  change that deletes none, the older messages of the threads it cuts (`threads`, when a
- *  preview counted them). */
+ *  preview counted them); what it reaches, by its cause, when the server withholds the
+ *  counts. */
 function changeCounts(change: ChangeCounts, kind: string, threads = 0): string {
-  if (change.documents > 0 || change.cause !== "retention" || kind !== "slack") {
-    return typedCounts(change.by_type, change.documents);
+  if (change.documents === null && change.by_type === null) return pendingWhat(change);
+  if ((change.documents ?? 0) > 0 || change.cause !== "retention" || kind !== "slack") {
+    return pendingWhat(change);
   }
   return `older messages of ${threads > 0 ? plural(threads, "thread") : "chat threads past retention"}`;
 }
 
+/** Whether a pending change counted no document when it was confirmed. In an org with
+ *  labelled documents a change that may delete waits its hour whatever it found, so it
+ *  is worded by when it takes effect, never as "0 documents will be deleted". */
+export function foundNothing(change: Pick<PendingChange, "by_type" | "documents">): boolean {
+  return change.documents === 0 && !Object.values(change.by_type ?? {}).some((n) => (n ?? 0) > 0);
+}
+
+/** What a pending change is, by its cause: "The retention change". */
+function changeNoun(change: Pick<PendingChange, "cause">): string {
+  if (change.cause === "store_check") return "Deleting what Zoom deleted";
+  if (isRuleChange(change)) return "The rule";
+  return "The retention change";
+}
+
+/** A pending change that found nothing, as a sentence: "The retention change takes effect
+ *  at 14:00 UTC (in 58 min)." */
+function takesEffect(change: Pick<PendingChange, "cause" | "deletes_at">): string {
+  return `${changeNoun(change)} takes effect ${momentAhead(change.deletes_at)}.`;
+}
+
+/** What a pending change deletes, by type: "214 meeting transcripts"; what it reaches, by
+ *  its cause, when the server withholds the counts or it found nothing when confirmed:
+ *  "the documents past retention". */
+export function pendingWhat(change: Pick<PendingChange, "cause" | "by_type" | "documents">): string {
+  if ((change.documents === null && change.by_type === null) || foundNothing(change)) {
+    if (change.cause === "store_check") return "the transcripts Zoom deleted";
+    if (isRuleChange(change)) return "the stored items it matches";
+    return "the documents past retention";
+  }
+  return typedCounts(change.by_type, change.documents ?? 0);
+}
+
+/** Whether a change that found nothing may still cut older messages from chat threads it
+ *  does not count: a chat source's retention change. */
+function slackCut(change: ChangeCounts, kind: string): boolean {
+  return kind === "slack" && change.cause === "retention";
+}
+
 /** A retention change already waits: what it deletes, when, and what the person may do. */
 export function waitingLine(change: ChangeCounts, kind: string): string {
+  if (foundNothing(change) && !slackCut(change, kind))
+    return `A change is pending: ${takesEffect(change).replace(/^\w/, (c) => c.toLowerCase())} Stop it, or wait until it applies.`;
   return `A deletion is pending: ${changeCounts(change, kind)} will be deleted ${momentAhead(change.deletes_at)}. Stop it, or wait until it applies.`;
 }
 
@@ -3319,6 +3448,8 @@ export function retentionSavedToast(
 ): string {
   const set = `Retention set to ${plural(days, "day")}.`;
   if (!change) return set;
+  if (foundNothing(change) && shortened === 0 && kind !== "slack")
+    return `${set} It takes effect ${momentAhead(change.deletes_at)}, and deletes what is older than ${plural(days, "day")} then. Until then, Cancel on the source's row stops it.`;
   return `${set} ${sentenceCase(changeCounts(change, kind, shortened))} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
@@ -3327,10 +3458,14 @@ export function retentionSavedToast(
 export function retireRetentionLines(days: number, changes: readonly PendingChange[]): string[] {
   const lines = days > 0 ? ["Its retention ends with it: the documents you keep stay until someone deletes them."] : [];
   if (!changes.length) return lines;
+  if (changes.some((c) => c.documents === null) || changes.every(foundNothing)) {
+    lines.push("The pending deletion is cancelled; what it would delete stays with the documents you keep.");
+    return lines;
+  }
   const byType: Record<string, number> = {};
   let documents = 0;
   for (const c of changes) {
-    documents += c.documents;
+    documents += c.documents ?? 0;
     for (const [t, n] of Object.entries(c.by_type ?? {})) byType[t] = (byType[t] ?? 0) + (n ?? 0);
   }
   lines.push(
@@ -3443,6 +3578,7 @@ export function linksToast(name: string, on: boolean): string {
 /** A pending change as Source details lists it: "214 meeting transcripts will be deleted
  *  at 14:00 UTC (in 58 min)." */
 export function pendingChangeLine(change: ChangeCounts, kind: string): string {
+  if (foundNothing(change) && !slackCut(change, kind)) return takesEffect(change);
   return `${sentenceCase(changeCounts(change, kind))} will be deleted ${momentAhead(change.deletes_at)}.`;
 }
 
@@ -3586,6 +3722,22 @@ export function heldPartitionLines(sync: Pick<KnowledgeSourceSync, "absent_held"
     (p) =>
       `Held: ${p.partition ? `partition ${p.partition}` : "documents of small or no partitions"} (${p.absent} of ${p.copies} documents absent)`,
   );
+}
+
+/** The badge of a source that synced but whose sync counts the server withheld. */
+export const SYNC_COUNTS_WITHHELD_BADGE = "Counts withheld";
+/** Why: the caller's labels may hide a document of the namespace, or could not be read. */
+export const SYNC_COUNTS_WITHHELD =
+  "The last sync ended. Your labels may hide a document of this namespace, or could not be read, so this source's counts are not shown, nor whether it holds a retirement.";
+
+/** Whether the server withheld an assigned source's sync counts from the caller: a source
+ *  assigned with namespace access whose entry says `counts_withheld`. Its turn counts and
+ *  `absent_held` then read 0, which is no count. */
+export function syncCountsWithheld(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by"> &
+    Partial<Pick<KnowledgeSource, "access" | "counts_withheld">>,
+): boolean {
+  return isAssignedSource(s) && s.access === "namespace" && s.counts_withheld === true;
 }
 
 /** What an assigned source's row says while a retirement is held: how many documents its
@@ -3747,7 +3899,11 @@ export function syncBadge(
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
-  { now = Date.now(), tierCheck = null }: { now?: number; tierCheck?: TierCheck | null } = {},
+  {
+    now = Date.now(),
+    tierCheck = null,
+    countsWithheld = false,
+  }: { now?: number; tierCheck?: TierCheck | null; countsWithheld?: boolean } = {},
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
@@ -3783,6 +3939,9 @@ export function syncBadge(
       if (limits.length) return { text: "Synced with a note", tone: "warn", tip: limits.join(" ") };
       if (cut) return { text: "Incomplete", tone: "warn", tip: cut };
       if (sync.error) return { text: "Synced with a note", tone: "warn", tip: `The last sync noted: ${sync.error}.` };
+      // The server withheld the turn's counts (`syncCountsWithheld`): its 0 held is no
+      // count, and a held retirement may keep copies in search.
+      if (countsWithheld) return { text: SYNC_COUNTS_WITHHELD_BADGE, tone: "muted", tip: SYNC_COUNTS_WITHHELD };
       // The turn ended ok and wrote no error, and copies of documents the source no
       // longer lists stay in search: the row must not read "Synced".
       const held = absentHeldLine(sync);
@@ -6723,12 +6882,24 @@ export function participantsUnavailableLine(scope: string): string {
   return `Participants: unavailable. Add the scope ${scope || "meeting:read:list_past_participants:admin"} to the Zoom app and rotate the credential.`;
 }
 
+/** Whether a source's meeting and chat documents get turn maps, as the server's
+ *  `turn_mapped` decides: a Zoom recording source's transcripts, a Drive source's Meet
+ *  exports, a Slack source's threads and a Notion source's meeting pages. A recording
+ *  source of a removed provider keeps transcripts that never get one. */
+export function turnMapped(source: Pick<KnowledgeSource, "kind" | "config">): boolean {
+  if (source.kind === "recording") return source.config.provider === "zoom";
+  return source.kind === "gdrive" || source.kind === "slack" || source.kind === "notion";
+}
+
 /** The "Turn times" line of a source's details: how many of its transcripts (or chats)
- *  place each turn in time, from `time_precision_counts`. "" when the source has none. */
-export function turnTimesLine(kind: string, counts: Record<string, number> | undefined): string {
+ *  place each turn in time, from `time_precision_counts`; that they were not counted
+ *  where the server withholds them from a turn-mapped source (`withheld`). "" when the
+ *  source has none. */
+export function turnTimesLine(kind: string, counts: Record<string, number> | undefined, withheld = false): string {
   const n = (key: string) => Math.max(0, Math.trunc(Number(counts?.[key]) || 0));
   const [turn, marker, section, pending] = [n("turn"), n("marker"), n("section"), n("pending")];
   const total = turn + marker + section + pending;
+  if (!total && withheld) return "Not counted: your labels may hide documents of this namespace.";
   if (!total) return "";
   const count = (value: number) => value.toLocaleString("en-US");
   if (kind === "gdrive") {
@@ -6763,13 +6934,15 @@ export const ATTESTATION_HELP =
  *  one that removes them). Mirrored counts are withheld. */
 export function retiredMessage(
   name: string,
-  pending: number,
+  /** Null when the answer withholds its counts. */
+  pending: number | null,
   enabled: boolean,
   access: KnowledgeSource["access"],
   assigned = false,
 ): string {
   // An assigned source's removal retires its copies in the request; what its bound
   // leaves, the retirement worker finishes.
+  if (assigned && pending === null) return `Retired ${name}; its copies are being removed`;
   if (assigned)
     return pending === 0
       ? `Retired ${name}; its copies are removed`
@@ -6977,7 +7150,9 @@ export function acceptAbsentOnly(managedBy: string): string {
  *    admin. While it holds a retirement (`sync.absent_held` above 0), Accept the loss
  *    after Sync now, to every caller, a reader included: usable by that subject and an
  *    org admin, unless the source is paused or its access withdrawn, and listed with
- *    who can accept for anyone else. A server that sends no count offers none.
+ *    who can accept for anyone else. A server that sends no count offers none. Where the
+ *    server withheld the counts (`syncCountsWithheld`), that subject and an org admin are
+ *    offered Accept the loss whatever the count reads: a retirement may be held.
  *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
  *    sends none does not serve them. A registration's also need its `worker` block: a
  *    worker row the server reads as neither kind carries none, and is only removed.
@@ -6991,7 +7166,8 @@ export function sourceActions(
   s: Pick<
     KnowledgeSource,
     "kind" | "worker_subject" | "managed_by" | "owned_by_caller" | "paused" | "worker" | "sync" | "access_rule"
-  >,
+  > &
+    Partial<Pick<KnowledgeSource, "access" | "counts_withheld">>,
   caller: SourceCaller,
 ): SourceAction[] {
   const kind = workerKind(s);
@@ -7015,7 +7191,10 @@ export function sourceActions(
   const syncs = kind === "assigned" ? caller.writer : pauses && s.worker?.mode !== "live";
   const edits = kind === "registered" && s.owned_by_caller === true && caller.writer && !!s.worker?.source_id;
   const reason = syncRefusal(s, kind);
-  const held = kind === "assigned" && (s.sync.absent_held ?? 0) > 0;
+  // A withheld count may hide a held retirement: those who may accept it are offered to.
+  const held =
+    kind === "assigned" &&
+    ((s.sync.absent_held ?? 0) > 0 || (syncCountsWithheld(s) && (registrant || caller.orgAdmin)));
   // The acceptance asks no role of the browser: the server admits who may retire the source.
   const acceptReason = registrant || caller.orgAdmin ? reason : acceptAbsentOnly(s.managed_by ?? "");
   return [
@@ -7041,7 +7220,8 @@ export const ACCEPT_ABSENT_IGNORED =
   "This server is a release behind: it requested a full sync and did not accept the loss. Try again after the upgrade.";
 
 /** The title of the dialog that accepts the loss: how many copies go. */
-export function acceptAbsentTitle(sync: Pick<KnowledgeSourceSync, "absent_held">): string {
+export function acceptAbsentTitle(sync: Pick<KnowledgeSourceSync, "absent_held">, countsWithheld = false): string {
+  if (countsWithheld) return "Accept the loss of the documents the source no longer lists?";
   return `Accept the loss of ${documentsWord(sync.absent_held ?? 0)}?`;
 }
 
@@ -7050,7 +7230,10 @@ export function acceptAbsentTitle(sync: Pick<KnowledgeSourceSync, "absent_held">
 export function acceptAbsentDescription(
   name: string,
   sync: Pick<KnowledgeSourceSync, "absent_held" | "copies">,
+  countsWithheld = false,
 ): string {
+  if (countsWithheld)
+    return `Your labels may hide a document of this namespace, or could not be read, so how many copies the last full listing of ${name} no longer names is not shown. Accepting lets the next full sync retire every copy its listing no longer names, past the share guard, whether or not a retirement is held now. Retired copies leave search. If the source lists a document again, a later sync imports it again.`;
   const held = sync.absent_held ?? 0;
   const copies = sync.copies ?? 0;
   const lost = copies > 0 ? `${held} of its ${copies} documents` : documentsWord(held);
@@ -7081,7 +7264,7 @@ const COPIES_WORDS = new Map([
   ["retiring", "Its stored copies will be removed."],
   // A removed rolling source's: its terms keep no copy once it is removed.
   ["purging", "Its copies are being deleted for good."],
-  ["none", "Nothing is stored for this source."],
+  ["none", "No copy you can read is stored for this source."],
 ]);
 
 /** What a call did to a worker source's stored copies, from the server's word alone:
@@ -7343,7 +7526,8 @@ export const RESTORABLE_CHIP = "Restorable";
 /** The badge of a document an exclusion rule deleted for good. */
 export const DELETED_FOR_GOOD_CHIP = "Deleted for good";
 /** An exclusion rule's badge in Excluded: "2 deleted for good", "nothing deleted yet". */
-export function deletedForGoodCount(n: number): string {
+export function deletedForGoodCount(n: number | null): string {
+  if (n === null) return "count withheld";
   return n > 0 ? `${n} deleted for good` : "nothing deleted yet";
 }
 /** The button on an exclusion rule's row in Excluded: it opens the rule where it is removed. */
@@ -7472,6 +7656,12 @@ export function deletedForGoodToast(title: string, source: string): string {
   return `Excluded ${title} and deleted it for good. ${source} won't read it again.`;
 }
 
+/** The toast after a document rule was added whose counts the server withheld: whether a
+ *  legal hold keeps the document is not answered. */
+export function withheldDeletedToast(title: string, source: string): string {
+  return `Excluded ${title}. Loom deletes it for good once no legal hold covers it. ${source} won't read it again.`;
+}
+
 /** The toast after a document rule was added on a document a legal hold keeps. */
 export function heldDeletedToast(title: string): string {
   return `Excluded ${title}. It stays under its legal hold and is deleted for good when the hold is released.`;
@@ -7483,7 +7673,10 @@ export function heldDeletedToast(title: string): string {
 export function seriesRuleToast(source: string, meetingId: string, change: PendingChange | undefined): string {
   const never = `${source} never reads meeting ${meetingId} again.`;
   if (!change) return never;
-  return `${never} Its ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+  if (foundNothing(change))
+    return `${never} The rule takes effect ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+  const what = change.documents === null ? "stored transcripts" : typedCounts(change.by_type, change.documents);
+  return `${never} Its ${what} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
 /** "2 decisions a person kept stay, marked 'Source gone'." */
@@ -7507,15 +7700,17 @@ export function restorableChoiceBody(effects: { unfrozen: number; frozen: number
 /** Delete for good now: what the document rule deletes at once, by its dry run. A meeting
  *  transcript is read again only with its meeting. */
 export function deleteForGoodBody(would: WouldDelete, transcript: boolean): string {
+  const what = transcript ? "transcript" : "document";
+  const again = transcript ? "this meeting" : "it";
+  // Withheld counts say nothing of a hold or of the decisions mined from the copy.
+  if (would.counts_withheld)
+    return `Loom deletes this ${what} for good, now or once no legal hold covers it, and never reads ${again} again. This cannot be undone.`;
   const atLeast = would.decisions_exact ? "" : "at least ";
-  const mined =
-    would.decisions_deleted > 0
-      ? ` and ${atLeast}${plural(would.decisions_deleted, "decision")} mined only from it`
-      : "";
-  const lines = [
-    `Loom deletes this ${transcript ? "transcript" : "document"}${mined} now, and never reads ${transcript ? "this meeting" : "it"} again. This cannot be undone.`,
-  ];
-  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  const deleted = would.decisions_deleted ?? 0;
+  const mined = deleted > 0 ? ` and ${atLeast}${plural(deleted, "decision")} mined only from it` : "";
+  const lines = [`Loom deletes this ${what}${mined} now, and never reads ${again} again. This cannot be undone.`];
+  const kept = would.decisions_kept ?? 0;
+  if (kept > 0) lines.push(keptDecisions(kept, would.decisions_exact ?? false));
   return lines.join(" ");
 }
 
@@ -7539,17 +7734,25 @@ function seriesTranscripts(n: number, withThis: boolean): string {
 export function seriesBody(meetingId: string, would: WouldDelete | null, thisHeld: boolean): string[] {
   const lines = [`Loom stops reading meeting ${meetingId} now: none of its meetings is downloaded again.`];
   if (!would) return lines;
+  if (would.counts_withheld || would.documents === null) {
+    lines.push(
+      `${PREVIEW_COUNTS_WITHHELD} Its stored transcripts, including those you cannot read, will be deleted for good 1 hour after you confirm.`,
+    );
+    return lines;
+  }
   if (would.documents > 0) {
     const atLeast = would.decisions_exact ? "" : "at least ";
+    const deleted = would.decisions_deleted ?? 0;
     const mined =
-      would.decisions_deleted > 0
-        ? ` and ${atLeast}${plural(would.decisions_deleted, "decision")} mined only from ${would.documents === 1 ? "it" : "them"}`
+      deleted > 0
+        ? ` and ${atLeast}${plural(deleted, "decision")} mined only from ${would.documents === 1 ? "it" : "them"}`
         : "";
     lines.push(
       `${seriesTranscripts(would.documents, !thisHeld)}${mined} will be deleted for good 1 hour after you confirm.`,
     );
   }
-  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  const kept = would.decisions_kept ?? 0;
+  if (kept > 0) lines.push(keptDecisions(kept, would.decisions_exact ?? false));
   const held = would.documents_on_hold ?? 0;
   if (held > 0)
     lines.push(

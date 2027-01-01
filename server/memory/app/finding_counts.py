@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from server.core import label_scope
 from server.core.datetimes import to_naive_utc
 from server.identity.api.models_namespace_catalog import (
     NamespaceAuditInput,
@@ -116,13 +117,17 @@ def _fold_knowledge(found: Counts, checks: DocumentChecks | None) -> None:
 
 
 async def _waiting(org: str, namespace: str) -> Waiting:
-    """The namespace's worklist as an admin reads it, with every kind counted and none
-    listed. The op's handler would read as the caller of a request, and a pass has
-    none. Its proposals are those `memory.proposals` shows a caller with no token
-    (`capture_review.visible_to`): where the deployment requires a token, no session
-    memory a writer captured, which waits for its own writer, since the stored count is
-    shown to readers who are not shown another writer's capture; where it requires none,
-    every proposal, all of them the single user's to see."""
+    """The namespace's worklist as an admin reads it, with every kind counted, none listed
+    and no served sum (`count_only`). The op's handler would read as the caller of a
+    request, and a pass has none. Its proposals are those `memory.proposals` shows a
+    caller with no token (`capture_review.visible_to`): where the deployment requires a
+    token, no session memory a writer captured, which waits for its own writer, since the
+    stored count is shown to readers who are not shown another writer's capture; where it
+    requires none, every proposal, all of them the single user's to see. Its `review` kind
+    derives who can act from this process's revocation list at whatever age that list has;
+    the fold keeps each kind's count, for `review` the items whose review waits for a
+    person, and never a steward, a problem or the account that should act. With no caller,
+    the wait is for every revision of the namespace."""
     defaults = NamespaceWorklistInput.model_fields
     async with pg_validation.published_reads(org, [namespace]):
         return await worklist.waiting(
@@ -132,7 +137,8 @@ async def _waiting(org: str, namespace: str) -> Waiting:
             defaults["limit"].default,
             request_scope(),
             caller=Caller("admin", ""),
-            kinds=[],
+            kinds=None,
+            count_only=True,
         )
 
 
@@ -240,10 +246,11 @@ class Alert:
     """What the newest stored row of a namespace says to the weekly reminder."""
 
     # The audit findings graded `critical`, as the report's `criticals`; None when the
-    # row holds no audit key: the audit did not run in that pass.
+    # row holds no audit key (the audit did not run in that pass) or the reader may not
+    # read every row the pass counted.
     audit_critical: int | None
     # The rows flagged by checks of severity `error`, as the validation's `errors`; None
-    # when the row holds no validation key.
+    # when the row holds no validation key or the reader may not read every row.
     validate_errors: int | None
     # The newest row is older than two cadences: its counts are not today's.
     stale: bool
@@ -263,7 +270,11 @@ async def alert(org: str, namespace: str, now: datetime) -> Alert | None:
     stored row, as of `now`. None when counts are not meant to be stored (the table is
     not read) or when the namespace never stored one. A row older than two cadences is
     stale and its counts are not read. A warning, an info finding and a worklist kind
-    are in neither number. A mode or a row that cannot be read raises."""
+    are in neither number. The pass counted every row of the namespace, so neither
+    number is read for a request whose label scope may leave one out
+    (`codes.pass_figures_served`, decided by the label state alone): the reminder reads
+    in the scope of no principal, which leaves out each row that carries a removal entry
+    whose rule lapsed. A mode or a row that cannot be read raises."""
     if not await scheduled(org, namespace):
         return None
     since = to_naive_utc(now).date() - timedelta(days=store.RETENTION_DAYS)
@@ -274,6 +285,8 @@ async def alert(org: str, namespace: str, now: datetime) -> Alert | None:
     oldest = to_naive_utc(now) - timedelta(seconds=2 * settings.curator_cadence_seconds)
     if to_naive_utc(row["computed_at"]) < oldest:
         return Alert(None, None, stale=True)
+    if not codes.pass_figures_served(await label_scope.scope(org, [namespace]), namespace):
+        return Alert(None, None, stale=False)
     critical = _of(_AUDIT, row, "critical")
     errors = _of(_VALIDATE, row, "error")
     return Alert(

@@ -39,22 +39,29 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import httpx
 from fastapi import HTTPException
 
-from server.core import org_registry
+from server.auth import namespace_labels
+from server.core import label_scope, org_registry
 from server.core import source_context as turns
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError, PreconditionFailedError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.domain.removals import privacy_removal, removal_id_for
+from server.knowledge.domain.removals import TERMS_CAUSES, privacy_removal, removal_id_for
 from server.knowledge.domain.slack import channel_of
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.llm import customer
-from server.memory.app import decision_current, decision_gates, decision_purge, labels
+from server.memory.app import (
+    decision_current,
+    decision_gates,
+    decision_lineage,
+    decision_purge,
+    labels,
+)
 from server.memory.app import decision_lineage_write as placing
 from server.memory.app import decisions as svc
 from server.memory.app.decision_review import review_lease
@@ -92,7 +99,7 @@ from server.memory.domain.decision_removal import DocRef, VersionPlan, expiry_pl
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_versions import supports
 from server.memory.domain.labels import LabelSet
-from server.memory.domain.lineage import SUPPORTING_STATES, LineageEdge, MemoryKey
+from server.memory.domain.lineage import RESTORED, SUPPORTING_STATES, LineageEdge, MemoryKey
 from server.memory.domain.provenance import pipeline_actor
 from server.memory.store import MemoryRow, decision_sources, get_by_key
 from server.memory.store import decision_rederivations as store
@@ -383,12 +390,15 @@ async def queue(
     await store.write(org, rows)
 
 
-async def after_purge(org: str, key: MemoryKey, q: Queueing, cause: str, now: datetime) -> None:
+async def after_purge(
+    org: str, key: MemoryKey, q: Queueing, cause: str, now: datetime, *, head: object | None
+) -> None:
     """Once the removal's pass purged what its plan purges: each version `q.purged` names
     noted purged with why, so the removal's receipt counts it, and each version queued
     released to the worker, its next try `now`. Until then the worker leaves it (`queue`),
     so it never states a version again before the memory versions that held the removed
-    words are redacted. The caller holds the decision's review lease."""
+    words are redacted. The caller holds the decision's review lease. The receipt carries
+    the label of `head`, the decision's row the pass read (`_receipt`)."""
     stored = await _of_removal(org, key, q.removal_id)
     ended = _ending(key, q, cause, stored, q.purged)
     released = [
@@ -397,21 +407,24 @@ async def after_purge(org: str, key: MemoryKey, q: Queueing, cause: str, now: da
         if (d := stored.get(rid)) is not None and d.state == PENDING and not d.released
     ]
     await store.write(org, [*ended, *released])
-    await _receipt(org, key, q.removal_id, ended)
+    await _receipt(org, key, q.removal_id, ended, head=head)
 
 
-async def purged_whole(org: str, key: MemoryKey, q: Queueing, cause: str) -> None:
+async def purged_whole(
+    org: str, key: MemoryKey, q: Queueing, cause: str, *, head: object | None
+) -> None:
     """The versions of `q` once the delete of the whole decision took it out of every
     read, so the removal's receipt counts them: each version `q.purged` names noted
     purged with why, each queued one as gone (`GONE`), and each one never queued, the
     decision gone whole before any write (no version left, or a lock), as `DELETED`, which
     takes no room under the removal's cap. Written with no lease, as the worker ends a row
-    of a decision gone: no read serves the decision, and no try starts on it."""
+    of a decision gone: no read serves the decision, and no try starts on it. The receipt
+    carries the label of `head`, the decision's row the pass read (`_receipt`)."""
     stored = await _of_removal(org, key, q.removal_id)
     left = {rid: GONE if rid in stored else DELETED for rid in q.sources}
     ended = _ending(key, q, cause, stored, {**left, **q.purged})
     await store.write(org, ended)
-    await _receipt(org, key, q.removal_id, ended)
+    await _receipt(org, key, q.removal_id, ended, head=head)
 
 
 async def _of_removal(org: str, key: MemoryKey, removal_id: str) -> dict[str, Rederivation]:
@@ -469,38 +482,42 @@ async def run_pass(deadline_s: float) -> PassResult:
     try first (`decision_rederivations.due`), so a row that waited goes behind the rows
     whose try came before it; no try starts with less than `call_seconds()` left. Each
     kind is read apart, at most PASS_ROWS of each, so rows whose purge keeps waiting never
-    crowd out a try. The orgs the cell refuses are left as they are."""
+    crowd out a try. The orgs the cell refuses are left as they are. The pass has no
+    caller: each write of a version judges its peers as no principal
+    (`label_scope.peers_judged_as`), and reads the decision's own row, held to its hash,
+    as it would outside."""
     result = PassResult()
     deadline = time.monotonic() + deadline_s
     refused = await org_registry.work_refused()
     if refused is None:
         return result
-    now = utc_now()
-    late = [
-        (org, row)
-        for org, row in await store.late(now, PASS_ROWS, refused=refused)
-        if org_registry.takes_work(org, refused)
-    ]
-    await expire(late, result, deadline=deadline)
-    for org, row in await store.due(now, PASS_ROWS, refused=refused):
-        if not org_registry.takes_work(org, refused):
-            continue
-        if deadline - time.monotonic() < call_seconds() or pass_context.stop_requested():
-            break
-        try:
-            outcome = await run_one(org, row, deadline=deadline)
-        except Exception as e:  # noqa: BLE001 — one row's failure must not stop the pass
-            log.warning("%s: %s of %s failed: %s", WORKER, row.record_id, row.key[4], e)
-            result.errors.append(f"{row.key[0]}: {type(e).__name__}")
-            continue
-        if outcome == DONE:
-            result.done += 1
-        elif outcome in (PURGED, MOVED):
-            result.purged += 1
-        elif outcome == WAIT:
-            result.waiting += 1
-        else:
-            result.failed += 1
+    with label_scope.peers_judged_as(namespace_labels.unattended_loader()):
+        now = utc_now()
+        late = [
+            (org, row)
+            for org, row in await store.late(now, PASS_ROWS, refused=refused)
+            if org_registry.takes_work(org, refused)
+        ]
+        await expire(late, result, deadline=deadline)
+        for org, row in await store.due(now, PASS_ROWS, refused=refused):
+            if not org_registry.takes_work(org, refused):
+                continue
+            if deadline - time.monotonic() < call_seconds() or pass_context.stop_requested():
+                break
+            try:
+                outcome = await run_one(org, row, deadline=deadline)
+            except Exception as e:  # noqa: BLE001 — one row's failure must not stop the pass
+                log.warning("%s: %s of %s failed: %s", WORKER, row.record_id, row.key[4], e)
+                result.errors.append(f"{row.key[0]}: {type(e).__name__}")
+                continue
+            if outcome == DONE:
+                result.done += 1
+            elif outcome in (PURGED, MOVED):
+                result.purged += 1
+            elif outcome == WAIT:
+                result.waiting += 1
+            else:
+                result.failed += 1
     return result
 
 
@@ -593,9 +610,7 @@ async def _rederive(
         "rederived_from": sources_text({e.address for e in edges}),
     }
     try:
-        await _write_back(
-            org, row, stored.version, restated, move_row=head.value == "", label=label
-        )
+        await _write_back(org, row, stored.version, restated, label=label, head=head)
     except _MOVED as e:
         raise _Stop(WRITE) from e
     except Exception as e:
@@ -613,13 +628,14 @@ async def _write_back(
     read_version: int,
     restated: Mapping[str, Any],
     *,
-    move_row: bool,
     label: LabelSet | None,
+    head: MemoryRow,
 ) -> None:
     """The restated record written in place over the record version read, its record id
     and every other field kept (no scrub, so the decision schema checks the write), and
-    the memory row moved to it with `label` when `move_row`. A record moved since the
-    read raises PreconditionFailedError."""
+    the memory row moved to it with `label` when `head`, the decision's row the worker
+    read, stands empty; the settle's audit row carries the label of `head`. A record moved
+    since the read raises PreconditionFailedError."""
     namespace, memory_key = row.key[0], row.key[4]
     change = {row.record_id: RecordChange(dict(restated), read_version=read_version)}
     with pipeline_actor(SYNC_WORKER_ACTOR):
@@ -628,7 +644,7 @@ async def _write_back(
                 f"decision {memory_key!r} changed while its version was stated again"
             )
         await decision_current.retire_versions(
-            org, namespace, memory_key, (), move_row=move_row, label=label
+            org, namespace, memory_key, (), move_row=head.value == "", label=label, row=head
         )
 
 
@@ -833,12 +849,19 @@ _RECEIPT_ACTIONS: Final = {DONE: "rederived", MOVED: "rederive_moved"}
 
 
 async def _receipt(
-    org: str, key: MemoryKey, removal_id: str, ended: Sequence[Rederivation]
+    org: str,
+    key: MemoryKey,
+    removal_id: str,
+    ended: Sequence[Rederivation],
+    *,
+    head: object | None = None,
 ) -> None:
     """The audit row of each version that ended (`decision.version`), with the removal's
     counts as its rows hold them now: the versions stated again, purged and still
     pending, and what the calls cost; and one `loom.decision.rederive` each, by its
-    state."""
+    state. With `head`, the decision's row a removal's pass or a narrowing read without
+    noting it, each row carries its label (`decision_current.audit_version`); the
+    worker's own receipts take the note its read of the head left (`_head`)."""
     if not ended:
         return
     with own_write_reads():
@@ -859,6 +882,7 @@ async def _receipt(
                 "decision_versions_pending": counts.pending,
                 "decision_rederive_usd": round(counts.spent_usd, 6),
             },
+            row=head,
         )
 
 
@@ -899,8 +923,13 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
     those still pending as read, with the memory versions their rows say held the words
     the removal took (`Rederivation.scrub`); how many rows turned `purged`. A decision
     gone meanwhile ends them `GONE`. A decision left with no version, or whose row cannot
-    move to the version left (`_settled`), is purged whole; once that purge deleted its
-    pending rows, they are written again `purged`, so the removal's counts keep them."""
+    move to the version left (`_settled`), is purged whole, under both names of its key
+    unless a person or a process stands behind its row under the other name
+    (`_kept_under_other_name`; `decision_purge.purge_decisions`' `kept_there`, which writes
+    why to the key's `deleted` edges, a restore the row's `kept` edge records first), whose
+    history first loses the decision's texts as before the cascade's delete under such a
+    row (`_redacted_there`); once that purge deleted its pending rows, they are written
+    again `purged`, so the removal's counts keep them."""
     from server.memory.app import decision_versions_read
 
     namespace, memory_key = key[0], key[4]
@@ -928,12 +957,78 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
         )
         if plan.current is not None and await _settled(org, key, head, plan):
             return await _purged(org, key, left)
+    kept = await _kept_under_other_name(org, key, left[0].cause)
+    if kept is None:
+        return 0  # the author of the row under the other name not read: a later pass
+    if kept.row is not None and not await _redacted_there(org, key, kept.row):
+        return 0  # a version of the kept row's history left: tried again by a later pass
     await decision_purge.purge_decisions(
-        org, [key], cause=left[0].cause, pass_id=f"{WORKER}:{left[0].removal_id}", vectors="now"
+        org,
+        [key],
+        cause=left[0].cause,
+        pass_id=f"{WORKER}:{left[0].removal_id}",
+        vectors="now",
+        kept_there={memory_key: kept.mark} if kept.mark else decision_purge.NONE_KEPT,
     )
     if await _unmoved(org, key, left):
         return 0  # the purge did not reach the rows yet: tried again by a later pass
     return await _purged(org, key, left)
+
+
+class _KeptThere(NamedTuple):
+    """Why a purge leaves the decision's row under its key's other name ('' for none): the
+    mark its `deleted` edges take, `RESTORED` where that row's own `kept` edge records a
+    person's restore, whatever reason comes first; and the row when one stays."""
+
+    mark: str
+    row: MemoryRow | None = None
+
+
+async def _kept_under_other_name(org: str, key: MemoryKey, cause: str) -> _KeptThere | None:
+    """Why a person or a process stands behind the served row of the decision `key` under
+    the key's other name, where a labelled write stored it (`frozen_by`; '' for none), for
+    a removal whose `cause` is not a provider's terms, whether its own `kept` edge records
+    a restore, whatever reason comes first (`restore_recorded`), and that row when one
+    does. The plan the expiry's rows came from may have read the namespace's row alone (a
+    build that read no other name, or a freeze written since), so the expiry's purge leaves
+    that row, as the cascade keeps it (R8). None when the author of the row's content was
+    not read: the frozen rule is never guessed."""
+    if cause in TERMS_CAUSES:
+        return _KeptThere("")
+    ident = (org, *key)
+    row = (await decision_purge.heads_under_other_name([ident])).get(ident)
+    if row is None or not decision_lineage.served(row):
+        return _KeptThere("")
+    author = (await decision_lineage.content_authors_of(org, key[0], [row])).get(key[4])
+    if author is None:
+        return None
+    edges = await decision_current.key_edges(org, key, str(row.memory_id))
+    kept = next((e for e in edges if e.state == "kept"), None)
+    reason = decision_lineage.frozen_by(row, kept, content_author=author)
+    if not reason:
+        return _KeptThere("")
+    return _KeptThere(RESTORED if decision_lineage.restore_recorded(row, kept) else reason, row)
+
+
+async def _redacted_there(org: str, key: MemoryKey, row: MemoryRow) -> bool:
+    """Whether the purge of the whole decision `key` may take the namespace's name alone
+    under `row`, the row a person or a process keeps under the key's other name: the memory
+    versions of that row's history that state a text the purge takes redacted, none left
+    (`decision_purge.redact_kept_history`). A strip an earlier build queued, which read no
+    other name, or a plan's redaction there still waiting at the deadline, leaves such a
+    version; a read that finds no text of the decision waits too (under the Postgres
+    authority, before the publication reaches ClickHouse). A version the redaction refuses
+    as the row's live head, which only a head written there since the read can be, ends the
+    wait, logged and noted a failure of the pass, as in the cascade's redaction
+    (`decision_cascade_acts._redact_there`)."""
+    out = await decision_purge.redact_kept_history(org, key, row)
+    if out.refused:
+        log.warning(
+            "%s: %d version(s) of %s refused under the other name", WORKER, out.refused, key[4]
+        )
+        pass_context.note_failure(RuntimeError("HEAD_REFUSED"), "redact_other_name")
+        return True
+    return not out.left
 
 
 async def _settled(org: str, key: MemoryKey, head: MemoryRow, plan: VersionPlan) -> bool:
@@ -949,7 +1044,7 @@ async def _settled(org: str, key: MemoryKey, head: MemoryRow, plan: VersionPlan)
         return False
     try:
         with pipeline_actor(SYNC_WORKER_ACTOR):
-            await decision_purge.settle_versions(org, key, plan)
+            await decision_purge.settle_versions(org, key, plan, row=head)
             await decision_purge.purge_versions(org, key, plan)
     except (LoomServerError, HTTPException) as e:
         if decision_current.row_refusal(e) is None:

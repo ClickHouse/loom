@@ -22,6 +22,9 @@ from server.core import org_move, pg_code_repos
 from server.erasure.store import census
 from server.router import moves
 
+# The content leg, which `test_cell_move_content.py` tests, finds no content.
+pytestmark = pytest.mark.usefixtures("no_cell_move_content")
+
 T = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
 HOUR = timedelta(hours=1)
 THE = cell_move_copy.Move("m" * 32, "o" * 32, "acme")

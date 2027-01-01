@@ -548,18 +548,23 @@ ClickHouse code, HTTP status or Postgres SQLSTATE, never its text, which may quo
 memory. Until it is retried or released, one that still owes its memory row (`targets`
 holds 1) and has a payload to send starts every `graph_relink` sweep no later than its
 commit, so each sweep reads every row written since then
-([delivery](../architecture/storage-authority.md#delivery)). While one owes its memory row
-or search document (`targets` holds 1 or 2), a `memory.search` of its namespace scores it
-from Postgres. While its revision is its key's live head, the search answers with
-`memory.search: writes_parked` in `degraded` when it cannot score it: past the gap's cap
-(`LOOM_PG_SEARCH_OVERLAY_ROWS`), or when the revision has no staged vectors or has them
-under another model. A search with a time field does so for any revision that owes its
-memory row (`targets` holds 1) and whose payload is not cleared
-([search](../architecture/storage-authority.md#search)). A search within the cap that
-reads a revision whose stored row does not decode fails, until the row is repaired or
-erased. Once what refused them is fixed, `loom deliveries release --apply` makes the
-parked deliveries due again with their attempts at 0 (`--org`, and `--namespace` with it,
-narrow it; without `--apply` it counts them). It leaves out those whose payload was cleared
+([delivery](../architecture/storage-authority.md#delivery)). One whose row was redacted
+while a server process that stored operands with no content hash could still write also
+holds the start of the `redacted_operand_sweep` worker's walk until retried or released,
+and the worker logs one such delivery's org and namespace. Such a row's unsent delivery in
+a suspended or deleting org holds the start too, parked or not, and no release sends it:
+the start waits until the org is active again or its deletion removes its rows. While one
+owes its memory row or search document (`targets` holds 1 or 2), a `memory.search` of its
+namespace scores it from Postgres. While its revision is its key's live head, the search
+answers with `memory.search: writes_parked` in `degraded` when it cannot score it: past the
+gap's cap (`LOOM_PG_SEARCH_OVERLAY_ROWS`), or when the revision has no staged vectors or
+has them under another model. A search with a time field does so for any revision that owes
+its memory row (`targets` holds 1) and whose payload is not cleared
+([search](../architecture/storage-authority.md#search)). A search within the cap that reads
+a revision whose stored row does not decode fails, until the row is repaired or erased.
+Once what refused them is fixed, `loom deliveries release --apply` makes the parked
+deliveries due again with their attempts at 0 (`--org`, and `--namespace` with it, narrow
+it; without `--apply` it counts them). It leaves out those whose payload was cleared
 (below).
 
 A publish that ends its process (out of memory on a huge value) counts as an attempt when a
@@ -703,11 +708,13 @@ marked writes of a namespace from Postgres until they outnumber
 `LOOM_PG_SEARCH_OVERLAY_ROWS`, or the namespace holds a direct write's marker; it then waits
 `LOOM_PG_PROJECTION_WAIT_MS` and answers 503 `PROJECTION_BEHIND` with
 `a replica the cluster lists did not answer in time`, or with `not on every replica yet`
-when a replica hangs and the wait ends before the confirm fails. A search that answers 503
-after a failed confirm logs one warning with its ClickHouse error code; the lanes log
-`unconfirmed markers not swept`. A rolling restart of the ClickHouse servers does the same
-while each one is down. On SharedMergeTree a search with markers reads sequentially instead,
-and waits on no replica.
+when a replica hangs and the wait ends before the confirm fails. A search of a namespace its
+caller's label scope narrows has no overlay and confirms the markers of the writes its
+caller reads at once, so it answers that 503 for any marked write its caller reads there,
+below the cap too, once the wait ends. A search that answers 503 after a failed confirm logs
+one warning with its ClickHouse error code; the lanes log `unconfirmed markers not swept`. A
+rolling restart of the ClickHouse servers does the same while each one is down. On
+SharedMergeTree a search with markers reads sequentially instead, and waits on no replica.
 
 To serve searches while a replica is out:
 

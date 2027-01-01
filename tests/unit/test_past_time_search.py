@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -191,8 +191,9 @@ async def test_a_hit_given_its_stored_vector_keeps_the_place_its_words_gave_it(
     monkeypatch.setattr(
         reads.store, "version_rows", _answer({(k, r.version): r for k, r in rows.items()})
     )
-    bounds = {KEY: _bounds(version), other: _bounds(version, newest_sha256="def")}
-    heads = {k: _head(version) for k in rows}
+    # Each key under the namespace alone (`store.ByName`).
+    bounds = {KEY: {"ns": _bounds(version)}, other: {"ns": _bounds(version, newest_sha256="def")}}
+    heads = {k: {"ns": _head(version)} for k in rows}
     monkeypatch.setattr(reads.store, "bounds_and_heads", _answer((bounds, heads, None)))
 
     async def _candidates(
@@ -258,6 +259,32 @@ async def test_a_search_counts_a_head_the_history_holds_no_row_of(
     assert out.coverage is not None and out.coverage.complete is False
     assert [(g.kind, g.reason, g.count) for g in out.coverage.gaps] == [("memory", "pending", 1)]
     assert [(q.namespace, q.agent, q.user_id) for q in scopes] == [("ns", "a", "*")]
+
+
+async def test_a_search_does_not_count_a_head_of_a_candidate_the_guards_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A candidate the guards judged answers as a read of that key does, by the head that
+    read serves, so a head of the same key under its other name that the history holds no
+    row of is not counted again; a key that is no candidate still is. Fails when the
+    search counts every head the heads statement returns: it returns the key and counts
+    it `pending` too."""
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+
+    async def _heads(*_a: Any, **_k: Any) -> Any:
+        return {key: _head(INSTANTS.record_ns - 1) for key in (KEY, ("a", "-", "-", "cut"))}
+
+    async def _no_fence(*_a: Any, **_k: Any) -> reads.Fence:
+        return reads.Fence()
+
+    monkeypatch.setattr(reads.store, "heads_behind", _heads)
+    monkeypatch.setattr(reads, "_fence", _no_fence)
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert [h.memory_key for h in out.results] == ["k"]
+    assert out.coverage is not None
+    assert [(g.kind, g.reason, g.count) for g in out.coverage.gaps] == [("memory", "pending", 1)]
 
 
 async def test_the_two_legs_are_in_flight_together(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -336,7 +363,9 @@ async def test_search_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> 
     asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
     waited: list[tuple[str, list[str], int, str]] = []
 
-    async def _behind(org: str, namespaces: list[str], *, owed: int, parked: str) -> bool:
+    async def _behind(
+        org: str, namespaces: list[str], *, owed: int, parked: str, **_kw: object
+    ) -> bool:
         waited.append((org, namespaces, owed, parked))
         raise ProjectionBehindError("the namespace's rows are not in ClickHouse yet")
 
@@ -371,10 +400,18 @@ async def test_the_query_vector_is_none_when_the_embedder_fails_or_words_are_ask
 _LABEL = LabelScope(targets=("n",))
 
 
-def _as_of(**fields: Any) -> store.AsOfSet:
+# A world time a search is asked about.
+_WORLD = datetime(2030, 3, 1, tzinfo=UTC)
+
+
+def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
+    """The as-of set of a search of the whole namespace under `label`, about the record
+    alone, or about `world` (by default `_WORLD`) when `served` is None."""
+    served = fields.pop("served", ("active", "conflicted"))
+    world = fields.pop("world", _WORLD)
     search = SearchSet(
         query=ScopeQuery(org="o", namespace="n", agent="*", user_id="*", session_id="*"),
-        served=fields.pop("served", ("active", "conflicted")),
+        served=served,
         memory_type=None,
         excluded_types=("episodic",),
         tag_filter=fields.pop("tag_filter", None),
@@ -386,8 +423,9 @@ def _as_of(**fields: Any) -> store.AsOfSet:
     return store.as_of_set(
         search,
         1_900_000_000_000_000_000,
+        world=world if served is None else None,
         scope=WHOLE_NAMESPACE,
-        label=_LABEL,
+        label=label,
         since_s=0,
         margin_s=0,
     )
@@ -434,6 +472,66 @@ def test_the_as_of_set_reads_a_head_as_two_values_ordered_by_one_number(
     assert "(version, cityHash64(" not in sql and "(version, bitNot(" not in sql
 
 
+@pytest.mark.parametrize("served", [("active", "conflicted"), None])
+def test_the_as_of_set_of_a_scope_with_nothing_to_leave_out_tests_no_label(
+    served: tuple[str, ...] | None,
+) -> None:
+    """Under a label scope that reads no label column every row the set reads is one the
+    condition admits, so it tests no version by label, reads no start for a world time,
+    binds no world time, and a consolidation in any version leaves the key out. Fails
+    when the set renders the label test whatever the scope: each search reads the label
+    columns, and about a world time the start columns, of every version for nothing."""
+    plain = _as_of(served=served)
+    assert "admitted" not in plain.sql and "temporal_anchor" not in plain.sql
+    assert "w_s" not in plain.params
+    assert "max(has(tags, 'consolidated')) AS ever_consolidated" in plain.sql
+
+
+# A scope that reads label columns: it lacks a removal of the namespace's rows.
+_LABELLED = LabelScope(targets=("n",), unheld={"n": ("hr#3:default_label",)})
+
+
+@pytest.mark.parametrize("served", [("active", "conflicted"), None])
+def test_the_as_of_set_of_a_labelled_scope_tests_the_deciding_version_in_numbers(
+    served: tuple[str, ...] | None,
+) -> None:
+    """Under a scope that reads label columns the set picks the head from the versions
+    the condition admits, tests whether one of them decides, comparing numbers alone,
+    binds the world time only about one, and counts a consolidation after the bound
+    only where the condition admits it. Fails when the test of the deciding version
+    aggregates a pair, which holds more memory over a namespace's range, or when a
+    hidden consolidation after the bound leaves the key out."""
+    labelled = _as_of(_LABELLED, served=served)
+    assert "AS admitted" in labelled.sql and "AND admitted" in labelled.sql
+    assert ("w_s" in labelled.params) == (served is None)
+    assert "maxIf((" not in labelled.sql and "tupleElement(" not in labelled.sql
+    assert "has(tags, 'consolidated') AND (version <= {k:UInt64} OR (" in labelled.sql
+
+
+@pytest.mark.parametrize(
+    ("world", "test"),
+    [
+        (datetime(1960, 1, 1, tzinfo=UTC), "tombstoned_at IS NULL"),
+        (datetime(2200, 1, 1, tzinfo=UTC), ") = maxIf(version"),
+    ],
+    ids=["before-1970", "after-2106"],
+)
+def test_the_as_of_set_about_a_world_time_outside_a_datetime_column_binds_no_second(
+    world: datetime, test: str
+) -> None:
+    """About a world time before 1970, which no stored start is at or before, the set
+    tests whether the condition admits a live version not below the last delete; past
+    the end of a DateTime column, which every stored start is at or before, whether it
+    admits a row of the head. Either way it reads no start and binds no world time. Fails
+    when the set binds the world time's seconds as they are, which an unsigned 32-bit
+    parameter does not hold."""
+    as_of = _as_of(_LABELLED, served=None, world=world)
+    assert "w_s" not in as_of.params and "temporal_anchor" not in as_of.sql
+    admitted = as_of.sql.split(" AS admitted")[0].rsplit("AS anonymized_through,", 1)[1]
+    assert test in admitted, admitted
+    assert ("tombstoned_at IS NULL" in admitted) == (world.year < 1970)
+
+
 def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
     as_of = _as_of()
     sql, params = store.vector_leg(as_of, "o", "n", "m", [0.1, 0.2], 60, label=_LABEL)
@@ -451,15 +549,16 @@ _SHADOW = naming.shadow_of("n")
 _SHADOWED = LabelScope(targets=("n",), unheld={"n": ("gone",)}, shadows={_SHADOW: (7,)})
 
 
-def test_the_vector_leg_ranks_none_of_the_readers_own_per_item_rows() -> None:
-    """Fails when a search at another time ranks the vector of a row the caller wrote
-    under a set it reads on its own rows alone: the as-of set and the leg's other
-    statements serve none of them, so such a row would take a candidate's place, be
-    dropped, and cost a read of the shadow's memory rows."""
-    own = LabelScope(targets=("n",), own_only={_SHADOW: frozenset({8})}, own_actor="sa:x")
-    sql, params = store.vector_leg(_as_of(), "o", "n", "m", [0.1, 0.2], 60, label=own)
-    assert "FROM loom.memory FINAL" not in sql and _SHADOW not in params.values()
-    # Today's fact leg lets the same rows in, by their memory row.
+# A reader of `n` in `o` that reads set 8 of its shadow on its own rows alone, as `sa:x`.
+_OWN = LabelScope(targets=("n",), org="o", own_only={_SHADOW: frozenset({8})}, own_actor="sa:x")
+
+
+def test_the_vector_leg_reads_the_readers_own_rows_by_their_memory_row() -> None:
+    """Fails when the vector leg of a search at another time leaves out the documents of
+    the rows the caller wrote under a set it reads on its own rows alone: it lets one in by
+    the writer of its memory row (`label_scope.OWN_ACTOR_KEYS`), as today's fact leg does."""
+    sql, params = store.vector_leg(_as_of(label=_OWN), "o", "n", "m", [0.1, 0.2], 60, label=_OWN)
+    assert "FROM loom.memory FINAL" in sql and params["ls_o"] == "sa:x"
     today = SearchQuery(
         org="o",
         namespace="n",
@@ -468,10 +567,66 @@ def test_the_vector_leg_ranks_none_of_the_readers_own_per_item_rows() -> None:
         embedding_model="m",
         query_vec=[0.1],
         top_k=10,
-        label=own,
+        label=_OWN,
     )
     where, _ = _build_where(today)
     assert any("FROM loom.memory FINAL" in term for term in where)
+
+
+def _own_and_theirs(table: str) -> list[str]:
+    """Two rows of set 8 in the shadow, under two identities: `mine`, which `sa:x` wrote,
+    and `theirs`, which another writer wrote, as rows of `table`."""
+    return [
+        f"INSERT INTO {table} (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, memory_type, value, status, content_sha256, version, actor, label_set_id,"
+        f" created_at) SELECT 'o', '{_SHADOW}', '{agent}', '-', '-', '{key}', generateUUIDv4(),"
+        f" 'semantic', 'v', 'active', 's1', 1, '{actor}', 8, toDateTime(0)"
+        for key, agent, actor in (("mine", "a", "sa:x"), ("theirs", "b", "other"))
+    ]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_words_leg_at_another_time_reads_the_readers_own_version() -> None:
+    """On clickhouse-local: the as-of set and the words leg read the shadow's versions of
+    a set the reader reads on its own rows alone, and the leg returns the version the
+    reader wrote and not the other writer's. Fails when either renders its condition for
+    no table, where such a set reads as none."""
+    sql, params = store.words_leg(_as_of(label=_OWN), "1", 10, label=_OWN)
+    setup = [
+        clickhouse_local.ddl("memory_versions"),
+        clickhouse_local.ddl("erasure_requests"),
+        *_own_and_theirs("loom.memory_versions"),
+    ]
+    rows = clickhouse_local.run(setup, sql, params)
+    assert [(r["memory_key"], r["agent"]) for r in rows] == [("mine", "a")]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_stored_vectors_read_answers_the_readers_own_document() -> None:
+    """On clickhouse-local: of two documents of the shadow, of a set the reader reads on its
+    own rows alone, the stored vectors read answers the one whose memory row the reader
+    wrote. Fails when it renders its condition for no table, or judges the document by
+    another writer's row."""
+    documents = [
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+        " embedding_model, embedding_dim, version, valid_at, created_at, last_reinforced_at,"
+        f" content_sha256, label_set_id) SELECT 'o', '{_SHADOW}', '{agent}', '-', '-', '{key}',"
+        " 'semantic', 'private', 'text', arrayWithConstant(3072, toFloat32(0.1)),"
+        " arrayWithConstant(3072, toFloat32(0.1)), 'm', 3072, 1, toDateTime(0), toDateTime(0),"
+        " toDateTime(0), 's1', 8"
+        for key, agent in (("mine", "a"), ("theirs", "b"))
+    ]
+    setup = [
+        *clickhouse_local.EMBEDDINGS,
+        clickhouse_local.ddl("memory"),
+        *documents,
+        *_own_and_theirs("loom.memory"),
+    ]
+    held = [(("a", "-", "-", "mine"), "s1"), (("b", "-", "-", "theirs"), "s1")]
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_OWN)
+    rows = clickhouse_local.run(setup, sql, params)
+    assert [r["memory_key"] for r in rows] == ["mine"]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -802,7 +957,11 @@ def _sessions_held(
         return {key: [row] for key, row in rows.items()}
 
     async def _bounds_and_heads(*_a: Any, **_k: Any) -> Any:
-        return {key: _bounds(VERSION) for key in rows}, {key: _head(VERSION) for key in rows}, None
+        return (
+            {key: {rows[key].namespace: _bounds(VERSION)} for key in rows},
+            {key: {rows[key].namespace: _head(VERSION)} for key in rows},
+            None,
+        )
 
     async def _version_rows(
         _org: str, _ns: str, versions: Sequence[tuple[KeyId, int]], **_k: Any

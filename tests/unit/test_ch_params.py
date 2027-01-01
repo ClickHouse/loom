@@ -6,6 +6,7 @@ holds."""
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -18,6 +19,7 @@ from server.core.ch import driver_params
 from server.core.ch_params import (
     FIELD_BYTES,
     any_one_of,
+    array_unfolded,
     chunks,
     encodes,
     fits,
@@ -26,6 +28,8 @@ from server.core.ch_params import (
     none_of,
     one_of,
     one_of_by_statement,
+    one_of_unfolded,
+    spelled_in,
     text,
     text_tuple,
     url_width,
@@ -267,6 +271,113 @@ def test_the_set_form_tests_each_element_against_one_in_list_per_parameter() -> 
         "arrayExists(v -> v IN {hidden_1:Array(String)}, names))"
     )
     assert params == has_one_of("names", _LONG, "hidden")[1]
+
+
+def test_the_unfolded_form_tests_one_list_over_the_parameters_of_the_positive_form() -> None:
+    """Fails when the unfolded form binds a list in another text than one `has` over its
+    parameter, or cuts a longer list differently from `one_of`, so a statement that names
+    both binds two lists."""
+    assert one_of_unfolded("c", [7], "p", of="UInt64") == ("has({p:Array(UInt64)}, c)", {"p": [7]})
+    assert one_of_unfolded("c", [], "p")[1] == {"p": []}
+    sql, params = one_of_unfolded("c", _LONG, "hidden")
+    assert sql == "has(arrayConcat({hidden:Array(String)}, {hidden_1:Array(String)}), c)"
+    assert params == one_of("x", _LONG, "hidden")[1]
+
+
+def test_the_unfolded_array_is_one_parameter_or_the_concatenation_of_fitting_ones() -> None:
+    """Fails when an empty list binds no parameter, so a statement that names the array
+    cannot be sent; when a list that fits is cut, or bound in another text than its one
+    parameter; or when a longer one holds a parameter past a field, drops, repeats or
+    reorders a value, or is cut differently from `one_of`."""
+    assert array_unfolded(list[str](), "p") == ("{p:Array(String)}", {"p": []})
+    assert array_unfolded([7, 8], "p", of="UInt64") == ("{p:Array(UInt64)}", {"p": [7, 8]})
+    sql, params = array_unfolded(_LONG, "hidden")
+    assert sql == "arrayConcat({hidden:Array(String)}, {hidden_1:Array(String)})"
+    assert all(fits(part) for part in params.values())
+    assert [value for part in params.values() for value in part] == _LONG
+    assert params == one_of("x", _LONG, "hidden")[1]
+
+
+@_binary
+def test_the_unfolded_form_holds_for_each_listed_value_and_an_empty_list_stays_planned() -> None:
+    """On the `clickhouse` binary the unfolded form holds for a value of each parameter and
+    for no other, and over an empty list it holds for none and stays in the plan as a
+    filter on its column, with no subquery. Fails when the form is bound inline: ClickHouse
+    folds `IN` over an empty list parameter to false, and a statement that leaves out what
+    the list names then reads none of that column, so the columns it reads tell whether
+    the list was empty. Fails too when the list is read through a subquery, since the
+    query condition cache keeps no filter that holds one."""
+    term, params = one_of_unfolded("name", _LONG, "p")
+    probes = [_LONG[0], _LONG[-1], "absent"]
+    rows = clickhouse_local.run(
+        [],
+        f"SELECT name, {term} AS listed FROM (SELECT arrayJoin({{probes:Array(String)}}) AS name)",
+        {**params, "probes": probes},
+    )
+    assert {r["name"]: bool(r["listed"]) for r in rows} == {
+        _LONG[0]: True,
+        _LONG[-1]: True,
+        "absent": False,
+    }
+    empty, none = one_of_unfolded("n", list[int](), "p", of="UInt64")
+    plan = [
+        r["explain"]
+        for r in clickhouse_local.run(
+            [
+                "CREATE TABLE loom.t (n UInt64, v UInt64) ENGINE = MergeTree ORDER BY v",
+                "INSERT INTO loom.t VALUES (1, 1), (2, 2)",
+            ],
+            f"EXPLAIN actions = 1 SELECT min(v) FROM loom.t WHERE NOT (v = 1 AND {empty})",
+            none,
+        )
+    ]
+    assert any("Filter column" in line and re.search(r"\bn\)", line) for line in plan), plan
+    assert not any("subquery" in line for line in plan), plan
+
+
+def test_spelled_in_tests_one_subquery_over_the_parameters_one_of_cuts() -> None:
+    """Fails when `spelled_in` binds a list in another text than one `IN` subquery folding
+    every parameter with `lowerUTF8`, or cuts a longer list differently from `one_of`."""
+    assert spelled_in("c", [], "p") == (
+        "lowerUTF8(c) IN (SELECT lowerUTF8(arrayJoin(arrayConcat({p:Array(String)}))))",
+        {"p": []},
+    )
+    sql, params = spelled_in("c", _LONG, "hidden")
+    assert sql == (
+        "lowerUTF8(c) IN (SELECT lowerUTF8(arrayJoin(arrayConcat("
+        "{hidden:Array(String)}, {hidden_1:Array(String)}))))"
+    )
+    assert params == one_of("x", _LONG, "hidden")[1]
+
+
+@_binary
+def test_spelled_in_holds_for_a_name_of_each_parameter_in_a_lowerutf8_case_and_none_of_an_empty_list() -> (
+    None
+):
+    """On the `clickhouse` binary `spelled_in` holds for a value that is a name of any of
+    its parameters in a case `lowerUTF8` folds onto it, U+019B against a name bound with
+    U+A7DC included, and for no other value; over an empty list it holds for none. Fails
+    when a parameter past the first is left out of the subquery, when one side is compared
+    unfolded, or when an empty list binds no parameter."""
+    clickhouse_local.assert_folds_apart()
+    newer = f"{clickhouse_local.NEWER_CAPITAL}mile"
+    term, params = spelled_in("name", [*_LONG, newer], "p")
+    assert len(params) == 2
+    other_case = f"{clickhouse_local.NEWER_CAPITAL_LOWERED}MILE"
+    probes = [_LONG[0].upper(), _LONG[-1], other_case, "absent"]
+    select = (
+        "SELECT name, {term} AS listed FROM (SELECT arrayJoin({{probes:Array(String)}}) AS name)"
+    )
+    rows = clickhouse_local.run([], select.format(term=term), {**params, "probes": probes})
+    assert {r["name"]: bool(r["listed"]) for r in rows} == {
+        _LONG[0].upper(): True,
+        _LONG[-1]: True,
+        other_case: True,
+        "absent": False,
+    }
+    empty, none = spelled_in("name", [], "p")
+    rows = clickhouse_local.run([], select.format(term=empty), {**none, "probes": probes})
+    assert [bool(r["listed"]) for r in rows] == [False] * len(probes)
 
 
 def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:

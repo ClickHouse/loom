@@ -4,21 +4,34 @@ provisions only in the org it names, and only on an admission."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import contextlib
 import json
 import math
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
 from server.auth import identity_index, jit, login, oidc, self_signup, tenancy
-from server.core import org_admins, org_names, org_registry, shielded
+from server.core import (
+    absorbs_here,
+    org_admins,
+    org_names,
+    org_registry,
+    pg,
+    pg_grants,
+    pg_registry,
+    request_work,
+    shielded,
+)
 from server.core.errors import BackendUnavailableError
+from server.core.grant_sql import LIVE_GRANT
 from server.identity.workers import identity_index_reconcile
 from server.observability import metrics
+from server.router import identity as router_identity
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.claims_fake import memory_claims
@@ -29,6 +42,12 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 def _no_alias_holders(monkeypatch: pytest.MonkeyPatch) -> None:
     """No person holds a signed-in email as a verified alias."""
     monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
+
+
+@pytest.fixture(autouse=True)
+def _no_absorb_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No absorb begun here brings an org (`absorbs_here.unlanded`)."""
+    monkeypatch.setattr(absorbs_here, "unlanded", AsyncMock(return_value={}))
 
 
 @pytest.fixture
@@ -59,6 +78,7 @@ async def test_off_a_cell_with_a_router_nothing_is_posted(monkeypatch: pytest.Mo
     await identity_index.invited("a@x.com", "acme")
     await identity_index.removed("a@x.com", "acme")
     await identity_index.account_gone("a@x.com", "acme")
+    await identity_index.grant_gone("a@x.com", "acme")
     async with identity_index.bounded():  # adds no bound either
         pass
 
@@ -148,13 +168,15 @@ async def test_an_account_gone_keeps_the_row_another_account_still_names(
         return named["still"]
 
     monkeypatch.setattr(identity_index, "named", still)
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(side_effect=AssertionError))
     await identity_index.account_gone("a@x.com", "acme")
     await shielded.drain()
     assert router == []
     named["still"] = False
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=False))
     await identity_index.account_gone("a@x.com", "acme")
     await shielded.drain()
-    assert router == [("remove", {"email": "a@x.com", "org": "acme"})]
+    assert router == [("remove", {"email": "a@x.com", "org": "acme", "settled": True})]
 
 
 async def test_an_account_gone_removes_a_personal_orgs_owner_row(
@@ -164,10 +186,160 @@ async def test_an_account_gone_removes_a_personal_orgs_owner_row(
     address is not admitted to the org that still holds the owner's data."""
     monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
     monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=False))
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=False))
     monkeypatch.setattr(identity_index, "admissions", AsyncMock(return_value=["owner"]))
     await identity_index.account_gone("a@x.com", "u-abcdefghijkl")
     await shielded.drain()
-    assert router == [("remove", {"email": "a@x.com", "org": "u-abcdefghijkl"})]
+    assert router == [("remove", {"email": "a@x.com", "org": "u-abcdefghijkl", "settled": True})]
+
+
+async def test_an_account_gone_lowers_the_row_a_live_email_grant_holds_to_invited(
+    monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """The row goes and comes back invited, as the reconcile writes it: an owner or a
+    member row of an address no account holds admits nobody, and an add never lowers."""
+    monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")  # posts in order
+    monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=False))
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=True))
+    await identity_index.account_gone("Inv@x.com", "acme")
+    row = {"email": "inv@x.com", "org": "acme", "role": "invited", "verified": False}
+    removed = {"email": "inv@x.com", "org": "acme", "settled": True}
+    assert router == [("remove", removed), ("add", {"rows": [row]})]
+
+
+@pytest.mark.parametrize(
+    ("held", "named", "posted"),
+    [
+        (True, False, []),  # another grant still holds the address
+        (False, True, []),  # an active account names it
+        (False, False, [("remove", {"email": "inv@x.com", "org": "acme"})]),
+    ],
+)
+async def test_a_grant_gone_keeps_the_row_another_grant_or_an_account_holds(
+    monkeypatch: pytest.MonkeyPatch,
+    router: list[tuple[str, dict[str, Any]]],
+    held: bool,
+    named: bool,
+    posted: list[tuple[str, dict[str, Any]]],
+) -> None:
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=held))
+    monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=named))
+    await identity_index.grant_gone("inv@x.com", "acme")
+    await shielded.drain()
+    assert router == posted
+
+
+async def test_only_an_account_gone_spares_a_row_an_add_just_refreshed(
+    monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """An account_gone read that no account names the address, which another writer's add
+    and account write may follow before its remove lands: the router keeps a row seen
+    within the reconcile's grace. A revoked invitation's row goes at once, and an unlink's
+    too, which posts its own add after."""
+    monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")  # posts in order
+    monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=False))
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=False))
+    await identity_index.account_gone("a@x.com", "acme")
+    await identity_index.grant_gone("a@x.com", "acme")
+    await identity_index.unlinked("a@x.com", "acme")
+    plain = {"email": "a@x.com", "org": "acme"}
+    assert router == [("remove", {**plain, "settled": True}), ("remove", plain), ("remove", plain)]
+
+
+async def test_an_unreadable_holder_leaves_the_row_to_the_reconcile(
+    monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
+) -> None:
+    skipped = []
+    monkeypatch.setattr(metrics, "record_identity_index_skip", lambda: skipped.append(1))
+    monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=False))
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(side_effect=RuntimeError("away")))
+    await identity_index.account_gone("inv@x.com", "acme")
+    await identity_index.grant_gone("inv@x.com", "acme")
+    await shielded.drain()
+    assert router == [] and skipped == [1, 1]
+
+
+async def _in_request(gone: Callable[[str, str], Awaitable[None]]) -> request_work.RequestWork:
+    """The work `gone` of inv@x.com in org `o` counts on the HTTP request it runs in."""
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag):
+        await gone("inv@x.com", "o")
+    await shielded.drain()
+    return bag
+
+
+# Each gone's remove: an account_gone's spares a row an add just refreshed.
+_GONE = [
+    (identity_index.account_gone, {"email": "inv@x.com", "org": "o", "settled": True}),
+    (identity_index.grant_gone, {"email": "inv@x.com", "org": "o"}),
+]
+
+
+@pytest.mark.parametrize(("gone", "removed"), _GONE)
+async def test_the_holders_reads_count_no_work_on_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+    router: list[tuple[str, dict[str, Any]]],
+    gone: Callable[[str, str], Awaitable[None]],
+    removed: dict[str, Any],
+) -> None:
+    """Fails when the reads of who still holds an address count on the request that took
+    it off: the account read's rows are every active account of the org whose address
+    holds the key, and the grant read's every grant of the org past ASCII, so the request's
+    figures would tell the caller about other principals of the org."""
+    reads: list[Any] = []
+
+    def noted(answer: Any) -> Callable[..., Awaitable[Any]]:
+        async def read(*_: Any) -> Any:
+            request_work.note_pg_statement(1.0)
+            reads.append(answer)
+            return answer
+
+        return read
+
+    monkeypatch.setattr(pg_grants, "subjects", noted([]))
+    monkeypatch.setattr(pg_registry, "select", noted([]))
+    bag = await _in_request(gone)
+    assert len(reads) == 2
+    assert bag.pg_statements == 0
+    assert router == [("remove", removed)]
+
+
+def test_the_router_graces_follow_the_add_to_write_bound() -> None:
+    """A settled remove spares a row for twice the bound an account writer lands its write
+    within after its add, and a reconcile pass's `t0` lies ten times that bound back."""
+    assert router_identity.SETTLED_GRACE_S == 2 * self_signup.CLAIM_TTL_S
+    assert router_identity.RECONCILE_GRACE_S == 10 * self_signup.CLAIM_TTL_S
+
+
+@pytest.mark.parametrize(
+    ("email", "match"),
+    # An ASCII address and one past it, each with a subject that keys as it.
+    [("ann@x.com", "\uff21NN@x.com"), ("\u00e5sa@x.com", " \u00c5SA@x.com ")],
+)
+async def test_a_grant_is_found_as_the_router_keys_its_subject(
+    monkeypatch: pytest.MonkeyPatch, email: str, match: str
+) -> None:
+    """The org's live grants under the key's lower case, and those whose subject is past
+    ASCII and holds an ASCII '@', are read back, and each is compared as the router keys
+    it: a spelling only NFKC folds matches, and a subject that holds the key inside it does
+    not."""
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+    stored = ["\uff4a\uff4f\uff41\uff4e\uff4e@x.com"]  # joann@x.com once NFKC'd
+
+    async def subjects(where: str, *args: Any) -> list[str]:
+        asked.append((where, args))
+        return stored
+
+    monkeypatch.setattr(pg_grants, "subjects", subjects)
+    assert not await identity_index.granted("acme", email.upper())
+    stored.append(match)
+    assert await identity_index.granted("acme", email.upper())
+    where, args = asked[0]
+    assert where.startswith("org = $1 AND ")
+    assert LIVE_GRANT in where
+    assert "lower(subject) = $2" in where
+    assert "strpos(subject, '@') > 0" in where
+    assert args == ("acme", email)
 
 
 async def test_a_reactivated_account_posts_a_member_row_verified_when_linked(
@@ -632,7 +804,7 @@ async def test_a_reconcile_keeps_an_owner_row_only_while_the_registry_holds_no_r
     active account is read, yet the owner row goes."""
     from server.identity.app import identity_reindex
 
-    async def no_rows(read: Any, key: str) -> AsyncIterator[list[dict[str, Any]]]:
+    async def no_rows(*_: Any) -> AsyncIterator[list[dict[str, Any]]]:
         return
         yield
 
@@ -645,6 +817,68 @@ async def test_a_reconcile_keeps_an_owner_row_only_while_the_registry_holds_no_r
     await identity_reindex.reconcile_org("u-abcdefghijkl")
     assert finish.await_args is not None
     assert finish.await_args.kwargs["keep_owner"] is not held
+
+
+class _NoClickHouse:
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"the reconcile asked ClickHouse for {name}")
+
+
+async def test_a_reconcile_reads_the_registry_heads_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a cell reconciles, and a cell runs under the Postgres authority: with
+    `pg.enabled()` answering False, the pass still reads the heads and never ClickHouse."""
+    from server.identity.app import identity_reindex
+
+    ann = {"namespace": "ann", "owner_email": "ann@acme.com", "contact_email": "ann@acme.com"}
+    bob = {"namespace": "bob", "owner_email": "bob@acme.com", "contact_email": "bob@acme.com"}
+    pages: dict[str, list[dict[str, Any]]] = {
+        identity_reindex._PG_ACCOUNTS: [{**ann, "verified": True}, {**bob, "verified": False}],
+        identity_reindex._PG_INVITED: [{"email": "cy@acme.com"}],
+    }
+
+    async def fetch_rows(sql: str, org: str, after: str, page: int) -> list[dict[str, Any]]:
+        assert (org, after, page) == ("acme", "", identity_reindex.PAGE)
+        return pages[sql]
+
+    posted: list[list[dict[str, Any]]] = []
+
+    async def add_page(rows: list[dict[str, Any]], t0: str, org: str, client: Any) -> None:
+        posted.append(rows)
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    monkeypatch.setattr("server.core.ch._ch", _NoClickHouse())
+    monkeypatch.setattr(identity_index, "reconcile_begin", AsyncMock(return_value="t0"))
+    monkeypatch.setattr(identity_index, "add_page", add_page)
+    monkeypatch.setattr(identity_index, "reconcile_finish", AsyncMock(return_value=0))
+    monkeypatch.setattr(identity_index, "holds_registry_rows", AsyncMock(return_value=True))
+    monkeypatch.setattr(org_admins, "admins", AsyncMock(return_value={"ann@acme.com"}))
+    assert await identity_reindex.reconcile_org("acme") == 0
+    assert posted == [
+        [
+            {"email": "ann@acme.com", "org": "acme", "role": "owner", "verified": True},
+            {"email": "bob@acme.com", "org": "acme", "role": "member", "verified": False},
+        ],
+        [{"email": "cy@acme.com", "org": "acme", "role": "invited", "verified": False}],
+    ]
+
+
+async def test_off_a_cell_nothing_is_reconciled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ClickHouse-only and Loom Lite set no cell: the worker, `loom identity reindex` and an
+    import's reindex stop before the reconcile."""
+    from server.cli import identity as identity_cli
+    from server.cli import instance_import
+    from server.identity.app import identity_reindex
+
+    reconcile = AsyncMock()
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(identity_reindex, "reconcile_org", reconcile)
+    assert await identity_index_reconcile.run_pass() == 0
+    assert identity_cli._cmd_reindex(argparse.Namespace(org="acme")) == 2
+    await instance_import._reindex(["acme"])
+    reconcile.assert_not_awaited()
 
 
 async def test_a_router_with_no_lookup_key_leaves_a_reconcile_nothing_to_do(

@@ -66,7 +66,6 @@ nothing.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import json
 import logging
@@ -81,6 +80,7 @@ import pydantic
 
 from server.auth import agents, claim_codes, machines
 from server.auth.context import caller_in
+from server.auth.fail_closed import private_answer
 from server.core import ch, governance_journal, instances, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -122,6 +122,7 @@ from server.knowledge.app import (
     mail_access,
     mail_guard,
     mirrors,
+    served_counts,
     source_controls,
     source_narrowing,
     source_push_turns,
@@ -158,6 +159,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.audience_admission import Enrolment
 from server.knowledge.domain.mail_guard import MailConfig, named_mailboxes
 from server.knowledge.domain.source_contract import Terms
+from server.knowledge.domain.source_passes import copies_labelled
 from server.knowledge.domain.sources import (
     DEFAULT_IDENTITY_KIND,
     MIRRORED_ACCESS,
@@ -1456,8 +1458,9 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
     live server reads a scoped decision key (`waiting`): the switch stands, and the
     retirement of the copies the switch left runs the split again before it retires them,
     and the copy age scan after, while the switch's mark says it is owed (`_switch_from`).
-    The note names each decision left that waits for a person rather than a rerun
-    (`_for_a_person`), which stays readable to the whole namespace once the copies retire.
+    The note names each decision left for a person, not a rerun, whose reason the
+    namespace's own rows decide (`_named_for_a_person`), which stays readable to the
+    whole namespace once the copies retire, and names none the mirror's rows leave.
     The other sources' documents the run took off a decision and left unasked to be mined
     again (`Narrowed.unasked`) are counted as `documents_unasked`: their edges left with
     the decision, so no later run finds them. A split another run holds is left to it
@@ -1475,7 +1478,7 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
         degradations.partial("knowledge.source.worker_assign", "decisions_left")
     elif out.left:
         degradations.partial(
-            "knowledge.source.worker_assign", "decisions_left", _for_a_person(out.left)
+            "knowledge.source.worker_assign", "decisions_left", _named_for_a_person(out.left)
         )
     if out.unasked:
         n = out.unasked
@@ -1486,15 +1489,30 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
         )
 
 
-def _for_a_person(left: Mapping[str, str]) -> str:
-    """The decisions of `left` (key: why it was left) that wait for a person, not a rerun
-    (`decision_narrowing.FINAL_REASONS`), by reason: `edited: <key>, <key>; refused:
-    <key>`; '' for none."""
+def _named_for_a_person(left: Mapping[str, str]) -> str:
+    """The decisions of `left` (key: why it was left) that wait for a person, not a rerun,
+    whose reason the namespace's own rows decide (`decision_narrowing.NAMED_REASONS`), by
+    reason: `edited: <key>, <key>; unread: <key>`; '' for none. One left `refused` is
+    named no more than one left `busy`: what the mirror holds at its copy's key refused
+    it, rows the admin who made the switch may not be admitted to."""
     by_reason: dict[str, list[str]] = {}
     for key, why in sorted(left.items()):
-        if why in decision_narrowing.FINAL_REASONS:
+        if why in decision_narrowing.NAMED_REASONS:
             by_reason.setdefault(why, []).append(key)
     return "; ".join(f"{why}: {', '.join(keys)}" for why, keys in sorted(by_reason.items()))
+
+
+async def _previewed(request: _Request) -> _Plan:
+    """`_planned` with no lease held: an assignment can make the source between the read
+    that found none and the checks that its name is free and the namespace has room, so a
+    call either check refuses is planned again against what is stored now. A name another
+    kind of source holds, or a full namespace, is refused again."""
+    try:
+        return await _planned(request)
+    except ValidationError as e:
+        if e.to_detail()["code"] not in ("SOURCE_EXISTS", "SOURCE_QUOTA"):
+            raise
+    return await _planned(request)
 
 
 async def handle_knowledge_source_worker_assign_preview(
@@ -1508,7 +1526,7 @@ async def handle_knowledge_source_worker_assign_preview(
     # Any admin may preview attestations: the preview writes nothing.
     await _mail_gates(sent, input.terms, person=False)
     owner = await source_push_turns.card_fields(input)
-    plan = await _planned(request)
+    plan = await _previewed(request)
     _require_minable(input, plan)
     await _refuse_windowed(input, plan)
     stored = await _owner_card(plan, {**owner, **sent})
@@ -1577,8 +1595,9 @@ async def _switch_preview(
     plan: _Plan, mail: Mapping[str, Any], readers: _Readers
 ) -> dict[str, Any]:
     """What a preview answers of the switch `plan` makes, as of this read: which way, the
-    copies the source holds where they live now and, of a mirrored source's, those whose
-    list is past its bound, the decisions mined from them that move or retire
+    copies the source holds where they live now (in the namespace, those the caller is
+    served: `sources.served_copies`) and, of a mirrored source's, those whose list is past
+    its bound, the decisions mined from them that move or retire
     (`decision_moves.dry_run`, of a narrowing `decision_narrowing.preview`) and the kept
     decisions a narrowing splits that have a version that moves or is stated again, and
     who reads them (`_switch_readers`, the namespace's `readers` the preview reads once).
@@ -1599,9 +1618,10 @@ async def _switch_preview(
     # A mirror's copies are counted only on a request that is marked as reading one.
     if mirrored and not request_work.mark_mirrored():
         return {"switch": switch.way, **(await _switch_readers(switch, plan.row, readers))}
-    with sequential_reads(), private_work() if mirrored else contextlib.nullcontext():
+    with sequential_reads(), private_answer(mirrored):
         home = await mirrors.assigned_home(held)
-        copies = await store.count_assigned_copies(held.org, home, held.source_id) if home else 0
+        # In the namespace, those the caller is served; a mirror's, read privately, whole.
+        copies = await source_ops.served_copies(held, home) if home else 0
         kept = decision_moves.MoveCounts()
         affected: list[decision_narrowing.Affected] = []
         if home and switch.way == "narrow":
@@ -1690,9 +1710,8 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
     has (`_change`), so only the subject that assigned it changes it and a value it
     already holds writes nothing. A resume also needs namespace administration, the role
     a re-sent assignment needs; a pause needs the writer role alone. A pause answers what
-    becomes of the copies: nothing verifies a paused source, so the copies it holds are
-    withheld and then deleted at the two times its list entry shows (`expiring`), and
-    `none` when it holds no copy. A resume keeps them."""
+    becomes of the copies (`_pause_answer`), read before it is stored, so no read fails a
+    pause after its commit and a retry finds the same answer. A resume keeps them."""
     registrant = caller_in(src.org)
     trust = _trust_of(src.namespace, src.worker_subject)
     async with source_ops.sources_lease(src.org, src.namespace):
@@ -1729,21 +1748,38 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             group_evidence=held.group_evidence,
         )
         changed = _change(held, row, registrant)
-        if not paused:
+        if paused:
+            answer = await _pause_answer(held)
+        else:
             # A resume restarts the worker subject's writes, so it needs the role a
             # re-sent assignment needs, whatever the flag holds now.
             await source_ops.require_source_admin(held.org, held.namespace)
+            answer = KnowledgeSourceUpdateOutput(name=held.name, copies="kept")
         if changed is not None:
             await store.insert_assigned_source(changed)
-        if not paused:
-            return KnowledgeSourceUpdateOutput(name=held.name, copies="kept")
-        with sequential_reads():
-            home = await mirrors.assigned_home(held)
-            copies = (
-                await store.count_assigned_copies(held.org, home, held.source_id) if home else 0
-            )
-        state = await source_ops._read_state(held) if copies else {}
-    if not copies:
+    return answer
+
+
+async def _pause_answer(held: KnowledgeSource) -> KnowledgeSourceUpdateOutput:
+    """What a pause of the assigned source `held` answers of its copies, read before the
+    pause is stored, which changes no copy. Nothing verifies a paused source, so the copies
+    it holds are withheld and then deleted at the two times its list entry shows
+    (`expiring`), and `none` when it holds no copy the caller is served
+    (`sources.served_copies`). Of copies that carry their uploads' labels, a caller whose
+    labels may hide a document of the namespace, or could not be read
+    (`served_counts.counts_whole`, which notes an unread scope and never raises), is
+    answered `expiring` with the two times, with no count read and `counts_withheld`, as a
+    removal answers `retiring`: whether it holds a copy the caller reads would tell of the
+    hidden ones."""
+    with sequential_reads():
+        home = await mirrors.assigned_home(held)
+        counted = not copies_labelled(held) or await served_counts.counts_whole(
+            held.org, held.namespace, op="knowledge.source.update"
+        )
+        # A caller not counted is not told whether it holds a copy it is served.
+        holds = bool(home) and (not counted or await source_ops.served_copies(held, home) > 0)
+        state = await source_ops._read_state(held) if holds else {}
+    if not holds:
         return KnowledgeSourceUpdateOutput(name=held.name, copies="none")
     # The times of the source's list entry, which a pause does not move.
     sync = source_ops._assigned_sync(held, source_ops._state_detail(state), utc_now())
@@ -1752,6 +1788,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
         copies="expiring",
         copies_withheld_at=sync.copies_withheld_at,
         copies_delete_at=sync.copies_delete_at,
+        counts_withheld=not counted,
     )
 
 

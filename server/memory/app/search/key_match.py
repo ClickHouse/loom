@@ -11,7 +11,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from server.core import label_scope, tenant_slots
+from server.core import label_scope, request_work, tenant_slots
 from server.core.background import create_deferred_task
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
@@ -31,6 +31,7 @@ from server.memory.app.search.sql import (
     _key_match_where,
     key_match_component_sql,
     key_match_precheck_sql,
+    key_match_precheck_where,
     key_match_sql,
     named_gap_sql,
     named_key_sql,
@@ -345,6 +346,7 @@ async def _key_match_rows(
 
     async def _rows_for_ns(ns: str) -> tuple[str, list[dict[str, Any]], bool]:
         label = await label_scope.scope(input.org, [ns])
+        await request_work.withhold_store_parts_under(input.org, label)
         leg = leg_input(input, ns)
         # A key holds a row per writer and session. Read as many as the window keeps.
         per_key = rows_per_key(ctx.query_shape) or limit
@@ -399,13 +401,15 @@ async def _key_match_rows(
             scan = contextlib.nullcontext()
         else:
             # A keys-only pass first (no FINAL; lossless, every version of a row has the
-            # same key); the wide statement runs only when some key can qualify. A failed
-            # pre-check falls through to the full arm.
+            # same key and identity) over the rows the arm may reach; the wide statement
+            # runs only when some key can qualify. A failed pre-check falls through to the
+            # full arm.
             probe_params: dict[str, Any] = {"org": input.org, "stems": stems}
             probe_names = label_scope.key_sql(label, probe_params, alias="", table=EMBEDDINGS)
+            reach = key_match_precheck_where(leg, probe_params)
             try:
                 probe = await _ch.query_all(
-                    key_match_precheck_sql(probe_names), params=probe_params
+                    key_match_precheck_sql(probe_names, reach), params=probe_params
                 )
             except Exception as e:  # noqa: BLE001 — additive arm
                 log.warning("key-match pre-check failed for ns=%s (non-fatal): %s", ns, e)

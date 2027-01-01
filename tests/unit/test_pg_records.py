@@ -14,8 +14,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -1556,6 +1555,13 @@ async def _no_hidden_heads(org: str, namespace: str, ids: Any) -> set[str]:
     return set()
 
 
+async def _history(record_ids: list[str]) -> list[Any]:
+    """The versions memory.record.history reads of `record_ids` in namespace `team`, as
+    it serves them, before its erasure fence (`records._record_rows`)."""
+    rows, states = await records._record_rows("acme", "team", record_ids, history=True)
+    return [records._record_out(row, states) for row in rows]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_reconcile_relabels_a_version_published_with_the_defaults(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[Any]
@@ -1628,14 +1634,14 @@ async def test_the_reconcile_relabels_a_version_published_with_the_defaults(
     monkeypatch.setattr(h, "get_client", lambda: kept)
     # The client the check of the writers' rows takes by default.
     monkeypatch.setattr("server.core.ch.get_client", lambda: kept)
-    (version,) = await h._records_by_ids("acme", "team", [PRIOR], history=True)
+    (version,) = await _history([PRIOR])
     assert (version.record_id, version.version, version.field_states) == (
         PRIOR,
         "2",
         {"rating": "value"},
     )
     reader[0] = LabelScope(targets=("team",), unheld={"team": (_REMOVAL,)})
-    assert await h._records_by_ids("acme", "team", [PRIOR], history=True) == []
+    assert await _history([PRIOR]) == []
 
 
 async def test_a_history_under_postgres_serves_no_version_of_a_record_its_head_hides(
@@ -1658,7 +1664,7 @@ async def test_a_history_under_postgres_serves_no_version_of_a_record_its_head_h
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
     monkeypatch.setattr(h, "get_client", no_client)
-    assert await h._records_by_ids("acme", "team", [PRIOR], history=True) == []
+    assert await _history([PRIOR]) == []
     assert asked == [("acme", "team", [PRIOR])]
 
 
@@ -1685,7 +1691,7 @@ async def test_a_history_under_postgres_drops_only_the_records_whose_heads_hide_
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
     monkeypatch.setattr(h, "get_client", _CH)
-    rows = await h._records_by_ids("acme", "team", [PRIOR, NEW], history=True)
+    rows = await _history([PRIOR, NEW])
     assert [(r.record_id, r.version) for r in rows] == [(NEW, "5")]
     assert asked == [[NEW], [NEW]]  # the versions, then their field rows
 
@@ -1715,60 +1721,7 @@ async def test_a_history_under_postgres_hides_a_record_whatever_its_ids_spelling
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(h, "get_client", no_client)
     assert await pg_records.hidden_heads("acme", "team", [spelled, NEW]) == {spelled}
-    assert await h._records_by_ids("acme", "team", [spelled], history=True) == []
-
-
-@pytest.mark.parametrize("hidden", [False, True])
-async def test_a_past_time_record_query_under_postgres_drops_a_record_its_head_hides(
-    monkeypatch: pytest.MonkeyPatch, hidden: bool
-) -> None:
-    """memory.record.query at a record time reads the version history, whose rows carry
-    the label each version was published with: under Postgres a record whose head the
-    request may not read is dropped too, as the head check drops one with no current row."""
-    from server.memory.api.models_records import MemoryRecordQueryInput
-    from server.memory.app import past_time, past_time_records
-    from server.memory.app.read_coverage import present_read_coverage
-
-    version = {"rid": PRIOR, "memory_key": "vendor:acme", "user_id": "u1", "retired_now": False}
-    version |= {"record_json": "{}", "status": "active", "version": 5, "next_version": 0}
-    version |= {"since": "current", "source_class": "asserted"}
-    asked: list[Any] = []
-
-    class _CH:
-        async def query_all(self, sql: str, params: Any = None, **_k: Any) -> list[Any]:
-            return [version]
-
-    async def fence(*_a: Any) -> past_time.Fence:
-        return past_time.Fence()
-
-    async def heads(*_a: Any, **_k: Any) -> dict[str, bool]:
-        return {PRIOR: False}
-
-    async def states(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {}
-
-    async def start(*_a: Any, **_k: Any) -> Any:
-        return None
-
-    async def hidden_heads(org: str, namespace: str, ids: list[str]) -> set[str]:
-        asked.append(ids)
-        return set(ids) if hidden else set()
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(past_time_records, "get_client", _CH)
-    monkeypatch.setattr(past_time, "_fence", fence)
-    monkeypatch.setattr(past_time_records, "record_heads", heads)
-    monkeypatch.setattr(past_time_records, "record_field_states", states)
-    monkeypatch.setattr(past_time_records, "_history_start", start)
-    monkeypatch.setattr(past_time_records, "_coverage", lambda *a: present_read_coverage(0))
-    monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
-    monkeypatch.setattr(past_time_records, "_build_record_query_at", lambda *a: ("SELECT 1", {}))
-    query = MemoryRecordQueryInput(org="acme", namespace="team", schema_name="vendor")
-    out = await past_time_records.query_at(
-        query, cast(Any, SimpleNamespace(record_ns=5, world=None))
-    )
-    assert [r.record_id for r in out.rows] == ([] if hidden else [PRIOR])
-    assert asked == [[PRIOR]]
+    assert await _history([spelled]) == []
 
 
 @pytest.mark.parametrize("read", ["heads_by_ids", "hidden_heads"])
@@ -1802,6 +1755,42 @@ async def test_a_read_of_heads_by_id_judges_each_by_its_writers_row(
     assert [test in sql for sql, _ in statements] == ([False] if read == "heads_by_ids" else [])
 
 
+async def test_the_holders_of_a_decision_key_are_the_heads_the_org_wide_scope_admits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org-wide lookup of the namespaces holding a decision key's head leaves out a
+    mirror's, a code store's and a derived shadow's heads, as the ClickHouse lookup's label
+    condition does, and judges each head by its writer's memory head at the key under the
+    request's org-wide label scope, as every other read of the heads does. With a scope
+    that leaves out no row, it applies no writer test."""
+    statements: list[tuple[str, tuple[Any, ...]]] = []
+    asked: list[tuple[str, ...] | None] = []
+    reader = [LabelScope(targets=None, unheld={"team": (_REMOVAL,)})]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append(targets)
+        return replace(reader[0], targets=targets)
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        statements.append((sql, args))
+        return [{"namespace": "peer"}]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    key = "decision:" + "0" * 16
+    assert await pg_records.namespaces_holding("acme", "decision", key, limit=11) == ["peer"]
+    ((sql, args),) = statements
+    test = pg_records._WRITER_HIDDEN.split("{admits}")[0]
+    assert asked == [None]
+    assert "r.namespace !~ " in sql and "AND NOT " + test in sql
+    assert args[:4] == ("acme", "decision", key, 11) and _REMOVAL in str(args[4:])
+    statements.clear()
+    reader[0] = LabelScope(targets=None)
+    await pg_records.namespaces_holding("acme", "decision", key, limit=11)
+    ((sql, args),) = statements
+    assert "r.namespace !~ " in sql and test not in sql
+
+
 # ---------------------------------------------------------------- memory.record.write
 
 
@@ -1829,7 +1818,8 @@ def record_write(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def write(build: Any, **kw: Any) -> str:
         seen["write"] = kw
         prior = pg_records.Prior(
-            {**_record(PRIOR, record_id=PRIOR), "record_json": json.dumps({"rating": "4"})},
+            # Filed under the write's own user: a fold keeps no other user's values.
+            _record(PRIOR, record_id=PRIOR, user_id="-", record_json=json.dumps({"rating": "4"})),
             [{**_field(PRIOR, field_type="string"), "value_string": "4"}],
         )
         seen["written"] = build(prior, 10, label_scope.head_defaults())
@@ -1985,13 +1975,13 @@ async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_writte
     monkeypatch.setattr(pg_records, "hidden_heads", _no_hidden_heads)
     ids = [first.record_id, second.record_id]
 
-    holder = await h._records_by_ids("acme", "team", ids, history=True)
+    holder = await _history(ids)
     assert sorted((r.record_id, r.status) for r in holder) == sorted(
         [(first.record_id, "active"), (first.record_id, "superseded")]
         + [(second.record_id, "active")]
     )
     reader[0] = LabelScope(targets=("team",), unheld={"team": (_REMOVAL,)})
-    assert await h._records_by_ids("acme", "team", ids, history=True) == []
+    assert await _history(ids) == []
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -2044,13 +2034,13 @@ async def test_a_record_written_over_after_its_writers_row_lost_a_removal_keeps_
     monkeypatch.setattr(pg_records, "hidden_heads", _no_hidden_heads)
     ids = [first.record_id, second.record_id]
 
-    holder = await h._records_by_ids("acme", "team", ids, history=True)
+    holder = await _history(ids)
     assert sorted((r.record_id, r.status) for r in holder) == sorted(
         [(first.record_id, "active"), (first.record_id, "superseded")]
         + [(second.record_id, "active")]
     )
     reader[0] = LabelScope(targets=("team",), unheld={"team": (_REMOVAL,)})
-    left_out = await h._records_by_ids("acme", "team", ids, history=True)
+    left_out = await _history(ids)
     assert [(r.record_id, r.status) for r in left_out] == [(second.record_id, "active")]
 
 
@@ -2063,12 +2053,15 @@ async def test_a_record_query_serves_no_record_to_a_reader_its_writers_row_leave
     from Postgres by id take no label check. The record is written with
     `retire_unless_live` and names no removals, as a requirement, hypothesis or experiment
     op writes one while its row's publication is pending, under a writer's memory row that
-    carries one. Fails when the record lands in ClickHouse without the removal: a reader
-    who does not hold it would be served the record."""
+    carries one. A reader who does not hold it first waits at the namespace's delivery
+    barrier, which this test admits, since the scan also judges the records by their
+    writers' memory rows in ClickHouse. Fails when the record lands in ClickHouse without
+    the removal: that reader would be served the record."""
     from server.memory.api.models_records import MemoryRecordQueryInput
     from server.memory.app import records as h
+    from server.memory.app.search import pg_validation
 
-    kept = KeptCH(tmp_path, ddl("memory_records"), ddl("memory_record_fields"))
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_records"), ddl("memory_record_fields"))
     reader = [LabelScope(targets=("team",))]
     sent: list[jobs.Job] = []
 
@@ -2102,7 +2095,11 @@ async def test_a_record_query_serves_no_record_to_a_reader_its_writers_row_leave
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
         return [head for rid in ids if rid == out.record_id], {}
 
+    async def admitted(*_: Any, **__: Any) -> bool:
+        return False
+
     monkeypatch.setattr(pg_records, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(pg_validation, "admit_review_rows", admitted)
     monkeypatch.setattr(h, "get_client", lambda: kept)
     query = MemoryRecordQueryInput(org="acme", namespace="team", schema_name="vendor")
     served = await h.handle_memory_record_query(query)

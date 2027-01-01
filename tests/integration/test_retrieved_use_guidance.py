@@ -64,6 +64,11 @@ async def test_search_and_file_follow_reviewed_content(control_plane_url, mint_t
         ({"template": {"details": "x" * 3000}}, "template"),
         ({"run_stats": ["x" * 3000]}, "unknown"),
         ({"run_stats": {"total": "\u3000\t+" + "\uff11_" * 128 + "\u0661\n"}}, "exercised"),
+        ({"tags": ["mined"], "run_stats": {"total": 2, "ok": 2}}, "exercised"),
+        ({"tags": ["mined"], "run_stats": {"total": 2, "ok": "2"}}, "candidate"),
+        ({"tags": ["mined"], "run_stats": {"total": 2, "ok": "0" * 130 + "2"}}, "candidate"),
+        ({"tags": ["mined"], "run_stats": {"total": 2, "ok": 0}}, "candidate"),
+        ({"run_stats": {"total": 1, "ok": "bad"}}, "exercised"),
     ],
 )
 async def test_file_recall_classifies_procedure_beyond_the_preview(

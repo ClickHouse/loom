@@ -155,13 +155,13 @@ Roles are ordered, and a higher role satisfies every check for a lower one, but 
 `platform_admin`, the deployment's operations role, which counts only where a check asks for
 it. Each operation declares the minimum role it needs (`GET /v1/operations` lists it).
 
-| Role             | Grants                                                                                                                                                                                                                                                                                                                                                                                                               | How it is held                                                                                                                                                                                                                                                                                                                                     |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                                | Token claim or namespace grant.                                                                                                                                                                                                                                                                                                                    |
-| `writer`         | Read, and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                         | Token claim or namespace grant.                                                                                                                                                                                                                                                                                                                    |
-| `admin`          | Administer one namespace: grants, configuration, policy, restores, promotion to the shared layer.                                                                                                                                                                                                                                                                                                                    | Token claim or namespace grant; registering a namespace makes you its admin.                                                                                                                                                                                                                                                                       |
-| `org_admin`      | Administer its own org: its accounts, settings and policies, and, on a token its principal uses itself, every namespace of it but restricted ones, repositories and collections, as their admin, with the org-wide views over them, and access (the grant ops and adoption) on every namespace of it but a personal collection ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)). | Carried from sign-in by an account holding a live org admin row, or by a member of the admin group of its org's own sign-in connection; `loom mint-token --roles org_admin` mints it only for a row holder. Rows are kept on a cell, or, with no router, under the ClickHouse authority ([org admins](../guides/tokens-and-grants.md#org-admins)). |
-| `platform_admin` | Operate the deployment: the platform ops and routes. It reaches no namespace, collection, repository or org-level role; in another org a [platform grant](../guides/tokens-and-grants.md#platform-grants) lets it into a namespace.                                                                                                                                                                                  | Conferred at login beside the member role to the handles and verified emails in `LOOM_PLATFORM_ADMINS` and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, and to the tokens of a bot registered `--platform-admin`; minted only for a service account, with an expiry.                                                        |
+| Role             | Grants                                                                                                                                                                                                                                                                                                                                                                                                               | How it is held                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                                | Token claim or namespace grant.                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `writer`         | Read, and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                         | Token claim or namespace grant.                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `admin`          | Administer one namespace: grants, configuration, policy, restores, promotion to the shared layer.                                                                                                                                                                                                                                                                                                                    | Token claim or namespace grant; registering a namespace makes you its admin.                                                                                                                                                                                                                                                                                                                                                          |
+| `org_admin`      | Administer its own org: its accounts, settings and policies, and, on a token its principal uses itself, every namespace of it but restricted ones, repositories and collections, as their admin, with the org-wide views over them, and access (the grant ops and adoption) on every namespace of it but a personal collection ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)). | Carried from sign-in by an account holding a live org admin row, or by a member of the admin group of its org's own sign-in connection; `loom mint-token --roles org_admin` mints it for a row holder where rows are kept, on a cell or, with no router, under the ClickHouse authority; with Postgres and no router the host mints it for any subject, audited in the org ([org admins](../guides/tokens-and-grants.md#org-admins)). |
+| `platform_admin` | Operate the deployment: the platform ops and routes. It reaches no namespace, collection, repository or org-level role; in another org a [platform grant](../guides/tokens-and-grants.md#platform-grants) lets it into a namespace.                                                                                                                                                                                  | Conferred at login beside the member role to the handles and verified emails in `LOOM_PLATFORM_ADMINS` and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, and to the tokens of a bot registered `--platform-admin`; minted only for a service account, with an expiry.                                                                                                                                           |
 
 Grants carry only `viewer`, `writer` or `admin`. A token Loom mints holds `org_admin` or
 `platform_admin` only from the sources the table names. Removing a row-held org admin
@@ -323,7 +323,7 @@ again. A search that read the private namespaces first and ended that vector sea
 before the public ones reports no tier stop.
 
 Some namespaces a caller can read are not its own and are never swept: those reached
-through a `*` claim or an org or platform role, public namespaces it has not joined, and
+through a `*` claim or the org admin role, public namespaces it has not joined, and
 namespaces it created by writing into them (they get an owner row but no grant, so a
 harness that writes a namespace per task does not widen every later search). Address
 them by name. A search covers one org, the token's own.
@@ -455,10 +455,13 @@ than `namespace`:
   inside the scope that it is served, so a link to a key only another user holds is left
   out ([history and provenance](../features/memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)).
 - The answer's `Server-Timing` header has no `ch` and no `pg` part, on `POST /v1/{op}`,
-  where it carries `app`, `handler` and `provider`, and on the `/v1/me/*` routes. The
-  request's ledger row keeps the store figures, except on a held request, whose row leaves
-  out the statement figures; an operator finds its statements in `system.query_log` by
-  request id ([response headers and held rows](../guides/debugging.md#1-capture-the-requests-ids)).
+  where it carries `app`, `handler` and `provider`, and on the `/v1/me/*` routes. An op's
+  request is a held one, over HTTP and MCP alike: its ledger row leaves out the statement
+  figures and `cost.summary` counts its compute for an org admin alone, since the granules
+  its reads take hold other users' rows beside the caller's
+  ([the request ledger](../architecture/labels.md#the-request-ledger-of-labelled-rows)); an
+  operator finds its statements in `system.query_log` by request id
+  ([response headers and held rows](../guides/debugging.md#1-capture-the-requests-ids)).
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,
@@ -490,7 +493,10 @@ than `namespace`:
   namespace-scoped token, and so does `policy.check`, which evaluates the caller's
   rules over every user's calls. The list is
   `server/identity/domain/read_scope.py` (`SCOPED_OPS`, `NARROW_SAFE_OPS`), and an op
-  it does not name is refused.
+  it does not name is refused. The caller API's `/v1/me/sharing-summary` counts every
+  user's and session's calls and served memories in the caller's namespaces, as
+  `namespace.summary` and `agents.connected` do, so it answers such a token 403
+  `AUTH_INSUFFICIENT` with `reason: narrowed` before it reads any call or served row.
 
 ## Agent-written rows and the shared layer
 
@@ -510,9 +516,11 @@ inside the promotion's `reversible_for_days` window, default 7, up to 90). A sea
 promotion. `memory.promote` and `memory.demote` need `admin`. A row written from reads of
 other namespaces, which is served only to a reader of all of them, or one that carries a
 removal ([labels](../architecture/labels.md)), is not promoted (422
-`LABELLED_COPY_REFUSED`): the shared layer carries no label. `memory.cross_promote` copies a
-row into another namespace, with provenance and a label computed from the row, for a caller
-who is admin on both.
+`LABELLED_COPY_REFUSED`): the shared layer carries no label. A row that carries an
+`expires_at` whose `on_expire` is `anonymize` is not promoted either (422
+`ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry.
+`memory.cross_promote` copies a row into another namespace, with provenance and a label
+computed from the row, for a caller who is admin on both.
 
 A `definition` is promoted only:
 
@@ -530,6 +538,8 @@ A `definition` is promoted only:
 - Not labelled `medium` and not reading as `medium` or `high` (422
   `SENSITIVE_DEFINITION_REFUSED`; a `high` label answers
   `HIGH_SENSITIVITY_PROMOTION_REFUSED` first, as for any row).
+- With no `expires_at` whose `on_expire` is `anonymize` (422
+  `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`), asked after the refusals above.
 - Within `memory_shared_definitions_max`: a new key at the ceiling, or any promotion
   while the namespace is past it, is refused (409 `DEFINITION_CEILING`).
 - Under a name no other live shared definition holds as its term or an alias (409

@@ -26,6 +26,7 @@ from .conventions import ConventionsMissing, conventions_path
 from .corrections_report import Refused, earlier_launch, summary_lines
 from .host_tunnel import HostTunnel
 from .native_environment import MCP_SCHEMA_PROFILES, claude_code_options
+from .pricing import PER_ATTEMPT_HIGH_USD
 from .project_guidance import guidance
 from .workspace import BINDINGS_ENV, MANIFEST_ENV
 from .workspace import manifest as workspace_manifest
@@ -581,6 +582,7 @@ def execute(
     study="primary",
     corrections=None,
     attempt_budget_usd=None,
+    max_spend_usd=None,
 ):
     if amount is not None:
         raise LaunchError("--budget-usd is a gateway allowance, which native runs refuse")
@@ -594,9 +596,16 @@ def execute(
         for key, default in CORRECTIONS_DEFAULTS.items()
     ):
         raise LaunchError(
-            "--max-spend-usd, --repeats, --repeats-from and --qualified-from apply to "
-            "--study corrections"
+            "--repeats, --repeats-from and --qualified-from apply to --study corrections"
         )
+    if action == "run":
+        if max_spend_usd is None:
+            raise LaunchError("A run needs --max-spend-usd, the controller's stop between attempts")
+        if float(max_spend_usd) < PER_ATTEMPT_HIGH_USD:
+            raise LaunchError(
+                f"--max-spend-usd {max_spend_usd} admits no attempt: the controller stops "
+                f"before one that could pass it, counting each at ${PER_ATTEMPT_HIGH_USD:.2f}"
+            )
     docker = docker or Docker()
     if study == "corrections" and action == "run":
         conventions_path(Path(root), evaluation)
@@ -664,6 +673,7 @@ def execute(
                     disable_prompt_caching=disable_prompt_caching,
                     corrections=corrections if study == "corrections" else None,
                     attempt_budget_usd=attempt_budget_usd,
+                    max_spend_usd=max_spend_usd,
                 )
             finally:
                 if tunnel is not None:
@@ -685,6 +695,7 @@ def _execute(
     disable_prompt_caching,
     corrections=None,
     attempt_budget_usd=None,
+    max_spend_usd=None,
 ):
     path = output / "launch.json"
     if action == "run":
@@ -703,6 +714,7 @@ def _execute(
             source_sha256=source_hash(root, output),
             budget_usd=amount,
             attempt_budget_usd=attempt_budget_usd,
+            max_spend_usd=max_spend_usd,
             image_tag="loom-factory-controller:" + owner,
             image_id=None,
             containers=[],
@@ -809,7 +821,6 @@ def _execute(
 
 # The corrections study's launch values when no flag names them.
 CORRECTIONS_DEFAULTS = {
-    "max_spend_usd": None,
     "repeats": SERIES_REPEATS,
     "repeats_from": 0,
     "qualified_from": None,
@@ -823,8 +834,6 @@ def corrections_options(options, pilot_task, docker, disable_prompt_caching=Fals
         raise LaunchError("The corrections study runs its own pilot with --repeats 1")
     if disable_prompt_caching or (isinstance(docker, Docker) and os.environ.get(MANIFEST_ENV)):
         raise LaunchError("The corrections study isolates the prompt cache by expiry waits")
-    if options.get("max_spend_usd") is None:
-        raise LaunchError("The corrections study needs --max-spend-usd")
     repeats = options.get("repeats", SERIES_REPEATS)
     repeats_from = options.get("repeats_from", 0)
     earlier = options.get("qualified_from")
@@ -839,7 +848,6 @@ def corrections_options(options, pilot_task, docker, disable_prompt_caching=Fals
         except Refused as error:
             raise LaunchError(str(error)) from None
     return {
-        "max_spend_usd": options["max_spend_usd"],
         "repeats": repeats,
         "repeats_from": repeats_from,
         "qualified_from": earlier,
@@ -863,7 +871,9 @@ def main(argv=None):
             child.add_argument("--pilot-task", help="Select one frozen issue")
             child.add_argument("--study", choices=("primary", "corrections"), default="primary")
             child.add_argument(
-                "--max-spend-usd", type=budget, help="Corrections: stop between attempts"
+                "--max-spend-usd",
+                type=budget,
+                help="Stop between attempts once one more could pass this amount",
             )
             child.add_argument(
                 "--repeats", type=int, default=SERIES_REPEATS, help="Corrections: repeats to run"
@@ -940,6 +950,7 @@ def main(argv=None):
                 key: getattr(args, key, default) for key, default in CORRECTIONS_DEFAULTS.items()
             },
             attempt_budget_usd=getattr(args, "attempt_budget_usd", None),
+            max_spend_usd=getattr(args, "max_spend_usd", None),
         )
     except ConventionsMissing as error:
         print(f"launch: {error}", file=sys.stderr)

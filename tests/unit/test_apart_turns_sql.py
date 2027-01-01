@@ -13,9 +13,10 @@ or another bound, or that reads each erased row on its own; a chunk stored apart
 its links, which a failed link write would leave where no erasure finds it, or a repair
 that links one capture's chunks to another capture's turns of the shared session; another
 person's capture of the same text in the session, whose chunk shares the erased one's key,
-deleted with it, before a merge or once the merge kept theirs; a chunk stored under the
-call's user left, and counted as gone, when the erased fact is kept for a person under
-another user, or when the session's erasure deleted the evidence row of its turn first.
+deleted with it, before a merge or once the merge kept theirs, or another agent's capture
+of it for the same person deleted with it; a chunk stored under the call's user left, and
+counted as gone, when the erased fact is kept for a person under another user, or when the
+session's erasure deleted the evidence row of its turn first.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ import pytest
 from server.core.naming import shadow_of
 from server.erasure.domain.scopes import ERASURE_ACTOR
 from server.erasure.store import steps_memory
-from server.memory.app import chunk_projection, derived_erasure
+from server.memory.app import chunk_projection, derived_erasure, labels
 from server.memory.app import projection_failures as pf
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import apart_turns, redaction
@@ -88,7 +89,8 @@ def _setup(
         f"('o', '{ns}', 'a', '{user_of.get(e, '-')}', 's1', '{_id(e)}', 'said')" for ns, e in turns
     )
     sources = ", ".join(
-        f"('o', '{SHADOW}', 's1', {i}, repeat('{sha}', 64), '{_id(e)}')" for i, sha, e, _u in copies
+        f"('o', '{SHADOW}', 'a', 's1', {i}, repeat('{sha}', 64), '{_id(e)}')"
+        for i, sha, e, _u in copies
     )
     chunks = ", ".join(
         f"('o', '{ns}', 'a', '{user}', 's1', {i}, repeat('{sha}', 64), 'said', {VECTOR}, 'm',"
@@ -113,7 +115,7 @@ def _setup(
         f" evidence_id) VALUES {linked}",
         "INSERT INTO loom.memory_evidence (org, namespace, agent, user_id, session_id,"
         f" evidence_id, content) VALUES {said}",
-        "INSERT INTO loom.memory_chunk_sources (org, namespace, session_id, chunk_index,"
+        "INSERT INTO loom.memory_chunk_sources (org, namespace, agent, session_id, chunk_index,"
         f" content_sha256, evidence_id) VALUES {sources}",
         "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id, chunk_index,"
         f" content_sha256, content, embedding, embedding_model, source_url) VALUES {chunks}",
@@ -148,8 +150,8 @@ async def test_an_erased_facts_turns_and_their_chunks_go_and_no_other(
     monkeypatch.setattr(redaction.index_state, "request_purge", purged)
     ch = KeptCH(tmp_path, *_setup())
     found = await apart_turns.linked("o", [(KEY, 1)], ch=ch)
-    chunks = [("s1", 0, "a" * 64, "p1"), ("s1", 1, "b" * 64, "p1")]
-    assert found == {SHADOW: apart_turns.Turns(["s1"], [_id(1), _id(2)], chunks)}
+    chunks = [("s1", 0, "a" * 64, "a", "p1"), ("s1", 1, "b" * 64, "a", "p1")]
+    assert found == {SHADOW: apart_turns.Turns([("s1", _id(1)), ("s1", _id(2))], chunks)}
     counts = await redaction.run_scrubs(apart_turns.scrubs("o", found), apply=True, ch=ch)
     assert counts == {"loom.memory_chunks": 2, "loom.memory_evidence": 2}
     assert purged.await_count == 1  # the chunk index's copies of the deleted chunks
@@ -185,7 +187,7 @@ async def test_a_turn_a_kept_fact_of_the_capture_links_goes_with_the_erased_fact
     assert (SHADOW, 1, "b") not in chunks and (SHADOW, 3, "e") in chunks
     # The kept fact keeps its links, one of which names no stored turn now.
     sibling = await apart_turns.linked("o", [((SHADOW, "a", "p1", "s1", "k2"), 1)], ch=ch)
-    assert sibling[SHADOW].evidence_ids == [_id(2), _id(6)]
+    assert sorted(sibling[SHADOW].turns) == [("s1", _id(2)), ("s1", _id(6))]
     assert await redaction.run_scrubs(apart_turns.scrubs("o", sibling), apply=False, ch=ch) == {
         "loom.memory_chunks": 1,
         "loom.memory_evidence": 1,
@@ -267,6 +269,43 @@ async def test_the_chunks_of_a_turn_whose_evidence_row_is_gone_go_under_the_fact
     assert await derived_erasure.turns_left("o", [(KEY, 1)]) == left
     assert await derived_erasure.purge_turns("o", [(KEY, 1)]) == 3
     assert await derived_erasure.turns_left("o", [(KEY, 1)]) == {}
+
+
+async def test_another_agents_capture_of_the_same_text_keeps_its_chunk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Agent z's capture for p1 in the session chunked the text of chunk 0 at the same
+    place, copying its own turn 0x12: p1's erasure of `k1` takes agent a's chunk, which
+    copies the erased fact's turn 1, and leaves agent z's. The rows share a sort key, so
+    no merge may fold them into one first."""
+    ch = KeptCH(
+        tmp_path,
+        *_setup(),
+        "ALTER TABLE loom.memory_chunks MODIFY SETTING"
+        " max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1",
+        "INSERT INTO loom.memory_evidence (org, namespace, agent, user_id, session_id,"
+        f" evidence_id, content) VALUES ('o', '{SHADOW}', 'z', 'p1', 's1', '{_id(0x12)}', 'said')",
+        "INSERT INTO loom.memory_chunk_sources (org, namespace, agent, session_id, chunk_index,"
+        f" content_sha256, evidence_id) VALUES ('o', '{SHADOW}', 'z', 's1', 0, repeat('a', 64),"
+        f" '{_id(0x12)}')",
+        "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id, chunk_index,"
+        " content_sha256, content, embedding, embedding_model, source_url) VALUES"
+        f" ('o', '{SHADOW}', 'z', 'p1', 's1', 0, repeat('a', 64), 'said', {VECTOR}, 'm',"
+        " 'memory.set_from_messages:s1')",
+    )
+    _census_on(monkeypatch, ch)
+    left = {"loom.memory_chunks": 2, "loom.memory_evidence": 2}
+    assert await derived_erasure.turns_left("o", [(KEY, 1)]) == left
+    assert await derived_erasure.purge_turns("o", [(KEY, 1)]) == 4
+    chunks = await ch.query_all(
+        "SELECT agent, user_id, chunk_index FROM loom.memory_chunks"
+        f" WHERE namespace = '{SHADOW}' ORDER BY agent, chunk_index"
+    )
+    assert [(r["agent"], r["user_id"], r["chunk_index"]) for r in chunks] == [
+        ("a", "p2", 0),
+        ("a", "p1", 2),
+        ("z", "p1", 0),
+    ]
 
 
 async def test_a_census_and_a_purge_read_every_erased_row_of_a_page_at_once(
@@ -375,6 +414,8 @@ def _chunking(monkeypatch: pytest.MonkeyPatch, ch: KeptCH) -> None:
     monkeypatch.setattr(redaction.index_state, "request_purge", AsyncMock())
     monkeypatch.setattr(apart_turns, "_default_client", lambda: ch)
     monkeypatch.setattr(redaction, "_default_client", lambda: ch)
+    # Each label the chunks carry is current (`tests/unit/test_label_erased_late.py`).
+    monkeypatch.setattr(labels, "set_erased_since", AsyncMock(return_value=False))
 
 
 def _capture(user: str) -> SimpleNamespace:

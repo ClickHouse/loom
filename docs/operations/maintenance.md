@@ -48,8 +48,9 @@ before ClickHouse applies it; watch `system.mutations`.
     each table once, as its statement starts, so run it while nothing redacts or erases.
 - **`memory.reindex`** is an operation, not a subcommand: call it with an admin session,
   `loom call memory.reindex --org <org> --namespace <ns> [force:=true] [cursor=<next_cursor>]`
-  ([session commands](../reference/cli.md)). It re-embeds one namespace's memories from
-  their stored values: those with no vector of the configured model (another model's, or
+  ([session commands](../reference/cli.md)). It re-embeds one namespace's memories that
+  the calling session is served from their stored values: those with no vector of the
+  configured model (another model's, or
   a stub still waiting or marked `embed_failed_at` after its attempts ran out), or every
   one with `force:=true`, newest first; then, in key order, the memories and shared copies
   whose vector of that model embeds an excerpt that holds a non-ASCII character as its
@@ -165,15 +166,15 @@ operator step.
 
 ## Backfills and repairs
 
-| Command                          | What it does                                                                                                                                               | Write flag |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| `loom integrity-repair`          | prints the integrity gauges and the rows behind them; re-emits `dim0_with_vector` rows so search sees them (drift and `valid_to` rows are listed only)     | `--apply`  |
-| `loom sensitivity-sweep`         | counts live unlabelled rows the sensitivity detector would label; writing labels them and tombstones a `high` row's embedding rows                         | `--apply`  |
-| `loom reconcile-status`          | re-emits `memory_embeddings` rows whose status diverged from `loom.memory`                                                                                 | `--apply`  |
-| `loom demote-activity-narration` | finds extracted facts that narrate tool activity with no durable outcome and demotes or labels them through `memory.apply`; never deletes                  | `--apply`  |
-| `loom namespaces-adopt`          | gives namespaces with live memory and no registry row an owner row                                                                                         | `--apply`  |
-| `loom namespaces-gc`             | finds idle benchmark namespaces by prefix (or runs one `namespace_gc` pass with `--worker-pass`); submits their erasure                                    | `--erase`  |
-| `loom audit-namespace`           | reports how a namespace is used (exact-key reads vs searches, oversized or double-encoded values, version churn); read-only; exit 1 when it is not healthy | read-only  |
+| Command                          | What it does                                                                                                                                                                                               | Write flag |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `loom integrity-repair`          | prints the integrity gauges and the rows behind them; re-emits `dim0_with_vector` rows so search sees them (drift and `valid_to` rows, and links that end at a deleted or expired memory, are listed only) | `--apply`  |
+| `loom sensitivity-sweep`         | counts live unlabelled rows the sensitivity detector would label; writing labels them, tombstones a `high` row's embedding rows, and retires those and the chunks of a live `high` row that still has one  | `--apply`  |
+| `loom reconcile-status`          | re-emits `memory_embeddings` rows whose status diverged from `loom.memory`                                                                                                                                 | `--apply`  |
+| `loom demote-activity-narration` | finds extracted facts that narrate tool activity with no durable outcome and demotes or labels them through `memory.apply`; never deletes                                                                  | `--apply`  |
+| `loom namespaces-adopt`          | gives namespaces with live memory and no registry row an owner row                                                                                                                                         | `--apply`  |
+| `loom namespaces-gc`             | finds idle benchmark namespaces by prefix (or runs one `namespace_gc` pass with `--worker-pass`); submits their erasure                                                                                    | `--erase`  |
+| `loom audit-namespace`           | reports how a namespace is used (exact-key reads vs searches, oversized or double-encoded values, version churn); read-only; exit 1 when it is not healthy                                                 | read-only  |
 
 The integrity gauges these repairs answer are listed in
 [monitoring](./monitoring.md#integrity-invariants). Reworking a namespace whose rows
@@ -269,8 +270,9 @@ erasure by the time of its census, which precedes its completion. To reach the e
 completed since a moment, pass a time well before it: an earlier time only re-verifies
 more erasures, oldest first. For those it counts, and with `--resume`
 deletes, these in the saga's scope: the orphan row links (rows of
-`entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
-row and no row written since the saga's census), the read receipts and citation credits
+`entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`, `memory_event_refs` and
+`memory_folds` whose memory has no live row and no row written since the saga's census),
+the read receipts and citation credits
 that landed after the census: a namespace's stamped before the second its census finished
 in, a user's stamped up to the second the erasure was recorded in
 ([read receipts](../architecture/read-receipts.md#erasure),
@@ -307,6 +309,39 @@ written before it: such an erasure may have left them computed from erased vecto
 With `--resume` each is re-centred from the rows left, one namespace at a time under
 its clusters lease and beside the documents a legal hold covers, and those rows are deleted
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
+For a namespace saga it also counts the rows of other namespaces whose labels name an
+erased namespace at an earlier incarnation and that the request's plan admits: those a
+write that checked its label before the erasure, or a derivation that read a reached row
+before the saga's `label_reached.erase` step, stored after the saga's census, and, from a
+build whose census did not count them, those stored after that step read what the name
+reaches. With `--resume` the saga's `label_reached.erase` step runs again under the
+request's plan ([labels](../architecture/labels.md#erasure)).
+For a saga whose `steps_completed` names no `document_label_heads.delete`, as one a build
+without that step completed, it also counts the scope's rows of
+`loom.document_label_heads` stamped (`ingested_at`) at or before the census whose
+document holds no row at that version in `loom.documents`: the label heads the documents
+step left. For a namespace saga whose `steps_completed` names `label_reached.erase`, it
+counts the same rows among those the step reached in other namespaces (of a label set or
+removal entry naming an erased name, and of a label set the erasure's plan admits there),
+as a rerun of the step finds them from the label state: a build without the heads' step
+took those documents whole and left their heads. At the address of each document whose
+release from a legal hold finished since the `--completed-since` time, a label reach's
+release among them, a user's alone for a user's erasure, it counts the heads whose
+document holds no row at that version, whenever they were stamped: a build without the
+step may have run the release. It reads those releases from `loom.erasure_hold_waits`,
+which keeps a wait 90 days after its release finished whatever became of the erasure's
+ledger row. A document written since the erasure, or one a legal hold keeps, holds its
+row, so its head is not counted, and of a saga's scope or reach a head stamped after its
+census is not counted either. With `--resume` they are deleted beside the documents a
+legal hold covers, under the step's name. One case leaves heads this check neither counts
+nor deletes. Run while the table exists (during a rolling upgrade or after a rollback),
+an older build's `loom erasure-re-verify --completed-since --resume` reruns
+`label_reached.erase` for any namespace saga it selects and takes whole, with no heads
+step, a document of another namespace written after that saga's census whose newest row
+carries the erased name's label. Its head, stamped after the census, stays until the
+address's next write. To avoid it, run `loom erasure-re-verify --resume` with this
+build's CLI alone once the table exists
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A user saga's receipt and credit counts each read every row of the org under the DDL
 deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when one finds rows,
 its step's delete and a recount read them again: `--org` and `--id` narrow a run. A user

@@ -25,6 +25,7 @@ from server.memory.app.conflicts_ops import (
     handle_conflicts_resolve,
 )
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import OFFSET, ReplyShape
 
 conflicts_list = Operation(
     name="conflicts.list",
@@ -34,6 +35,11 @@ conflicts_list = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # A cut leaves out the last rows, or the last keys of a `keys_only` call, and continues
+    # by replay; `next_before_version` and `next_row_cursor` are never cut, and read the
+    # page after the uncut answer. Measured on the reply, a row cursor of a long key can be
+    # the longest text, where the default shape would cut it.
+    reply_shape=ReplyShape(kind="items", paths=("rows", "keys"), resume=OFFSET),
 )
 
 conflicts_resolve = Operation(

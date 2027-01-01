@@ -31,14 +31,13 @@ import base64
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Callable, Collection
 from datetime import datetime
 from typing import Any, Final, Literal
 
 import server.memory.store as memory_repo
 from server.auth import machines
 from server.core import audit_label, instances, label_scope, per_item_scope, request_work
-from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
@@ -47,6 +46,7 @@ from server.core.naming import is_shadow, named, shadow_name_sql
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.llm.embedding_route import Stored
 from server.memory.api.models_evidence_transfer import (
     EvidenceChunk,
     EvidenceDigest,
@@ -59,6 +59,7 @@ from server.memory.api.models_evidence_transfer import (
 from server.memory.app import labels
 from server.memory.app.chunk_links import ChunkAddress, LinkAddress
 from server.memory.app.filled_pages import filled
+from server.memory.app.key_holders import chunk_parents
 from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import note_served_rows
@@ -72,7 +73,7 @@ from server.memory.domain.okf_evidence import (
     imported_trace,
 )
 from server.memory.domain.sensitivity import joined_overlaps_high
-from server.memory.store.reads import HiddenKeys, WriterKey
+from server.memory.store.reads import WriterKey
 from server.observability import audit as _audit
 from server.observability import degradations
 
@@ -126,9 +127,9 @@ def _text(v: Any) -> str:
     return str(v)
 
 
-async def _embed_all(embedder: Any, texts: list[str]) -> list[list[float]]:
-    """One validated document vector for each imported text."""
-    return await document_vectors(embedder, texts, path="memory")
+async def _embed_all(embedder: Any, texts: list[str], stored: Stored) -> list[list[float]]:
+    """One validated document vector for each imported text, stored where `stored` names."""
+    return await document_vectors(embedder, texts, path="memory", stored=stored)
 
 
 def _iso(v: Any) -> str:
@@ -409,23 +410,11 @@ async def _export_chunks(
         found = await chunk_memory_keys(ch, org=input.org, chunks=at)
         links.update(found)
         parents = [_parent(r) for r in rows]
-        named_keys = {p.memory_key for p in parents} | {k for v in found.values() for k in v}
-        # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
-        reads: tuple[Awaitable[Any], ...] = (
-            memory_repo.hidden_keys(input.org, input.namespace, named_keys - {""}),
-            memory_repo.withheld_writer_keys(
-                input.org, input.namespace, {p for p in parents if p.memory_key}
-            ),
+        judged = await chunk_parents(
+            input.org, input.namespace, parents, {k for v in found.values() for k in v}
         )
-        keys: HiddenKeys
-        withheld: set[WriterKey]
-        keys, withheld = await gather_or_cancel(*reads)
-        hidden.update(keys.hidden)
-        return [
-            r
-            for r, parent in zip(rows, parents, strict=True)
-            if parent.memory_key not in keys.hidden and parent not in withheld
-        ]
+        hidden.update(judged.keys.hidden)
+        return [r for r, parent in zip(rows, parents, strict=True) if judged.follows(parent)]
 
     shown, last = await filled(
         read_chunks,
@@ -578,28 +567,20 @@ async def _without_forgotten[T](
     input: MemoryImportEvidenceInput,
     kind: Literal["chunks", "digests"],
     items: list[T],
-    policy: list[list[dict[str, Any]]],
+    policy: list[dict[str, Any]],
     name: Callable[[T], str],
     out: MemoryImportEvidenceOutput,
 ) -> list[T]:
-    """The `items` none of whose rows in `policy` holds a text a previous deletion refuses
-    (`refusals.refused_rows`): an item's row, and for a chunk stored in the derived shadow
-    the same row under the target (`refusals.raw_content_policy_rows`). A deletion
-    is a decision, as a blacklist pattern is: an item that holds one is dropped, counted in
-    `skipped` and named by `name` in `forgotten_chunks` or `forgotten_digests`, as `kind`
-    says, and the rest of the call is written. The insert's fence still checks what is
-    written. An unfinished erasure that may reach the call fails it here, whatever the
-    items: the insert reads the policy only for a chunk and for a digest with complete
-    source proof."""
+    """The `items` whose row in `policy` holds no text a previous deletion refuses
+    (`refusals.without_forgotten`). A deletion is a decision, as a blacklist pattern is:
+    an item that holds one is dropped, counted in `skipped` and named by `name` in
+    `forgotten_chunks` or `forgotten_digests`, as `kind` says, and the rest of the call
+    is written. The insert's fence still checks what is written. An unfinished erasure
+    that may reach the call fails it here, whatever the items: the insert reads the
+    policy only for a chunk and for a digest with complete source proof."""
     from server.memory.store import refusals
 
-    # Each policy row with the position of the item it checks.
-    owners = [at for at, own in enumerate(policy) for _ in own]
-    flat = [row for own in policy for row in own]
-    found = await refusals.refused_rows(get_client(), flat) if flat else []
-    refused = {owners[n] for n in found}
-    kept = [item for at, item in enumerate(items) if at not in refused]
-    gone = [item for at, item in enumerate(items) if at in refused]
+    kept, gone = await refusals.without_forgotten(get_client(), items, policy)
     if gone:
         names = [name(item) for item in gone]
         out.skipped += len(gone)
@@ -772,9 +753,9 @@ async def _write_chunks(
 ) -> None:
     """Embed and insert `chunks`, each with its hold (`_chunks_with_hold`), under `label`
     (`_chunk_label`), and their links beside them, less the chunks that hold a text a
-    previous deletion refuses, in the namespace or, for a chunk stored in the derived
-    shadow, in the shadow or the target: those get no vector, no row and no link, and the
-    hold of the others is read again without them (`_held_by_either`). A label set and
+    previous deletion refuses, recorded under the target or its derived shadow, wherever
+    the chunk is stored: those get no vector, no row and no link, and the hold of the
+    others is read again without them (`_held_by_either`). A label set and
     removal entries the chunks carry are stored before them (`labels.record_write`), so no
     chunk names a set or removal that is not stored, each labelled chunk is noted for the
     request's audit and ledger rows before it is sent (`audit_label.note`), and a stored
@@ -789,16 +770,18 @@ async def _write_chunks(
         input,
         "chunks",
         [(c, row, held) for (c, held), row in zip(chunks, rows, strict=True)],
-        [refusals.raw_content_policy_rows(row, under_target=True) for row in rows],
+        [refusals.raw_content_policy_row(row) for row in rows],
         lambda item: f"{item[0].session_id}:{item[0].chunk_index}",
         out,
     )
     holds = [(c, held) for c, _, held in kept]
     if len(kept) < len(chunks):
         holds = await _held_by_either(holds)
+    # The chunks are stored where `label` puts them, under its removals.
+    stored = Stored(input.org, labels.store_namespace(input.namespace, label), label.reach_removed)
     embedded = await embed_plain(
         [c.content for c, _ in holds],
-        lambda texts: _embed_all(embedder, texts),
+        lambda texts: _embed_all(embedder, texts, stored),
         held=[held for _, held in holds],
     )
     without_vector = sum(1 for e in embedded if e.held)
@@ -826,7 +809,7 @@ async def _write_chunks(
         await labels.record_write(input.org, input.namespace, label, actor=writer_actor())
         for row in written:
             audit_label.note(row)
-        await refusals.insert_content_rows(ch, "loom.memory_chunks", written, under_target=True)
+        await refusals.insert_content_rows(ch, "loom.memory_chunks", written)
         labels.count_stored(IMPORT_EVIDENCE, label)
         out.chunks_written = len(written)
     link_rows = import_link_rows(link_specs)
@@ -902,12 +885,13 @@ async def handle_memory_import_evidence(
             input,
             "digests",
             drows,
-            [[summary_sources.policy_row(row)] for row in drows],
+            [summary_sources.policy_row(row) for row in drows],
             lambda row: str(row["session_id"]),
             out,
         )
         embedded = await embed_plain(
-            [row["summary_text"] for row in drows], lambda texts: _embed_all(embedder, texts)
+            [row["summary_text"] for row in drows],
+            lambda texts: _embed_all(embedder, texts, Stored(input.org, input.namespace)),
         )
         embedded_rows: list[dict[str, Any]] = []
         for row, e in zip(drows, embedded, strict=True):

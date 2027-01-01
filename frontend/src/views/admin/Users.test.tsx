@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listCollections, type AdminUserRow, type AdminUsersResult } from "../../api";
+import { listCollections, type AdminUserRow, type AdminUsersResult, type WhoAmI } from "../../api";
 import { invalidateShared } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { Users } from "./Users";
@@ -27,6 +27,13 @@ const changeOrgAdmin = vi.fn();
 const adminListBots = vi.fn();
 const confirmAction = vi.fn();
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: (...a: unknown[]) => confirmAction(...a) }));
+const getOrgOwner = vi.fn();
+vi.mock("../../api/orgOwner", () => ({ getOrgOwner: (...a: unknown[]) => getOrgOwner(...a), setOrgOwner: vi.fn() }));
+const listPlatformGrants = vi.fn();
+vi.mock("../../api/platformGrants", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/platformGrants")>()),
+  listPlatformGrants: (...a: unknown[]) => listPlatformGrants(...a),
+}));
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
   return {
@@ -80,7 +87,14 @@ beforeEach(() => {
   localStorage.clear();
   useStore.setState({
     identity: { org: "acme", namespace: "team", agent: "loom-ui" },
-    whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["org_admin"], namespaces: [] },
+    whoami: {
+      authenticated: true,
+      subject: "op@example.com",
+      org: "acme",
+      roles: ["org_admin"],
+      namespaces: [],
+      org_reach: true,
+    },
   });
 });
 afterEach(() => {
@@ -136,6 +150,80 @@ describe("Users gate", () => {
     expect(screen.getByRole("tab", { name: "Credentials" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText("No stored credentials")).toBeInTheDocument();
     expect(listCredentials.mock.calls.map((c) => c[1].scope)).toEqual(["deployment"]);
+    expect(adminListUsers).not.toHaveBeenCalled();
+  });
+
+  // admin.users and the org's credentials.list refuse a token of another org.
+  describe("a platform admin who administers its own org", () => {
+    const P: WhoAmI = {
+      authenticated: true,
+      subject: "root@example.com",
+      org: "ops",
+      roles: ["platform_admin", "org_admin"],
+      reads_org: true,
+      org_reach: true,
+    };
+    beforeEach(() => {
+      // As the server answers: credentials.list refuses a token of another org.
+      listCredentials.mockImplementation((org: string, query: { scope?: string }) =>
+        query.scope === "deployment" || org === "ops"
+          ? Promise.resolve({
+              credentials: [],
+              next_cursor: null,
+              max_age_days: 0,
+              uses_note: "",
+              as_of: "2026-01-03T00:00:00Z",
+            })
+          : Promise.reject(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "another org" })),
+      );
+      getOrgOwner.mockReset().mockResolvedValue({ org: "ops", owner_email: "ann@x.com" });
+      listPlatformGrants.mockReset().mockResolvedValue({ org: "ops", grants: [], truncated: false });
+    });
+    afterEach(() => window.history.replaceState(null, "", "/"));
+
+    it("and opened another sees the Credentials and Bots tabs alone", async () => {
+      useStore.setState({ whoami: P });
+      const { unmount } = render(<Users />);
+      expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Credentials", "Bots"]);
+      expect(screen.getByRole("tab", { name: "Credentials" })).toHaveAttribute("aria-selected", "true");
+      expect(await screen.findByText("No stored credentials")).toBeInTheDocument();
+      expect(listCredentials.mock.calls.map((c) => c[1].scope)).toEqual(["deployment"]);
+      unmount();
+      window.history.replaceState(null, "", "/?tab=operators");
+      render(<Users />);
+      expect(screen.queryByRole("tab", { name: "Operator access" })).toBeNull();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(adminListUsers).not.toHaveBeenCalled();
+      expect(getOrgOwner).not.toHaveBeenCalled();
+      expect(listPlatformGrants).not.toHaveBeenCalled();
+    });
+
+    it("reads the accounts of its own org", async () => {
+      adminListUsers.mockResolvedValue(result([user(1)]));
+      useStore.setState({ whoami: P, identity: { org: "ops", namespace: "team", agent: "loom-ui" } });
+      render(<Users />);
+      expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+        "People",
+        "Credentials",
+        "Bots",
+        "Operator access",
+      ]);
+      expect(await screen.findByText("user-1@example.com")).toBeInTheDocument();
+      expect(adminListUsers).toHaveBeenCalledWith(expect.objectContaining({ org: "ops" }), expect.anything());
+    });
+  });
+
+  // A token of another org administers that org alone, whatever page it is on.
+  it("reads nothing for an org admin token of another org, and names the org it administers", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"], org_reach: true },
+    });
+    render(<Users />);
+    expect(screen.getByText("Org admins only")).toBeInTheDocument();
+    expect(
+      screen.getByText("A token of org other administers that org alone: sign in, or use a token, of acme."),
+    ).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
     expect(adminListUsers).not.toHaveBeenCalled();
   });
 
@@ -774,28 +862,30 @@ describe("Users, org admins", () => {
     }
   });
 
-  // The server lets an org admin change only its own org's org admins.
-  it("offers no change to an org admin of another org, nor where the server does not say or keeps none", async () => {
-    useStore.setState({
-      whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"] },
-    });
-    adminListUsers.mockResolvedValue(result([member(1)]));
-    const { unmount } = render(<Users />);
-    await screen.findByText("user-1@example.com");
-    expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();
-    unmount();
-    useStore.setState({
-      whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["org_admin"] },
-    });
+  // A change of an account's org admin role needs the server's answer on that role.
+  it("offers no change where the server does not say or keeps no org admins", async () => {
     adminListUsers.mockResolvedValue(result([user(1), { ...user(2), is_org_admin: null }]));
     render(<Users />);
     await screen.findByText("user-1@example.com");
     expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();
   });
 
-  // person.remove takes no service account, operator or public principal, and an org admin
-  // of another org removes nobody here; the action stays where the deployment keeps no org
-  // admin rows.
+  // Fails when an org admin's sign-in in a third-party client is offered what the server
+  // refuses it: org.admin.* and person.remove take an org admin's own reach
+  // (`org_admin.own_authority`), which whoami answers as `org_reach`.
+  it("offers an org admin's third-party session no change of org admins and no removal", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["org_admin"], org_reach: false },
+    });
+    adminListUsers.mockResolvedValue(result([admin(1), member(2)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove person:/ })).toBeNull();
+  });
+
+  // person.remove takes no service account, operator or public principal; the action stays
+  // where the deployment keeps no org admin rows.
   it("offers Remove person on a person's row to an org admin of the org", async () => {
     adminListUsers.mockResolvedValue(
       result([
@@ -805,19 +895,11 @@ describe("Users, org admins", () => {
         { ...user(4), subject: "public", is_service_account: null },
       ]),
     );
-    const { unmount } = render(<Users />);
+    render(<Users />);
     expect(await screen.findByRole("button", { name: "Remove person: user-1@example.com" })).toBeInTheDocument();
     for (const subject of ["sa:ci", "platform:ops", "public"]) {
       expect(screen.queryByRole("button", { name: `Remove person: ${subject}` })).toBeNull();
     }
-    unmount();
-    useStore.setState({
-      whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"] },
-    });
-    adminListUsers.mockResolvedValue(result([member(1)]));
-    render(<Users />);
-    await screen.findByText("user-1@example.com");
-    expect(screen.queryByRole("button", { name: /Remove person:/ })).toBeNull();
   });
 
   // The note says where one is made only where the server keeps org admin rows.
@@ -973,5 +1055,67 @@ describe("Users tabs", () => {
     expect(screen.queryByRole("tab", { name: "Credentials" })).toBeNull();
     await new Promise((r) => setTimeout(r, 20));
     expect(listCredentials).not.toHaveBeenCalled();
+  });
+});
+
+describe("Users, Operator access", () => {
+  const orgAdmin: WhoAmI = {
+    authenticated: true,
+    subject: "op@example.com",
+    org: "acme",
+    roles: ["org_admin"],
+    org_reach: true,
+  };
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/?tab=operators");
+    getOrgOwner.mockReset().mockResolvedValue({ org: "acme", owner_email: "ann@x.com" });
+    listPlatformGrants.mockReset().mockResolvedValue({ org: "acme", grants: [], truncated: false });
+  });
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  // platform_admin neither adds to nor takes from an org admin's own reach.
+  it.each([
+    ["an org admin's own token", orgAdmin],
+    [
+      "an org admin's own token that also holds platform_admin",
+      { ...orgAdmin, roles: ["org_admin", "platform_admin"] },
+    ],
+  ])("shows %s the owner address, the grants, the grant form and Delete org", async (_, whoami: WhoAmI) => {
+    useStore.setState({ whoami });
+    render(<Users />);
+    expect(await screen.findByText("ann@x.com")).toBeInTheDocument();
+    expect(await screen.findByText("No operator reaches a namespace of acme.")).toBeInTheDocument();
+    expect(screen.getByLabelText("New owner address")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Give access" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete org…" })).toBeInTheDocument();
+  });
+
+  // org.platform_grants and the changes refuse each of these tokens, and org.owner.get the
+  // delegated and scoped ones. whoami answers `org_reach` for the token's own org.
+  it.each([
+    ["a delegated org admin token", { ...orgAdmin, delegated: true, org_reach: false }],
+    ["a scoped org admin token", { ...orgAdmin, ns_roles: { team: "admin" }, org_reach: false }],
+    ["an org admin's sign-in in a third-party client", { ...orgAdmin, org_reach: false }],
+  ])("reads nothing for %s and says who sees the tab", async (_, whoami: WhoAmI) => {
+    useStore.setState({ whoami });
+    render(<Users />);
+    expect(
+      screen.getByText(
+        "Only an org admin of acme, signed in on their own token, sees its owner address and operator grants.",
+      ),
+    ).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(getOrgOwner).not.toHaveBeenCalled();
+    expect(listPlatformGrants).not.toHaveBeenCalled();
+  });
+
+  it("shows the address and the grants with sign-in off, and says the changes need sign-in on", async () => {
+    useStore.setState({ whoami: { authenticated: false, org: "acme", roles: ["PLATFORM_ADMIN"] } });
+    render(<Users />);
+    expect(await screen.findByText("ann@x.com")).toBeInTheDocument();
+    expect(await screen.findByText("No operator reaches a namespace of acme.")).toBeInTheDocument();
+    expect(screen.getByText("Changing it needs a server with sign-in on.")).toBeInTheDocument();
+    expect(screen.getByText("Giving an operator access needs a server with sign-in on.")).toBeInTheDocument();
+    expect(screen.getByText("Deleting the org needs a server with sign-in on.")).toBeInTheDocument();
   });
 });

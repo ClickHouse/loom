@@ -692,7 +692,7 @@ async def write_begin_state(
     the begin names replaces them only when the caller may set the run's state, and
     another writer's begin re-opens the run without touching its person's state or
     presence choice. `existing` is the run row the begin read: without one there is no
-    state row to carry. An MCP session's run and a curator's get none."""
+    state row to carry. An MCP session's run, a curator's and a pipeline's get none."""
     run_id = str(row["run_id"])
     if is_reserved_run_id(run_id):
         return
@@ -1008,8 +1008,8 @@ async def _live(ch: Any, run: RunLedgerRow, checks: Awaitable[RunChecks]) -> _Li
     what it waits on while its run row is active, whether it is the caller's own, its
     intents, from one read of the state: those in the repository the state names, else
     (no state, or one with no repository) those in any repository, and, on the caller's
-    own run, who sees it. An MCP session's run and a curator's have no live state and
-    record no intents: None for both. Intents that could not be read are None too, and
+    own run, who sees it. An MCP session's run, a curator's and a pipeline's have no live
+    state and record no intents: None for both. Intents that could not be read are None too, and
     waits that could not be read leave the state computed without them."""
     if is_reserved_run_id(str(run["run_id"])):
         return _NO_LIVE

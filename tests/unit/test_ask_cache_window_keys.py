@@ -4,28 +4,40 @@ hit that prints the text of memory rows under another key lists their keys besid
 own, as its leg read them: a chunk hit names the memory its passage was cut from
 (`parent_memory_key`), and a current-state observation the memory row it repeats, a
 session digest the memories it compressed and a derived aggregate the memories whose
-derived facts it lists (`derived_from`, which a search serves). An entity summary
-restates memory rows its stored row keeps no key of, and keeps its call outside the
-cache. The ask publishes one list once its window is settled, the keys of the pool and of
-every ranked row outside it, and each model call that follows stores it: a synthesis,
-whose prompt stands for the ranked rows it leaves out with one line, the deep pass's
-selector, whose prompt prints every candidate, the premise check and the consistency
-judge. A call that prints memory rows while the ask has published no key runs outside the
-cache. A precedent lists each hit under its own key alone, so no answer is stored as one
-when a hit of its window quotes a memory whose key no hit of the window has, or keeps its
-call outside the cache."""
+derived facts it lists (`derived_from`, which a search serves). The note on code that
+moved, a hit of the ask's pool that no response serves, names memories by key in its
+lines and lists their keys beside its own the same way (`derived_from`). A superseded
+hit is listed also under the row that replaced it (`superseded_by`), which its line
+names. An entity summary restates memory rows its stored row keeps no key of, and keeps
+its call outside the cache. The ask publishes one list once its window is settled, the
+keys of the pool and of every ranked row outside it, and each model call that follows
+stores it: a synthesis, whose prompt stands for the ranked rows it leaves out with one
+line, the deep pass's selector, whose prompt prints every candidate, the premise check
+and the consistency judge. A call that prints memory rows while the ask has published no
+key runs outside the cache. A precedent lists each hit under its own key alone, so no
+answer is stored as one when a hit of its window quotes or names a memory whose key no
+hit of the window has, or keeps its call outside the cache. A precedent lists the ranked
+rows its window leaves out beside its hits, as the cache rows do, and the read that
+serves it compares none of them. No answer is stored as a precedent when one of those
+rows is outside the scopes its key was hashed from. A precedent lists a superseded row of
+its window under a hash of the row's content hash, the row that replaced it and the day it
+was replaced, and is served again only while each row of its window has the hash it was
+stored with."""
 
 from __future__ import annotations
 
+from datetime import UTC
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from server.erasure.store import mutations, predicates, steps_graph
 from server.llm.cache import current_window_keys, set_window_keys
-from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app import chunk_projection, deep_evidence
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import chunk_projection, code_grounding, deep_evidence
 from server.memory.app.ask import pool, synthesis
 from server.memory.app.context_pack import _hit_evidence
 from server.memory.app.retrieval import (
@@ -41,7 +53,8 @@ from server.memory.app.search.assemble import _summary_hit_to_wire
 from server.memory.app.search.evidence import _derived_evidence_hit, _temporal_diff_evidence_hit
 from server.memory.app.search.vector_legs import _wire_hit
 from server.memory.domain.evidence_pack import pack_evidence
-from server.memory.store import redaction
+from server.memory.domain.precedents import row_sha256
+from server.memory.store import decision_purge, redaction
 from server.memory.store.rows import identity_key
 from server.observability import degradations
 from server.settings import settings
@@ -57,9 +70,12 @@ from tests.unit.test_ask_raw_turn_cache import (
 from tests.unit.test_ask_raw_turn_cache import cache as cache  # the fixture
 from tests.unit.test_current_state_observation import StubCH
 from tests.unit.test_derived_facts_plane import _GrabCH
-from tests.unit.test_memory_ask import _hit
-from tests.unit.test_memory_ask_precedents import _ask
+from tests.unit.test_memory_ask import _hit, _search_output
+from tests.unit.test_memory_ask_precedents import H1, H2, _ask, _fan_out, _stored_in
+from tests.unit.test_memory_ask_precedents import fast_env as fast_env  # the fixture
 from tests.unit.test_memory_ask_precedents import prec_env as prec_env  # the fixture
+from tests.unit.test_memory_ask_precedents import two_readers as two_readers  # the fixture
+from tests.unit.test_memory_code_staleness import _link
 from tests.unit.test_memory_verify import _row
 from tests.unit.test_profile_redaction import _PROFILE_TABLES, _StatefulLocalCH
 from tests.unit.test_rolling_ask_cache import _Cache
@@ -102,6 +118,7 @@ async def _observation(key: str, value: str) -> Any:
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["city"],
+        run_id=None,
     )
     return _summary_hit_to_wire("ns", hit)
 
@@ -186,7 +203,14 @@ async def _aggregate() -> Any:
         for key, painted in _PAINTED.items()
     ]
     aggregate = await fetch_derived_aggregate(
-        _GrabCH([[counted], facts]), org="o", namespace="ns", session_id=None, session_ids=[]
+        _GrabCH([[counted], facts]),
+        org="o",
+        namespace="ns",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        agent="*",
+        user_id=None,
     )
     assert aggregate is not None
     return _derived_evidence_hit(aggregate | {"op": "count"}, [], namespace="ns")
@@ -205,7 +229,14 @@ async def test_a_sum_names_the_memory_its_unit_was_read_from() -> None:
     facts.append({"object": "rail", "numeric_value": 0.0, "unit": "euros", "memory_key": "rail"})
     summed = {"cnt": len(facts), "s": 400.0, "a": 44.4, "source_classes": []}
     aggregate = await fetch_derived_aggregate(
-        _GrabCH([[summed], facts]), org="o", namespace="ns", session_id=None, session_ids=[]
+        _GrabCH([[summed], facts]),
+        org="o",
+        namespace="ns",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        agent="*",
+        user_id=None,
     )
     assert aggregate is not None
     hit = _derived_evidence_hit(aggregate | {"op": "sum"}, [], namespace="ns")
@@ -233,6 +264,16 @@ def _chunk(key: str, parent: str, text: str) -> _MemorySearchHit:
 def _dated(key: str, text: str, day: str) -> _MemorySearchHit:
     hit = _hit(key, excerpt=text)
     hit.valid_at = day
+    return hit
+
+
+def _replaced(key: str, text: str, by: str) -> _MemorySearchHit:
+    """A superseded row as the search serves it to an ask that includes superseded rows:
+    it names the row that replaced it (`superseded_by`) and when."""
+    hit = _hit(key, excerpt=text)
+    hit.status = "superseded"
+    hit.superseded_by = by
+    hit.superseded_at = "2026-01-05 00:00:00"
     return hit
 
 
@@ -325,6 +366,12 @@ async def test_a_delete_by_the_memorys_key_finds_the_row_written_from_its_hit(
     await _ask(precedents=False)
     await settle()
     [row] = cache.rows.values()
+    await _redaction_deletes_by(row, memory_key)
+
+
+async def _redaction_deletes_by(row: dict[str, Any], memory_key: str) -> None:
+    """`row`, a cache row as an ask stored it, put in the cache table: `memory.redact`'s
+    delete selects it for `memory_key` and not for a key it does not list."""
     table = _StatefulLocalCH(clickhouse_local.ddl("llm_response_cache"))
     await table.execute(
         _INSERT_ROW,
@@ -824,6 +871,16 @@ def _four_ranked_rows(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
 
 
+def _twelve_ranked_rows(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search ranks twelve rows and the window takes the first two. The seventh has
+    the key `m 7`, which the prompt's one line does not print."""
+    _four_ranked_rows(env, monkeypatch)
+    env.hits += [
+        _hit(key, excerpt=f"sanded step {step} of the stairs")
+        for step, key in enumerate(("m5", "m6", "m 7", "m8", "m9", "m10", "m11", "m12"), 5)
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_synthesis_row_lists_the_rows_its_elision_note_names(
     prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
@@ -900,3 +957,837 @@ async def test_the_deep_selectors_row_lists_every_candidate_its_prompt_prints(
     assert len(printed) == 4 and "painted the hallway teal" in selection
     [row] = [r for r in cache.rows.values() if r["stage"] == "ask_deep_select"]
     assert (row["text"], row["window_keys"]) == ('{"picks": [0]}', ["m1", "m2", "m3", "m4"])
+
+
+_PRECEDENTS = "loom.memory_ask_precedents"
+# What a precedent stores in `window_sha256` for a ranked row its window leaves out.
+NAMED = "named"
+_FOUR_LISTED = (["ns"] * 4, ["m1", "m2", "m3", "m4"], [H1, H2, NAMED, NAMED])
+# The one line a synthesis prompt prints for the ranked rows its window leaves out.
+_LINE = {
+    "budget": (
+        "[… 2 more retrieved memories not shown; keys: m2, m3. "
+        "Fetch by key if the answer needs them.]"
+    ),
+    "window": (
+        "[… 2 more retrieved memories not shown, dated 2026-01-05 to 2026-03-09; "
+        "keys: m3, m4. Fetch by key if the answer needs them.]"
+    ),
+}
+
+
+def _listed(row: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
+    """The three window columns of a stored precedent."""
+    return row["window_namespaces"], row["window_keys"], row["window_sha256"]
+
+
+def _three_rows_over_the_budget(env: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The search ranks three rows with no date, the second longer than the least token
+    budget the wire takes, so the budget keeps the first alone. Answers the ask's
+    fields."""
+    env.hits = [
+        _hit("m1", excerpt="favorite color: blue"),
+        _hit("m2", excerpt=("lives in Oslo. " * 114)[:1700]),
+        _hit("m3", excerpt="painted the hallway teal"),
+    ]
+    monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
+    return {"token_budget": 256}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize("left_out_by", ["budget", "window"])
+async def test_a_precedent_lists_the_ranked_rows_its_window_leaves_out(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch, left_out_by: str
+) -> None:
+    """The prompt prints one line for the ranked rows its window leaves out, past the
+    window (`window`) or trimmed by the token budget (`budget`). The cache row lists
+    their keys, and the precedent lists them too: under the namespace each row is stored
+    in, with `named` where a row of the window holds its content hash. Fails when the
+    precedent lists its window alone."""
+    asked: dict[str, Any] = {}
+    if left_out_by == "window":
+        _four_ranked_rows(prec_env, monkeypatch)
+    else:
+        asked = _three_rows_over_the_budget(prec_env, monkeypatch)
+    degradations.begin()
+    out = await _ask(**asked)
+    await settle()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert _LINE[left_out_by] in user
+    assert all(str(hit.content_excerpt) not in user for hit in prec_env.hits[-2:])
+    [row] = cache.rows.values()
+    [stored] = prec_env.inserts
+    assert stored["cited_keys"] == ["m1"]
+    if left_out_by == "window":
+        assert row["window_keys"] == ["m1", "m2", "m3", "m4"]
+        assert _listed(stored) == _FOUR_LISTED
+    else:
+        assert out.context_trimmed == 2
+        assert row["window_keys"] == ["m1", "m2", "m3"]
+        assert _listed(stored) == (["ns"] * 3, ["m1", "m2", "m3"], [H1, NAMED, NAMED])
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_lists_every_row_outside_its_window_past_the_keys_its_line_prints(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Twelve ranked rows and a window of two. The prompt's one line prints eight keys of
+    the ten rows the window leaves out and the mark that more follow, and no `m 7`, a key
+    the label rule rewrites. The precedent lists all ten rows under `named`, `m 7` under
+    its key as stored, and the cache row lists the same keys. Fails when the precedent
+    lists the rows whose keys the line prints alone."""
+    _twelve_ranked_rows(prec_env, monkeypatch)
+    outside = [hit.memory_key for hit in prec_env.hits[2:]]
+    degradations.begin()
+    out = await _ask()
+    await settle()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert (
+        "[… 10 more retrieved memories not shown, dated 2026-01-05 to 2026-03-09; "
+        "keys: m3, m4, m5, m6, m8, m9, m10, m11, …. Fetch by key if the answer needs them.]"
+    ) in user
+    assert "m 7" not in user
+    assert all(str(hit.content_excerpt) not in user for hit in prec_env.hits[2:])
+    [row] = cache.rows.values()
+    assert row["window_keys"] == ["m1", "m2", *outside]
+    listed = sorted(row["window_keys"])
+    [stored] = prec_env.inserts
+    assert _listed(stored) == (
+        ["ns"] * 12,
+        listed,
+        [{"m1": H1, "m2": H2}.get(key, NAMED) for key in listed],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_lists_a_row_outside_its_window_under_the_namespace_it_is_stored_in(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fourth ranked row is stored in the namespace `b`, and the ask reads `ns` and
+    `b`. The precedent lists it under `b`, by the rule a row of the window is identified
+    by, and the third under `ns`. Fails when a row outside the window is listed under the
+    request's namespace whatever namespace it is stored in: a `namespace` erasure of `b`
+    then selects no precedent by that row."""
+    _four_ranked_rows(prec_env, monkeypatch)
+    _stored_in(prec_env.hits[3], "b")
+    _fan_out(monkeypatch, "ns", "b")
+    out = await _ask(namespace_scope="all_mine")
+    assert out.source == "synthesized"
+    [stored] = prec_env.inserts
+    assert _listed(stored) == (
+        ["b", "ns", "ns", "ns"],
+        ["m4", "m1", "m2", "m3"],
+        [NAMED, H1, H2, NAMED],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize("left_out_by", ["budget", "window"])
+async def test_no_precedent_is_stored_when_the_key_does_not_read_a_row_the_window_leaves_out(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch, left_out_by: str
+) -> None:
+    """The ask reads `ns`, and the last ranked row is stored in the namespace `b` and
+    left out of the window: past it (`window`) or trimmed by the token budget (`budget`).
+    The prompt stands for that row with its one line, the scopes the key was hashed from
+    do not read it, and no answer is stored: the same ask, sent again, is synthesized.
+    Fails when the store reads the rows of the window alone against those scopes, or the
+    ranked rows past the window's size in place of the rows the settled window leaves
+    out."""
+    asked: dict[str, Any] = {}
+    if left_out_by == "window":
+        _four_ranked_rows(prec_env, monkeypatch)
+    else:
+        asked = _three_rows_over_the_budget(prec_env, monkeypatch)
+    _stored_in(prec_env.hits[-1], "b")
+    degradations.begin()
+    out = await _ask(**asked)
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    if left_out_by == "budget":
+        assert out.context_trimmed == 2
+    [(_system, user)] = prec_env.llm.calls
+    assert _LINE[left_out_by] in user
+    assert prec_env.inserts == []
+    again = await _ask(**asked)
+    assert again.source == "synthesized" and len(prec_env.llm.calls) == 2
+    assert prec_env.inserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize(("index", "key"), [(6, "m 7"), (11, "m12")], ids=["seventh", "twelfth"])
+async def test_no_precedent_is_stored_when_the_key_does_not_read_a_row_the_line_does_not_name(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch, index: int, key: str
+) -> None:
+    """The ask reads `ns`, and of the ten rows the window leaves out one is stored in the
+    namespace `b`: the seventh ranked row, with the key `m 7`, or the twelfth and last,
+    `m12`. The prompt's one line prints eight keys and not that one, the scopes the
+    precedent's key was hashed from do not read the row, and no answer is stored. Fails
+    when the store reads against those scopes only the rows whose keys the line prints,
+    only the last row the window leaves out, or only the first eight of them."""
+    _twelve_ranked_rows(prec_env, monkeypatch)
+    _stored_in(prec_env.hits[index], "b")
+    assert prec_env.hits[index].memory_key == key
+    degradations.begin()
+    out = await _ask()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert "keys: m3, m4, m5, m6, m8, m9, m10, m11, …." in user and key not in user
+    assert prec_env.inserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_no_precedent_is_stored_over_a_superseded_row_of_another_namespace_a_later_leg_ranks(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A question of two parts searches its second part on its own. That search ranks a
+    superseded row stored in the namespace `b`, which the ask does not read, ahead of a
+    row of `ns`. The ask does not include superseded rows, so the window keeps the row
+    of `ns` and not the superseded one, and the prompt's one line stands for it by its
+    key. The scopes the precedent's key was hashed from do not read that row, and no
+    answer is stored. Fails when the store reads against those scopes the ranked rows
+    past the window's size in place of the rows the settled window leaves out, or when
+    the line leaves out a row the last pass over superseded rows dropped."""
+    old = _stored_in(_hit("m9", excerpt="lived in Bergen"), "b")
+    old.status = "superseded"
+    later = [old, _hit("m3", excerpt="painted the hallway teal")]
+    prec_env.hashes["m3"] = "c" * 64
+    queries: list[str] = []
+
+    async def search(search_input: Any) -> Any:
+        queries.append(search_input.query)
+        return _search_output(list(prec_env.hits if len(queries) == 1 else later))
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
+    monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
+    question = "What is my favorite color? Also, where do I live?"
+    degradations.begin()
+    out = await _ask(query=question)
+    assert queries == [question, "where do I live?"]
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert "keys: m9." in user and "painted the hallway teal" in user
+    assert "lived in Bergen" not in user
+    assert prec_env.inserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize(
+    ("reader", "label", "is_stored"),
+    [("other", None, False), ("holder", (8, (), ()), False), ("holder", (7, (), ()), True)],
+    ids=["shadow_unread", "set_unread", "set_read"],
+)
+async def test_a_labelled_row_the_window_leaves_out_is_read_against_the_label_scopes_of_the_key(
+    two_readers: Any, monkeypatch: pytest.MonkeyPatch, reader: str, label: Any, is_stored: bool
+) -> None:
+    """Three ranked rows and a window of two, the third a chunk stored in the shadow
+    `ns~derived`, which the prompt stands for with its one line. No answer is stored for
+    a reader whose scope reads no shadow (`shadow_unread`), nor for a reader of label set
+    7 of that shadow when the chunk's leg read set 8 (`set_unread`). For that reader and
+    a chunk of set 7 the answer is stored and lists the chunk under `named`
+    (`set_read`). Fails when the store reads the rows of the window alone against the
+    label scopes of the key, or refuses every labelled row a window leaves out."""
+    env = two_readers
+    env.reader = reader
+    env.rows[reader].append(("ns", "m2", H2))
+    chunk = _stored_in(_hit("chunk:s1:0", excerpt="the launch moves to May"), "ns~derived")
+    chunk.source = "chunk"
+    if label is not None:
+        chunk._row_label = label
+    env.hits = [
+        _hit("m1", excerpt="favorite color: blue"),
+        _hit("m2", excerpt="lives in Oslo"),
+        chunk,
+    ]
+    monkeypatch.setattr(settings, "memory_ask_context_memories", 2)
+    monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
+    out = await _ask()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    [(_system, user)] = env.llm.calls
+    assert "keys: chunk:s1:0." in user
+    if not is_stored:
+        assert env.inserts == []
+        return
+    [stored] = env.inserts
+    namespaces, keys, hashes = _listed(stored)
+    assert dict(zip(zip(namespaces, keys, strict=True), hashes, strict=True)) == {
+        ("ns", "m1"): H1,
+        ("ns", "m2"): H2,
+        ("ns~derived", "chunk:s1:0"): NAMED,
+    }
+
+
+def test_a_key_outside_the_window_is_listed_once_under_each_namespace_it_is_stored_in() -> None:
+    """Two ranked rows the window leaves out hold the key `m3`, one stored in `b`: the
+    precedent lists the key under `b` and under `ns`, once each. Fails when a key is
+    listed under the namespace of the first row that holds it alone."""
+    rows = [_hit("m3", excerpt="painted the hallway teal") for _ in range(3)]
+    _stored_in(rows[0], "b")
+    assert synthesis._listed_outside(rows, "ns") == [("b", "m3"), ("ns", "m3")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("digest_sources", "no_rows_beside_the_search")
+@pytest.mark.parametrize("kind", ["chunk", "digest"])
+async def test_a_precedent_lists_the_memories_a_hit_past_its_window_quotes(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A chunk or a session digest ranked past the window is listed under its own key and
+    under the key of each memory it quotes, as the cache row lists it: the memory a
+    chunk's passage was cut from (`parent_memory_key`) and the memories a digest
+    compressed (`derived_from`). Fails when the precedent lists a row outside its window
+    under the row's own key alone: a delete by the key of a memory the row quotes then
+    selects no precedent by that row."""
+    _four_ranked_rows(prec_env, monkeypatch)
+    [prec_env.hits[2]] = await _window(kind)
+    degradations.begin()
+    out = await _ask()
+    assert out.source == "synthesized"
+    assert degradations.current() == [], "no read of the ask fell back"
+    listed = sorted(["m1", "m2", "m4", *_LISTED[kind]])
+    [stored] = prec_env.inserts
+    assert _listed(stored) == (
+        ["ns"] * len(listed),
+        listed,
+        [{"m1": H1, "m2": H2}.get(key, NAMED) for key in listed],
+    )
+
+
+async def _by_redaction(ch: Any, key: str) -> int:
+    return await redaction.delete_ask_precedents_by_key("o", key, namespace="ns", ch=ch)
+
+
+async def _by_namespace(ch: Any, namespace: str) -> int:
+    return await steps_graph.delete_ask_precedents_by_namespace("o", namespace, ch=ch)
+
+
+async def _by_listed_keys(ch: Any, keys: list[str]) -> int:
+    """The delete of a `user_id` erasure's precedent steps, over one slice of keys."""
+    return await mutations.delete_scoped(
+        _PRECEDENTS, org="o", scope_where=predicates.PRECEDENT_KEYS_IN, params={"keys": keys}, ch=ch
+    )
+
+
+async def _by_purged_key(ch: Any, namespace: str, keys: tuple[str, ...] = ("m3",)) -> int:
+    """The predicate of a decision purge's precedent delete, for `keys` (the key `m3`
+    when none is given) purged in `namespace`, counted and sent as `_by_listed_keys`
+    sends its own."""
+    [where] = [where for table, where in decision_purge._AFTER_GRAPH if table == _PRECEDENTS]
+    return await mutations.delete_scoped(
+        _PRECEDENTS, org="o", scope_where=where, params={"ns": namespace, "keys": list(keys)}, ch=ch
+    )
+
+
+# Each delete that selects a precedent by what it lists, with a value no row of the ask
+# has and then one of a ranked row the window leaves out: the key `m3`, stored in `ns`, or
+# the namespace `b`, which `m4` is stored in. The decision purge's predicate binds `m3`
+# beside the namespace a precedent was asked in: `a`, then `ns`.
+_DELETES: dict[str, tuple[Any, Any, Any]] = {
+    "decision_purge": (_by_purged_key, "a", "ns"),
+    "namespace_erasure": (_by_namespace, "a", "b"),
+    "redaction": (_by_redaction, "user_name", "m3"),
+    "user_erasure": (_by_listed_keys, ["m9"], ["m3", "observation:m3"]),
+}
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize("delete", sorted(_DELETES))
+async def test_a_delete_by_the_key_of_a_row_outside_the_window_finds_the_precedent(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, delete: str
+) -> None:
+    """The precedent an ask stored over four ranked rows and a window of two, put in the
+    precedents table as stored: `memory.redact`'s delete and the key predicate of a
+    `user_id` erasure's precedent steps select it by the key of a row the window leaves
+    out, a `namespace` erasure's step by the namespace such a row is stored in, and the
+    predicate of a decision purge's precedent delete by such a key and the namespace the
+    precedent was asked in. None selects it by a key or a namespace it does not hold.
+    Fails when the precedent lists its window alone, or lists a row outside it under the
+    request's namespace."""
+    send, absent, listed = _DELETES[delete]
+    _four_ranked_rows(prec_env, monkeypatch)
+    _stored_in(prec_env.hits[3], "b")
+    _fan_out(monkeypatch, "ns", "b")
+    await _ask(namespace_scope="all_mine")
+    [stored] = prec_env.inserts
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_ask_precedents"))
+    await ch.insert(_PRECEDENTS, [stored])
+    [row] = await ch.query_all(
+        f"SELECT namespace, window_namespaces, window_keys FROM {_PRECEDENTS}"
+    )
+    assert row == {
+        "namespace": "ns",
+        "window_namespaces": ["b", "ns", "ns", "ns"],
+        "window_keys": ["m4", "m1", "m2", "m3"],
+    }
+    assert await send(ch, absent) == 0
+    assert await send(ch, listed) == 1
+    assert await ch.query_all(f"SELECT precedent_key FROM {_PRECEDENTS}") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_repeat_is_served_from_a_precedent_that_lists_rows_outside_its_window(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read that serves a precedent compares the rows that hold a content hash and
+    no other, so the rows listed beside the window change neither which ask a precedent
+    answers nor when it is served: the repeat is served while the window stands, with a
+    fifth row ranked past it and with the fourth no longer ranked. A reuse writes the
+    list again. Fails when the read compares a row listed under `named`, or when a reuse
+    writes the window's rows alone."""
+    _four_ranked_rows(prec_env, monkeypatch)
+    await _ask()
+    await settle()
+    [stored] = prec_env.inserts
+    assert _listed(stored) == _FOUR_LISTED
+    again = await _ask()
+    assert (again.source, again.memory_keys) == ("precedent", ["m1"])
+    reused = prec_env.inserts[-1]
+    assert (reused["reuse_count"], _listed(reused)) == (1, _FOUR_LISTED)
+    prec_env.hits.append(_dated("m5", "sanded the stairs", "2026-04-02"))
+    assert (await _ask()).source == "precedent"
+    prec_env.hits = [hit for hit in prec_env.hits if hit.memory_key != "m4"]
+    assert (await _ask()).source == "precedent"
+    assert len(prec_env.llm.calls) == 1
+    assert _listed(prec_env.inserts[-1]) == _FOUR_LISTED
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_that_lists_its_window_alone_is_served(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored row that lists the two rows of its window and no row beside them, as a
+    build that lists the window alone stores it, is served to the next ask. Fails when
+    the read asks a stored row to list the ranked rows outside its window."""
+    _four_ranked_rows(prec_env, monkeypatch)
+    await _ask()
+    [stored] = prec_env.inserts
+    row = prec_env.stored[stored["precedent_key"]]
+    for column in ("window_namespaces", "window_keys", "window_sha256"):
+        row[column] = row[column][:2]
+    assert _listed(row) == (["ns", "ns"], ["m1", "m2"], [H1, H2])
+    again = await _ask()
+    assert again.source == "precedent" and len(prec_env.llm.calls) == 1
+
+
+def _beside_a_replaced_row() -> list[Any]:
+    """The memory row an answer cites, then the superseded row `m2`, which names `m7` as
+    the row that replaced it. No hit has the key `m7`."""
+    return [_hit("m1", excerpt="favorite color: blue"), _replaced("m2", "lives in Oslo", "m7")]
+
+
+# The line a synthesis prompt prints for the superseded row `m2`, from its key to the start
+# of its fence.
+_REPLACED_LINE = "[m2] (semantic) [superseded 2026-01-05; replaced by m7] <<memory m2 "
+
+
+@pytest.mark.asyncio
+async def test_a_cache_row_lists_the_row_that_replaced_a_superseded_hit(
+    prec_env: Any, cache: _Cache
+) -> None:
+    """An ask that includes superseded rows ranks one, and its line names the row that
+    replaced it by key. The cache row lists that key beside the keys of the window's two
+    rows. Fails when a superseded hit is listed under its own key alone."""
+    prec_env.hits = _beside_a_replaced_row()
+    out = await _ask(include_superseded=True, precedents=False)
+    await settle()
+    assert out.source == "synthesized"
+    [(_system, user)] = prec_env.llm.calls
+    assert _REPLACED_LINE in user
+    [row] = cache.rows.values()
+    assert (row["text"], row["window_keys"]) == (ANSWER, ["m1", "m2", "m7"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_no_precedent_is_stored_over_a_superseded_hit_whose_successor_no_window_hit_is_keyed_by(
+    prec_env: Any,
+) -> None:
+    """A precedent lists each hit of its window under the hit's own key alone, and the
+    line of a superseded hit names the row that replaced it. In a window where no hit has
+    that row's key the answer is served and stored as no precedent, as for a chunk whose
+    parent memory no hit of the window is keyed by, and the same ask sent again is
+    synthesized again. Fails when a superseded hit is listed under its own key alone."""
+    prec_env.hits = _beside_a_replaced_row()
+    degradations.begin()
+    out = await _ask(include_superseded=True)
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert _REPLACED_LINE in user
+    assert prec_env.inserts == []
+    again = await _ask(include_superseded=True)
+    assert again.source == "synthesized" and len(prec_env.llm.calls) == 2
+
+
+def _a_replaced_row_and_the_row_that_replaced_it(env: Any) -> None:
+    """The window of `_beside_a_replaced_row` with the row `m7` as its third hit."""
+    env.hits = [*_beside_a_replaced_row(), _hit("m7", excerpt="lives in Bergen")]
+    env.hashes["m7"] = "c" * 64
+
+
+# What a precedent over that window lists for `m1`, the superseded `m2` and `m7`.
+_REPLACED_HASHES = [H1, row_sha256(H2, "m7 2026-01-05"), "c" * 64]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_is_stored_when_the_window_holds_the_row_that_replaced_a_hit(
+    fast_env: Any,
+) -> None:
+    """The same window with the row `m7` as its third hit: the precedent lists the row
+    that replaced `m2` under its own key, with its content hash, and `m2` under the hash
+    of its content hash, the row that replaced it and the day it was replaced. The same
+    ask sent again is served from it before retrieval, and a third time after a
+    retrieval, with no model call. Fails when a superseded hit keeps an answer out of
+    the precedents whatever its window holds, when a superseded row is listed under its
+    content hash alone, or when two reads of one unmoved row give two hashes."""
+    _a_replaced_row_and_the_row_that_replaced_it(fast_env)
+    out = await _ask(include_superseded=True)
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    [stored] = fast_env.inserts
+    assert _listed(stored) == (["ns"] * 3, ["m1", "m2", "m7"], _REPLACED_HASHES)
+    again = await _ask(include_superseded=True)
+    assert (again.source, again.route_reason) == ("precedent", "precedent:unmoved:reused=1")
+    assert fast_env.searches == 1
+    fast_env.marks["ns"] = stored["retrieved_at"].replace(tzinfo=UTC)
+    third = await _ask(include_superseded=True)
+    assert (third.source, third.route_reason) == ("precedent", "precedent:reused=2")
+    assert fast_env.searches == 2 and len(fast_env.llm.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize("read", ["after_retrieval", "before_retrieval"])
+@pytest.mark.parametrize(
+    "move", ["another_day", "replaced_by_another_row", "successor_superseded", "superseded"]
+)
+async def test_a_stored_answer_is_synthesized_again_once_the_state_of_a_window_row_moves(
+    fast_env: Any, move: str, read: str
+) -> None:
+    """A stored answer is served again only while each row of its window has the hash it
+    was stored with. `superseded`: a row of the window is superseded. The other three
+    start from a window of a superseded row and the row that replaced it: `another_day`,
+    the superseded row names another day, `replaced_by_another_row`, the superseded row
+    names another row, and `successor_superseded`, the row that replaced it is superseded
+    in turn. The same ask is then synthesized again, by the read before retrieval and,
+    once a write has marked the namespace, by the check after it. Under `another_day` the
+    window holds the row that replaced the superseded row, so the new answer is stored
+    over the precedent, with the hash of the superseded row's state on that day. Fails
+    when a row of a window is compared by its content hash alone, or a superseded row
+    without the day it names."""
+    if move != "superseded":
+        _a_replaced_row_and_the_row_that_replaced_it(fast_env)
+    first = await _ask(include_superseded=True)
+    assert first.source == "synthesized"
+    [stored] = fast_env.inserts
+    if move == "successor_superseded":
+        fast_env.hits[2] = _replaced("m7", "lives in Bergen", "m8")
+    elif move == "another_day":
+        fast_env.hits[1].superseded_at = "2026-02-03 00:00:00"
+    else:
+        by = "m7" if move == "superseded" else "m8"
+        fast_env.hits[1] = _replaced("m2", "lives in Oslo", by)
+    if read == "after_retrieval":
+        fast_env.marks["ns"] = stored["retrieved_at"].replace(tzinfo=UTC)
+    again = await _ask(include_superseded=True)
+    assert again.source == "synthesized"
+    assert len(fast_env.llm.calls) == 2 and fast_env.searches == 2
+    if move == "another_day":
+        [_first, newest] = fast_env.inserts
+        assert newest["window_sha256"] == [H1, row_sha256(H2, "m7 2026-02-03"), "c" * 64]
+    else:
+        assert fast_env.inserts == [stored]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_that_lists_a_superseded_row_under_its_content_hash_is_stored_again(
+    fast_env: Any,
+) -> None:
+    """A stored row that lists the superseded row of its window under the row's content
+    hash, as a build that hashes no state of a row stores it: the same ask is synthesized
+    once more, the new answer is stored over the row with the hash of the superseded
+    row's state, and the next ask is served from it. Fails when a superseded row listed
+    under its content hash alone is served, or when the answer synthesized again is not
+    stored over it."""
+    _a_replaced_row_and_the_row_that_replaced_it(fast_env)
+    await _ask(include_superseded=True)
+    [stored] = fast_env.inserts
+    assert stored["window_sha256"] == _REPLACED_HASHES
+    # A new list: the stand-in keeps a shallow copy of each insert.
+    fast_env.stored[stored["precedent_key"]]["window_sha256"] = [H1, H2, "c" * 64]
+    again = await _ask(include_superseded=True)
+    assert again.source == "synthesized" and len(fast_env.llm.calls) == 2
+    assert len(fast_env.inserts) == 2
+    newest = fast_env.inserts[-1]
+    assert (newest["window_sha256"], newest["reuse_count"]) == (_REPLACED_HASHES, 0)
+    third = await _ask(include_superseded=True)
+    assert third.source == "precedent" and len(fast_env.llm.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_no_precedent_is_stored_over_a_window_key_the_read_answers_no_row_for(
+    prec_env: Any,
+) -> None:
+    """The read of a window's rows answers no row for the key `m2`, as for a row past its
+    expiry or its stated validity: the answer is served and stored as no precedent, and
+    the same ask sent again is synthesized again. Fails when the store lists the pairs
+    its read answered alone."""
+    del prec_env.hashes["m2"]
+    degradations.begin()
+    out = await _ask()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    assert prec_env.inserts == []
+    again = await _ask()
+    assert again.source == "synthesized" and len(prec_env.llm.calls) == 2
+    assert prec_env.inserts == []
+
+
+def _a_replaced_row_past_the_window(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search ranks four rows and the window takes the first two. The third is
+    superseded and names `m7` as the row that replaced it; no hit has the key `m7`."""
+    _four_ranked_rows(env, monkeypatch)
+    env.hits[2] = _replaced("m3", "painted the hallway teal", "m7")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_lists_the_row_that_replaced_a_superseded_hit_past_its_window(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A superseded row ranked past the window is one of the rows the prompt's one line
+    stands for. The precedent lists it under its own key and under the key of the row
+    that replaced it, both under `named` with the namespace the superseded row is stored
+    in, as it lists the memories such a row quotes, and the cache row lists the same
+    keys. Fails when a row outside the window is listed without the row that replaced
+    it."""
+    _a_replaced_row_past_the_window(prec_env, monkeypatch)
+    degradations.begin()
+    out = await _ask(include_superseded=True)
+    await settle()
+    assert out.source == "synthesized"
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert "keys: m3, m4." in user and "painted the hallway teal" not in user
+    [row] = cache.rows.values()
+    assert row["window_keys"] == ["m1", "m2", "m3", "m4", "m7"]
+    [stored] = prec_env.inserts
+    assert _listed(stored) == (
+        ["ns"] * 5,
+        ["m1", "m2", "m3", "m4", "m7"],
+        [H1, H2, NAMED, NAMED, NAMED],
+    )
+
+
+def test_the_row_that_replaced_a_hit_past_the_window_is_listed_under_the_hits_namespace() -> None:
+    """A superseded row the window leaves out is stored in the namespace `b`, and the ask
+    reads `ns`: its key and the key of the row that replaced it are both listed under
+    `b`. Fails when the row that replaced it is listed under the request's namespace."""
+    row = _stored_in(_replaced("m3", "painted the hallway teal", "m7"), "b")
+    assert synthesis._listed_outside([row], "ns") == [("b", "m3"), ("b", "m7")]
+
+
+# Each delete that selects a precedent by a key it lists, for the key `m7` in `ns`.
+_BY_THE_SUCCESSOR: dict[str, Any] = {
+    "decision_purge": lambda ch: _by_purged_key(ch, "ns", ("m7",)),
+    "redaction": lambda ch: _by_redaction(ch, "m7"),
+    "user_erasure": lambda ch: _by_listed_keys(ch, ["m7"]),
+}
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize("delete", sorted(_BY_THE_SUCCESSOR))
+async def test_a_delete_by_the_key_of_the_row_that_replaced_a_hit_finds_the_cache_row_and_the_precedent(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, delete: str
+) -> None:
+    """The precedent an ask stored over four ranked rows, the third superseded and past
+    the window, put in the precedents table as stored: `memory.redact`'s delete, the key
+    predicate of a `user_id` erasure's precedent steps and the predicate of a decision
+    purge's precedent delete each select it by the key of the row that replaced the
+    superseded row. The cache row an ask stored over a window that holds a superseded
+    row, put in the cache table as stored, is selected by `memory.redact`'s delete for
+    that key and not for a key it does not list; a decision purge sends no statement on
+    the cache table. Fails when a superseded hit is listed under its own key alone."""
+    if delete == "redaction":
+        prec_env.hits = _beside_a_replaced_row()
+        await _ask(include_superseded=True, precedents=False)
+        await settle()
+        [row] = cache.rows.values()
+        await _redaction_deletes_by(row, "m7")
+    _a_replaced_row_past_the_window(prec_env, monkeypatch)
+    await _ask(include_superseded=True)
+    [stored] = prec_env.inserts
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_ask_precedents"))
+    await ch.insert(_PRECEDENTS, [stored])
+    [listed] = await ch.query_all(f"SELECT window_keys FROM {_PRECEDENTS}")
+    assert listed == {"window_keys": ["m1", "m2", "m3", "m4", "m7"]}
+    assert await _BY_THE_SUCCESSOR[delete](ch) == 1
+    assert await ch.query_all(f"SELECT precedent_key FROM {_PRECEDENTS}") == []
+
+
+# The text of the five memories an ask over code ranks. `m4` holds a code link whose code
+# changed after the memory was written, so the note on code that moved names it.
+_TEXT = {
+    "m1": "favorite color: blue",
+    "m2": "lives in Oslo",
+    "m3": "painted the hallway teal",
+    "m4": "the reader retries twice",
+    "m5": "repainted the door",
+}
+_NOTE_LINE = "memory [m4] is about DB::Reader::read, which changed after it was written"
+
+
+def _ranked(key: str, cosine: float = 0.8, **fields: Any) -> _MemorySearchHit:
+    """The memory `key` as the search ranks it at `cosine`, with the code links the
+    search read for it: one whose code changed for `m4`, none for the others."""
+    hit = _hit(key, excerpt=_TEXT[key]).model_copy(
+        update={"similarity": cosine, "distance": 1.0 - cosine, "rank_score": cosine, **fields}
+    )
+    hit._code_links = [_link(key, "changed")] if key == "m4" else []
+    return hit
+
+
+@pytest.fixture
+def code_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A code index the caller may read is bound to the ask. Of the four grounding steps
+    the note on code that moved alone is on, and it is written from the links each hit
+    carries, so no step reads the code index."""
+
+    async def target(*_a: Any) -> tuple[str, str]:
+        return "o", "code-a"
+
+    monkeypatch.setattr(code_grounding, "_authorized_code_target", target)
+    for step in ("pr_temporal_gate", "code_enrichment", "pr_grounding"):
+        monkeypatch.setattr(settings, f"memory_ask_{step}", False)
+    monkeypatch.setattr(settings, "memory_ask_code_staleness", True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("code_bound")
+@pytest.mark.parametrize("dropped_by", ["knee", "budget", "superseded"])
+async def test_the_published_keys_hold_a_memory_the_note_names_and_the_window_drops(
+    monkeypatch: pytest.MonkeyPatch, dropped_by: str
+) -> None:
+    """The note on code that moved names `m4`, and a later pass over the pool leaves `m4`
+    out of the window: the knee (`window_rel_floor`), which cuts the row far below the
+    best one; the token budget, which keeps the first row; or the final pass over
+    superseded rows. Under each the keys the ask publishes for its cached model calls
+    hold `m4`, and the settled window is not one a precedent lists by its hits' own keys.
+    The rows a precedent lists beside its window (`_listed_outside`) hold `m4` where the
+    budget or the final pass drops it, and not where the knee cuts it. Fails when the
+    published keys lack a memory the note names, or when a window whose note names a
+    memory no hit has passes for one listed by its hits' own keys."""
+    named = _ranked(
+        "m4",
+        0.1 if dropped_by == "knee" else 0.9,
+        status="superseded" if dropped_by == "superseded" else "",
+    )
+    rows = [_ranked("m1", 0.9), _ranked("m2", 0.9), _ranked("m3", 0.9), named]
+
+    async def none_retired(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(pool, "superseded_rows_for_pool", none_retired)
+    if dropped_by != "superseded":
+        monkeypatch.setattr(pool, "_drop_superseded", lambda _input: False)
+    monkeypatch.setattr(settings, "memory_ask_relevance_gate_min_keep", 2)
+    asked = "how does the reader read"
+    run = pool._AskRun(
+        search_input=MemorySearchInput(org="o", namespace="ns", query=asked),
+        question=asked,
+        query_text=asked,
+        settings=settings,
+        target_k=len(rows),
+        window=len(rows),
+        recency_weight=0.0,
+        held_out=True,
+        ranked=list(rows),
+        synth_pool=list(rows),
+    )
+    set_window_keys(())
+    await pool._ground_and_cut(run, window_rel_floor=0.8 if dropped_by == "knee" else None)
+    await pool._settle_window(run, token_budget=1 if dropped_by == "budget" else None)
+    note = run.memories[0]
+    assert note.memory_key == "code:staleness" and _NOTE_LINE in note.content_excerpt
+    assert "m4" not in [m.memory_key for m in run.memories]
+    assert "m4" in current_window_keys()
+    assert not synthesis._listed_by_their_own_keys(run.memories)
+    outside = synthesis._listed_outside(pool._omitted_rows(run), "ns")
+    assert [ns for ns, key in outside if key == "m4"] == ([] if dropped_by == "knee" else ["ns"])
+
+
+def _five_ranked(env: Any, *, far_below: bool) -> None:
+    """The search ranks the five memories of `_TEXT`, `m4` far below the others when
+    `far_below`, and the store holds a row for each."""
+    env.hits = [_ranked(key, 0.1 if far_below and key == "m4" else 0.8) for key in _TEXT]
+    env.hashes |= {"m3": "c" * 64, "m4": "d" * 64, "m5": "e" * 64}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("code_bound", "no_rows_beside_the_search")
+async def test_an_ask_whose_note_names_a_memory_the_knee_cut_lists_it_and_stores_no_precedent(
+    prec_env: Any, cache: _Cache
+) -> None:
+    """An ask with the response cache and the precedents on ranks five memories, and its
+    knee (`window_rel_floor`) cuts `m4`, which the note on code that moved names. The
+    prompt prints the note's line for `m4` and no text of `m4`. The one cached response
+    lists the note's key, the four kept keys and `m4`, and the answer is served and
+    stored as no precedent. Fails when the row lists no key of a memory the note names,
+    or when a precedent is stored over a window that holds no hit of that memory."""
+    _five_ranked(prec_env, far_below=True)
+    degradations.begin()
+    out = await _ask(window_rel_floor=0.75)
+    await settle()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert _NOTE_LINE in user and _TEXT["m4"] not in user
+    [row] = cache.rows.values()
+    assert (row["stage"], row["text"]) == ("ask_synthesize", ANSWER)
+    assert row["window_keys"] == ["code:staleness", "m1", "m2", "m3", "m5", "m4"]
+    assert prec_env.inserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("code_bound", "no_rows_beside_the_search")
+async def test_a_precedent_is_stored_when_the_window_holds_each_memory_the_note_names(
+    prec_env: Any, cache: _Cache
+) -> None:
+    """The same five memories with no cut: the window holds `m4`, the memory the note on
+    code that moved names. The cached response lists the note's key and the five memory
+    keys, the answer is stored as a precedent whose row lists the same six, and a second
+    ask is served from it with no model call. Fails when the note keeps its window out
+    of the precedents or its call out of the cache."""
+    _five_ranked(prec_env, far_below=False)
+    out = await _ask()
+    await settle()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    [(_system, user)] = prec_env.llm.calls
+    assert _NOTE_LINE in user and _TEXT["m4"] in user
+    listed = ["code:staleness", *_TEXT]
+    [row] = cache.rows.values()
+    assert sorted(row["window_keys"]) == listed
+    [stored] = prec_env.inserts
+    assert sorted(stored["window_keys"]) == listed
+    again = await _ask()
+    assert again.source == "precedent" and len(prec_env.llm.calls) == 1

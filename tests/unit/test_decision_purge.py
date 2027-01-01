@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import AsyncIterator, Callable, Collection, Iterator
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -17,12 +17,25 @@ import pytest
 
 from server.core import ch_params, content_keys, governance_journal, lease_writes, rmt_carry
 from server.core.datetimes import UNIX_EPOCH
+from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.core.naming import is_shadow, shadow_of
+from server.erasure.app import saga_steps
 from server.knowledge.app import resting_documents
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.memory.app import decision_moves
 from server.memory.app import decision_purge as app
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.labels import SUPERSEDED_TRACE
+from server.memory.domain.lineage import (
+    AUTHOR_UNREAD,
+    ERASURE_CAUSE,
+    EXTRACTOR_AGENT,
+    MOVED_CAUSE,
+    ORPHANED_CAUSE,
+    RESTORED,
+)
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import decision_purge as store
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, redaction
 from tests.unit.ch_fake import RecordingCH
 
 ORG = "acme"
@@ -40,12 +53,31 @@ class _World:
     def __init__(self) -> None:
         self.log: list[str] = []
         self.heads: dict[tuple, Any] = {}
+        # The heads a read inside the fence finds, when a write landed before it.
+        self.heads_in_fence: dict[tuple, Any] | None = None
         self.incarnations: dict[str, set[str]] = {}
         self.entity_rows: set[str] = set()  # ids with entity rows
         self.versions_left: set[str] = set()  # keys whose history is still readable
+        # Keys with rows left under the derived shadow's name, where a labelled write stores
+        # a decision, and the names whose history mutations do not finish at once.
+        self.shadow_left: set[str] = set()
+        self.slow_names: set[str] = set()
+        # The name each lightweight delete bound: (step, namespace).
+        self.deleted_under: list[tuple[str, str]] = []
+        # Each call for the tables only a derived row fills: (namespace, identity, the kept
+        # rows under that name, the kept rows under either name).
+        self.derived_under: list[tuple[str, tuple[str, ...], list[Any], list[Any]]] = []
         self.running: dict[str, int] = {}
         self.edges: dict[tuple, list[Any]] = {}
         self.edge_writes: list[tuple[list[Any], dict[str, Any]]] = []
+        # Each call's labels recorded on the edges: key -> (head's memory id, label).
+        self.labels: list[dict[tuple, tuple[str, Any]]] = []
+        # What the record raises, if anything, and whether a write of it was in flight,
+        # which the store marks uncertain; and what the head read inside the fence raises.
+        self.record_raises: tuple[BaseException, bool] | None = None
+        self.fence_heads_raise: BaseException | None = None
+        # Each fence block's end: released (True), or left to expire, marked uncertain.
+        self.released: list[bool] = []
         self.fences: list[dict[str, Any]] = []
         self.fence_fails: set[str] = set()
         self.pg_pairs: list[list[tuple[str, str]]] = []
@@ -68,8 +100,12 @@ class _World:
         # The identity each store step bound, and the promoted rows' heads under Postgres.
         self.identities: list[tuple[Any, ...]] = []
         self.shared_heads: dict[str, str] = {}
-        # The derived purge's one call over the keys taken whole, and the groups that fail.
+        # The derived purge's one call over the keys taken whole, the keys whose cached
+        # answers it deletes, by the name it binds, and the groups that fail.
         self.key_calls: list[tuple[str, list[str], list[tuple[str, ...]]]] = []
+        self.cited: list[tuple[str, list[str]]] = []
+        # Whether each after-graph delete took the cached answers citing its keys.
+        self.after_graph_caches: list[bool] = []
         self.failing: set[tuple[str, str, str]] = set()
         # The rows each group's statements were told the call keeps.
         self.kept: list[list[tuple[str, ...]]] = []
@@ -88,6 +124,21 @@ class _World:
         self.live_heads: set[str] = set()
         self.prunes: list[dict[str, Any]] = []
         self.prune_fails = False
+        # The ids a row of the namespace at another key holds, in ClickHouse and as the
+        # authority's heads (id -> every key it holds one at, and the key of its newest,
+        # which a read of one head per id picks); the ids each lightweight row delete
+        # took; the ids with rows left in the tables a delete by id takes; and each
+        # residue read's `by_id`.
+        self.elsewhere: set[str] = set()
+        self.pg_heads_at: dict[str, set[str]] = {}
+        self.pg_newest: dict[str, str] = {}
+        self.row_ids: list[dict[str, Any]] = []
+        self.after_graph_ids: list[dict[str, Any]] = []
+        self.by_id_left: set[str] = set()
+        self.by_id: list[bool] = []
+        # Each delete of the org's cached answers or precedents citing a key: (table, key,
+        # namespace reported).
+        self.cited: list[tuple[str, str, str]] = []
 
 
 @pytest.fixture
@@ -98,9 +149,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.log.append(f"{name}{'@fence' if w.inside else ''}")
 
     async def heads(keys: list, **kw: Any) -> dict:
-        note("heads")
+        # The read under the keys' other name, for the keys the namespace holds no head of.
+        note("heads:other" if any(is_shadow(k[1]) for k in keys) else "heads")
         assert kw == {"sequential": True, "include_tombstoned": True}
-        return {k: w.heads[k] for k in keys if k in w.heads}
+        if w.inside and w.fence_heads_raise is not None:
+            raise w.fence_heads_raise
+        found = w.heads if not w.inside or w.heads_in_fence is None else w.heads_in_fence
+        return {k: found[k] for k in keys if k in found}
 
     async def incarnations(org: str, ns: str, keys: list[str], **kw: Any) -> dict:
         note("incarnations")
@@ -122,11 +177,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         if any(g in w.fence_fails for g in kw.get("gates", ())):
             raise lease_writes.FenceUnavailableError("busy", kind="busy")
         w.inside = True
+        uncertain = [False]
+
+        def mark(value: bool) -> None:
+            uncertain[0] = value
+
         try:
             with rmt_carry.under_lease(time.monotonic() + w.block_s):
-                yield lambda _v: None
+                yield mark
         finally:
             w.inside = False
+            w.released.append(not uncertain[0])
 
     async def in_scope(org: str, namespaces: Any, conn: Any = None) -> list[Any]:
         note("sends")
@@ -140,6 +201,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def delete_embeddings(org: str, ns: str, keys: list[str], **kw: Any) -> None:
         note(f"embeddings:{kw['vectors']}")
+        w.deleted_under.append(("embeddings", ns))
 
     async def request_index_purge(spec: Any, org: str, ns: str, **kw: Any) -> None:
         assert spec is MEMORY_CHUNK_INDEX
@@ -149,6 +211,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         org: str, ns: str, keys: list[str], ids: dict, records: list, **kw: Any
     ) -> int:
         note("rows")
+        w.deleted_under.append(("rows", ns))
+        w.row_ids.append({k: sorted(v) for k, v in ids.items()})
         w.deleted_records.append(list(records))
         w.identities.append(("rows", kw["identity"], kw["derived"]))
         w.kept.append(list(kw["kept"]))
@@ -168,18 +232,24 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def delete_after_graph(org: str, ns: str, keys: list[str], ids: dict, **kw: Any) -> int:
         note("after_graph")
+        w.after_graph_ids.append({k: sorted(v) for k, v in ids.items()})
+        w.after_graph_caches.append(kw.get("caches", True))
         return 1
 
     async def delete_derived(org: str, ns: str, keys: list[str], **kw: Any) -> int:
         note("derived")
         w.identities.append(("derived", kw["identity"]))
+        w.derived_under.append((ns, kw["identity"], sorted(kw["kept"]), sorted(kw["side_kept"])))
         if kw["identity"] in w.failing:
             raise RuntimeError("store down")
         return 1
 
-    async def delete_key_derived(org: str, ns: str, whole: list[str], rows: list) -> int:
+    async def delete_key_derived(
+        org: str, ns: str, whole: list[str], rows: list, *, cited: list[str]
+    ) -> int:
         note("key_derived")
         w.key_calls.append((ns, list(whole), list(rows)))
+        w.cited.append((ns, list(cited)))
         return 1
 
     async def delete_reviews(org: str, ns: str, memory_ids: list[str]) -> None:
@@ -196,32 +266,37 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.tags.append(tag)
         if w.mutations_fail:
             raise RuntimeError("mutations refused")
+        left = w.shadow_left if is_shadow(ns) else w.versions_left
         held = sorted({i for v in rows.values() for i in v} & w.entity_rows)
-        ready = sorted(
-            r for r, v in rows.items() if r[3] in w.versions_left and not set(v) & set(held)
-        )
+        ready = sorted(r for r, v in rows.items() if r[3] in left and not set(v) & set(held))
         sent = [
             (table, values)
             for table, values in (("entity_edge_rows", held), ("memory_versions", ready))
             if values and table not in w.running
         ]
-        if w.instant and ready and "memory_versions" not in w.running:
-            w.versions_left -= {r[3] for r in ready}
+        if w.instant and ready and "memory_versions" not in w.running and ns not in w.slow_names:
+            left -= {r[3] for r in ready}
         w.sent += sent
         return [table for table, _ in sent]
 
     async def delete_heads(org: str, ns: str, keys: list[str], **kw: Any) -> None:
         note("heads_delete")
+        w.deleted_under.append(("heads", ns))
         w.identities.append(("heads_delete", kw["identity"]))
 
     async def residue(org: str, ns: str, keys: list[str], ids: dict, **kw: Any) -> dict[str, int]:
         note("residue")
+        w.by_id.append(kw.get("by_id", False))
         owner = {i: k for k, v in ids.items() for i in v}
-        left = {k: 1 for k in keys if k in w.versions_left}
-        for i in w.entity_rows:
+        left = {k: 1 for k in keys if k in (w.shadow_left if is_shadow(ns) else w.versions_left)}
+        for i in w.entity_rows | (w.by_id_left if kw.get("by_id") else set()):
             if i in owner:
                 left[owner[i]] = left.get(owner[i], 0) + 1
         return left
+
+    async def ids_at_other_keys(org: str, ns: str, keys: list[str], ids: Any) -> set[str]:
+        note("ids_elsewhere")
+        return set(ids) & w.elsewhere
 
     async def edges_of_decisions(org: str, keys: list) -> dict:
         note("edges")
@@ -231,6 +306,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         note("set_edge_state")
         w.edge_writes.append((list(edges), kw))
         return len(edges)
+
+    async def record_purged_labels(
+        org: str, heads: dict, *, uncertain: Callable[[bool], None]
+    ) -> None:
+        note("labels")
+        w.labels.append(dict(heads))
+        if w.record_raises is not None:
+            raised, in_write = w.record_raises
+            if in_write:
+                uncertain(True)
+            raise raised
 
     async def downgrade(org: str, ns: str, key: str) -> tuple[int, int]:
         note("downgrade")
@@ -295,7 +381,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def heads_by_ids(org: str, ns: str, ids: list[str]) -> dict[str, Any]:
         note("heads_by_ids")
-        return {i: {} for i in ids if i in w.live_heads}
+        newest = {i: {"memory_key": k} for i, k in w.pg_newest.items() if i in ids}
+        return {**{i: {} for i in ids if i in w.live_heads}, **newest}
+
+    async def head_keys_by_ids(org: str, ns: str, ids: list[str]) -> dict[str, set[str]]:
+        note("head_keys_by_ids")
+        return {i: set(keys) for i, keys in w.pg_heads_at.items() if i in ids}
 
     async def prune_names(org: str, candidates: set, *, others: str, params: dict) -> int:
         note("prune")
@@ -322,6 +413,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "send_mutations": send_mutations,
         "delete_heads": delete_heads,
         "residue": residue,
+        "ids_at_other_keys": ids_at_other_keys,
         "names_held": names_held,
         "links_without_rows": links_without_rows,
     }.items():
@@ -331,12 +423,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.lease_writes, "fenced_many", fenced_many)
     monkeypatch.setattr(app.decision_sources, "edges_of_decisions", edges_of_decisions)
     monkeypatch.setattr(app.decision_sources, "set_edge_state", set_edge_state)
+    monkeypatch.setattr(app.decision_sources, "record_purged_labels", record_purged_labels)
     monkeypatch.setattr(app, "downgrade_consolidated_dependents", downgrade)
     monkeypatch.setattr(app.webhooks, "announce", announce)
     monkeypatch.setattr(app, "memory_change", lambda r, v: {"memory_id": r.memory_id, "v": v})
     monkeypatch.setattr(app.pg_memory, "delete_pg_memory_keys", delete_pg)
     monkeypatch.setattr(app.pg_memory, "heads_by_keys", pg_heads)
     monkeypatch.setattr(app.pg_memory, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(app.pg_memory, "head_keys_by_ids", head_keys_by_ids)
     monkeypatch.setattr(app.pg_records, "record_ids_of", pg_record_ids)
     monkeypatch.setattr(app.pg_records, "purge_writer_heads", purge_record_heads)
     monkeypatch.setattr(app.pg_records, "writer_head_keys", pg_record_heads)
@@ -363,21 +457,163 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return len(keys)
 
     monkeypatch.setattr(resting_documents, "focus_resting", focus_resting)
+
+    def deletes_cited(table: str) -> Callable[..., Any]:
+        async def delete(org: str, key: str, *, namespace: str) -> int:
+            note(f"cited:{table}")
+            w.cited.append((table, key, namespace))
+            return 1
+
+        return delete
+
+    monkeypatch.setattr(redaction, "delete_code_answers_by_key", deletes_cited("answers"))
+    monkeypatch.setattr(redaction, "delete_ask_precedents_by_key", deletes_cited("precedents"))
     return w
 
 
-def _head(memory_id: str) -> Any:
+def _head(memory_id: str, **over: Any) -> Any:
     return SimpleNamespace(
-        memory_id=memory_id,
-        tombstoned_at=None,
-        version=7,
-        org=ORG,
-        namespace="team",
-        agent=EXTRACTOR_AGENT,
-        user_id="-",
-        session_id="-",
-        memory_key="decision:a",
+        **{
+            "memory_id": memory_id,
+            "tombstoned_at": None,
+            "version": 7,
+            "org": ORG,
+            "namespace": "team",
+            "agent": EXTRACTOR_AGENT,
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "decision:a",
+            "source_trace": "",
+            "reach_removed": [],
+            **over,
+        }
     )
+
+
+@pytest.mark.parametrize(
+    "held_by",
+    ["clickhouse", "postgres"],
+    ids=["a row at another key", "the authority's head at another key"],
+)
+async def test_an_id_a_decision_at_another_key_holds_keeps_its_rows_by_id(
+    world: _World, held_by: str
+) -> None:
+    """A purge of what other decisions left at a key, the ids it carries named by the
+    caller (`with_ids`): one of them, `m-twin`, is also the id of a decision living at
+    another key of the namespace, as a twin's live copy beside the kept edges its stopped
+    move left. Every step by id (the lightweight row deletes, the deletes after the graph,
+    the review records, the authority's rows by id and the mutations) skips that id, and
+    the residue check counts the rows by id of the ids it took (`by_id`). Fails when the
+    shared id is deleted with the key: the live decision loses its reviews, change
+    requests and every row its id names."""
+    world.instant = True
+    world.heads = {}
+    # The key's history carries the twin's id too, as a copy it stopped there left it.
+    world.incarnations = {"decision:a": {"m-twin"}}
+    if held_by == "clickhouse":
+        world.elsewhere = {"m-twin"}
+    else:
+        world.pg_heads_at = {"m-twin": {"decision:b"}, "m-left": {"decision:a"}}
+    done = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={},
+        with_ids={"decision:a": {"m-twin", "m-left"}},
+    )
+    assert done == [_key("team", "decision:a")]
+    assert world.row_ids == world.after_graph_ids == [{"decision:a": ["m-left"]}]
+    assert world.review_ids == [["m-left"]]
+    assert world.pg_pairs == [[("team", "m-left")]]
+    assert world.by_id == [True]
+    # The residue check counts a row by id that is left under an id the purge took.
+    world.by_id, world.row_ids, world.review_ids = [], [], []
+    world.by_id_left = {"m-left", "m-twin"}
+    again = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={},
+        with_ids={"decision:a": {"m-twin", "m-left"}},
+    )
+    assert (again, world.by_id) == ([], [True])
+
+
+async def test_an_id_whose_head_stands_at_the_purged_key_is_purged_with_it(
+    world: _World,
+) -> None:
+    """The head at the purged key, the copy an earlier move of a decision made there, is
+    under `m-copy`, as the memory authority reads it, and that move also left history of
+    `m-copy` at another key of the namespace. Fails when that history keeps the id out of
+    the purge: under Postgres the delete by (namespace, id) then skips the head, the
+    residue check finds it at every call, and the key is never confirmed. The id is purged
+    with the key, its head in the authority too."""
+    world.instant = True
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-copy")}
+    world.incarnations = {"decision:a": {"m-copy"}}
+    world.elsewhere = {"m-copy"}
+    world.pg_heads_at = {"m-copy": {"decision:a"}}
+    done = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={"decision:a": 7},
+        with_ids={"decision:a": {"m-copy", "m-left"}},
+    )
+    assert done == [_key("team", "decision:a")]
+    assert [sorted(pairs) for pairs in world.pg_pairs] == [[("team", "m-copy"), ("team", "m-left")]]
+    assert world.review_ids == [["m-copy", "m-left"]]
+    assert world.heads == {}
+
+
+@pytest.mark.parametrize("newer", ["decision:a", "decision:b"])
+async def test_an_id_whose_head_stands_at_the_purged_key_goes_whatever_another_key_holds(
+    world: _World, newer: str
+) -> None:
+    """Two copies of one decision, two earlier moves of it, stand at two keys of the
+    namespace under the one memory id `m-copy`, at different versions, the purged key's
+    or the other's newer; `m-left`, with no head at the purged key, has one at a third.
+    Fails when the purge keeps `m-copy` while its head stands at the purged key, as a read
+    of one head per id (the newest) does when the other key's is newer, or as one that
+    waits for the other key's head does: under Postgres the delete by (namespace, id)
+    then skips the purged key's head, the residue check finds it at every call, and the
+    key waits for a head the narrowing removes only once this key is clear. Fails too
+    when `m-left` is taken, whose decision lives at that third key. The id headed here
+    goes with the key, in both modes alike, its head at the other key with it under
+    Postgres (the narrowing removes every key holding a decision's rows together,
+    `decision_narrowing._moves_left`)."""
+    world.instant = True
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-copy")}
+    world.incarnations = {"decision:a": {"m-copy"}}
+    world.elsewhere = {"m-copy"}
+    world.pg_heads_at = {"m-copy": {"decision:a", "decision:b"}, "m-left": {"decision:c"}}
+    world.pg_newest = {"m-copy": newer, "m-left": "decision:c"}
+    done = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={"decision:a": 7},
+        with_ids={"decision:a": {"m-copy", "m-left"}},
+    )
+    assert done == [_key("team", "decision:a")]
+    assert world.pg_pairs == [[("team", "m-copy")]]
+    assert world.review_ids == [["m-copy"]]
 
 
 async def test_mutations_behind_reads_each_table(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -462,7 +698,9 @@ async def test_a_purge_under_the_callers_leases_deletes_only_the_heads_it_read(
         *,
         leased: Collection[str],
         moved_to: str | None,
+        renamed: Mapping[str, str],
     ) -> list[str]:
+        assert not renamed
         erased.append((leased, moved_to))
         return list(keys)
 
@@ -536,6 +774,11 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "shared_keys",
         "wait_projections",
         "names",
+        # The heads again, whose labels are recorded inside the fence; the keys with no
+        # head here read under their other name.
+        "heads@fence",
+        "heads:other@fence",
+        "labels@fence",
         "names@fence",
         "pg@fence",
         "pg_records@fence",
@@ -560,6 +803,11 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "residue",
         "pg_heads",
         "pg_record_heads",
+        # The residue check under the shadow's name, which holds no row of the keys: no
+        # group runs there.
+        "residue",
+        "pg_heads",
+        "pg_record_heads",
         "edges",
         "set_edge_state",
         "focus_resting",
@@ -572,8 +820,764 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         ("memory_versions", [(*store.EXTRACTOR, k) for k in ("decision:a", "decision:b")])
     ]
     (written, kw) = world.edge_writes[0]
-    assert kw == {"state": "deleted", "cause": "retention", "pass_id": "p1"}
+    assert kw == {
+        "state": "deleted",
+        "cause": "retention",
+        "kept_by": "",
+        "pass_id": "p1",
+        "recorded_label": True,
+    }
     assert len(written) == 3
+    # The one head read records its label on its key's edges, inside the fence before any
+    # delete.
+    assert world.labels == [{_key("team", "decision:a"): ("m2", ("team", ()))}]
+
+
+async def test_each_head_read_records_its_label_and_a_move_s_tombstone_the_other_name(
+    world: _World,
+) -> None:
+    """Fails when a purge does not record on a key's edges, inside its fence and before any
+    delete, the label of the head it read under the namespace's name (that name and the
+    head's removal entries), which the key's `deleted` edges keep, when it records the
+    plain tombstone a move left there as a plain head (the decision lives on under the
+    other name, whose label it does not read, so it records that name, which no reader of
+    the namespace's own rows admits), or when a call that finds no head records
+    anything."""
+    moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    world.heads = {
+        (ORG, *_key("team", "decision:a")): _head("m-a", reach_removed=["r#0:default_label"]),
+        (ORG, *_key("team", "decision:b")): _head("m-b", memory_key="decision:b", **moved),
+    }
+    world.versions_left = {"decision:a", "decision:b"}
+    keys = [_key("team", "decision:a"), _key("team", "decision:b")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 0
+    assert world.labels == [
+        {
+            _key("team", "decision:a"): ("m-a", ("team", ("r#0:default_label",))),
+            _key("team", "decision:b"): ("m-b", (shadow_of("team"), ())),
+        }
+    ]
+    assert "labels" not in world.log
+    assert world.log.index("labels@fence") < world.log.index("rows@fence")
+    # The rows went; the next call reads no head, records nothing, and confirms.
+    world.heads, world.versions_left, world.instant = {}, set(), True
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 2
+    assert len(world.labels) == 1
+    assert world.edge_writes[-1][1]["recorded_label"] is True
+
+
+async def test_the_labels_recorded_are_those_of_the_heads_read_inside_the_fence(
+    world: _World,
+) -> None:
+    """Fails when a purge records a label from the heads it read before its fence: a head
+    that changed before the fence held the key's writes back (a move into the shadow
+    leaves the plain tombstone, which records the other name) would count for a reader of
+    the plain name, and a record outside the fence could land over the one another purge
+    call of the key made inside its own. Only the heads read inside the fence are
+    recorded; a key whose rows are gone by then is not."""
+    moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    a, b, c = (_key("team", k) for k in ("decision:a", "decision:b", "decision:c"))
+    world.heads = {
+        (ORG, *a): _head("m-a"),
+        (ORG, *b): _head("m-b", memory_key="decision:b"),
+        (ORG, *c): _head("m-c", memory_key="decision:c"),
+    }
+    world.heads_in_fence = {
+        (ORG, *a): _head("m-a", version=8, **moved),
+        (ORG, *b): _head("m-b", memory_key="decision:b"),
+    }
+    world.versions_left = {"decision:a", "decision:b", "decision:c"}
+    await app.purge_decisions(ORG, [a, b, c], cause="retention", pass_id="p", vectors="now")
+    assert world.labels == [{a: ("m-a", (shadow_of("team"), ())), b: ("m-b", ("team", ()))}]
+    log = world.log
+    assert "labels" not in log and "heads:other" not in log
+    assert log.index("heads@fence") < log.index("heads:other@fence") < log.index("labels@fence")
+    assert log.index("labels@fence") < log.index("rows@fence")
+
+
+@pytest.mark.parametrize("cause", [ERASURE_CAUSE, MOVED_CAUSE])
+async def test_an_erasure_or_a_move_records_no_label(world: _World, cause: str) -> None:
+    """Fails when an erasure's purge or a decision move's records labels: an erasure's
+    confirm deletes every edge of its keys, and no count takes the `deleted` edges a move
+    writes, so the record would be work thrown away inside the fence."""
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-a")}
+    world.versions_left = {"decision:a"}
+    keys = [_key("team", "decision:a")]
+    await app.purge_decisions(ORG, keys, cause=cause, pass_id="p", vectors="now")
+    assert world.labels == [] and "heads@fence" not in world.log
+    assert "heads:other" not in world.log
+
+
+_CUT = BackendUnavailableError("the write was cut", operation="insert")
+_FAILED = BackendUnavailableError("the read failed", operation="select")
+
+
+@pytest.mark.parametrize(
+    ("step", "raised", "released"),
+    [
+        ("write", _CUT, False),
+        ("heads", _FAILED, True),
+        ("read", _FAILED, True),
+        ("rounds", PreconditionFailedError("the edges kept changing"), True),
+    ],
+    ids=["a write cut after it was sent", "the head read", "a label read", "edges kept changing"],
+)
+async def test_a_record_keeps_the_fence_held_only_while_a_cut_write_may_land(
+    world: _World, step: str, raised: BaseException, released: bool
+) -> None:
+    """The record's `INSERT ... SELECT` was sent and the client lost it (the fence's
+    deadline, a timeout, a closed connection); the server may still commit it. Fails when
+    the block releases its stripes: another purge call of the key could enter, record a
+    tighter label and read it back, and the cut write, landing later at the same version,
+    would replace it. The store marks the write uncertain on the block's mark, and the
+    block leaves it so. Fails too when a read of the record that raises (the heads inside
+    the fence, a label read, or the one after the last write, which raises
+    PreconditionFailedError once every write it sent returned) leaves the fence held: no
+    write is in flight, and every write of the namespace would be refused busy until the
+    leases' time to live ran out."""
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-a")}
+    world.versions_left = {"decision:a"}
+    if step == "heads":
+        world.fence_heads_raise = raised
+    else:
+        world.record_raises = (raised, step == "write")
+    keys = [_key("team", "decision:a")]
+    with pytest.raises(type(raised)):
+        await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now")
+    assert world.released == [released]
+    assert "rows@fence" not in world.log
+
+
+async def test_a_key_with_no_head_here_records_the_label_of_its_row_under_the_other_name(
+    world: _World,
+) -> None:
+    """The memory retention window takes each row by the window of its own name, so it may
+    remove the tombstone a move left under the namespace's name while the row the move
+    stored in the shadow stays. Fails when the purge records no label for such a key: its
+    `deleted` edge would then record none, which a caller who reads every row of the
+    namespace counts. The row's label names the other name. Fails too when it records the
+    label of a move's tombstone there (a move back into the namespace left it, and the
+    retention window or an earlier call took the row here): that tombstone carries no
+    label of the decision, and it would record the namespace's name with no entry."""
+    a, b = _key("team", "decision:a"), _key("team", "decision:b")
+    shadow = shadow_of("team")
+    moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    world.heads = {
+        (ORG, shadow, *a[1:]): _head("m-a", namespace=shadow, reach_removed=["r#0:default_label"]),
+        (ORG, shadow, *b[1:]): _head("m-b", namespace=shadow, memory_key="decision:b", **moved),
+    }
+    world.versions_left = {"decision:a", "decision:b"}
+    await app.purge_decisions(ORG, [a, b], cause="retention", pass_id="p", vectors="now")
+    assert world.labels == [{a: ("m-a", (shadow, ("r#0:default_label",)))}]
+    log = world.log
+    assert log.index("heads:other@fence") < log.index("labels@fence")
+
+
+def _stored_apart(
+    world: _World, identity: tuple[str, str, str] = (EXTRACTOR_AGENT, "-", "-")
+) -> tuple[Any, ...]:
+    """The decision `decision:a` of `team` (or another key of `identity`) a labelled write
+    stored in the derived shadow: the plain tombstone it left under `team`
+    (`SUPERSEDED_TRACE`) and its live head under the shadow's name, with the key's identity
+    and id, each name with a history. Answers its key."""
+    shadow = shadow_of("team")
+    a = ("team", *identity, "decision:a")
+    moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    who = dict(zip(("agent", "user_id", "session_id"), identity, strict=True))
+    world.heads = {
+        (ORG, *a): _head("m-a", **who, **moved),
+        (ORG, shadow, *a[1:]): _head("m-a", **who, namespace=shadow, reach_removed=["r#0:set"]),
+    }
+    world.incarnations = {"decision:a": {"m-a"}}
+    world.versions_left = {"decision:a"}
+    world.shadow_left = {"decision:a"}
+    return a
+
+
+async def test_a_decision_stored_in_the_shadow_loses_its_rows_there_before_its_edges_go(
+    world: _World,
+) -> None:
+    """A labelled write stored the decision in the derived shadow under its identity and
+    id, leaving a plain tombstone under `team`, and the decision's edges stay under `team`.
+    Fails when the purge deletes only the rows under `team` and confirms the key: the head
+    under the shadow's name, its history, vectors and every other copy keep the decision's
+    text after the edges read `deleted`, and no later pass finds the key again. Fails too
+    when the rows under the shadow's name go before the fence under `team` recorded the
+    key's label (the label would then be read from no row), when a label is recorded
+    inside the shadow's fence, or when the edges are written before the shadow's rows are
+    gone."""
+    shadow = shadow_of("team")
+    a = _stored_apart(world)
+    world.instant = True
+    assert await app.purge_decisions(ORG, [a], cause="retention", pass_id="p", vectors="now") == 1
+    steps = ("embeddings", "rows", "heads")
+    assert world.deleted_under == [(s, "team") for s in steps] + [(s, shadow) for s in steps]
+    assert world.pg_pairs == [[("team", "m-a")], [(shadow, "m-a")]]
+    assert world.shadow_left == set() and world.heads == {}
+    here, there = world.fences
+    assert here["gates"] != there["gates"]
+    # One record, inside the fence under `team`, of the tombstone there: the other name.
+    assert world.labels == [{a: ("m-a", (shadow, ()))}]
+    log = world.log
+    assert log.index("labels@fence") < log.index("rows@fence")
+    last_delete = len(log) - 1 - log[::-1].index("heads_delete@fence")
+    assert log.count("heads_delete@fence") == 2 and last_delete < log.index("set_edge_state")
+
+
+async def test_a_key_whose_rows_under_the_other_name_are_left_keeps_its_edges(
+    world: _World,
+) -> None:
+    """The deletes under the shadow's name ran, and the history's mutation there has not
+    finished. Fails when the key is confirmed: its edges would read `deleted` while its
+    history under the shadow's name holds its text. The next call finds nothing under
+    either name, records no label over the one the first call's fence recorded, runs no
+    group under the shadow's name, and confirms."""
+    shadow = shadow_of("team")
+    a = _stored_apart(world)
+    world.instant = True
+    world.slow_names = {shadow}
+    assert await app.purge_decisions(ORG, [a], cause="retention", pass_id="p", vectors="now") == 0
+    assert world.edge_writes == [] and world.shadow_left == {"decision:a"}
+    assert ("heads", shadow) in world.deleted_under
+    world.shadow_left, world.deleted_under, world.fences = set(), [], []
+    assert await app.purge_decisions(ORG, [a], cause="retention", pass_id="p", vectors="now") == 1
+    assert all(ns == "team" for _, ns in world.deleted_under) and len(world.fences) == 1
+    assert world.labels == [{a: ("m-a", (shadow, ()))}]
+    assert len(world.edge_writes) == 1
+
+
+async def test_a_purge_under_the_other_name_alone_leaves_the_namespace_s_name_as_it_is(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version plan took what the derived shadow holds of a decision whose rows, edges
+    and links under `team` stay the decision's (`purge_other_name`). Fails when that purge
+    deletes anything under `team`, records a label, writes an edge or erases a lineage
+    link. Each namespace's keys take their own group under their own shadow: a key with
+    nothing there is confirmed at once, and one whose history's mutation there has not
+    finished is not, until a later call finds nothing left."""
+    shadow = shadow_of("team")
+    a = _stored_apart(world)
+    b = _key("ops", "decision:b")  # nothing under its shadow
+    world.instant = True
+    world.slow_names = {shadow}
+    erased: list[Any] = []
+
+    async def erase_purged(org: str, ns: str, keys: list[str], *a: Any, **kw: Any) -> list[str]:
+        erased.append((ns, list(keys)))
+        return list(keys)
+
+    monkeypatch.setattr(app.decision_lineage_links, "erase_purged", erase_purged)
+    assert await app.purge_other_name(ORG, [a, b], vectors="now") == [b]
+    assert world.deleted_under == [("embeddings", shadow), ("rows", shadow), ("heads", shadow)]
+    assert len(world.fences) == 1  # a's group under the shadow's name; b takes none
+    assert world.shadow_left == {"decision:a"} and world.versions_left == {"decision:a"}
+    assert (ORG, *a) in world.heads
+
+    world.slow_names = set()
+    assert await app.purge_other_name(ORG, [a], vectors="now") == [a]
+    assert world.shadow_left == set() and world.versions_left == {"decision:a"}
+    assert all(ns == shadow for _, ns in world.deleted_under)
+    assert world.labels == [] and world.edge_writes == [] and erased == []
+
+
+async def test_a_purge_under_the_other_name_alone_deletes_the_answers_citing_a_key_there(
+    world: _World,
+) -> None:
+    """An ask of `team` is served the decision's row under the derived shadow, and the
+    answer it caches or the precedent it stores cites the key under `team`, where a purge
+    under the other name alone (`purge_other_name`) deletes nothing. Fails when that purge
+    leaves the org's cached answers and precedents citing a key with rows there, deletes
+    them after the rows there (a delete that failed then would be left for good: no later
+    pass finds the key there), or deletes them for a key with nothing there. A purge under
+    both names leaves them to its group under `team` (`store.delete_after_graph`)."""
+    a = _stored_apart(world)
+    b = _key("ops", "decision:b")  # nothing under its shadow
+    world.instant = True
+    assert sorted(await app.purge_other_name(ORG, [a, b], vectors="now")) == sorted([a, b])
+    key = "decision:a"
+    assert world.cited == [("answers", key, "team"), ("precedents", key, "team")]
+    assert world.log.index("cited:precedents") < world.log.index("rows@fence")
+
+    world.cited, world.log = [], []
+    _stored_apart(world)
+    assert await app.purge_decisions(ORG, [a], cause="retention", pass_id="p", vectors="now") == 1
+    assert world.cited == [] and world.log.count("after_graph@fence") == 2
+
+
+async def test_a_purge_under_the_other_name_over_a_head_written_since_deletes_nothing(
+    world: _World,
+) -> None:
+    """The lineage worker judged a decision's row in the derived shadow at the version it
+    read, and purges what a purge of the namespace's name alone left there over that
+    version (`purge_other_name`'s `held_at`). Fails when the purge there deletes a row
+    written since that read, or confirms its key: a pin or an edit may mean a person
+    stands behind it now."""
+    shadow = shadow_of("team")
+    a = _stored_apart(world)
+    world.instant = True
+    assert await app.purge_other_name(ORG, [a], vectors="now", held_at={"decision:a": 6}) == []
+    assert world.deleted_under == [] and world.fences == []
+    assert await app.purge_other_name(ORG, [a], vectors="now", held_at={"decision:a": 7}) == [a]
+    assert world.deleted_under and all(ns == shadow for _, ns in world.deleted_under)
+
+
+async def _a_copys_removal(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stored_apart(world)
+    confirmed, stale = await decision_moves._purge(
+        ORG, "team", ["decision:a"], until=time.monotonic() + 5, moved_to=None
+    )
+    assert (confirmed, stale) == ({"decision:a"}, set())
+
+
+async def _a_user_erasure(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stored_apart(world, ("-", "-", "-"))
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return [user_id]
+
+    async def records(org: str, spelled: list[str]) -> Any:
+        return SimpleNamespace(own=lambda: {("team", "decision:a")})
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(saga_steps.proven_steps, "proven_records", records)
+    monkeypatch.setattr(saga_steps, "current_saga", lambda: ("e1", "memory.proven_query"))
+    monkeypatch.setattr(saga_steps, "step_tag", lambda: "erasure:e1:step")
+    assert await saga_steps._step_purge_proven_queries_by_user(ORG, "u1") == 1
+
+
+@pytest.mark.parametrize(
+    "purge",
+    [_a_copys_removal, _a_user_erasure],
+    ids=["a move's copy removed at its target", "a user erasure's proven-query records"],
+)
+async def test_a_purge_of_one_name_leaves_the_rows_under_the_other(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    purge: Callable[[_World, pytest.MonkeyPatch], Any],
+) -> None:
+    """A decision move writes its copy under the target's name alone, so the removal of a
+    copy a stopped move left takes that name alone, and a user erasure's census finds each
+    proven-query record under the name that holds it and judges its writers there: neither
+    purge (`decision_moves._purge`, `saga_steps._step_purge_proven_queries_by_user`) takes
+    rows under the other name. Fails when one does, as with `both_names`."""
+    world.instant = True
+    await purge(world, monkeypatch)
+    assert world.deleted_under and all(ns == "team" for _, ns in world.deleted_under)
+    assert world.shadow_left == {"decision:a"} and len(world.fences) == 1
+
+
+def _edge(key: Any, state: str = "live", cause: str = "", kept_by: str = "", **over: Any) -> Any:
+    """An edge of the key's row `m-a`, from `a.md` unless `over` says otherwise."""
+    return _Edge(
+        **{
+            "key": key,
+            "state": state,
+            "cause": cause,
+            "kept_by": kept_by,
+            "memory_id": "m-a",
+            "source_uri": "a.md",
+            **over,
+        }
+    )
+
+
+def _moved_with_a_row_apart(
+    world: _World, *, edges: list[Any] | None = None, memory_key: str = "decision:a", **there: Any
+) -> Any:
+    """The decision `memory_key` of `team` that a move copied and now purges: its served
+    head under `team`, and under the derived shadow's name the row an earlier build's
+    labelled write left there with the key's identity and id, served unless `there` says
+    otherwise, each name with a history, and the key's `edges` under `team` (one live edge
+    for None). Answers the head under `team`. Adds to what the world holds already."""
+    shadow = shadow_of("team")
+    a = _key("team", memory_key)
+    head = _head("m-a", memory_key=memory_key)
+    world.heads |= {
+        (ORG, *a): head,
+        (ORG, shadow, *a[1:]): _head(
+            "m-a",
+            memory_key=memory_key,
+            namespace=shadow,
+            reach_removed=["r#0:set"],
+            status="active",
+            **there,
+        ),
+    }
+    world.incarnations[memory_key] = {"m-a"}
+    world.versions_left.add(memory_key)
+    world.shadow_left.add(memory_key)
+    world.edges[a] = [_edge(a)] if edges is None else edges
+    world.instant = True
+    return head
+
+
+def _authors(monkeypatch: pytest.MonkeyPatch, author: str | None) -> None:
+    """The author of the content of each row the move judges under the shadow's name
+    (`decision_lineage.content_authors_of`): None for one not read."""
+
+    async def authors(org: str, namespace: str, rows: list[Any]) -> dict[str, str]:
+        return {} if author is None else {r.memory_key: author for r in rows}
+
+    monkeypatch.setattr(decision_moves, "content_authors_of", authors)
+
+
+_PLAIN = {
+    "pinned": False,
+    "verified_by": "",
+    "verified_sha256": "",
+    "tags": [],
+    "content_sha256": "sha-a",
+    "value": "Decided.",
+}
+
+
+def _history_there(world: _World, monkeypatch: pytest.MonkeyPatch, *, left: bool = False) -> None:
+    """The decision `decision:a` of `team` states `sha-old` in a record and holds memory
+    versions 5 and 6 under `team` (`stated_by_key`), and the history of its row under the
+    shadow's name holds version 3, stating `sha-old`, until a redaction takes it: every
+    redaction leaves it with `left`. Each redaction is logged with the versions it took."""
+    shadow = shadow_of("team")
+    there = {3: "sha-old"}
+
+    async def stated(org: str, key: Any) -> Any:
+        world.log.append("stated")
+        return app.Stated([frozenset({"sha-old"})], [5, 6])
+
+    async def stating(org: str, key: Any, texts: Any, **kw: Any) -> dict[int, str]:
+        assert key == (shadow, EXTRACTOR_AGENT, "-", "-", "decision:a")
+        assert set(texts) == {"sha-old"} and set(kw["keeping"]) == {"sha-a"}
+        assert kw["scrubbed"] == [5, 6] and kw["scrubbed_in"] == "team"
+        return dict(there)
+
+    async def redact(org: str, key: Any, versions: Any, **kw: Any) -> Any:
+        world.log.append(f"redacted:{sorted(versions)}")
+        if not left:
+            there.clear()
+        return app._Redacted(0, 0)
+
+    monkeypatch.setattr(app, "stated_by_key", stated)
+    monkeypatch.setattr(app.store, "versions_stating", stating)
+    monkeypatch.setattr(app, "_redact_versions", redact)
+
+
+@pytest.mark.parametrize("storage", ["clickhouse", "postgres"])
+@pytest.mark.parametrize(
+    "there",
+    [
+        {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE},
+        _PLAIN,
+    ],
+    ids=["history under a move back's tombstone", "a served row no one stands behind"],
+)
+async def test_a_moves_purge_takes_the_decisions_rows_under_the_source_s_shadow(
+    world: _World, monkeypatch: pytest.MonkeyPatch, storage: str, there: dict[str, Any]
+) -> None:
+    """A move copied the decision's rows under the source's name and purges the source
+    (`decision_moves.purge_moved`, the purge a move's source side runs). Fails when the
+    purge confirms the key with its rows under the source's derived shadow left: the
+    history under the tombstone a move back left there, or a served row a supersede that
+    failed left beside the head, would keep the decision's text there with the key's edges
+    written `deleted`, where no later erasure of the decision, which works on its key in
+    the target under both names, reaches it. Fails too when the edges are written before
+    the rows there are gone, or when, under Postgres, the authority's head there stays."""
+    monkeypatch.setattr(app.pg, "enabled", lambda: storage == "postgres")
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    shadow = shadow_of("team")
+    head = _moved_with_a_row_apart(world, **there)
+    assert await decision_moves.purge_moved(ORG, "team", {"decision:a": head}) == {"decision:a"}
+    steps = ("embeddings", "rows", "heads")
+    assert world.deleted_under == [(s, "team") for s in steps] + [(s, shadow) for s in steps]
+    assert world.shadow_left == set() and len(world.fences) == 2
+    if storage == "postgres":
+        assert world.pg_pairs == [[("team", "m-a")], [(shadow, "m-a")]] and world.heads == {}
+    last_delete = len(world.log) - 1 - world.log[::-1].index("heads_delete@fence")
+    assert last_delete < world.log.index("set_edge_state")
+
+
+@pytest.mark.parametrize(
+    ("there", "author", "mark"),
+    [
+        ({**_PLAIN, "pinned": True}, SYNC_WORKER_ACTOR, "pinned"),
+        (_PLAIN, "alice", "edited"),
+        (_PLAIN, None, AUTHOR_UNREAD),
+    ],
+    ids=["pinned", "a person's edit", "its author not read"],
+)
+async def test_a_served_row_a_person_stands_behind_under_the_shadow_stays_through_a_move(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    there: dict[str, Any],
+    author: str | None,
+    mark: str,
+) -> None:
+    """The served row beside the head under the source's derived shadow is one a person
+    stands behind, as the cascade judges such a row (a pin, a person's edit, or an author
+    not read, which the frozen rule never guesses). Fails when the move's purge takes it,
+    a row its writer never asked to delete, or leaves the key unconfirmed for it: the
+    rows under the source's name go, the key is confirmed, and that row stays, as the
+    cascade's delete leaves such a row. Fails too when that row's history keeps a version
+    stating a text of the decision, which the move takes to its target, or when that
+    version is redacted after the purge under `team`, which deletes the records and
+    memory versions the redaction reads its texts from: the row's own text stays. Fails
+    too when the `deleted` edges the confirm writes do not say why the row stays
+    (`kept_by`): the lineage worker's residue pass judges a key a move wrote `deleted`
+    only by that mark, and takes the row from it once nothing freezes it."""
+    _authors(monkeypatch, author)
+    _history_there(world, monkeypatch)
+    shadow = shadow_of("team")
+    head = _moved_with_a_row_apart(world, **there)
+    assert await decision_moves.purge_moved(ORG, "team", {"decision:a": head}) == {"decision:a"}
+    assert world.deleted_under and all(ns == "team" for _, ns in world.deleted_under)
+    assert world.shadow_left == {"decision:a"} and len(world.fences) == 1
+    assert (ORG, shadow, *_key("team", "decision:a")[1:]) in world.heads
+    [(_written, kw)] = world.edge_writes
+    assert kw["kept_by"] == mark
+    log = world.log
+    assert log.index("stated") < log.index("redacted:[3]") < log.index("rows@fence")
+
+
+async def test_a_kept_row_whose_history_still_states_a_text_of_the_decision_holds_the_purge(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person pinned the row under the source's derived shadow, and the redaction of the
+    decision's texts from that row's history left a version (a mutation that ran past its
+    call). Fails when the move's purge runs all the same: it deletes the records and
+    memory versions under `team` the redaction reads its texts from, so no later call
+    could find that version again. Nothing under either name is deleted, the key is not
+    confirmed, and a later call redacts again."""
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    _history_there(world, monkeypatch, left=True)
+    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", 0.0)
+    head = _moved_with_a_row_apart(world, **{**_PLAIN, "pinned": True})
+    assert await decision_moves.purge_moved(ORG, "team", {"decision:a": head}) == set()
+    assert world.deleted_under == [] and world.fences == [] and world.edge_writes == []
+    assert "redacted:[3]" in world.log
+
+
+async def test_a_row_written_under_the_shadow_since_the_moves_read_keeps_the_key_unconfirmed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pin, which takes no review lease, landed on the row under the source's derived
+    shadow after the move judged it as one no one stands behind. Fails when the purge takes
+    that row, which the pin now keeps, or confirms the key: the rows under the source's
+    name go, nothing under the shadow's name does, and no edge is written, so the move is
+    left `purging` and a later call judges the row again."""
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    shadow = shadow_of("team")
+    head = _moved_with_a_row_apart(world, **_PLAIN)
+    read = app.rows_under_other_name
+
+    async def read_before_the_pin(idents: list[Any]) -> dict[Any, Any]:
+        found = await read(idents)
+        return {i: SimpleNamespace(**(vars(row) | {"version": 6})) for i, row in found.items()}
+
+    monkeypatch.setattr(app, "rows_under_other_name", read_before_the_pin)
+    # One call: the purge is asked again only until its time is up.
+    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", 0.0)
+    assert await decision_moves.purge_moved(ORG, "team", {"decision:a": head}) == set()
+    assert world.deleted_under and all(ns == "team" for _, ns in world.deleted_under)
+    assert (
+        world.shadow_left == {"decision:a"}
+        and (ORG, shadow, *_key("team", "decision:a")[1:]) in world.heads
+    )
+    assert world.edge_writes == []
+
+
+@pytest.mark.parametrize("storage", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("pinned", [False, True], ids=["restored", "restored, then pinned"])
+async def test_a_row_a_person_restored_under_the_shadow_stays_and_its_edges_keep_the_restore(
+    world: _World, monkeypatch: pytest.MonkeyPatch, storage: str, pinned: bool
+) -> None:
+    """A person restored the row under the source's derived shadow, as its own `kept` edge
+    records, and may have pinned it since. Fails when the move's purge takes that row, or
+    when the `deleted` edges its confirm writes do not carry the restore (`kept_by`): the
+    row cannot show it, and once the `kept` edge is gone nothing else records why the row
+    stays. Fails too when the `kept` edge is written with the other edges rather than in a
+    write of its own once they are written. Under Postgres the authority's head there
+    stays too."""
+    monkeypatch.setattr(app.pg, "enabled", lambda: storage == "postgres")
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    _history_there(world, monkeypatch)
+    shadow = shadow_of("team")
+    a = _key("team", "decision:a")
+    edges = [_edge(a, "kept", kept_by=RESTORED), _edge(a, source_uri="b.md")]
+    head = _moved_with_a_row_apart(world, edges=edges, **{**_PLAIN, "pinned": pinned})
+    assert await decision_moves.purge_moved(ORG, "team", {"decision:a": head}) == {"decision:a"}
+    assert world.deleted_under and all(ns == "team" for _, ns in world.deleted_under)
+    assert (ORG, shadow, *a[1:]) in world.heads and world.shadow_left == {"decision:a"}
+    if storage == "postgres":
+        assert world.pg_pairs == [[("team", "m-a")]]
+    (first, kw1), (last, kw2) = world.edge_writes
+    assert kw1["kept_by"] == kw2["kept_by"] == RESTORED
+    assert [e.state for e in first] == ["live"] and [e.state for e in last] == ["kept"]
+
+
+async def test_a_rerun_after_a_confirm_cut_short_keeps_a_row_kept_for_a_restore_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move's purge kept a row a person restored under the source's derived shadow. Its
+    confirm wrote the key's other edge `deleted`, the restore in `kept_by` of the key's
+    address-less `deleted` row, then found the `kept` edge rewritten since its read (a
+    placement made it live again), so the key is unconfirmed. A later call
+    (`decision_moves._finish_gone`, the same purge once the source's rows are gone, with
+    no review lease) judges the row again. Fails when that call takes the row, whose
+    restore alone keeps it and which no `kept` edge names any more, or confirms the key
+    with a `deleted` edge that drops the restore."""
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    _history_there(world, monkeypatch)
+    a = _key("team", "decision:a")
+    _moved_with_a_row_apart(
+        world, edges=[_edge(a, "kept", kept_by=RESTORED), _edge(a, source_uri="b.md")], **_PLAIN
+    )
+    write = app.decision_sources.set_edge_state
+
+    async def rewritten_since(edges: list[Any], **kw: Any) -> int:
+        await write(edges, **kw)
+        if len(world.edge_writes) != 2:
+            world.edges[a] = [e for e in world.edges[a] if e not in edges]
+            return len(edges)
+        # The first write landed: the key's address-less `deleted` row carries the restore.
+        world.edges[a] = [
+            _edge(a, kw["state"], kw["cause"], kw["kept_by"], source_uri=""),
+            _edge(a),
+        ]
+        return 0
+
+    monkeypatch.setattr(app.decision_sources, "set_edge_state", rewritten_since)
+    done = await decision_moves._purge(
+        ORG, "team", ["decision:a"], until=time.monotonic(), moved_to=None, both_names=True
+    )
+    assert done == (set(), set())
+    again = await decision_moves._purge(
+        ORG, "team", ["decision:a"], until=time.monotonic(), moved_to=None, both_names=True
+    )
+    assert again == ({"decision:a"}, set())
+    assert all(ns == "team" for _, ns in world.deleted_under)
+    assert world.shadow_left == {"decision:a"}
+    assert [kw["kept_by"] for _edges, kw in world.edge_writes] == [RESTORED] * 3
+    written = [[(e.state, e.source_uri) for e in edges] for edges, _kw in world.edge_writes]
+    assert written == [[("live", "b.md")], [("kept", "a.md")], [("live", "a.md")]]
+
+
+async def test_the_kept_edge_of_a_restore_no_mark_can_hold_goes_only_after_the_other_edges(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person restored the row under the source's derived shadow, as its own `kept` edge
+    records, and the key's address-less row holds a deletion the counts take (an earlier
+    decision at the key, purged for good before the key was mined again), so a move's
+    confirm writes no row there and no mark (`decision_sources.set_edge_state`). The
+    confirm finds the other edge rewritten since its read and leaves the key unconfirmed.
+    Fails when the `kept` edge went in that write: nothing would record the restore any
+    more, and the next call (`decision_moves._finish_gone`) would take the row a person
+    restored. The `kept` edge goes in a write of its own once every other edge is written,
+    so the next call reads the restore there, keeps the row and confirms the key."""
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    _history_there(world, monkeypatch)
+    a = _key("team", "decision:a")
+    kept, other = _edge(a, "kept", kept_by=RESTORED), _edge(a, source_uri="b.md")
+    _moved_with_a_row_apart(world, edges=[kept, other], **_PLAIN)
+
+    async def counted_held(edges: list[Any], **kw: Any) -> int:
+        world.edge_writes.append((list(edges), kw))
+        # No address-less row is written, and the first write finds b.md rewritten since.
+        landed = [e for e in edges if len(world.edge_writes) > 1 or e is not other]
+        world.edges[a] = [e for e in world.edges[a] if e not in landed]
+        return len(landed)
+
+    monkeypatch.setattr(app.decision_sources, "set_edge_state", counted_held)
+    done = await decision_moves._purge(
+        ORG, "team", ["decision:a"], until=time.monotonic(), moved_to=None, both_names=True
+    )
+    assert done == (set(), set()) and world.edges[a] == [kept, other]
+    again = await decision_moves._purge(
+        ORG, "team", ["decision:a"], until=time.monotonic(), moved_to=None, both_names=True
+    )
+    assert again == ({"decision:a"}, set())
+    assert world.shadow_left == {"decision:a"}
+    assert (ORG, shadow_of("team"), *a[1:]) in world.heads
+
+
+async def test_a_pinned_row_under_the_shadow_goes_with_a_decision_the_orphaned_purge_marked(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The orphaned purge marked the decision's edge, and the row under the source's
+    derived shadow is pinned. Fails when the move's purge keeps that row: a decision the
+    orphaned purge takes is deleted whole, as the cascade judges it (R0o), so no freeze
+    keeps its row there."""
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    shadow = shadow_of("team")
+    a = _key("team", "decision:a")
+    head = _moved_with_a_row_apart(
+        world, edges=[_edge(a, cause=ORPHANED_CAUSE)], **{**_PLAIN, "pinned": True}
+    )
+    assert await decision_moves.purge_moved(ORG, "team", {"decision:a": head}) == {"decision:a"}
+    steps = ("embeddings", "rows", "heads")
+    assert world.deleted_under == [(s, "team") for s in steps] + [(s, shadow) for s in steps]
+    assert world.shadow_left == set()
+
+
+def _read_before_a_write(monkeypatch: pytest.MonkeyPatch, moved: set[str]) -> None:
+    """The move's read of the rows under the shadow's name (`rows_under_other_name`) finds
+    the rows of the keys `moved` at version 6, before a write there since (a pin, which
+    takes no review lease) moved them to 7."""
+    read = app.rows_under_other_name
+
+    async def read_before(idents: list[Any]) -> dict[Any, Any]:
+        found = await read(idents)
+        return {
+            i: SimpleNamespace(**(vars(row) | {"version": 6})) if i[5] in moved else row
+            for i, row in found.items()
+        }
+
+    monkeypatch.setattr(app, "rows_under_other_name", read_before)
+
+
+async def test_a_row_under_the_shadow_written_since_the_read_names_no_key_stale(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row under the source's derived shadow was written since the move read it. Fails
+    when the purge names the key stale, which a write of the source's head since its read
+    means: the move would answer `busy` and remove its copy at the target, though the
+    decision's rows under the source's name are gone. The key is neither confirmed nor
+    stale, nothing under the shadow's name is deleted, and no edge is written."""
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    _moved_with_a_row_apart(world, **_PLAIN)
+    _read_before_a_write(monkeypatch, {"decision:a"})
+    done = await decision_moves._purge(
+        ORG, "team", ["decision:a"], until=time.monotonic(), moved_to=None, both_names=True
+    )
+    assert done == (set(), set())
+    assert world.deleted_under and all(ns == "team" for _, ns in world.deleted_under)
+    assert world.edge_writes == []
+
+
+async def test_a_row_written_since_the_read_leaves_the_group_and_the_other_keys_rows_go(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two keys a move purges in one group, each with a row under the source's derived
+    shadow no one stands behind, and the row of `decision:a` there written since the read.
+    Fails when that write stops the other key's purge there, when it names either key
+    stale, or when the other key's rows there wait for a later call: the group runs once
+    under the shadow's name without `decision:a`, and `decision:b` is confirmed."""
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    shadow = shadow_of("team")
+    _moved_with_a_row_apart(world, **_PLAIN)
+    _moved_with_a_row_apart(world, memory_key="decision:b", **_PLAIN)
+    _read_before_a_write(monkeypatch, {"decision:a"})
+    done = await decision_moves._purge(
+        ORG,
+        "team",
+        ["decision:a", "decision:b"],
+        until=time.monotonic(),
+        moved_to=None,
+        both_names=True,
+    )
+    assert done == ({"decision:b"}, set())
+    steps = ("embeddings", "rows", "heads")
+    assert world.deleted_under == [(s, "team") for s in steps] + [(s, shadow) for s in steps]
+    assert world.shadow_left == {"decision:a"}
+    [(written, _kw)] = world.edge_writes
+    assert {e.key[4] for e in written} == {"decision:b"}
 
 
 async def test_the_names_only_the_group_holds_are_pruned_before_its_rows_go_and_after(
@@ -640,7 +1644,9 @@ async def test_a_busy_fence_leaves_its_group_for_the_next_call(world: _World) ->
         ORG, [_key("one", "k"), _key("two", "k")], cause="retention", pass_id="p", vectors="now"
     )
     assert confirmed == 1
-    assert world.log.count("residue") == 1 and world.log.count("pg@fence") == 1
+    # The namespace's residue check and the one under its shadow's name, of the group whose
+    # fence was free.
+    assert world.log.count("residue") == 2 and world.log.count("pg@fence") == 1
 
 
 async def test_a_key_committed_again_during_the_deletes_stays_unconfirmed(
@@ -729,7 +1735,8 @@ async def test_postgres_record_heads_and_pending_rows_go_first_then_clickhouse(
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 2
     assert world.record_scrubs == [{"r1", "r2"}]
     assert world.deleted_records == [["r1", "r2"]]
-    steps = [step for step in world.log if step.endswith("@fence") and step != "names@fence"]
+    reads = ("names@fence", "heads@fence", "heads:other@fence")
+    steps = [step for step in world.log if step.endswith("@fence") and step not in reads]
     assert steps[:4] == ["pg@fence", "pg_records@fence", "sends@fence", "embeddings:now@fence"]
     assert world.record_heads == {} and world.pending_records == {}
     assert world.pg_sagas == [""]
@@ -843,6 +1850,8 @@ async def test_a_group_too_wide_for_one_field_is_cut(
     world.names = {keys[0][4]: ["ana ruiz"]}
     parts: list[dict] = []
     checked: list[tuple[list[str], dict]] = []
+    # The residue checks under the shadow's name, which bind the keys alone.
+    probed: list[list[str]] = []
 
     async def delete_rows(
         org: str, ns: str, part: list[str], ids: dict, records: list, **kw: Any
@@ -851,7 +1860,11 @@ async def test_a_group_too_wide_for_one_field_is_cut(
         return 1
 
     async def residue(org: str, ns: str, part: list[str], ids: dict, **kw: Any) -> dict[str, int]:
-        checked.append((list(part), ids))
+        if is_shadow(ns):
+            assert ids == {}
+            probed.append(list(part))
+        else:
+            checked.append((list(part), ids))
         return {}
 
     monkeypatch.setattr(app.store, "delete_rows", delete_rows)
@@ -861,6 +1874,7 @@ async def test_a_group_too_wide_for_one_field_is_cut(
     # the residue check binds the same parts as the deletes, never the whole group
     assert [ids for _, ids in checked] == parts
     assert sorted(k for part, _ in checked for k in part) == sorted(k[4] for k in keys)
+    assert sorted(k for part in probed for k in part) == sorted(k[4] for k in keys)
     for ids in parts:
         width = 2 + sum(ch_params.rendered_width(i) for v in ids.values() for i in v)
         assert width <= ch_params.FIELD_BYTES
@@ -1098,8 +2112,9 @@ async def test_a_key_whose_lineage_links_are_not_erased_stays_unconfirmed(
         *,
         leased: Collection[str],
         moved_to: str | None,
+        renamed: Mapping[str, str],
     ) -> list[str]:
-        assert not leased and moved_to is None
+        assert not leased and moved_to is None and not renamed
         asked.append((list(keys), dict(ids)))
         return [k for k in keys if k != "decision:b"]
 
@@ -1116,6 +2131,10 @@ async def test_a_key_whose_lineage_links_are_not_erased_stays_unconfirmed(
 
 DUE = datetime(2026, 12, 4, tzinfo=UTC)
 PERSON = ("agent-x", "u1", "s1")
+# The store's own delete, which the world replaces.
+_REAL_DELETE_DERIVED = store.delete_derived
+_REAL_DELETE_KEY_DERIVED = store.delete_key_derived
+_REAL_DELETE_AFTER_GRAPH = store.delete_after_graph
 DERIVED_ARGS: dict[str, Any] = {"cause": "rolling_expired", "pass_id": "p", "due_by": DUE}
 
 
@@ -1131,9 +2150,9 @@ async def test_a_derived_purge_binds_each_identity_and_writes_no_edge(world: _Wo
     """Each group is one identity's keys: every step binds it, records of any schema, the
     tables only a derived row fills, vectors in the purge window, and no edge or focus, an
     extractor decision's included: its own cascade and the decision purge that follows own
-    them. The tables that name no writer go once, before the groups, at the
-    keys no kept row holds, which are taken whole, and the suggestions of the rows at the
-    other keys; every group's statements know the kept rows."""
+    them. The tables that name no writer go once, before the call (`purge_key_derived`),
+    at the keys no kept row holds, which are taken whole, and the suggestions of the rows
+    at the other keys; every group's statements know the kept rows."""
     rows = [
         (ORG, "team", "agent-x", "-", "-", "note:a"),
         (ORG, "team", *PERSON, "note:b"),
@@ -1144,6 +2163,7 @@ async def test_a_derived_purge_binds_each_identity_and_writes_no_edge(world: _Wo
         (ORG, "team", "agent-y", "-", "-", "note:b"),
         (ORG, "team", "agent-y", "-", "-", "note:c"),
     ]
+    await app.purge_key_derived(ORG, "team", rows, kept=kept)
     done = await app.purge_derived(ORG, "team", rows, kept=kept, **DERIVED_ARGS)
     assert done == app.DerivedPurge(set(rows), set(rows))
     assert world.kept == [[i[2:] for i in kept]] * 3
@@ -1158,8 +2178,129 @@ async def test_a_derived_purge_binds_each_identity_and_writes_no_edge(world: _Wo
     ]
     assert world.log.index("key_derived") < world.log.index("incarnations")
     assert "embeddings:window@fence" in world.log and "embeddings:now@fence" not in world.log
-    assert not {"edges", "set_edge_state", "focus_resting"} & set(world.log)
+    edge_steps = {"edges", "set_edge_state", "labels", "focus_resting"}
+    assert not edge_steps & set(world.log)
     assert world.edge_writes == [] and world.focused == []
+
+
+async def test_the_key_tables_go_once_for_both_names_under_the_namespaces_name(
+    world: _World,
+) -> None:
+    """A labelled write stored some of these rows in the derived shadow, and the learning
+    candidates, procedure runs and suggestions their writes recorded went under the
+    namespace's name. One step takes those there for the rows of both names, and a row kept
+    under either name keeps what it shares: its key is not taken whole, and the
+    suggestions of its identity stay. Fails when the step binds the shadow's name, where
+    none of it is, or judges by the rows kept under one name alone, which deletes the runs,
+    candidates and suggestions of a row kept under the other."""
+    shadow = shadow_of("team")
+    rows = [
+        (ORG, shadow, "agent-x", "-", "-", "note:a"),
+        (ORG, "team", "agent-z", "-", "-", "note:a"),
+        (ORG, shadow, *PERSON, "note:b"),
+        (ORG, shadow, *PERSON, "note:c"),
+    ]
+    # The same writer's row at note:b under the namespace's name, and another's at note:c.
+    kept = [(ORG, "team", *PERSON, "note:b"), (ORG, shadow, "agent-y", "-", "-", "note:c")]
+    await app.purge_key_derived(ORG, shadow, rows, kept=kept)
+    assert world.key_calls == [("team", ["note:a"], [(*PERSON, "note:c")])]
+    # The cached answers citing every key of the rows, whatever is kept there.
+    assert world.cited == [("team", ["note:a", "note:b", "note:c"])]
+    await app.purge_key_derived(ORG, "team", [], kept=kept)
+    assert len(world.key_calls) == 1
+
+
+async def test_a_derived_call_under_the_shadow_takes_each_table_under_the_name_it_is_written(
+    world: _World,
+) -> None:
+    """A labelled write stored these rows in the derived shadow. A call under the shadow's
+    name takes their copies there, a labelled capture's transcript chunk links among
+    them, beside the rows kept there, and the procedure runs and corrections their writes
+    recorded under the namespace's name, beside the rows kept under either name; the key
+    tables and the cached answers citing the keys went before (`purge_key_derived`). Fails
+    when the call takes the key tables again, or binds one name for every table."""
+    shadow = shadow_of("team")
+    rows = [(ORG, shadow, "agent-x", "-", "-", "note:a"), (ORG, shadow, *PERSON, "note:b")]
+    kept = [(ORG, "team", *PERSON, "note:b"), (ORG, shadow, "agent-y", "-", "-", "note:b")]
+    done = await app.purge_derived(ORG, shadow, rows, kept=kept, **DERIVED_ARGS)
+    assert done == app.DerivedPurge(set(rows), set(rows))
+    assert world.key_calls == []
+    here = [("agent-y", "-", "-", "note:b")]
+    assert world.kept == [here] * 2
+    assert {ns for _s, ns in world.deleted_under} == {shadow}
+    # The cached answers citing the keys are the key step's, under the namespace's name.
+    assert world.after_graph_caches == [False, False]
+    side = sorted(i[2:] for i in kept)
+    assert world.derived_under == [
+        (shadow, ("agent-x", "-", "-"), here, side),
+        (shadow, PERSON, here, side),
+    ]
+
+
+async def test_a_labelled_captures_chunk_links_go_with_its_row_in_the_shadow(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled capture stored a derived row and its transcript chunk links in the
+    derived shadow; a row at the key under the namespace's name, of the same agent and
+    session, stays. The links go under the shadow's name, and the procedure runs of that
+    agent and session at the key stay under the namespace's name with the kept row, while
+    the purged row's corrections go there. Fails when the call binds the namespace's name
+    for the links: the kept row's agent and session leave none to take there, and the
+    shadow's links keep naming the purged key."""
+    shadow = shadow_of("team")
+    row = (ORG, shadow, "agent-x", "u1", "s1", "note:a")
+    kept = [(ORG, "team", "agent-x", "u2", "s1", "note:a")]
+    ch = RecordingCH()
+
+    async def delete_derived(org: str, ns: str, keys: list[str], **kw: Any) -> int:
+        return await _REAL_DELETE_DERIVED(org, ns, keys, **kw, ch=ch)
+
+    monkeypatch.setattr(store, "delete_derived", delete_derived)
+    done = await app.purge_derived(ORG, shadow, [row], kept=kept, **DERIVED_ARGS)
+    assert done == app.DerivedPurge({row}, {row})
+    sent = {s.sql.split()[2]: s.params for s in ch.statements(kind="execute")}
+    assert sorted(sent) == ["loom.memory_chunk_sources", "loom.memory_user_corrections"]
+    links = sent["loom.memory_chunk_sources"]
+    assert (links["ns"], links["session_keys"]) == (shadow, ["note:a"])
+    corrections = sent["loom.memory_user_corrections"]
+    assert (corrections["ns"], corrections["own_keys"]) == ("team", ["note:a"])
+
+
+async def test_a_cached_answer_citing_a_row_stored_only_in_the_shadow_goes_under_the_name(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled write stored a derived row in the derived shadow alone, and an ask under
+    the namespace whose caller reads the shadow's label cached an answer and a precedent
+    citing its key, under the namespace's name, where an ask stores them. The key step
+    deletes them there, though another row at the key stays, and the shadow's call sends
+    none under the shadow's name, where none is. Fails when the caches go with the call's
+    other statements under the name that holds the row: the precedent keeps an answer
+    built from the text the provider's terms removed."""
+    shadow = shadow_of("team")
+    row = (ORG, shadow, "agent-x", "-", "-", "note:a")
+    kept = [(ORG, shadow, "agent-y", "-", "-", "note:a")]
+    ch = RecordingCH().on("SELECT DISTINCT fingerprint", [])
+
+    async def delete_key_derived(org: str, ns: str, *a: Any, **kw: Any) -> int:
+        return await _REAL_DELETE_KEY_DERIVED(org, ns, *a, **kw, ch=ch)
+
+    async def delete_after_graph(org: str, ns: str, *a: Any, **kw: Any) -> int:
+        return await _REAL_DELETE_AFTER_GRAPH(org, ns, *a, **kw, ch=ch)
+
+    monkeypatch.setattr(store, "delete_key_derived", delete_key_derived)
+    monkeypatch.setattr(store, "delete_after_graph", delete_after_graph)
+    await app.purge_key_derived(ORG, shadow, [row], kept=kept)
+    done = await app.purge_derived(ORG, shadow, [row], kept=kept, **DERIVED_ARGS)
+    assert done == app.DerivedPurge({row}, {row})
+    caches = [
+        (s.sql.split()[2], s.params["ns"], s.params["keys"])
+        for s in ch.statements(kind="execute")
+        if s.sql.split()[2] in ("loom.code_answers", "loom.memory_ask_precedents")
+    ]
+    assert caches == [
+        ("loom.code_answers", "team", ["note:a"]),
+        ("loom.memory_ask_precedents", "team", ["note:a"]),
+    ]
 
 
 async def test_a_derived_call_sends_every_writers_mutations_once(world: _World) -> None:
@@ -1291,17 +2432,26 @@ async def test_the_authoritys_heads_join_the_identities_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres a head a send has not landed counts, at its own write time, and the
-    authority's id wins; another hand's delete there counts no write. A promoted head names
-    no id: its own is no memory row's."""
+    authority's id wins; another hand's delete there counts no write. The heads are read
+    under both names, so a labelled write's head in the derived shadow counts under the
+    shadow's name, and the tombstone it left under the namespace's name says it is a
+    move's. A promoted head names no id: its own is no memory row's."""
     seen = datetime(2026, 12, 1, tzinfo=UTC)
     later = datetime(2026, 12, 2, 8, 30)  # naive, as Postgres answers a timestamp
     person = (ORG, "team", *PERSON, "note:b")
 
     async def identities_at(org: str, ns: str, keys: list[str]) -> dict:
-        return {person: store.Held(seen, "m-ch")}
+        return {person: store.Held(seen, "m-ch", False)}
 
     async def pg_heads(org: str, ns: str, keys: list[str]) -> list:
-        return [(*PERSON, "note:b", later, "m-pg"), ("agent-x", "-", "-", "note:a", None, "m-a")]
+        if ns == shadow_of("team"):  # a labelled write's head, not landed in ClickHouse
+            return [("agent-y", "-", "-", "note:a", later, "m-y", False)]
+        # agent-y's head here is the tombstone that write left, agent-x's another's delete.
+        return [
+            (*PERSON, "note:b", later, "m-pg", False),
+            ("agent-x", "-", "-", "note:a", None, "m-a", False),
+            ("agent-y", "-", "-", "note:a", None, "m-y", True),
+        ]
 
     async def promoted_heads(org: str, ns: str, keys: list[str]) -> dict:
         return {"note:s": app.pg_shared.PromotedHead("s-1", later)}
@@ -1313,9 +2463,11 @@ async def test_the_authoritys_heads_join_the_identities_found(
     found = await app.derived_identities(ORG, "team", ["note:a", "note:b", "note:s"])
     aware = later.replace(tzinfo=UTC)
     assert found == {
-        person: store.Held(aware, "m-pg"),
-        (ORG, "team", "agent-x", "-", "-", "note:a"): store.Held(UNIX_EPOCH, "m-a"),
-        (ORG, "team", *store.SHARED, "note:s"): store.Held(aware, ""),
+        person: store.Held(aware, "m-pg", False),
+        (ORG, "team", "agent-x", "-", "-", "note:a"): store.Held(UNIX_EPOCH, "m-a", False),
+        (ORG, shadow_of("team"), "agent-y", "-", "-", "note:a"): store.Held(aware, "m-y", False),
+        (ORG, "team", "agent-y", "-", "-", "note:a"): store.Held(UNIX_EPOCH, "m-y", True),
+        (ORG, "team", *store.SHARED, "note:s"): store.Held(aware, "", False),
     }
 
 
@@ -1362,19 +2514,23 @@ async def test_a_kept_row_keeps_what_serves_its_writer_at_the_key(
         await store.delete_after_graph(
             ORG, "team", ["k", "j"], {}, identity=PERSON, kept=kept, ch=ch
         )
-        await store.delete_derived(ORG, "team", ["k", "j"], identity=PERSON, kept=kept, ch=ch)
+        await store.delete_derived(
+            ORG, "team", ["k", "j"], identity=PERSON, kept=kept, side_kept=kept, ch=ch
+        )
     sent = {s.sql.split()[2]: s.params for s in ch.statements(kind="execute")}
-    for table in ("loom.memory_chunks", "loom.memory_reinforcement", "loom.entity_vectors"):
+    for table in (
+        "loom.memory_chunks",
+        "loom.memory_reinforcement",
+        "loom.memory_folds",
+        "loom.entity_vectors",
+    ):
         assert sent[table]["user_keys"] == ["j"], table
     assert sent["loom.memory_chunks"]["sessions"] == ["memory.set:j"]
     for table in ("loom.memory_chunk_sources", "loom.procedure_runs"):
         assert sent[table]["session_keys"] == ["k"], table
-    for table in (
-        "loom.memory_doc_stats",
-        "loom.decision_proposals",
-        "loom.memory_user_corrections",
-    ):
+    for table in ("loom.memory_doc_stats", "loom.decision_proposals"):
         assert sent[table]["keys"] == ["j", "k"], table
+    assert sent["loom.memory_user_corrections"]["own_keys"] == ["j", "k"]
 
 
 async def test_a_decision_purge_deletes_only_the_pending_rederivation_rows() -> None:
@@ -1396,11 +2552,14 @@ async def test_a_statement_every_key_of_which_is_kept_is_not_sent() -> None:
     ch = RecordingCH()
     await store.delete_rows(ORG, "team", ["k"], {}, [], identity=PERSON, kept=kept, ch=ch)
     await store.delete_after_graph(ORG, "team", ["k"], {}, identity=PERSON, kept=kept, ch=ch)
-    sent = await store.delete_derived(ORG, "team", ["k"], identity=PERSON, kept=kept, ch=ch)
+    sent = await store.delete_derived(
+        ORG, "team", ["k"], identity=PERSON, kept=kept, side_kept=kept, ch=ch
+    )
     tables = {s.sql.split()[2] for s in ch.statements(kind="execute")}
     assert not tables & {
         "loom.memory_chunks",
         "loom.memory_reinforcement",
+        "loom.memory_folds",
         "loom.entity_vectors",
         "loom.memory_chunk_sources",
         "loom.procedure_runs",
@@ -1408,47 +2567,111 @@ async def test_a_statement_every_key_of_which_is_kept_is_not_sent() -> None:
     assert sent == 1 and "loom.memory_user_corrections" in tables
 
 
+async def test_a_row_kept_under_the_other_name_with_the_identity_keeps_its_corrections() -> None:
+    """A labelled write stores a row in the derived shadow under its identity, so the
+    same identity may hold a row at a key under each name, and the corrections its writes
+    recorded under the namespace's name are one set. Fails when a purge of the row under
+    one name deletes the corrections of the row kept under the other."""
+    kept = [(*PERSON, "k")]
+    ch = RecordingCH()
+    sent = await store.delete_derived(
+        ORG, "team", ["k", "j"], identity=PERSON, kept=kept, side_kept=kept, ch=ch
+    )
+    by_table = {s.sql.split()[2]: s for s in ch.statements(kind="execute")}
+    corrections = by_table["loom.memory_user_corrections"]
+    assert "memory_key IN {own_keys:Array(String)}" in corrections.sql
+    assert corrections.params["own_keys"] == ["j"]
+    assert sent == 3
+
+
+async def test_a_shadow_rows_links_go_there_and_its_runs_and_corrections_under_the_name() -> None:
+    """Under the shadow's name: the transcript chunk links bind it and leave a key a row
+    kept there shares, and the procedure runs and corrections bind the namespace's name
+    and leave a key a row kept under either name shares."""
+    shadow = shadow_of("team")
+    ch = RecordingCH()
+    kept = [("agent-x", "u2", "s1", "j")]
+    side = [*kept, ("agent-x", "u3", "s1", "k"), (*PERSON, "k")]
+    sent = await store.delete_derived(
+        ORG, shadow, ["k", "j"], identity=PERSON, kept=kept, side_kept=side, ch=ch
+    )
+    by_table = {s.sql.split()[2]: s.params for s in ch.statements(kind="execute")}
+    assert sent == 2 and sorted(by_table) == [
+        "loom.memory_chunk_sources",
+        "loom.memory_user_corrections",
+    ]
+    links = by_table["loom.memory_chunk_sources"]
+    assert (links["ns"], links["session_keys"]) == (shadow, ["k"])
+    corrections = by_table["loom.memory_user_corrections"]
+    assert (corrections["ns"], corrections["own_keys"]) == ("team", ["j"])
+
+
 async def test_identities_at_reads_every_writer_its_history_and_the_promoted_rows() -> None:
     """The history counts, so a row whose head a purge deleted is found again; a row's
-    write time leaves out another hand's delete, and a promoted row's is its promotion's."""
+    write time leaves out another hand's delete, and a promoted row's is its promotion's.
+    Both names of the namespace are read in the one statement, a row a labelled write
+    stored in the derived shadow is answered under the shadow's name, and the move's
+    tombstone it left under the namespace's name is answered as one."""
     at = datetime(2026, 12, 1, 9)
     ch = RecordingCH().on(
-        "SELECT agent",
+        "SELECT namespace, agent",
         [
             {
+                "namespace": shadow_of("team"),
+                "agent": "agent-y",
+                "user_id": "u1",
+                "session_id": "s1",
+                "memory_key": "k",
+                "written_at": at,
+                "memory_id": "m-2",
+                "moved": 0,
+            },
+            {
+                "namespace": "team",
                 "agent": "agent-x",
                 "user_id": "u1",
                 "session_id": "s1",
                 "memory_key": "k",
                 "written_at": at,
                 "memory_id": "m-1",
+                "moved": 1,
             },
             {
+                "namespace": "team",
                 "agent": store.SHARED[0],
                 "user_id": "-",
                 "session_id": "-",
                 "memory_key": "k",
                 "written_at": at,
                 "memory_id": "",
+                "moved": 0,
             },
         ],
     )
     found = await store.identities_at(ORG, "team", ["k", "k"], ch=ch)
     aware = at.replace(tzinfo=UTC)
     assert found == {
-        (ORG, "team", *PERSON, "k"): store.Held(aware, "m-1"),
-        (ORG, "team", *store.SHARED, "k"): store.Held(aware, ""),
+        (ORG, shadow_of("team"), "agent-y", "u1", "s1", "k"): store.Held(aware, "m-2", False),
+        (ORG, "team", *PERSON, "k"): store.Held(aware, "m-1", True),
+        (ORG, "team", *store.SHARED, "k"): store.Held(aware, "", False),
     }
     (read,) = ch.calls
     for table in ("loom.memory", "loom.memory_versions", "loom.shared", "loom.shared_versions"):
         assert f"FROM {table} WHERE" in read.sql
     assert "FINAL" not in read.sql
     assert "tombstoned_at IS NULL OR startsWith(source_trace, {cascaded:String})" in read.sql
+    # Whether the newest version under a name is the tombstone a move left there.
+    moved = "argMax(tombstoned_at IS NOT NULL AND source_trace = {moved:String}, version)"
+    assert moved in read.sql
+    # A promotion writes under the namespace's name alone.
+    assert "FROM loom.shared WHERE org = {org:String} AND namespace = {ns:String}" in read.sql
     assert read.params == {
         "org": ORG,
         "ns": "team",
+        "names": ["team", shadow_of("team")],
         "shared": store.SHARED[0],
         "cascaded": "decision_cascade:privacy:",
+        "moved": "superseded:label",
         "keys": ["k"],
     }
 
@@ -1468,7 +2691,9 @@ async def test_the_derived_tables_go_by_the_rows_identity(
         ch = RecordingCH()
         census_guard(ch)
         with governance_journal.not_journalled("decision.purge"):
-            sent = await store.delete_derived(ORG, "team", ["k"], identity=identity, ch=ch)
+            sent = await store.delete_derived(
+                ORG, "team", ["k"], identity=identity, kept=(), side_kept=(), ch=ch
+            )
         deletes = ch.statements(kind="execute")
         assert sent == len(deletes) == len(tables)
         assert [s.sql.split()[2] for s in deletes] == tables
@@ -1482,7 +2707,9 @@ async def test_a_purged_procedures_runs_go_by_its_agent_and_session() -> None:
     runs go by those and its keys, at each key no kept row holds under both."""
     kept = [("agent-x", "u2", "s1", "j"), ("agent-y", "u1", "s1", "k")]
     ch = RecordingCH()
-    await store.delete_derived(ORG, "team", ["k", "j"], identity=PERSON, kept=kept, ch=ch)
+    await store.delete_derived(
+        ORG, "team", ["k", "j"], identity=PERSON, kept=kept, side_kept=kept, ch=ch
+    )
     (runs,) = ch.statements("loom.procedure_runs", kind="execute")
     assert (
         "agent = {agent:String} AND session_id = {session:String}"
@@ -1496,9 +2723,10 @@ async def test_a_purged_procedures_runs_go_by_its_agent_and_session() -> None:
 async def test_the_tables_that_name_no_writer_go_once_for_the_keys_taken_whole(
     census_guard: Callable[[Any], None],
 ) -> None:
-    """The key's procedure runs and learning candidates, and every version of a suggestion
-    at a whole key or of a purged row at another key, with its rejections, by
-    fingerprint: one scan of the namespace's suggestions each."""
+    """The cached answers and precedents citing a purged row's key, the key's procedure
+    runs and learning candidates, and every version of a suggestion at a whole key or of a
+    purged row at another key, with its rejections, by fingerprint: one scan of the
+    namespace's suggestions each."""
     ch = (
         RecordingCH()
         .on("memory_key IN {keys:Array(String)} OR", [{"fingerprint": b"f" * 64}])
@@ -1506,17 +2734,23 @@ async def test_the_tables_that_name_no_writer_go_once_for_the_keys_taken_whole(
     )
     census_guard(ch)
     with governance_journal.not_journalled("decision.purge"):
-        sent = await store.delete_key_derived(ORG, "team", ["k"], [(*PERSON, "kept")], ch=ch)
+        sent = await store.delete_key_derived(
+            ORG, "team", ["k"], [(*PERSON, "kept")], cited=["kept", "k"], ch=ch
+        )
     deletes = ch.statements(kind="execute")
-    assert sent == len(deletes) == 4
+    assert sent == len(deletes) == 6
     assert [s.sql.split()[2] for s in deletes] == [
+        "loom.code_answers",
+        "loom.memory_ask_precedents",
         "loom.procedure_runs",
         "loom.learnings_queue",
         "loom.memory_suggestions",
         "loom.memory_suggestion_rejections",
     ]
-    assert all(s.params["keys"] == ["k"] for s in deletes[:2])
-    assert all(s.params["prints"] == ["f" * 64, "g" * 64] for s in deletes[2:])
+    assert all(s.params["keys"] == ["k", "kept"] for s in deletes[:2])
+    assert "hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})" in deletes[1].sql
+    assert all(s.params["keys"] == ["k"] for s in deletes[2:4])
+    assert all(s.params["prints"] == ["f" * 64, "g" * 64] for s in deletes[4:])
     at_keys, of_rows = ch.statements(kind="query_all")
     assert "target_key IN {keys:Array(String)}" in at_keys.sql and "FINAL" not in at_keys.sql
     assert of_rows.params["rows"] == [(*PERSON, "kept")] and "FINAL" not in of_rows.sql
@@ -1528,7 +2762,7 @@ async def test_keys_taken_whole_wider_than_one_field_go_a_part_at_a_time() -> No
     keys = [f"note:{i:06d}-{'x' * 40}" for i in range(3000)]
     assert not ch_params.fits(keys)
     ch = RecordingCH().on("SELECT DISTINCT fingerprint", [])
-    sent = await store.delete_key_derived(ORG, "team", keys, [], ch=ch)
+    sent = await store.delete_key_derived(ORG, "team", keys, [], cited=[], ch=ch)
     deletes = ch.statements(kind="execute")
     tables = ("loom.procedure_runs", "loom.learnings_queue")
     assert sent == len(deletes) > len(tables)
@@ -1540,7 +2774,7 @@ async def test_keys_taken_whole_wider_than_one_field_go_a_part_at_a_time() -> No
 
 async def test_no_key_taken_whole_and_no_suggestion_found_deletes_none() -> None:
     ch = RecordingCH().on("IN {rows:Array(Tuple(", [])
-    assert await store.delete_key_derived(ORG, "team", [], [(*PERSON, "k")], ch=ch) == 0
+    assert await store.delete_key_derived(ORG, "team", [], [(*PERSON, "k")], cited=[], ch=ch) == 0
     assert not ch.statements(kind="execute")
     assert len(ch.statements(kind="query_all")) == 1
 

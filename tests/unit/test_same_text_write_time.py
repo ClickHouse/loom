@@ -626,7 +626,7 @@ def _labelled_upsert(text: str, declared: str | None) -> Awaitable[Any]:
     )
     body._label_columns = write_labels.label_columns(PLAIN)
     return kh._write_labelled(
-        "knowledge.upsert", kh._Labelled(body, PLAIN, "n", None, ()), duplicate_hints=False
+        "knowledge.upsert", kh._Labelled(body, PLAIN, "n", None), duplicate_hints=False
     )
 
 
@@ -669,7 +669,6 @@ def test_a_write_that_stores_only_a_stricter_class_is_recorded_as_new_text_is(
     monkeypatch.setattr(kh.audit, "emit", emit)
     monkeypatch.setattr(kh.audit, "emit_unawaited", emit)
     monkeypatch.setattr(write_labels, "record_write", nothing)
-    monkeypatch.setattr(kh.label_scope, "scope", nothing)
     answers = []
     for sent, declared in ((TEXT, "imported"), ("second text", None)):
         store = _aged(monkeypatch)

@@ -20,18 +20,18 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 PROFILES = ("postgres", "clickhouse", "lite", "content")
-# The gate's cases: the faults, the invariants (I4 on content shards alone) and the
+# The gate's cases: the faults, the invariants (I4 and I5 on content shards alone) and the
 # two-store reconciliation.
 CASES = (
     *("F1a", "F1b", "F2", "F3", "F4", "F5", "F6", "F7", "F8a", "F8b"),
-    *("I1", "I2", "I3", "I4", "R"),
+    *("I1", "I2", "I3", "I4", "I5", "R"),
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
 JOB_TIMEOUT_MIN = {"postgres": 360, "clickhouse": 360, "lite": 80, "content": 360}
 # The leakage file, serial, and the servers stopped and started before and after it. The five
 # ClickHouse servers of `content` share the runner's CPUs.
-LEAKAGE_MIN = {"postgres": 115, "clickhouse": 130, "content": 190}
+LEAKAGE_MIN = {"postgres": 115, "clickhouse": 130, "content": 175}
 LEAKAGE_RESTARTS_MIN = 4
 # When the file is killed: with the restarts, a tenth past the phase's budget, and within the
 # job's timeout.
@@ -42,7 +42,7 @@ LEAKAGE_KILL_MIN = {
 # Postgres, and a skip fails the phase, so the profiles on Postgres leave them out; the
 # `clickhouse` profile runs the file whole.
 LEAKAGE_CLICKHOUSE_ALONE = (
-    "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
+    "test_a_held_shadow_document_is_counted_for_no_signed_in_caller",
     "test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary",
     "test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source",
     "test_finding_link_lapsed_removal_answers_as_missing",
@@ -69,9 +69,11 @@ class Preload(NamedTuple):
 PRELOAD = Preload(calls=4, entries=500)
 PRELOAD_PG = Preload(calls=2, entries=100)
 PRELOAD_HOSTED = Preload(calls=8, entries=50)
-# An oracle of the replicated profiles, which took 11 to 19 minutes on a runner. It reads back
+# An oracle, which took 11 to 19 minutes on a runner in the replicated profiles. It reads back
 # the preload's 5,000 documents, one a call.
 ORACLE_MIN = 25
+# The content profile's oracle after the leakage file, which took 28 minutes on a runner.
+CONTENT_ORACLE_2_MIN = 40
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -93,7 +95,7 @@ CHECKS = {
     "postgres": ("I1", "I2", "I3", "R"),
     "clickhouse": ("I1", "I2", "I3", "R"),
     "lite": ("I1", "I2", "I3"),
-    "content": ("I1", "I2", "I3", "I4", "R"),
+    "content": ("I1", "I2", "I3", "I4", "I5", "R"),
 }
 
 ORGS = ("fg-a", "fg-b", "fg-c", "fg-d")
@@ -145,6 +147,12 @@ _COMMON_ENV: dict[str, str] = {
     "LOOM_JWT_REVOCATION_MAX_STALE_SECONDS": "90",
     "LOOM_SHUTDOWN_READY_DELAY_S": "0",
 }
+# Seconds between passes of the org_delete job: the least the setting takes.
+ORG_DELETE_INTERVAL_S = 600
+# How long F4 waits for org D's deletion to leave its stop wait: the first pass, up to an
+# interval and its name's phase after the killed server's lease lapsed, then S (90 s) and D
+# (900 s) from that pass, which end by the second pass after it, and a margin of eight minutes.
+ORG_D_WAIT_S = 4 * ORG_DELETE_INTERVAL_S
 # A deployment of several processes on two replicas, which deletes orgs.
 _REPLICATED_ENV: dict[str, str] = {
     "LOOM_DEPLOYMENT": "1",
@@ -152,7 +160,7 @@ _REPLICATED_ENV: dict[str, str] = {
     "LOOM_CH_CLUSTER": "default",
     "LOOM_SUPERVISOR_LEASE_TTL_S": str(LEASE_TTL_S),
     "LOOM_ORG_DELETE_GRACE_DAYS": "0",
-    "LOOM_ORG_DELETE_INTERVAL_SECONDS": "600",
+    "LOOM_ORG_DELETE_INTERVAL_SECONDS": str(ORG_DELETE_INTERVAL_S),
 }
 _POSTGRES_ENV: dict[str, str] = {
     **_REPLICATED_ENV,
@@ -407,7 +415,7 @@ def _content(_: int) -> tuple[Phase, ...]:
         Phase("quiesce", 10, (Step("quiesce"),)),
         Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
         _leakage("content"),
-        Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
+        Phase("oracle 2", CONTENT_ORACLE_2_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
@@ -493,7 +501,10 @@ def _f5(victim: int, *, after: str) -> Phase:
 
 def _f4(*, registry: bool) -> Phase:
     """Concurrent erasure, last. Under the Postgres authority the org registry is made
-    required first; with no router the deployment's own directory serves the org ops."""
+    required first; with no router the deployment's own directory serves the org ops. A
+    scheduled deletion takes a cell one more pass, since the pass that finds it due starts it
+    in the router's directory and the row returns by the feed, so there org D's is
+    `immediate`; with no router one pass does both."""
     first = (Step("registry_required"),) if registry else ()
     return Phase(
         "F4",
@@ -502,7 +513,7 @@ def _f4(*, registry: bool) -> Phase:
             Step("workload_start"),
             *first,
             Step("wait_holder"),
-            Step("suspend_and_delete_d"),
+            Step("suspend_and_delete_d", args={"immediate": registry}),
             Step("erase_f4"),
             Step("cut_erasure_statement"),
             Step("kill_eraser", 20, opens="F4.kill"),
@@ -515,7 +526,7 @@ def _f4(*, registry: bool) -> Phase:
 
 def _leakage(profile: str) -> Phase:
     """tests/integration/test_cross_principal_leakage.py, against servers restarted as the
-    tenant-isolation job runs its own, and with acting-for on, which that job leaves off."""
+    tenant-isolation job runs its own, with the settings its cases need (LEAKAGE_ENV)."""
     return Phase(
         "leakage",
         LEAKAGE_MIN[profile],

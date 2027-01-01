@@ -12,16 +12,18 @@ the gap are read from Postgres:
 - `memory.bulk_set` commits when none of them is one of its verdicts' peers or can
   be a peer of any entry (`gap_is_clear`) and starts over otherwise.
 
-Each key the gap wrote is judged by its newest revision there, and a gap row of one of the
-verdict's peers sends the write back whatever that revision. A row is ruled out when it
-cannot count as a peer (`could_be_peer`), by its type, its key, or a vector clearly farther
-than the check reaches, measured on this process's copy of the vectors it committed; a row
-near the reach is never ruled out on the local copy. Outside the transaction, a row another
-process committed is measured on the vectors its commit staged in Postgres while ClickHouse
-lacks its search document, and on ClickHouse's copy of its text once it is published
-(`_measure`, `embeddings.published_vectors`); a row whose vectors follow its answer, with
-none staged and no document yet, is out of reach. A policy generation that moved (a
-blacklist or access change) always sends the write back to its check.
+Each key the gap wrote is judged by its newest revision there, and a gap revision of one of
+the verdict's peers sends the write back whatever that revision. A row is ruled out when it
+cannot count as a peer (`could_be_peer`), by its type, its key, a label scope that leaves it
+out (`peer_scope`: a write is judged beside no row some of its readers are not served), or a
+vector clearly farther than the check reaches, measured on this process's copy of the
+vectors it committed; a row near the reach is never ruled out on the local copy. Outside
+the transaction, a row another process committed is measured on the vectors its commit
+staged in Postgres while ClickHouse lacks its search document, and on ClickHouse's copy of
+its text once it is published (`_measure`, `embeddings.published_vectors`); a row whose
+vectors follow its answer, with none staged and no document yet, is out of reach. A policy
+generation that moved (a blacklist or access change) always sends the write back to its
+check.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ import asyncio
 import functools
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from server.core import label_scope, naming, unconfirmed
@@ -158,7 +160,9 @@ async def wait_searchable(
                 f"Earlier writes to {quoted_name(naming.target_of(namespace))} are still being "
                 "published. Try again shortly."
             )
-        await asyncio.sleep(pause)
+        # The last pause ends at the deadline, so the wait ends past it by its two backlog
+        # reads alone.
+        await asyncio.sleep(min(pause, max(0.0, deadline - time.monotonic())))
         pause = min(pause * 2, 0.05)
 
 
@@ -182,15 +186,51 @@ async def wait_confirmed(
     wait logs one warning: a listed replica that is down holds every search of a namespace
     with markers until it answers or leaves the cluster."""
     scope = (org, None if namespaces is None else tuple(sorted(namespaces)))
+
+    def shared(stored: list[unconfirmed.Stored]) -> Awaitable[list[unconfirmed.Stored]]:
+        confirm = functools.partial(visibility.settle, stored, listing)
+        return _confirms.run(scope, confirm, context=shared_context())
+
+    await _confirm_until(
+        functools.partial(
+            unconfirmed.captured, org, namespaces, marked, behind, visibility.SETTLE_ROWS
+        ),
+        shared,
+        deadline=deadline,
+    )
+
+
+async def wait_kept(
+    org: str, kept: unconfirmed.Kept, listing: unconfirmed.Listing, *, deadline: float
+) -> None:
+    """`wait_confirmed` over the delivery markers of `kept` alone (`unconfirmed.kept`), for
+    a wait over the revisions its caller reads: in a confirm of its own, which no search
+    shares, so no other marker holds it."""
+
+    def own(stored: list[unconfirmed.Stored]) -> Awaitable[list[unconfirmed.Stored]]:
+        return visibility.settle(stored, listing)
+
+    await _confirm_until(
+        functools.partial(unconfirmed.kept, org, kept, visibility.SETTLE_ROWS),
+        own,
+        deadline=deadline,
+    )
+
+
+async def _confirm_until(
+    read: Callable[[], Awaitable[list[unconfirmed.Stored]]],
+    confirm: Callable[[list[unconfirmed.Stored]], Awaitable[list[unconfirmed.Stored]]],
+    *,
+    deadline: float,
+) -> None:
+    """Confirm the markers `read` returns (`confirm`, which returns those a replica does not
+    show yet) until it returns none, as `wait_confirmed` says."""
     pause = 0.005
     failed: str | None = None
-    while stored := await unconfirmed.captured(
-        org, namespaces, marked, behind, visibility.SETTLE_ROWS
-    ):
-        confirm = functools.partial(visibility.settle, stored, listing)
+    while stored := await read():
         try:
             async with asyncio.timeout(max(0.0, deadline - time.monotonic())) as budget:
-                left = await _confirms.run(scope, confirm, context=shared_context())
+                left = await confirm(stored)
             failed = None
         except Exception as e:  # noqa: BLE001 — a failed or cut confirm keeps the markers
             left = stored
@@ -212,7 +252,9 @@ async def wait_confirmed(
                     "a replica the cluster lists did not answer in time"
                 )
             raise ProjectionBehindError("earlier writes are not on every replica yet")
-        await asyncio.sleep(pause)
+        # The last pause ends at the deadline, so the wait ends past it by one read of the
+        # markers alone.
+        await asyncio.sleep(min(pause, max(0.0, deadline - time.monotonic())))
         pause = min(pause * 2, 0.05)
 
 
@@ -265,27 +307,47 @@ async def catch_up(
 async def _gap(
     captured: dict[tuple[str, str], int], moved: dict[tuple[str, str], int], org: str, ns: str
 ) -> tuple[int, list[dict[str, Any]]] | None:
-    """(the generation the gap ends at, every row it committed), or None when a
-    policy scope moved, the gap is too long to read or a payload of it was cleared. A
-    seq missing from it was erased, or was an erasure's or a redaction's own advance:
-    nothing of it is left to be a peer."""
-    if set(moved) - {(org, ns)}:
-        return None
-    through, after = moved[(org, ns)], captured[(org, ns)]
+    """(the generation (org, ns)'s gap ends at, every row it committed): from its captured
+    generation through the one `moved` holds for it, an empty range where it did not move.
+    None when the gap is too long to read or reaches below its journal floor. A seq missing
+    from it was erased, or was an erasure's or a redaction's own advance: nothing of it is
+    left to be a peer. `moved` holds captured namespaces alone: a policy move restarted the
+    write before (`restart_on_policy`)."""
+    after = captured[(org, ns)]
+    through = moved.get((org, ns), after)
     if through - after > settings.pg_admission_gap_rows:
         return None
     rows = await pg_memory.revisions_since(org, ns, after, through)
     return None if rows is None else (through, rows)
 
 
-def _newest_by_key(rows: list[dict[str, Any]]) -> dict[KeyInNamespace, dict[str, Any]]:
-    """Each key's newest revision among `rows`."""
-    newest: dict[KeyInNamespace, dict[str, Any]] = {}
+def _newest_by_key[K](
+    rows: list[dict[str, Any]], key: Callable[[Any], K]
+) -> dict[K, dict[str, Any]]:
+    """Each key's newest revision among `rows`, a key told apart by `key`."""
+    newest: dict[K, dict[str, Any]] = {}
     for r in rows:
-        ident = key_in_namespace(r)
+        ident = key(r)
         if ident not in newest or int(r["version"]) >= int(newest[ident]["version"]):
             newest[ident] = r
     return newest
+
+
+def _named_key(row: Mapping[str, Any]) -> tuple[str, *KeyInNamespace]:
+    """A row's key under the name it is stored under: a labelled write's commit judges the
+    gaps of its target and its derived shadow together (`write._verdict_generations`)."""
+    return (str(row["namespace"]), *key_in_namespace(row))
+
+
+async def peer_scope(org: str, namespace: str, label_set_id: int) -> label_scope.LabelScope:
+    """The label scope a write of the label set `label_set_id` (0: unlabelled) in `namespace`
+    reads its peers under (`conflicts._peer_label`), which its commit's gap checks and
+    `absorb` judge the gap's revisions under too, by the rule stage B judges the heads by
+    (`conflicts.admits_peer`): a revision it leaves out is no peer, and sends the write back
+    only as a change to one of the verdict's peers."""
+    from server.memory.app.conflicts import _peer_label
+
+    return await _peer_label({"org": org, "ns": namespace}, label_set_id)
 
 
 async def _measure(
@@ -337,27 +399,35 @@ def set_gap_check(
     memory_key: str,
     embedding: list[float],
     reach: float,
-    peer_ids: set[str],
+    peers: Sequence[Mapping[str, Any]],
     user_id: str,
     write_scope: tuple[str, ...],
+    label: label_scope.LabelScope,
 ) -> Callable[[list[dict[str, Any]]], bool]:
     """For `memory.set`'s commit (`Admission.gap_check`): a gap clears when no row of it is
-    one of the verdict's peers, and every key's newest gap revision that could be one (it
-    counts as a peer, of the write's scope key, same type, another key, not the key a move
-    renames) is out of reach on this process's copy."""
-    from server.memory.app.conflicts import _own_keys, could_be_peer
+    a revision of one of the verdict's `peers`, by its name and key (a version of a peer's
+    memory under the other name, such as a person's kept version, is not one), and each
+    key's newest gap revision under each name that could be one is out of reach on this
+    process's copy. One could be a peer when it counts as one, of the write's scope key,
+    same type, another key, not the key a move renames, and `label`, the scope the peers
+    were read under (`peer_scope`), keeps it (`conflicts.admits_peer`). A revision of a peer
+    the scope leaves out still sends the write back, as the peer's delete does: the peer is
+    no longer one."""
+    from server.memory.app.conflicts import _own_keys, admits_peer, could_be_peer
 
     own = set(_own_keys(memory_key).values())
+    read = {_named_key(p) for p in peers}
 
     def check(rows: list[dict[str, Any]]) -> bool:
-        if any(str(r["memory_id"]) in peer_ids for r in rows):
+        if any(_named_key(r) in read for r in rows):
             return False
         near = [
             r
-            for r in _newest_by_key(rows).values()
+            for r in _newest_by_key(rows, _named_key).values()
             if r["memory_type"] == memory_type
             and r["memory_key"] not in own
             and could_be_peer(r, user_id, write_scope)
+            and admits_peer(r, label)
         ]
         return all(
             d is not None and d > reach + _LOCAL_MARGIN
@@ -368,17 +438,22 @@ def set_gap_check(
 
 
 def batch_gap_check(
-    entries: list[BatchEntry], *, peer_ids: set[str], user_id: str
+    entries: list[BatchEntry],
+    *,
+    peer_ids: set[str],
+    user_id: str,
+    label: label_scope.LabelScope,
 ) -> Callable[[list[dict[str, Any]]], bool]:
     """For a batch's commit, `set_gap_check`'s rule for each entry: a gap clears when no row
-    of it is one of the verdicts' peers (`peer_ids`), and every key's newest gap revision
-    that could be one of an entry's (`_peer_pairs`) is out of that entry's reach on this
-    process's copy."""
+    of it is one of the verdicts' peers (`peer_ids`; a batch stores no labelled row, so its
+    gap and its peers are of its namespace alone), and every key's newest gap revision
+    that could be one of an entry's (`_peer_pairs`, under `label`) is out of that entry's
+    reach on this process's copy."""
 
     def check(rows: list[dict[str, Any]]) -> bool:
         if any(str(r["memory_id"]) in peer_ids for r in rows):
             return False
-        near, pairs = _peer_pairs(rows, entries, user_id)
+        near, pairs = _peer_pairs(rows, entries, user_id, label)
         return _clear([_local_vector(r) for r in near], pairs, entries)
 
     return check
@@ -398,38 +473,64 @@ async def absorb(
     user_id: str,
     write_scope: tuple[str, ...],
     deadline: float,
+    label: label_scope.LabelScope,
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
     """The generations and peer rows a `memory.set` verdict is reached again at: each key
     the gap committed replaces what `peers` held for it, and joins them when it is a peer
-    (same type, another key, not the key a move renames, one the request's label scope
-    admits, within `max_distance` on the stored copy). None when the write must read its
-    peers anew: a policy change, a long gap, or a peer dropped from a full list (a farther
-    row may take its place). A key to measure whose vectors are neither staged nor
-    published at the write's admission `deadline` raises ProjectionBehindError
-    (`_measure`)."""
-    from server.memory.app.conflicts import _own_keys, could_be_peer, peer_row, trim_peers
+    (same type, another key, not the key a move renames, kept by `label`, the scope its
+    peers are read under (`peer_scope`, `conflicts.admits_peer`), and within `max_distance`
+    on the stored copy). The gap of every namespace the verdict was reached at is read, of
+    one that did not move over an empty range, so the statements sent do not depend on which
+    of them a commit moved. A labelled write's derived shadow is judged and not absorbed: a
+    revision there that changes one of the peers, or that could be a peer, sends the write
+    to read its peers anew, and a revision the scope leaves out changes nothing. None when
+    the write must read its peers anew: for such a shadow revision, a long gap, or a peer
+    dropped from a full list (a farther row may take its place). A key to measure whose
+    vectors are neither staged nor published at the write's admission `deadline` raises
+    ProjectionBehindError (`_measure`)."""
+    from server.memory.app.conflicts import (
+        _own_keys,
+        admits_peer,
+        could_be_peer,
+        peer_row,
+        trim_peers,
+    )
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
     own = set(_own_keys(memory_key).values())
-    gap = await _gap(captured, moved, org, namespace)
-    if gap is None:
-        return None
-    through, rows = gap
-    newest = _newest_by_key(rows)
+    gaps: dict[str, tuple[int, list[dict[str, Any]]]] = {}
+    # The target first, then the derived shadow of a labelled write.
+    for ns in dict.fromkeys([namespace, *(s for o, s in captured if o == org)]):
+        if ns not in pg_memory.POLICY_SCOPE_NAMES:
+            gap = await _gap(captured, moved, org, ns)
+            if gap is None:
+                return None
+            gaps[ns] = gap
+
+    def may_join(r: dict[str, Any]) -> bool:
+        return (
+            r["memory_type"] == memory_type
+            and r["memory_key"] not in own
+            and could_be_peer(r, user_id, write_scope)
+            and admits_peer(r, label)
+        )
+
+    read = {_named_key(p) for p in peers}
+    for ns, (_, elsewhere) in gaps.items():
+        if ns != namespace and (
+            any(_named_key(r) in read for r in elsewhere)
+            or any(map(may_join, _newest_by_key(elsewhere, _named_key).values()))
+        ):
+            return None
+    through, rows = gaps[namespace]
+    newest = _newest_by_key(rows, _named_key)
     # Every peer the gap wrote is replaced by its newest row, a delete, a retirement or
-    # an unpin included; only a row that is still a peer joins again.
-    kept = [p for p in peers if key_in_namespace(p) not in newest]
+    # an unpin included; only a row that is still a peer joins again. A peer under the
+    # shadow at the same key (a person's kept version) is not one the target's gap wrote.
+    kept = [p for p in peers if _named_key(p) not in newest]
     if len(peers) >= PEER_LIMIT and len(kept) < len(peers):
         return None
-    label = await label_scope.scope(org, [namespace])
-    candidates = [
-        r
-        for r in newest.values()
-        if r["memory_type"] == memory_type
-        and r["memory_key"] not in own
-        and could_be_peer(r, user_id, write_scope)
-        and label_scope.admits(r, label)
-    ]
+    candidates = [r for r in newest.values() if may_join(r)]
     local = distances([_local_vector(r) for r in candidates], embedding)
     candidates = [
         r
@@ -444,7 +545,8 @@ async def absorb(
                 return None  # a placeholder hash tells no text apart: read the peers anew
             if d <= max_distance:
                 kept.append({**peer_row(r), "dist": d})
-    return {**captured, (org, namespace): through}, trim_peers(kept, user_id, write_scope)
+    judged = {(org, ns): end for ns, (end, _) in gaps.items()}
+    return {**captured, **judged}, trim_peers(kept, user_id, write_scope)
 
 
 async def gap_is_clear(
@@ -456,6 +558,7 @@ async def gap_is_clear(
     entries: list[BatchEntry],
     peer_ids: set[str],
     user_id: str,
+    label: label_scope.LabelScope,
     deadline: float,
 ) -> dict[tuple[str, str], int] | None:
     """For a batch: the generations to commit at when no row of the gap is one of the
@@ -464,14 +567,17 @@ async def gap_is_clear(
     (ProjectionBehindError when a key to measure has its vectors neither staged nor
     published at the batch's `deadline`, `_measure`); else None and the batch starts over. A
     delete or a retirement of a memory no verdict read clears, as for `memory.set`, also
-    after a revision of it within reach."""
+    after a revision of it within reach, and so does a revision `label`, the scope its
+    verdicts read their peers under (`peer_scope`), leaves out: it is not measured. The
+    wait to measure a key on ClickHouse's copy covers every gap revision of that key, one
+    `label` leaves out under a newer one it keeps included (`_measure`)."""
     gap = await _gap(captured, moved, org, namespace)
     if gap is None:
         return None
     through, rows = gap
     if any(str(r["memory_id"]) in peer_ids for r in rows):
         return None
-    near, pairs = _peer_pairs(rows, entries, user_id)
+    near, pairs = _peer_pairs(rows, entries, user_id, label)
     if not _clear([_local_vector(r) for r in near], pairs, entries):
         measured = await _measure(org, namespace, through, near, gap=rows, deadline=deadline)
         if not _clear(measured, pairs, entries):
@@ -480,18 +586,23 @@ async def gap_is_clear(
 
 
 def _peer_pairs(
-    rows: list[dict[str, Any]], entries: list[BatchEntry], user_id: str
+    rows: list[dict[str, Any]],
+    entries: list[BatchEntry],
+    user_id: str,
+    label: label_scope.LabelScope,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
     """The gap rows that could be a peer of some entry, each its key's newest gap revision,
     and for each, an (index in that list, entry index) pair per entry it could be a peer of:
-    a row of the entry's type and another key that its verdict counts as a peer for
-    `user_id` in the entry's scope (`could_be_peer`)."""
-    from server.memory.app.conflicts import could_be_peer
+    a row of the entry's type and another key that `label` keeps (`conflicts.admits_peer`)
+    and its verdict counts as a peer for `user_id` in the entry's scope (`could_be_peer`)."""
+    from server.memory.app.conflicts import admits_peer, could_be_peer
 
     scopes = {e.scope for e in entries}
     near: list[dict[str, Any]] = []
     pairs: list[tuple[int, int]] = []
-    for r in _newest_by_key(rows).values():
+    for r in _newest_by_key(rows, key_in_namespace).values():
+        if not admits_peer(r, label):
+            continue
         peer_in = {s for s in scopes if could_be_peer(r, user_id, s)}
         paired = [
             j

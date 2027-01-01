@@ -10,7 +10,9 @@ MCP writes the token's subject the same way. The code fan-out lists the namespac
 refused between brackets, or gives their count. A text that wrote a plain name between
 quotes reads the same. A text that names an org alone writes it as a quoted name, and the
 `loom_op` refusal of a key it does not read lists its keys as quoted names, or names none
-when they cannot be listed together.
+when they cannot be listed together. Each refusal of the router's org directory over an
+org's version or state names its reason, which the cell raises; every router refusal of
+that code names one, and the cell raises none it was not sent.
 
 `memory.copy_to`, `memory.cross_promote` and `procedure.fork` run behind the real router,
 the real MCP tool call and the real `/mcp` endpoint (`tests.unit.nesting_transports`),
@@ -27,10 +29,12 @@ the scope `server/memory/app/code_grounding.py` logs."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -53,6 +57,7 @@ from server.core.errors import (
     OrgNameRetiredError,
     OrgNotFoundError,
     OrgSuspendedError,
+    PreconditionFailedError,
     RateLimitedError,
     ValidationError,
     WrongCellError,
@@ -85,6 +90,7 @@ from server.operations.base import Operation, Role
 from server.router import directory as router_directory
 from server.router import identity as router_identity
 from server.router import orgs as router_orgs
+from server.router.org_routes import _refused
 from server.settings import settings
 from server.transport import access_refusal, mcp_op
 from server.transport import mcp as mcp_mod
@@ -617,7 +623,7 @@ def test_the_session_delete_refusal_names_the_session_and_the_namespace_through_
 
     monkeypatch.setattr(conversations.session_lexical, "session_writers", _two_writers)
     monkeypatch.setattr(conversations, "my_writer_list", _mine)
-    message = _raised(conversations._authorize_session_delete(ORG, name, name, "alice"))
+    message = _raised(conversations._authorize_session_delete(ORG, name, name, "alice", "alice"))
     quoted = quoted_name(name)
     assert message == (
         f"part of session {quoted} was written by another writer or before Loom recorded "
@@ -1097,8 +1103,8 @@ def test_the_org_directory_names_the_org_through_the_rule(
     row, change, words = _DIRECTORY[text]
 
     @asynccontextmanager
-    async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
-        yield row
+    async def _changing(org: str) -> AsyncIterator[tuple[dict[str, Any] | None, list[Any]]]:
+        yield row, []
 
     async def _used(org: str) -> bool:
         return True
@@ -1169,7 +1175,7 @@ def _router_updated(org: str, version: int, **change: Any) -> Any:
     return router_orgs.update(_CELL, "credential", name=org, version=version, actor="a", **change)
 
 
-def _router_deleted(org: str) -> Any:
+def _router_deleted(org: str, *, reissue: bool = False) -> Any:
     return router_orgs.delete(
         _CELL,
         "credential",
@@ -1180,8 +1186,12 @@ def _router_deleted(org: str) -> Any:
         reason="",
         receipt_sha256=None,
         due=False,
-        reissue=False,
+        reissue=reissue,
     )
+
+
+async def _first_cell(conn: Any, cell_name: str, presented: str, **kwargs: Any) -> Any:
+    return {"is_first": True}
 
 
 # Each refusal of the router's org directory that names its org: the row and the value
@@ -1223,10 +1233,27 @@ _ROUTER: dict[str, tuple[_RouterRows, Callable[[str], Any], str]] = {
         "org {org} is at claim version 1, so a reissue is claim version 2, not 5",
     ),
     "delete-of-no-row": (_NO_ROWS, _router_deleted, "the org directory has no org {org}"),
+    "reissue-of-no-deletion": (
+        _RouterRows({**_PLACED, "delete_after": None}),
+        lambda org: _router_deleted(org, reissue=True),
+        "org {org} has no deletion, so no receipt to reissue",
+    ),
     "close-of-an-active-org": (
         _RouterRows(_PLACED),
         lambda org: router_orgs.deleted(_CELL, "credential", org),
         "org {org} is active, not deleting",
+    ),
+    "owner-of-a-deleting-org": (
+        _RouterRows({**_PLACED, "state": "deleting"}),
+        lambda org: router_orgs.set_owner(
+            _CELL, "credential", name=org, owner_email="owner@example.com", actor="admin"
+        ),
+        "org {org} is deleting: only an active or suspended org changes",
+    ),
+    "carry-of-a-held-version": (
+        _RouterRows(_PLACED, value=_CELL),
+        lambda org: router_orgs.carry(_CELL, "credential", org, {"version": 1}),
+        "org {org} is at version 1 in the directory: nothing to carry",
     ),
     "claim-spent": (
         _RouterRows(_PLACED),
@@ -1253,9 +1280,6 @@ def test_the_routers_org_directory_names_the_org_through_the_rule(
     a plain org."""
     rows, change, words = _ROUTER[text]
 
-    async def _first_cell(conn: Any, cell_name: str, presented: str, **kwargs: Any) -> Any:
-        return {"is_first": True}
-
     async def _spelling(conn: Any, org: str) -> str:
         return org.swapcase()
 
@@ -1267,6 +1291,133 @@ def test_the_routers_org_directory_names_the_org_through_the_rule(
         asyncio.run(change(org))
     expected = words.format(org=quoted_name(org), spelling=quoted_name(org.swapcase()))
     _reads(refused.value.reason, expected, org)
+
+
+# The reason of each refusal of `_ROUTER` over an org's version or state.
+_ROUTER_REASONS = {
+    "update-at-another-version": "version",
+    "update-of-a-deleting-org": "state",
+    "reissue-at-another-claim-version": "version",
+    "reissue-of-no-deletion": "state",
+    "close-of-an-active-org": "state",
+    "owner-of-a-deleting-org": "state",
+    "carry-of-a-held-version": "version",
+}
+
+
+@pytest.mark.parametrize("text", sorted(_ROUTER_REASONS))
+def test_each_router_refusal_of_a_version_or_state_names_its_reason(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """Fails when the router's 409 `PRECONDITION_FAILED` over an org's version or state
+    names no reason, or the cell raises another one: the cell raises the reason it was
+    sent."""
+    rows, change, _ = _ROUTER[text]
+    reason = _ROUTER_REASONS[text]
+    monkeypatch.setattr(router_directory, "session", rows.session)
+    monkeypatch.setattr(router_orgs, "calling_cell", _first_cell)
+    with pytest.raises(router_orgs.OrgRefused) as refused:
+        asyncio.run(change("acme"))
+    sent = refused.value
+    assert (sent.status, sent.code, sent.extra) == (409, "PRECONDITION_FAILED", {"reason": reason})
+    answer = json.loads(_refused(sent.status, sent.reason, code=sent.code, extra=sent.extra).body)
+    with pytest.raises(PreconditionFailedError) as raised:
+        tenancy._raise_router_refusal("acme", sent.status, answer, None)
+    assert raised.value.extra["reason"] == reason
+
+
+def test_a_router_refusal_naming_no_reason_is_raised_with_none() -> None:
+    """Fails when the cell raises a reason the router did not send: `version` would ask the
+    caller for a read that no retry at another version satisfies."""
+    answer = {"code": "PRECONDITION_FAILED", "error": "x"}
+    with pytest.raises(PreconditionFailedError) as raised:
+        tenancy._raise_router_refusal("acme", 409, answer, None)
+    assert "reason" not in raised.value.extra
+
+
+_PRECONDITION = "PRECONDITION_FAILED"
+
+
+def _router_precondition_sites(source: str) -> tuple[int, list[int]]:
+    """How many calls in `source` answer `PRECONDITION_FAILED` with a reason, and the line
+    of each other use of the code. A counted call names the code as its `code=` keyword and
+    a non-empty string `reason` in an `extra=` dict literal; a code passed another way, or
+    an `extra` built elsewhere, is a use this census cannot read."""
+    tree = ast.parse(source)
+    counted: set[ast.AST] = set()
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        given = {k.arg: k.value for k in call.keywords}
+        code, extra = given.get("code"), given.get("extra")
+        if not (isinstance(code, ast.Constant) and code.value == _PRECONDITION):
+            continue
+        if not isinstance(extra, ast.Dict):
+            continue
+        reason = next(
+            (
+                v
+                for k, v in zip(extra.keys, extra.values, strict=True)
+                if isinstance(k, ast.Constant) and k.value == "reason"
+            ),
+            None,
+        )
+        if isinstance(reason, ast.Constant) and isinstance(reason.value, str) and reason.value:
+            counted.add(code)
+    others = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and node.value == _PRECONDITION and node not in counted
+    ]
+    return len(counted), others
+
+
+def test_every_router_precondition_refusal_names_a_reason() -> None:
+    """Fails when the router answers 409 `PRECONDITION_FAILED` without a string reason, or
+    builds that answer in a way the census cannot read: the cell passes on the reason it was
+    sent and guesses none. It also fails when it counts fewer than today's eight sites, as
+    it would if the router's files moved or the code's text changed."""
+    counted, others = 0, []
+    for path in sorted(Path(router_orgs.__file__).parent.glob("*.py")):
+        found, unread = _router_precondition_sites(path.read_text())
+        counted += found
+        others += [f"{path.name}:{line}" for line in unread]
+    assert others == []
+    assert counted >= 8
+
+
+# Module texts for the census, each with its answer: how many refusals of the code it
+# counts, and the line of each other use of the code.
+_CENSUS = {
+    "named": ('OrgRefused(code="PRECONDITION_FAILED", extra={"reason": "state"})', (1, [])),
+    "no-extra": ('OrgRefused(code="PRECONDITION_FAILED")', (0, [1])),
+    "no-reason": ('OrgRefused(code="PRECONDITION_FAILED", extra={"move_id": m})', (0, [1])),
+    "empty-reason": ('OrgRefused(code="PRECONDITION_FAILED", extra={"reason": ""})', (0, [1])),
+    "reason-not-a-string": (
+        'OrgRefused(code="PRECONDITION_FAILED", extra={"reason": 1})',
+        (0, [1]),
+    ),
+    "reason-from-a-name": (
+        'OrgRefused(code="PRECONDITION_FAILED", extra={"reason": why})',
+        (0, [1]),
+    ),
+    "extra-built-elsewhere": ('OrgRefused(code="PRECONDITION_FAILED", extra=extra)', (0, [1])),
+    "code-positional": ('_refused(409, "x", "PRECONDITION_FAILED")', (0, [1])),
+    "code-from-a-name": ('code = "PRECONDITION_FAILED"', (0, [1])),
+    "one-named-one-not": (
+        'OrgRefused(code="PRECONDITION_FAILED", extra={"reason": "state"})\n'
+        'OrgRefused(code="PRECONDITION_FAILED")',
+        (1, [2]),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_CENSUS))
+def test_the_router_census_counts_only_a_refusal_whose_reason_it_reads(case: str) -> None:
+    """Fails when the census counts a use of the code whose reason it cannot read, or names
+    one whose reason it reads: each use it does not count is named by its line."""
+    source, answer = _CENSUS[case]
+    assert _router_precondition_sites(source) == answer
 
 
 class _NothingPlaced(_RouterRows):
@@ -1368,10 +1519,9 @@ def test_an_org_update_refusal_names_the_org_through_the_rule(
         return {"version": 3}
 
     monkeypatch.setattr(org_ops, "_admin", lambda **kwargs: "admin")
-    monkeypatch.setattr(org_ops, "current_caller", lambda: ("alice", org))
     monkeypatch.setattr(org_ops.org_admin_changes, "org_here", _row)
     change, words = _UPDATES[text]
-    with pytest.raises(LoomServerError) as refused:
+    with acting_as(principal(org=org)), pytest.raises(LoomServerError) as refused:
         asyncio.run(org_ops.handle_update(OrgUpdateInput(name=org, version=1, **change)))
     _reads(refused.value.message, words.format(org=quoted_name(org)), org)
 

@@ -11,11 +11,13 @@ import { RANK, allows } from "./canCall";
 import {
   adminEverywhere,
   adminOn,
+  administersOrg,
+  checkingRoles,
   claimIn,
   hasAdminClaim,
   hasOrgAdminClaim,
-  hasOwnReach,
   isNamespaceAdmin,
+  readsEveryNamespaceOf,
   rolePerRow,
   rowRole,
   starOnly,
@@ -66,6 +68,7 @@ export const withdrawWords = ({ held, claimed = false, kind }: { held: boolean; 
  *  or the token's roles are unread (`mine` null, `tokenRolesUnread`), shown, and the server
  *  decides. */
 export function canSeeReads(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null): boolean {
+  if (whoami?.ns_roles === checkingRoles) return false;
   if (hasOrgAdminClaim(whoami) || adminEverywhere(whoami)) return true;
   if (!whoami) return false;
   if (mine === null || tokenRolesUnread(whoami, mine)) return true;
@@ -144,16 +147,6 @@ export function holdsAdminGrant(
   return claimDecides(whoami, grant) && held === "admin";
 }
 
-/** An org admin's own token of `org` that holds org_admin itself (`authz.org_reach`): the
- *  gate admits it to the ops that administer access (`grants.*`) on every namespace of its
- *  org but a personal collection, a repository included (`authz._administers_access`), and
- *  to no other admin op where its reach does not cover the namespace. whoami does not tell a
- *  `*` claim on a token its principal does not use itself from that reach: the server
- *  refuses it. */
-export function administersAccess(whoami: WhoAmI | null, org: string): boolean {
-  return hasOwnReach(whoami) && whoami?.org === org && !!whoami.roles?.some((r) => r.toLowerCase() === "org_admin");
-}
-
 /** A flat admin claim with no grant row of its subject in the namespace's list (`grant`:
  *  none, or list_mine's claim-only `jwt` row): the claim alone decides its role there. An
  *  active or pending row of any role caps it, so a role list_mine read before that row
@@ -180,17 +173,31 @@ export function claimGap(
   return claimDecides(whoami, grant) ? roleGap(read, whoami, namespace, name, approver) : null;
 }
 
-/** An org admin of `org` on a server with auth on (`org_admin.own_authority`). */
-export function canChangeOrgAdmins(whoami: WhoAmI | null, org: string): boolean {
-  return !!whoami?.authenticated && whoami.org === org && hasOrgAdminClaim(whoami);
+/** Whether `whoami` is an org admin's own token of `org` on a server with auth on, as whoami
+ *  answers it (`org_reach`, `authz.org_reach`): never a platform admin's, nor a scoped,
+ *  delegated or acting-for token or a third-party client's session. org.owner.set,
+ *  org.platform_grants, grants.create of a platform grant, an org admin's org.delete and the
+ *  ops that change who administers the org or belongs to it (`org_admin.own_authority`)
+ *  require it. */
+export function holdsOrgAdmin(whoami: WhoAmI | null, org: string): boolean {
+  return !!whoami?.authenticated && whoami.org === org && !!whoami.org_reach;
 }
 
-/** Whether `whoami` is an org admin's own token of `org`, which org.owner.set and
- *  grants.create of a platform grant require (`authz.org_reach`). It reads the minted
- *  `roles`; a scoped or delegated token never passes. */
-export function holdsOrgAdmin(whoami: WhoAmI | null, org: string): boolean {
-  if (!whoami?.authenticated || whoami.org !== org || whoami.delegated || whoami.ns_roles) return false;
-  return (whoami.roles ?? []).some((r) => r.toLowerCase() === "org_admin");
+/** The org-wide view of `org` (`authz.org_reach`): `holdsOrgAdmin` with sign-in on, and the
+ *  single user with sign-in off, where the server checks no caller. */
+export function orgWideAdmin(whoami: WhoAmI | null, org: string): boolean {
+  if (!whoami) return false;
+  return whoami.authenticated ? holdsOrgAdmin(whoami, org) : administersOrg(whoami);
+}
+
+/** Whether the server reads `org` whole for the caller (`context.reads_every_namespace`), as
+ *  an `audit.list` or `cost.summary` that names no namespace is scoped: sign-in off, or a
+ *  token of `org` that the server admits past its claim (an org admin's own reach, or a flat
+ *  `*` claim) and that holds org_admin (`readsEveryNamespaceOf`). Anyone else, a platform
+ *  admin in an org it opened included, reads only the namespaces it reads. */
+export function readsOrgWhole(whoami: WhoAmI | null, org: string): boolean {
+  if (!whoami) return false;
+  return !whoami.authenticated || readsEveryNamespaceOf(whoami, org);
 }
 
 /** Whether the caller may write the namespace's guide: a known writer or admin, never a
@@ -233,9 +240,9 @@ export const AUTO_REGISTER_TAG = "auto-registered";
 /** Whether the caller administers the namespace of `row`, as the ops behind its settings
  *  ask (`namespace.register`'s update path, `namespace.delete`). A restricted row goes by
  *  its own gate (`restrictedMisses`). A repository (a row of kind `code`) goes by the
- *  repository's own role (`roleOnRepository`): an org or platform admin's own reach covers
- *  none, neither op administers access, and a role not known there is not admin. Any other
- *  row goes by `isNamespaceAdmin`. */
+ *  repository's own role (`roleOnRepository`): an org admin's own reach covers none,
+ *  neither op administers access, and a role not known there is not admin. Any other row
+ *  goes by `isNamespaceAdmin`. */
 export function administersNamespace(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,

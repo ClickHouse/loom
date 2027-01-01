@@ -173,7 +173,15 @@ const grant = (namespace: string): MyNamespaceEntry => ({
 function asOrgAdmin() {
   useStore.setState({
     identity: { org: "acme", namespace: "team-a", agent: "loom-ui" },
-    whoami: { authenticated: true, subject: "o@example.com", org: "acme", roles: ["ORG_ADMIN"] },
+    // An org admin's own token: whoami answers its reach (`reads_org`, `org_reach`).
+    whoami: {
+      authenticated: true,
+      subject: "o@example.com",
+      org: "acme",
+      roles: ["ORG_ADMIN"],
+      reads_org: true,
+      org_reach: true,
+    },
     myNamespaces: [],
   });
 }
@@ -733,7 +741,14 @@ describe("HealthSources for an org admin", () => {
     act(() => {
       useStore.setState({
         identity: { org: "globex", namespace: "team-a", agent: "loom-ui" },
-        whoami: { authenticated: true, subject: "o@example.com", org: "globex", roles: ["ORG_ADMIN"] },
+        whoami: {
+          authenticated: true,
+          subject: "o@example.com",
+          org: "globex",
+          roles: ["ORG_ADMIN"],
+          reads_org: true,
+          org_reach: true,
+        },
       });
     });
     await rowOf("Synced sources", "theirs");
@@ -965,6 +980,33 @@ describe("Health → Sources listing columns", () => {
 });
 
 describe("HealthSources for a namespace admin", () => {
+  // Fails when a token the server refuses the org's list (`authz.org_reach`) reads it first:
+  // an org admin's token without its own reach, or a platform admin in an org it opened.
+  it.each([
+    [
+      "an org admin's token without its own reach",
+      { org: "acme", roles: ["ORG_ADMIN"], reads_org: false, org_reach: false },
+    ],
+    [
+      "a platform admin who opened another org",
+      { org: "ops", roles: ["WRITER", "PLATFORM_ADMIN", "ORG_ADMIN"], reads_org: true, org_reach: true },
+    ],
+  ])("reads the namespaces it administers and never the org's list for %s", async (_, token) => {
+    useStore.setState({
+      identity: { org: "acme", namespace: "team-a", agent: "loom-ui" },
+      whoami: { authenticated: true, subject: "o@example.com", ...token },
+      myNamespaces: [grant("team-a")],
+    });
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [entry("handbook", {})], enabled: true });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    expect(vi.mocked(listKnowledgeSources).mock.calls.map(([id]) => id)).toEqual([
+      { org: "acme", namespace: "team-a" },
+    ]);
+    expect(listOrgSources).not.toHaveBeenCalled();
+  });
+
   it("lists the active namespaces the caller administers, sorted", () => {
     const whoami = { authenticated: true as const, subject: "n@example.com", org: "acme", roles: ["USER"] };
     const mine = [grant("zeta"), grant("alpha"), { ...grant("pending"), status: "pending" as const }];
@@ -973,8 +1015,8 @@ describe("HealthSources for a namespace admin", () => {
     expect(administered(whoami, null, "acme")).toEqual([]);
   });
 
-  // An org or platform admin's own reach covers no repository: its sources are read only
-  // by a maintainer.
+  // An org admin's own reach covers no repository: its sources are read only by a
+  // maintainer.
   it("counts a repository by the repository's own role, never by an admin's reach alone", () => {
     const own = { authenticated: true as const, subject: "o@example.com", org: "acme", roles: ["ORG_ADMIN"] };
     const whoami = { ...own, reads_org: true };
@@ -1449,6 +1491,7 @@ const dryRun = (over: Partial<ConsolidateAnswer> = {}): ConsolidateAnswer => ({
   losing_reach_count: 1,
   offers: [],
   preview_sha256: "a".repeat(64),
+  counts_withheld: false,
   ...over,
 });
 
@@ -1690,6 +1733,86 @@ describe("Health → Sources → Duplicates", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText(/^Grant person:cy reader on col-company/)).toBeTruthy();
     expect(within(dialog).queryByText(unverified)).toBeNull();
+  });
+
+  it("shows no count and offers no confirm when the admin's labels may hide a copy", async () => {
+    const dialog = await openConsolidate(
+      dryRun({
+        counts_withheld: true,
+        preview_sha256: "",
+        retiring: [
+          retiringRow({
+            items: null,
+            shared: null,
+            only_here: null,
+            only_here_named_truncated: null,
+            labelled_rows: null,
+            labelled_rows_truncated: null,
+            outcome: null,
+          }),
+        ],
+        offers: [offer({ opens: [{ namespace: "col-eng", name: "notes", items: null }] })],
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "col-team/wiki: counts withheld; retired, or kept as you chose for items only it holds.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).getByText(/Your labels may hide copies these registrations count/)).toBeTruthy();
+    expect(within(dialog).getByText(/Also opens col-eng\/notes\./)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("warns of rows a retirement may leave unserved when they are not counted", async () => {
+    const dialog = await openConsolidate(
+      dryRun({ retiring: [retiringRow({ only_here: 1, labelled_rows: null, labelled_rows_truncated: null })] }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "Rows labelled with an item only it holds may be served to nobody after it retires, and listed for deletion.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says to retry when the dry run could not read the admin's labels", async () => {
+    const withheld = { items: null, shared: null, only_here: null, only_here_named_truncated: null };
+    const dialog = await openConsolidate(
+      dryRun({
+        counts_withheld: true,
+        preview_sha256: "",
+        retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null })],
+        degraded: ["knowledge.source.consolidate: label_scope_unread (LabelStateUnavailable)"],
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "Loom couldn't read your labels, so it shows no counts and you can't consolidate yet. Reopen this dialog to retry.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
+    expect(within(dialog).queryByText(/may be served to nobody/)).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("names the bound when the org holds more removal entries than the server reads", async () => {
+    const withheld = { items: null, shared: null, only_here: null, only_here_named_truncated: null };
+    const dialog = await openConsolidate(
+      dryRun({
+        counts_withheld: true,
+        preview_sha256: "",
+        retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null })],
+        degraded: ["knowledge.source.consolidate: label_removals_past_bound (LOOM_LABEL_REMOVALS_MAX)"],
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "The organization holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so Loom shows no counts and no one can consolidate these registrations until it holds fewer entries, or an operator raises LOOM_LABEL_REMOVALS_MAX above them.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
+    expect(within(dialog).queryByText(/Reopen this dialog to retry/)).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("counts everyone apart from the people it names", async () => {

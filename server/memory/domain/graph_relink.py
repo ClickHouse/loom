@@ -44,11 +44,11 @@ class Cursor:
     key that leg read. Every namespace that sorts before (`org`, `namespace`) is done.
     `began` is when the sweep under way began and `since` when the one before it did
     (ISO, UTC; empty for none). A sweep with no `since` reads every key link and row:
-    the full sweep a build runs first. `keyed` counts the sweeps finished since a sweep
-    keys the row links: a read finds a link's row by that key. `orgs_began` and
+    the full sweep a release runs first. `keyed` counts the sweeps finished since a
+    sweep keys the row links: a read finds a link's row by that key. `orgs_began` and
     `orgs_since` are the least org registry `change_seq` the same two sweeps judged orgs
-    by (`org_registry.work_seq`; 0 off a cell). `build` is the build that started the
-    last full sweep, or the one under way."""
+    by (`org_registry.work_seq`; 0 off a cell). `release` is the release that started
+    the last full sweep, or the one under way."""
 
     sweeps: int = 0
     org: str = ""
@@ -60,7 +60,7 @@ class Cursor:
     keyed: int = 0
     orgs_began: int = 0
     orgs_since: int = 0
-    build: str = ""
+    release: str = ""
 
     def passed(self, org: str, namespace: str) -> bool:
         """Whether a sweep that keys links has gone past the namespace."""
@@ -84,13 +84,13 @@ class Cursor:
     def text(self) -> str:
         """The cursor as the status row stores it: twelve elements, of which a build
         before reads the first eight or ten as its own; the ninth and tenth are the
-        registry seqs, the eleventh the build of the last full sweep and the twelfth a
+        registry seqs, the eleventh the release of the last full sweep and the twelfth a
         later sweep's place in a row leg. A build before reads a place there as a row
         id, so that place is stored apart and such a build reads the leg from its start.
         What is too long to store is left blank, the last key first, then the leg, then
         the namespace: the next pass reads from the start of what is left."""
         when = [self.sweeps, self.began, self.since]
-        rest = [self.keyed, self.orgs_began, self.orgs_since, self.build]
+        rest = [self.keyed, self.orgs_began, self.orgs_since, self.release]
         after, key = list(self.after), []
         if self.leg in ROW_LEGS and len(self.after) > 1:
             after, key = [], after

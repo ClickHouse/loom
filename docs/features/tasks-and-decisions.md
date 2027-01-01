@@ -390,7 +390,9 @@ extract it again, which reads every row's stage afresh.
   cites the document the decision was taken from.
 - **Outcome**: `decision.outcome` keeps the row's files, source, declared class and the caller's tags, and stores
   `imported` over a row that stores no class or one Loom does not know. It drops the `decision:proposed` tag, sets
-  the `decision` tags again and works out the server's `sensitivity:` and `attribute:` labels again.
+  the `decision` tags again and works out the server's `sensitivity:` and `attribute:` labels again. It keeps the
+  record's other fields, but a value the record stores that its field refuses, such as a `confidence` that is no
+  finite number, is left out: the new version stores that field `absent`, and the version it replaces keeps it.
 
 A decision is identified by its key, not its text. The write-time conflict check never merges a decision into another
 decision's row, files it as a duplicate of one, lets one replace it or lets a pinned one refuse it, however alike they
@@ -531,7 +533,9 @@ listed = await agent.memory.list(since=datetime(2026, 3, 1, tzinfo=UTC))
   the person as a name alone links no one and is not kept. Any other value, a name among them, is refused before
   anything is read with `reason` `person_filter_format`, naming both forms: a decision row serves `owner_address` and
   `decision_maker_address`, and `knowledge.get` of a discussion serves each participant's `person`. A person Loom
-  cannot identify keeps no decision, so the answer is the same empty page as for one who owns or made none.
+  cannot identify keeps no decision, so the answer is the same empty page as for one who owns or made none. A decision
+  whose sensitivity is `high` is not kept either: a list, a count and a search serve it without its people
+  ([who decided, who owns it](#who-decided-who-owns-it)).
 - **`recorded`** keeps the decisions `decision.record` wrote and mined decisions whose sources are all gone; a mined
   origin keeps a decision while one of its sources of that origin is still read or kept.
 - **The served `origin`** is the source that speaks for the decision, whose quote it serves: a source of the text
@@ -707,8 +711,12 @@ when no one is known. Every read that serves rows of any type carries them on a 
 the other row reads), read from the decisions' records in one statement per namespace, and leaves out every field not
 stored, `decision_maker` included; a read of the records that fails leaves them all out and names
 `decision_trust: people_unread` in `degraded`, and a read that serves a decision without `origin`, since it could not
-work it out ([where a decision came from](#where-a-decision-came-from)), serves it without them too. A `fields`
-whitelist that names none of them reads no record for them, and one that names only them reads no lineage; a search
+work it out ([where a decision came from](#where-a-decision-came-from)), serves it without them too. A person's kept
+version of a decision carries the people fields of the shared version's record only while the reader may read that
+shared version and it holds the same id: beside a shared version of another id, or one the reader may not read, it
+carries none of them, and its `use_guidance` names no `people_unconfirmed`. A `fields` whitelist that names none of
+them reads no record for them, and one that names only them reads no lineage, and for a kept version the head of its
+shared version beside the records; a search
 reads them for every decision hit, and `search.query`'s `fields` leave them out of the answer alone. One that keeps
 `owner` or `decision_maker` keeps its basis beside it, which the prompt fence reads to tell a name a source gave from
 one a writer gave. A row whose read reads them names in `source_class` the copied class their record is read by
@@ -732,6 +740,31 @@ for, keeps `people_unconfirmed` in its guidance. The row names its own class in 
 people of its record, and keeps its key, its id, its type, `sensitivity`, `origin` and `confirmation`. `memory.get`,
 `memory.get_by_id` without `omit_high_value` and `memory.evidence` serve the decision's value in a read that is audited,
 and its people and check flags with it.
+
+The people tags of such a decision (`decision:owner:<key>`, `decision:maker:<key>`), which name its owner and its
+decision maker by their person keys, follow the same rule. `memory.list`, in either order and at another time, and
+`memory.proposals` serve a `high` row's `tags` without them, and `memory.history` does on a version it returns without
+its text, of a key with a `high` version. These filters keep no `high` decision: `owner` and `decision_maker` on
+`memory.list`, on its counts and on `decision.precedents`; a `tags` filter of `memory.list`, today or at another time,
+or of `memory.proposals` that names a people tag, whatever else it names; the `tags_any` and `tags_all` of a
+`memory.apply` filter or of a copy rule's conditions that name one; and the `tags` of a `governance.declassify` filter
+that name one, on its dry run and on its confirm. `memory.apply` acts on such a decision by its key (`target.keys`),
+`governance.declassify` by its `items`, and a copy rule copies no `high` memory. `memory.inspect`'s `top_tags`,
+`namespace.taxonomy`'s tags and an `insights.query` report that reads the `tags` of `memory` count a `high` row under no
+people tag, and the worklist kind `decision_owner_inactive` counts and names no `high` decision. The SQL views
+`sql_v1_memories` and `sql_v1_memory_history` show a `high` row's `tags` without them ([SQL
+surface](../reference/sql-surface.md)), and a memory webhook whose `require_tag` is a people tag is sent no event of a
+`high` decision ([writing](memory/writing.md)). A call that names a person in one of these filters leaves the statement
+count and the bytes read out of its `Server-Timing`. So does a `memory.for_file` whose `tags` name a people tag, and
+under hard tags that name one a `memory.ask` or `memory.brief` that follows an entity by key and a `memory.search` that
+reads an `anchor_first` or `recent_first` tier. The reads that serve the value serve the `tags` whole. The review queue
+lists a `high` decision under every kind it waits for but `owner_inactive`: that kind lists and counts no `high`
+decision, and no read names it in such a decision's `kinds` or `review_kinds`. The `owner_unadmitted` kind judges the
+owner of a `high` decision by its item's list at each read, whether or not the owner left. A list of the
+`owner_inactive` kind leaves the statement count and the bytes read out of its `Server-Timing` too, and so does a
+writer's `namespace.worklist` once the directory holds a person who left with a person key. The queue's
+`participant_mine` and `participant_items` take a `high` decision whose people tags name the caller: they match the
+person keys of the caller's own identity, which no field of the call sets.
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's
@@ -770,18 +803,47 @@ and its people and check flags with it.
 
 ### Where a decision came from
 
-Every read that serves a decision row says where the decision came from in `origin`: `memory.get`,
-`memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.related`, `memory.timeline`,
-`memory.stack`, `memory.inspect`, `memory.evidence`, `conflicts.list`, `namespace.worklist`, the `use_guidance`
-entries of `context.pack`, each decision `decision.precedents` and `run.get` serve, `memory.chain`'s `seed_decision`,
-the decisions of the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll
-serves the stored references, without them). A read that serves rows of every type answers these fields on its
-decision rows only. A read that takes them from the decision's head, as `memory.related` and `memory.timeline` do and
-`memory.search` and `context.pack` do for a row read without them, reads that head under the caller's label scope. When
-a decision's head has since moved to a label set the caller does not read, `memory.related` and `memory.timeline` serve
-it without them, and a fresh search, `context.pack`'s included, leaves out a fact or anchor hit whose head it cannot
-read, as one whose head is gone. A passage hit is still served with its `origin` and people fields, and its
-`confirmation` reads `unconfirmed`, since the confirmation is folded from the head.
+Every read that serves a decision row says where the decision came from in `origin`: `memory.get`, `memory.get_by_id`,
+`memory.list`, `memory.search`, `memory.for_file`, `memory.related`, `memory.timeline`, `memory.stack`,
+`memory.inspect`, `memory.evidence`, `conflicts.list`, `namespace.worklist`, the `use_guidance` entries of
+`context.pack`, each decision `decision.precedents` and `run.get` serve, `memory.chain`'s `seed_decision`, the decisions
+of the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll serves the stored
+references, without them). A read that serves rows of every type answers these fields on its decision rows only. A read
+that takes them from the decision's head, as `memory.related` and `memory.timeline` do and `memory.search`,
+`context.pack` and `conflicts.list` do for a row read without them, reads that head under the caller's label scope, at
+the name the row is stored under. A decision stored in its namespace's derived shadow takes the origin, quote, check
+flags and people of its namespace's key, where its sources and record are kept, and folds only the review records made
+on the version it is served or on another version of its row the caller's labels let them read, never by the text a
+record names: a review of a person's kept version folds for a reader of that version, not for every reader of the
+revision they share from it, which keeps its text. A share or a relabel writes that revision with the kept version's
+attestation columns, though, and every reader of the revision folds those columns as a confirmation that names the kept
+version's confirmer. On such a decision a review record that names no version folds for no reader. The `verified_by` and
+`verified_at` a review writes, which every reader of the revision is served, are projected from the records made on the
+revision's own row at its label set alone, on versions that carry no removal entry the revision does not, so no later
+review writes the kept version's confirmer there, and a review that changes what those records project replaces the
+columns a share carried. The `confirmation` `decision.review` answers is folded the same way, and a person whose earlier
+confirm folds for no reader, or only on their own kept version, has their next one recorded, by `decision.review`,
+`memory.verify` or `stewardship.review`, rather than taken as a repeat. That holds where the attestation columns still
+name them too: the confirmation readers fold from those columns stands on no record their read holds, at most a confirm
+or an upgrade record stored on a version they do not read, so it is no repeat, and their withdraw takes back the record
+behind it. A revoke, or a steward's correction request or request for evidence, clears only a confirmation the caller's
+reads fold, and the record limit (422 `review_history_full`) counts only the records the caller reads, except for a
+withdraw that would reopen the decision. Past the limit among every record of the decision, a review and the background
+leg write from the records every reader of the revision reads, and neither reopens the decision or moves its sources
+back to live, since a mark the caller cannot read may hold it rejected: a withdraw that would reopen it there is refused
+422 `review_history_full`. Its status there moves only towards `rejected`: a mark taken there is final, since its
+maker's withdraw would reopen the decision, and the leg can reject the decision over a mark among those records whose
+withdraw is not among them (made on a version under another label set or carrying a removal entry the revision does not,
+on another row key, or by an older build). A withdraw that folds for no reader (one an older build recorded, or one made
+on a version the caller no longer reads) leaves the confirmation or mark it took back standing in their reads, a mark on
+a decision that withdraw reopened included: its maker is offered the withdraw again, and it takes back that record. A
+mark that folds for no reader still leaves the decision `rejected`, since the mark wrote its status: the decision reads
+`rejected` with no `marked_wrong`, and no withdraw reopens it: its marker's finds no mark of theirs, and a namespace
+admin's takes back no mark the admin cannot read. When a decision's head has since moved to a label set the caller does
+not read, `memory.related` and `memory.timeline` serve it without them, and a fresh search, `context.pack`'s included,
+leaves out a fact or anchor hit whose head it cannot read, as one whose head is gone. A passage hit is still served with
+its `origin` and people fields, and its `confirmation` reads `unconfirmed`, since the confirmation is folded from the
+head.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |
@@ -1017,7 +1079,9 @@ serves the decision's `confirmation`
   not on the list reads which email Loom tried, so one signed in under another address knows to link it. Correcting,
   marking wrong, accepting and declining need write access: the participant sends the decision's link to someone who
   can edit there.
-- The person who marked a decision wrong, or a namespace admin, reopens it by withdrawing the mark.
+- The person who marked a decision wrong, or a namespace admin, reopens it by withdrawing the mark. A person's edit
+  after a mark sets the decision active and leaves the mark standing: its maker is offered `withdraw` there too, which
+  takes the mark back and reopens nothing (`reopened: false`), and `caller_review` names it `reject`.
 - A service account's confirm is recorded as checked by a process, not as a confirmation, and only a person corrects,
   marks wrong, accepts, declines or withdraws.
 
@@ -1064,19 +1128,19 @@ decision shows **Decision maker**, **Owner** and **Due**, each with its basis as
 tracker field · not confirmed**, **Not confirmed**, **Confirmed by a person**, **Recorded in the session that made it**)
 and each role's definition on hover or focus; a read that could not load them says so in their place. It shows
 **Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** wherever `review_actions` holds
-`correct`, **Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a decision marked wrong); a closed
-action shows its sentence, and a participant who may not edit gets **Copy link to this decision**, its address for
-someone who can: in the Review queue while it waits there, else in the memory drawer. **Edit and confirm…** edits the
-outcome, the reasoning, the alternatives and the people fields, each with **Clear**; after a save, each person field
-sent says whether it is linked to a person. **Confirm** takes the place of **Verify** on every decision that offers
-review actions, recorded ones included. A pending proposed revision shows its changes, its quotes, **Accept…** and
-**Decline…**, from the drawer's one `memory.get` read. A mined decision with review actions is edited only through
-**Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay off it, and a recorded one keeps
-them. The drawer's **History** lists a decision's versions by said time first, each with its sources and the memory
-versions that hold its text, each named as its row below is (**Current**, or when it was written) and linked to it, then
-the memory versions. A history page that names no decision version (from a server a release behind, or cut to its
-budget) shows the memory versions alone. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these
-in its drawer.
+`correct`, **Mark as wrong…**, and **Withdraw my confirmation** (**Withdraw my mark** where the caller's mark stands on
+an active decision, **Reopen** on a decision marked wrong); a closed action shows its sentence, and a participant who
+may not edit gets **Copy link to this decision**, its address for someone who can: in the Review queue while it waits
+there, else in the memory drawer. **Edit and confirm…** edits the outcome, the reasoning, the alternatives and the
+people fields, each with **Clear**; after a save, each person field sent says whether it is linked to a person.
+**Confirm** takes the place of **Verify** on every decision that offers review actions, recorded ones included. A
+pending proposed revision shows its changes, its quotes, **Accept…** and **Decline…**, from the drawer's one
+`memory.get` read. A mined decision with review actions is edited only through **Edit and confirm…**: the drawer's
+**Edit**, **Delete** and **Report a problem…** stay off it, and a recorded one keeps them. The drawer's **History**
+lists a decision's versions by said time first, each with its sources and the memory versions that hold its text, each
+named as its row below is (**Current**, or when it was written) and linked to it, then the memory versions. A history
+page that names no decision version (from a server a release behind, or cut to its budget) shows the memory versions
+alone. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these in its drawer.
 At the command line, save the decision first and choose one of the actions below.
 These examples are alternatives. A confirmation also advances the version.
 Read the decision again and save a fresh file before another review.
@@ -1132,19 +1196,28 @@ names `decision_trust: confirmer_unread`.
 A writer of the namespace, who settles it, is the one shown who left. Below writer, `kind: owner_inactive` answers 403
 `writer_required` only on a namespace with no live mirror read through its items; on one with such a mirror it lists
 the per-item decisions the caller reviews, none when it holds none, and a reader's `kinds` and `review_kinds` name
-`owner_inactive` only on those. A recorded decision is listed for its people, an owner or decision maker sent with no
-support (`people_lead`) or an owner who left, with `origin` `recorded` and no item or quote; proposed revisions belong
-to mined decisions. A mined row holds the quote the decision was mined from, the turns before and after it, its check
-flags, its confirmation and the review actions the caller may take. A viewer reads it. `total` counts the namespace's
-own decisions over every page, an upper bound since a page drops the rows its reviews settle, and on a collection the
-per-item decisions the mirror rows that page read admit, a floor that can change from page to page.
-`participant_items` counts the decisions from items the caller took part in, matched by their verified emails,
-verified aliases and person keys as for a confirm, those whose owner or decision maker is linked to the caller (the
-row's `decision:owner:` or `decision:maker:` tag holds a person key of one of their verified emails or verified
-aliases), and those the caller confirmed or corrected and did not withdraw. `participant_mine`, `origin` (`meeting`,
-`chat`, `email`, `issue` or `document`, which leaves out the recorded decisions), `source`, `source_uri` (each of
-which also leaves out the recorded decisions), `has_check_flags` and `needs_evidence` narrow the list, and
-`include_quotes` adds up to five other quotes of each decision.
+`owner_inactive` only on those. A decision stored in the namespace's derived shadow is never listed under
+`owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
+`decision.review` refuses either 422 `label_too_wide` with `cause: record` and writes nothing, as `memory.update_by_id`
+and `memory.restore` refuse a revision of such a row, so it waits for a confirm, a mark or a decline alone. Its
+review records count toward its row's filters (`needs_evidence`, `participant_mine`), confirmation, actions, marked view
+and `total` only where made on the version it is served or on another version of its row the caller's labels let them
+read, as every other read of the decision folds them ([where a decision came from](#where-a-decision-came-from)). A
+recorded decision is listed for its people, an owner or decision maker sent with no support (`people_lead`) or an owner
+who left, with `origin` `recorded` and no item or quote; proposed revisions belong to mined decisions. A decision waits
+for `people_lead` or `returned` only by an active record the caller reads, judged by its own label and by its writer's
+memory row, as decision trust serves it: a record whose writer's row took a removal the caller does not hold after the
+record was written names neither kind, in the list, `total` or the worklist's count. A mined row holds the quote the
+decision was mined from, the turns before and after it, its check flags, its confirmation and the review actions the
+caller may take. A viewer reads it. `total` counts the namespace's own decisions over every page, an upper bound since a
+page drops the rows its reviews settle, and on a collection the per-item decisions the mirror rows that page read admit,
+a floor that can change from page to page. `participant_items` counts the decisions from items the caller took part in,
+matched by their verified emails, verified aliases and person keys as for a confirm, those whose owner or decision maker
+is linked to the caller (the row's `decision:owner:` or `decision:maker:` tag holds a person key of one of their
+verified emails or verified aliases), and those the caller confirmed or corrected and did not withdraw.
+`participant_mine`, `origin` (`meeting`, `chat`, `email`, `issue` or `document`, which leaves out the recorded
+decisions), `source`, `source_uri` (each of which also leaves out the recorded decisions), `has_check_flags` and
+`needs_evidence` narrow the list, and `include_quotes` adds up to five other quotes of each decision.
 
 - **The window.** The list holds the last 30 days (`window_days`) by when each decision was said: an unconfirmed
   decision's item time, a proposed revision's statement, a people lead's version. When the first page is empty and
@@ -1155,7 +1228,11 @@ which also leaves out the recorded decisions), `has_check_flags` and `needs_evid
 - **Marked wrong.** `marked_wrong: true` lists the decisions whose mark stands, newest mark first, from every origin:
   every mined source and recorded decisions. The person who marked one, or a namespace admin, is offered `withdraw`,
   which reopens it. Only `origin`, `memory_key`, `include_quotes`, `limit` and `cursor` apply there, and another
-  filter answers 422 `reason=filters`.
+  filter answers 422 `reason=filters`. Under the Postgres memory authority the decision's Postgres head decides
+  whether it is rejected, so a mark is listed while ClickHouse's copy of the row still holds it active. There `total`
+  counts each mark on a decision row the caller reads, whatever that copy's status: an upper bound, since a page
+  leaves out a decision whose head is no longer rejected, such as one whose mark was withdrawn. A row whose head took
+  a removal the caller does not hold still counts until its revision is published, and no page lists it.
 
 A decision leaves the list once a review settles each kind it waits for, and once an erasure or a removal of its item
 reaches it. A row from an item in a namespace the caller cannot read keeps the quote's text, speaker and time, and
@@ -1287,11 +1364,12 @@ from, and a pending revision stated in another item shows only its origin, its q
   Such decisions wait under `kind: owner_unadmitted` for a reviewer to set a new owner with `correct`, page after page
   until every one is listed, and their reviewers see one `decision_owner_unadmitted` entry in `namespace.worklist`
   that counts them in `open_count` and names no person or decision. The entry counts among the newest 1,000 open
-  per-item decisions; past that its `state` is `capped` and its count a floor. An owner who left is listed under
-  `owner_inactive` instead. An owner whose item cannot be judged is served as a name alone and is not listed, and so is
-  an owner a write stored as a name alone, which names no person a read can check: a reviewer sets an owner for such a
-  decision with `correct`, as for any owner who names no person. Nothing is written when a list changes: the list as it
-  stands at each read decides.
+  per-item decisions; past that its `state` is `capped` and its count a floor. A decision whose owner left is listed
+  under `owner_inactive` instead, unless it is `high`: `owner_inactive` names no `high` decision, and this kind judges
+  the owner of one by the item's list whether or not the owner left. An owner whose item cannot be judged is served as a
+  name alone and is not listed, and so is an owner a write stored as a name alone, which names no person a read can
+  check: a reviewer sets an owner for such a decision with `correct`, as for any owner who names no person. Nothing is
+  written when a list changes: the list as it stands at each read decides.
 - **Text drawn from documents.** A correction, note or reason for a per-item decision is checked against the
   reviewer's reads of restricted documents. Reads of the decision's own item alone pass, and the decision changes in
   place, for the people its item's list admits. Text drawn from any other restricted document is refused 422
@@ -1623,8 +1701,12 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   document passed the removals on, from a document unchanged since, gains them when this command runs on that
   document. When the label names a namespace (the document's own label does, or the document is outside the namespace
   the rows go to and not every reader there reads its namespace), nothing is mined and the run exits 1 before any
-  model call, since a decision is stored only where every reader of its namespace may read it. A document of an access
-  mirror is mined into the mirror, where only the people its item's current list admits read its decisions
+  model call, since a decision is stored only where every reader of its namespace may read it. A document whose own
+  label names a namespace or a person, or carries items, is stored apart in the namespace's derived shadow, and the
+  run, served the namespace's own document alone, does not mine it: for an address whose only live document is stored
+  so, the run exits 1 before any model call, its error saying the document is stored apart and naming that address
+  and nothing of the label ([documents stored apart](../architecture/labels.md#mined-decisions)). A document of an
+  access mirror is mined into the mirror, where only the people its item's current list admits read its decisions
   ([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)); the run exits 1 for one sent with
   `--repo` or `--into`, for one run before every live server reads a decision in a mirror, and for a copy of a source
   that may not mine, such as a person's connected account, or that no active source keeps in its namespace's live
@@ -1865,12 +1947,13 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   with no API key set, or no provider configured at all. `LOOM_LLM_PROVIDER=fake` set explicitly runs on it on purpose.
   A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
   again, reads nothing and retires nothing. The command exits 1 when it could not run on the document (no document, a
-  document of an access mirror sent with `--repo` or `--into`, one run before every live server reads a decision in a
-  mirror, a copy of a source that may not mine, such as a person's connected account, or that no active source keeps
-  in its namespace's live mirror, a label under **Labels** above that names a namespace, cannot be computed, or cannot
-  be stored or read yet, the document written again while the run read it, no chunks, no usable model, a refusal under
-  **Repository** above, the extractor's own rows unreadable before any model call, or in a dry run without their
-  lineage edge yet, the keys its decisions stand at unreadable, no window read), 2 when a write, or a read it needed, was
+  document stored apart in the namespace's derived shadow, a document of an access mirror sent with `--repo` or
+  `--into`, one run before every live server reads a decision in a mirror, a copy of a source that may not mine,
+  such as a person's connected account, or that no active source keeps in its namespace's live mirror, a label under
+  **Labels** above that names a namespace, cannot be computed, or cannot be stored or read yet, the document written
+  again while the run read it, no chunks, no usable model, a refusal under **Repository** above, the extractor's own
+  rows unreadable before any model call, or in a dry run without their lineage edge yet, the keys its decisions stand
+  at unreadable, no window read), 2 when a write, or a read it needed, was
   refused or failed (a dry run's reads count too, and so does a window or a support check the model could not answer
   readably while others were read), or a candidate waits for the label of the decisions its placement or its link
   scopes' search found, or for the decision it would be placed onto while that decision's remaining sources state it

@@ -1455,8 +1455,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "live and due without `revision`: the run is recorded and answers "
         "its `outcome` (`ran`, `waiting`, `refused`, `failed`) and `reason`. "
         "`source_counts: withheld` = the account does not read the source: "
-        '`from_namespace` is "", the counts over it and `reason` are null '
-        "and `rows` lists the proposals written alone."
+        '`from_namespace` is "", the counts over it and `reason` are null, '
+        "`failed` is 0, and `rows` and `applied` hold only the proposals written "
+        "that every reader of the destination reads: a labelled one is neither "
+        "listed nor counted."
     ),
     "memory.proposal_decide": (
         "Accept, reject or reopen pending proposals by key, only with a decision the "
@@ -2104,10 +2106,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # One paragraph: the compact and plugin profiles keep the first paragraph alone, and
     # the bundle is how a session reads a directory.
     "code.read": (
-        "Read a line range of an indexed file. Pass path:start-end or path + [[start,end]]. "
-        "Pin ranges with `expected_commit`. "
-        "`prefix` reads one bundle within `token_budget`, whole files or outlines with top bodies. "
-        "`count_only` sizes it."
+        "Read `ranges` as path:start-end strings or path + [[start,end]]. "
+        "Omit `token_budget` for ranges. Pin with `expected_commit`. "
+        "For one bundle use `prefix` with `token_budget`. `count_only` sizes it."
     ),
     "code.files": (
         "Indexed files by NAME: an rg-style glob "
@@ -2142,11 +2143,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "reported, not flagged."
     ),
     "code.search": (
-        "Find implementations with `query`. "
-        "Get matching lines, `bodies: 'paths'` for file names only in one index, "
-        "`'auto'` for source and `next_cursor`. Raise `top_k` or `token_budget` for more places. "
+        "For source set `query` (full behavior question), "
+        "`bodies: 'auto'` and `token_budget: 2400`. "
+        "`coding` may default to source. "
+        "Omit `bodies` for matching lines on lookups. `paths` lists files in one index. "
         "For a definition use "
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
+        "Pass `next_cursor` as `cursor` to continue. "
         "Use local tools on request, for uncommitted or unindexed code, or if the index "
         "is unavailable or abstains. For synthesized answers use code.ask. "
         "`expand: true` adds a model call for vocabulary. "
@@ -2273,11 +2276,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "says what was cut and how to narrow."
     ),
     "code.context_pack": (
-        "Briefing at the START of a task, instead of exploring file by file. "
-        "`task` (a change to make, e.g. 'add a new tracker op', or a whole issue): "
-        "where it lives, the files such a change also touches, merged PRs "
-        "that made one, related tests. `pr_number`: a merged PR's precomputed "
-        "pack (files, callers, tests). Neither: a repo orientation map."
+        "For repository orientation use {} once. Answer from the returned tour of "
+        "entry points, call paths, numbered source and tests. In JavaScript read "
+        "`result.structuredContent.context`. Follow up only for a missing requirement. "
+        "Use `task` for a specific change or `pr_number` for a merged PR."
     ),
     "code.review_brief": (
         "A merged PR's review brief, built at merge (and again on a read of "
@@ -2755,8 +2757,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "state, an upstream change the resting memory, its writer and the change "
         "(`upstream`), grouped by upstream key, newest change first, with `groups_total` "
         "keys; `upstream_key` lists one key's. `not_listed` names a kind that was not read, "
-        "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
-        "recorded no served read, so the order is by last write. "
+        "by role or by a failed read, with no total. `served_recorded: false`: no served "
+        "read of a row you read is recorded, so the order is by last write. "
         "An item names its steward and who should act, and the runs its key was served to: "
         "`runs`, and `grades` over the `runs_readable` of the newest examined. A null run "
         "number was not recorded; it is not 0. Conflicts carry `open_conflicts`: two rows "
@@ -2770,7 +2772,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`counts` above zero, the keys that `rose` against the previous stored day, those "
         "whose `rule_changed`, and those `not_run`. A day with no stored row is absent, "
         "never zero. `not_shown` names worklist kinds whose count the caller is not shown. "
-        "`scheduled: false`: no count is stored from now on."
+        "`counts_withheld: true`: your labels may hide a row the pass counted, so no day, "
+        "code or kind is answered. `scheduled: false`: no count is stored from now on."
     ),
     "namespace.summary": (
         "One namespace at a glance: memory counts by type, top entities, "
@@ -2970,12 +2973,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "and never its client secret; for the org's admins."
     ),
     "org.sso.delete": (
-        "Remove one of the org's OIDC sign-in connections; a platform admin, or an org "
-        "admin on a token of their own, may call it."
+        "Remove one of the org's OIDC sign-in connections; an org admin on a token of their "
+        "own may call it."
     ),
     "org.sso.set": (
-        "Create or change one of the org's OIDC sign-in connections; a platform admin, or "
-        "an org admin on a token of their own, may call it."
+        "Create or change one of the org's OIDC sign-in connections; an org admin on a token "
+        "of their own may call it."
     ),
     "admin.users": (
         "The org's users, each with their namespace grants, last activity and whether they "
@@ -3215,7 +3218,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         f"`presence: true` also takes a `repo_group`{_GROUP_SOURCE}."
     ),
     "code.grep": (
-        "Find exact text in indexed code and tests. "
+        "Find `pattern` in indexed code and tests. "
         "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
         "the `lead` lists callers, tests, PRs. "
         "For excerpts, set `include_body: false` and `context_lines`. "
@@ -3422,8 +3425,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`ref`), kind and state, a correction its id (`ref`) and state, an upstream "
         "change the resting memory, its writer and the change (`upstream`). `not_listed` "
         "names a kind that was not read, by role or by a failed read; it has no total. "
-        "`served_recorded: false`: the namespace recorded no served read, so the order is "
-        "by last write; it does not say that nothing was read. "
+        "`served_recorded: false`: no served read of a row you read is recorded, so the "
+        "order is by last write; it does not say that nothing was read. "
         "An item names its steward and who should act, and the runs its key was served to: "
         "`runs`, and `grades` over the `runs_readable` of the newest examined. A null run "
         "number was not recorded; it is not 0."

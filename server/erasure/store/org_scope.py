@@ -8,8 +8,9 @@ org, and its count reads it (`count_orgs`). A table of `ORG_KEPT` keeps the org'
 one of `ORG_STEP` is reached by an erasure step the job calls once per org, and one of
 `ORG_DERIVED` is rebuilt from tables the delete takes. Each table with no `org` column is in
 `ORG_LESS` with its class (`expiry`, `deployment` or `dropped`) and its reason, or in
-`ORG_STEP`; of those, `BATCH_LOGS` goes beside the coalesced delete and count, by the content
-ids the orgs' deletions recorded (`delete_batch_logs`, `count_batch_logs`).
+`ORG_STEP`. `BATCH_LOGS`, in `ORG_STEP`, goes beside the coalesced delete and count, by the
+content ids the orgs' deletions recorded (`delete_batch_logs`, `count_batch_logs`): a row
+written before the cell's upgrade to this build carries `org` ''.
 tests/unit/test_org_deletion.py holds the lists to schemas/schema.sql.
 
 Postgres. Each table with an `org` column is in `PG_ORG_BATCHES`, deleted in transactions
@@ -38,13 +39,15 @@ from server.core import (
     pg,
     pg_code_repos,
     pg_mirrors,
+    replicas,
+    shard_replaced_tables,
 )
 from server.core.cell_ch import databases
 from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_errors import error_line, retry_may_pass, timed_out
 from server.core.ch_writes import read_acknowledged
 from server.core.repo_base import _CHClient, _default_client
-from server.erasure.store import key_tables, org_deletions, removal_markers
+from server.erasure.store import key_tables, mutations, org_deletions, removal_markers
 from server.erasure.store.mutations import (
     LIGHTWEIGHT_PURGE_TABLES,
     run_keeper_delete,
@@ -471,6 +474,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
     ),
     Batch("loom.org_model_calls", ()),
+    Batch("loom.org_embedding_endpoints", (("role", "text"),)),
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
     Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),
@@ -556,6 +560,10 @@ PG_ORG_CONTENT: dict[str, str] = {
         "the content shard step, once no shard holds a row of the org: each row names where "
         "the org's rows are (`content_directory.forget_org`)."
     ),
+    "loom.content_moves": (
+        "the content shard step, before the namespaces' rows: a flipped move's row names the "
+        "source copy the step waits for (`content_directory.forget_org`)."
+    ),
     "loom.content_shards": (
         "the content shard step, once each dedicated database is dropped "
         "(`content_directory.forget_org`)."
@@ -604,10 +612,6 @@ _MARK = "'loom.org_delete' = 'loom.org_delete'"
 # its source reads (`cleanLastPartNode`; not measured), takes the part's name out of Keeper
 # only after its wait for the replicas, and a wait that fails would leave it there.
 NAMESPACES = "loom.namespaces"
-DROP_NAMESPACES_PARTITION = (
-    "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
-    "SETTINGS alter_sync = 0, max_partition_size_to_drop = 0"
-)
 _DROP_S = 10.0  # not a setting: the least time a drop is given, which is metadata only
 # Why an org's drop did not end: its time ran out, ClickHouse refused it, or it was not sent
 # or found ClickHouse unable to take it now.
@@ -622,11 +626,26 @@ async def org_tables(*, ch: _CHClient | None = None) -> dict[str, str]:
         _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}
     )
     found = {f"{ch_names.logical(r['database'])}.{r['name']}": str(r["engine"]) for r in rows}
-    skipped = ORG_KEPT.keys() | ORG_STEP.keys() | ORG_DERIVED.keys()
+    # A table content shards replace is left out under the Postgres authority: the guard
+    # refuses its delete, and the org's documents go with its content shard rows.
+    guarded = shard_replaced_tables.guarded()
+    skipped = ORG_KEPT.keys() | ORG_STEP.keys() | ORG_DERIVED.keys() | guarded
     tables = {t: e for t, e in found.items() if t not in skipped}
     if pg.enabled():
         tables[BATCH_LOGS] = "MergeTree"
     return tables
+
+
+_COUNT_SQL = (
+    "SELECT org, count() AS n FROM {table} WHERE org IN {{orgs:Array(String)}} GROUP BY org"
+)
+# The same count on every replica of the cluster bound as `c`, in one statement: the rows
+# of an org the replica that holds the most counts. One that does not answer fails it.
+_COUNT_ON_REPLICAS_SQL = (
+    "SELECT org, max(held) AS n FROM clusterAllReplicas({{c:String}}, view("
+    "SELECT org, count() AS held FROM {table} WHERE org IN {{orgs:Array(String)}} "
+    "GROUP BY org)) GROUP BY org SETTINGS skip_unavailable_shards = 0"
+)
 
 
 async def count_orgs(
@@ -634,27 +653,47 @@ async def count_orgs(
 ) -> dict[str, int]:
     """The rows each of `orgs` holds in `table`, live or not; orgs with none left out.
     Sequential: a row another replica acknowledged counts. A security mirror is read for
-    these orgs alone, whose deliveries step 3 deleted, so its barrier passes at once."""
+    these orgs alone, whose deliveries step 3 deleted, so its barrier passes at once.
+    `NAMESPACES`, whose drop answers before any replica has run it (`_drop_partitions`),
+    is counted on every replica (`mutations.replica_cluster`)."""
     ch = ch or _default_client()
-    with sequential_reads(), pg_mirrors.reading(pg_mirrors.orgs(orgs)):
-        rows = await ch.query_all(
-            f"SELECT org, count() AS n FROM {table} WHERE org IN {{orgs:Array(String)}} "
-            "GROUP BY org",
-            params={"orgs": list(orgs)},
-        )
+    orgs_param = {"orgs": list(orgs)}
+    cluster = await mutations.replica_cluster(ch) if table == NAMESPACES else ""
+    with pg_mirrors.reading(pg_mirrors.orgs(orgs)):
+        if cluster:
+            sql = _COUNT_ON_REPLICAS_SQL.format(table=table)
+            rows = await ch.query_all(sql, params={**orgs_param, "c": cluster})
+        else:
+            with sequential_reads():
+                rows = await ch.query_all(_COUNT_SQL.format(table=table), params=orgs_param)
     return {str(r["org"]): int(r["n"]) for r in rows if int(r["n"])}
 
 
+# The job's deletes of a table that some replica has not finished, listed unfinished or
+# not listed yet, and why one last failed ('' for none).
+_RUNNING_SQL = """
+SELECT count() AS n, max(reason) AS reason FROM (
+    SELECT anyIf(latest_fail_reason, latest_fail_reason != '') AS reason
+    FROM {mutations}
+    WHERE database = {{db:String}} AND table = {{name:String}}
+      AND position(command, 'loom.org_delete') > 0
+    GROUP BY mutation_id
+    HAVING countIf(is_done = 0) > 0 OR count() < {servers}
+)
+"""
+
+
 async def delete_running(table: str, *, ch: _CHClient | None = None) -> str | None:
-    """Why a delete the job issued on `table`, still running, last failed ('' while it has
-    not); None when none is running."""
+    """Why a delete the job issued on `table`, still running on some replica or not listed
+    by one yet, last failed ('' while it has not); None when none is running. Every replica
+    is asked: one that finished the delete counts none of the org's rows while another
+    still holds them."""
     ch = ch or _default_client()
     database, name = ch_names.split_table(table)
     row = await ch.query_one(
-        "SELECT count() AS n, max(latest_fail_reason) AS reason FROM system.mutations "
-        "WHERE database = {db:String} AND table = {name:String} AND NOT is_done "
-        "AND position(command, 'loom.org_delete') > 0",
-        params={"db": database, "name": name},
+        *replicas.read(
+            await mutations.replica_cluster(ch), _RUNNING_SQL, {"db": database, "name": name}
+        )
     )
     if not row or not int(row["n"]):
         return None
@@ -723,7 +762,11 @@ async def _drop_partitions(orgs: Sequence[str], *, wait_s: float, ch: _CHClient)
             break
         try:
             async with asyncio.timeout(max(time_left / (len(orgs) - i + 1), _DROP_S)):
-                await ch.execute(DROP_NAMESPACES_PARTITION, params={"org": org})
+                await ch.execute(
+                    "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
+                    "SETTINGS alter_sync = 0, max_partition_size_to_drop = 0",
+                    params={"org": org},
+                )
         except TimeoutError:
             left[org] = "cut"
             errors.setdefault("did not end in its time", []).append(org)

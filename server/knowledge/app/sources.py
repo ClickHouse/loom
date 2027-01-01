@@ -54,8 +54,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 
 import pydantic
 
-from server.auth import authz, machines, reach
-from server.auth.context import current_auth
+from server.auth import authz, fail_closed, machines, reach
+from server.auth.context import caller_in, current_auth, reads_every_copy
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.reader_identity import check_persons, refused_persons
@@ -71,6 +71,7 @@ from server.core import (
     governance_journal,
     ifc,
     instances,
+    label_scope,
     leases,
     pg,
     request_work,
@@ -99,6 +100,7 @@ from server.core.errors import (
 )
 from server.core.field_classes import NO_MASKING
 from server.core.hashing import sha256_text
+from server.core.label_scope import LabelScope
 from server.core.principals import subject_in
 from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
@@ -196,6 +198,7 @@ from server.knowledge.app import (
     mode_advice,
     overlap,
     screening,
+    served_counts,
     source_access,
     source_covering,
     source_draw,
@@ -278,6 +281,7 @@ from server.knowledge.domain.mcp_worker_source import (
 from server.knowledge.domain.org_identity import ORG_IDENTITY_MIGRATION
 from server.knowledge.domain.removal_request import requester_of
 from server.knowledge.domain.removals import SOURCE_REMOVED
+from server.knowledge.domain.served_counts import LABELS_FIELD
 from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
 from server.knowledge.domain.source_contract import PERSON_LISTING
 from server.knowledge.domain.source_links import (
@@ -285,7 +289,7 @@ from server.knowledge.domain.source_links import (
     is_slack_message_link,
     parse_links,
 )
-from server.knowledge.domain.source_passes import counts_shown
+from server.knowledge.domain.source_passes import copies_labelled, counts_shown
 from server.knowledge.domain.source_push import hint_share
 from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
 from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
@@ -314,7 +318,7 @@ from server.memory.app.read_receipts import records_receipts
 from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.memory.domain.provenance import fenced_class
 from server.observability import audit, degradations
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
 from server.operations.base import Role
 from server.settings import settings
 
@@ -1683,8 +1687,8 @@ def _own_assignment(
 ) -> KnowledgeSourceAssignment | None:
     """The assignment's fields inspect answers to the subject that assigned the source,
     which wrote them; None for any other caller and with sign-in off."""
-    auth = current_auth()
-    if config is None or auth is None or subject_in(auth, src.org) != src.registrant_subject:
+    caller = caller_in(src.org)
+    if config is None or not caller or caller != src.registrant_subject:
         return None
     return KnowledgeSourceAssignment(
         ref=config.ref,
@@ -1718,10 +1722,17 @@ def assigned_full_interval(src: KnowledgeSource) -> int:
     return int(settings.knowledge_source_sync_full_interval_seconds)
 
 
-# What every reader of the namespace is not shown of a mirrored assignment's sync: the
-# counts of its turns and of its copies, which describe documents only the readers each
-# copy's list admits may know of, as a native mirrored source's counts are shown to none.
-_MIRRORED_COUNTS = (
+# What a reader is not shown of an assigned source's sync, with its held puts
+# (`_withhold_turn_counts`): the counts of its turns and of its copies, which a turn
+# records once for every copy; `profile_changed`, which a retirement the share guard
+# holds over every copy keeps set; and when its copies were last retired for their age
+# and when its last full listing completed, which the age pass stamps and clears only
+# where the source holds a copy (`source_retirements._judge`). Of a mirrored assignment
+# they describe documents only the readers each copy's list admits may know of, as a
+# native mirrored source's counts are shown to none, and of a namespace assignment
+# copies that may carry a removal entry the reader does not hold
+# (`source_passes.counts_decided`).
+_TURN_COUNTS = (
     "documents_seen",
     "changed",
     "removed",
@@ -1739,8 +1750,21 @@ _MIRRORED_COUNTS = (
     "links_refused",
     "facets_dropped",
     "pending_transcription",
+    "profile_changed",
+    "copies_expired_at",
+    "last_full_at",
     *schedule.OBJECT_COUNTS,
 )
+# The held puts' fields (`domain.checks_held_shown`): each names its copy's address.
+_HELD_PUTS = ("checks_held", "checks_held_total")
+
+
+def _withhold_turn_counts(sync: KnowledgeSourceSync) -> None:
+    """Set the turn counts and held puts of an assigned source's `sync` block back to the
+    values of a block that holds none (`_TURN_COUNTS`, `_HELD_PUTS`)."""
+    blank = KnowledgeSourceSync()
+    for key in (*_TURN_COUNTS, *_HELD_PUTS):
+        setattr(sync, key, getattr(blank, key))
 
 
 def _assigned_sync(
@@ -1754,10 +1778,12 @@ def _assigned_sync(
     `_held_as_read`). `now` is the one time a request compares every source with. A
     source whose copies are withheld at `now` with their deletion still ahead answers
     `copies_withheld` 0, for its caller to set to the copies the source holds; a mirrored
-    one never does, and shows none of its counts (`_MIRRORED_COUNTS`) and none of its held
-    puts: its copies are for the readers each one's list admits, so no count or address
-    of them is shown. A mirrored source's copies are withheld once their lists pass its
-    bound, so its withhold time is the verified stamp plus that bound."""
+    one never does, and shows none of its counts and none of its held puts
+    (`_withhold_turn_counts`): its copies are for the readers each one's list admits, so
+    no count or address of them is shown. List and inspect withhold a namespace
+    assignment's from a reader whose scope may hide one of its copies
+    (`_withhold_unserved`). A mirrored source's copies are withheld once their lists pass
+    its bound, so its withhold time is the verified stamp plus that bound."""
     try:
         config, _items = decode_assigned_source(src)
     except AssignedSourceRefused:
@@ -1768,9 +1794,6 @@ def _assigned_sync(
     shown = schedule.shown(detail, version=src.version, interval=interval, now=now)
     shown["api_version_held"] = schedule.api_version_held(detail, config.profile_digest)
     counted = src.access != domain.MIRRORED_ACCESS
-    if not counted:
-        for key in _MIRRORED_COUNTS:
-            shown.pop(key, None)
     if config.paused:
         shown["next_due_at"] = ""
     # The retirement pass's own predicate, so the list and the pass count the same sources.
@@ -1793,13 +1816,36 @@ def _assigned_sync(
     shown["copies_delete_at"] = times.delete_at.replace(microsecond=0).isoformat()
     shown["copies_withheld"] = 0 if counted and times.withheld(now) else None
     shown["outside_bound"] = copy_bounds.outside_bound(shown["verified_gap_seconds"])
-    if counted:
-        shown.update(domain.checks_held_shown(detail))
+    shown.update(domain.checks_held_shown(detail))
     if src.identity_stream:
         shown["identities"] = _identities_shown(
             detail, bound_s=assigned_bound_s(config), now=now, designated=src.org_identity
         )
-    return KnowledgeSourceSync(**_held_as_read(shown))
+    sync = KnowledgeSourceSync(**_held_as_read(shown))
+    if not counted:
+        _withhold_turn_counts(sync)
+    return sync
+
+
+def _withhold_unserved(
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry | KnowledgeSourceInspectOutput],
+    counted: bool,
+) -> None:
+    """Withhold the turn counts, held puts, `profile_changed` and the expiry and full-listing
+    times of the sync block (`_TURN_COUNTS`, `_HELD_PUTS`) of each source of `found` whose
+    copies carry their uploads' labels from a caller not `counted`, whose labels may hide
+    a document of the namespace or could not be read (`_counts_decided`), and mark its
+    entry `counts_withheld`, which says that the block's zeros are no count and that its
+    access counts, progress figures and unread counts are withheld too. The counts were
+    recorded once, for every copy, so no count can be made again for the caller: it is
+    shown none, as for a mirrored assignment."""
+    if counted:
+        return
+    for src, entry in zip(found, entries, strict=True):
+        if copies_labelled(src):
+            _withhold_turn_counts(entry.sync)
+            entry.counts_withheld = True
 
 
 def _identities_shown(
@@ -1877,8 +1923,9 @@ async def _count_withheld(
     org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
 ) -> None:
     """Set `copies_withheld` of every listed source whose copies are withheld to the
-    live copies it holds: one statement for each 500 of them (`count_copies_by_source`),
-    and none when no source is withheld."""
+    live copies it holds that the caller's scope of the namespace serves: one statement
+    for each 500 of them (`count_copies_by_source`), and none when no source is
+    withheld."""
     withheld = {
         s.source_id: e.sync
         for s, e in zip(found, entries, strict=True)
@@ -1886,7 +1933,8 @@ async def _count_withheld(
     }
     if not withheld:
         return
-    counts = await store.count_copies_by_source(org, namespace, list(withheld))
+    labels = await label_scope.scope(org, [namespace])
+    counts = await store.count_copies_by_source(org, namespace, list(withheld), labels=labels)
     for source_id, sync in withheld.items():
         sync.copies_withheld = counts.get(source_id, 0)
 
@@ -1903,11 +1951,9 @@ async def _fill_revocations(
     """Set `revocation` on the sync block of each source a revocation purge was queued
     for, in one read, to whom the rest of its sync block is shown (an assigned source's
     to every reader of the namespace, any other's to a caller shown its `details`) and to
-    a namespace admin, whose audit log holds the purge's receipt: the counts to the
-    admin, the deferring holds as `_revocation_shown` names them, and the counts to
-    anyone else only for a source whose copies are not in a mirror, which only each
-    copy's readers may count. Left null, noted in `degraded`, when the queue cannot be
-    read."""
+    a namespace admin, who manages the source: its state and times, with the counts and
+    deferring holds as `_revocation_shown` answers them. Left null, noted in `degraded`,
+    when the queue cannot be read."""
     try:
         queued = await revocation_queue.of_sources(org, namespace, [s.source_id for s in found])
     except Exception as e:  # noqa: BLE001 — an unread queue leaves the blocks out
@@ -1919,8 +1965,7 @@ async def _fill_revocations(
         admin = await viewer.admin(s)
         if not (admin or shown or domain.is_assigned(s)):
             continue
-        counted = admin or s.access not in domain.MIRROR_ACCESS
-        sync.revocation = _revocation_shown(item, admin=admin, counted=counted)
+        sync.revocation = _revocation_shown(item, admin=admin)
 
 
 async def _unlisted_revocations(
@@ -1930,8 +1975,8 @@ async def _unlisted_revocations(
     such as a connected source whose account stopped, by name: an assigned source's
     (one found by its address prefix) to every reader of the namespace, as its sync block
     is, any other's to a namespace admin, since a stopped source's details are shown to
-    no one. Counts and holds as `_fill_revocations` answers them, to the admin alone. []
-    noted in `degraded` when the queue cannot be read."""
+    no one, with the counts and holds as `_revocation_shown` answers them. [] noted in
+    `degraded` when the queue cannot be read."""
     try:
         unlisted = await revocation_queue.pending_in(
             org, namespace, listed=[s.source_id for s in found]
@@ -1941,28 +1986,33 @@ async def _unlisted_revocations(
         return []
     admin = bool(unlisted) and await viewer.admin_in(org, namespace)
     return [
-        KnowledgeSourceRevoked(
-            name=item.name, revocation=_revocation_shown(item, admin=admin, counted=admin)
-        )
+        KnowledgeSourceRevoked(name=item.name, revocation=_revocation_shown(item, admin=admin))
         for item in unlisted
         if admin or item.prefix
     ]
 
 
 def _revocation_shown(
-    item: revocation_queue.Revocation, *, admin: bool, counted: bool
+    item: revocation_queue.Revocation, *, admin: bool
 ) -> KnowledgeSourceRevocation:
-    """A revocation entry as list and inspect answer it: the counts when `counted`, the
-    deferring holds to a namespace `admin`."""
+    """A revocation entry as list and inspect answer it: its state and times, its counts
+    only to a request that reads every copy (`context.reads_every_copy`), as its receipt in
+    the audit log is read, and its deferring holds only to such a request whose admin grant
+    on the namespace is verified (`admin`), since a hold is shown to a namespace admin
+    alone. A caller with a principal, a namespace admin included, and a read narrowed to an
+    audience get neither; a request that reads every copy without a verified grant gets the
+    counts with the holds null."""
+    counts: dict[str, Any] = {}
+    if reads_every_copy():
+        counts = {"removed": item.removed, "purged": item.purged, "deferred": item.deferred}
+        if admin:
+            counts["hold_ids"] = [hold_label(h) for h in item.hold_ids]
     return KnowledgeSourceRevocation(
         state=item.state,
         learned_at=_iso(item.learned_at),
         due_by=_iso(item.due_by),
         done_at=_iso(item.done_at),
-        removed=item.removed if counted else 0,
-        purged=item.purged if counted else 0,
-        deferred=item.deferred if counted else 0,
-        hold_ids=[hold_label(h) for h in item.hold_ids] if admin else None,
+        **counts,
     )
 
 
@@ -1976,6 +2026,7 @@ async def _fill_access_counts(
     now: datetime,
     *,
     op: str,
+    counted: bool,
 ) -> None:
     """Set the access counts of every assigned source in `found` on its answer entry, for
     a namespace administrator only: the documents the last turn could not store for want
@@ -1984,13 +2035,17 @@ async def _fill_access_counts(
     its sync state (`states`, by name), and for a mirrored source the copies whose list
     is past its bound now. The stale copies are counted in the namespace's mirror, one
     statement for the request, on a request that can be marked; None when they cannot be
-    read. Any other caller costs no statement and is answered none of the three."""
+    read. Any other caller costs no statement and is answered none of the three, and
+    neither is an admin not `counted` (`_counts_decided`), of a source whose copies carry
+    their uploads' labels: the turn counted every document once."""
     assigned = [(s, e) for s, e in zip(found, entries, strict=True) if domain.is_assigned(s)]
     if not assigned or not await viewer.admin(assigned[0][0]):
         return
     cutoffs: dict[str, datetime] = {}
     mirrored = []
     for s, entry in assigned:
+        if copies_labelled(s) and not counted:
+            continue
         counts = schedule.turn_state(_state_detail(states.get(s.name))).counts
         # A row the worker found past the lag stores nothing, so it is a document not
         # stored. A copy it already holds keeps a list at least as old, which is past the
@@ -2024,18 +2079,42 @@ async def _fill_access_counts(
         entry.access_stale = stale.get(s.source_id, 0)
 
 
+# The budget shape of an admin's source list whose request holds its store figures back
+# (OP_SHAPE_BUDGETS_P99_MS).
+HELD_LABELS_SHAPE: Final = "held_labels"
+
+
 async def _count_held(
-    org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
+    org: str,
+    namespace: str,
+    found: list[KnowledgeSource],
+    entries: list[KnowledgeSourceEntry],
+    *,
+    admin: Callable[[], Awaitable[bool]],
 ) -> None:
     """Set `held_now` of every listed namespace source to the values its documents hold
-    aside, counted to one past a held list's page: one grouped statement for the list.
-    A mirrored source's stays None: its held list leaves out the documents a reader may
-    not read, and a count would tell of them. A failed read leaves every one None."""
+    aside, counted to one past a held list's page: one grouped statement for the list,
+    sent only for a namespace `admin`, who alone may list them (`knowledge.source.held`).
+    Any other caller costs no statement and is answered None. It counts no value of a
+    document whose newest row the caller's labels hide, as the held list lists none
+    (`held_items.held_counts`). The statement reads past those values, so the request's
+    store figures are held back before it by the caller's scope and the org
+    (`documents.judged_scope`). Where they are held back, the request is priced as the
+    `held_labels` shape, since the count may then read its documents' labels: noted by
+    the hold, not by whether the scope leaves a row out, the shape tells nothing the hold
+    hides. A mirrored source's stays None: its held list leaves out the documents a reader
+    may not read, and a count would tell of them. A failed read, the scope's included,
+    leaves every one None."""
     names = [s.name for s in found if s.access == domain.NAMESPACE_ACCESS]
-    if not names:
+    if not names or not await admin():
         return
     try:
-        counts = await held_store.held_counts(org, namespace, names, cap=HELD_LIST_MAX + 1)
+        scope = await documents_repo.judged_scope(org, namespace)
+        if request_work.store_parts_withheld():
+            note_costlier_budget_shape("knowledge.source.list", HELD_LABELS_SHAPE)
+        counts = await held_store.held_counts(
+            org, namespace, names, cap=HELD_LIST_MAX + 1, scope=scope
+        )
     except Exception as exc:  # noqa: BLE001 — the counts must not fail the source list
         degradations.partial("knowledge.source.list", "held_counts_unread", exc)
         return
@@ -2047,7 +2126,8 @@ async def _count_held(
 def _copy_counts(
     found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry], now: datetime
 ) -> KnowledgeSourceCopyCounts:
-    """The list's counts over its assigned sources, from the sync blocks it built."""
+    """The list's counts over its assigned sources, from the sync blocks it built. It runs
+    after `_withhold_unserved`, so it counts only the expiry times the list shows."""
     assigned = [e.sync for s, e in zip(found, entries, strict=True) if domain.is_assigned(s)]
     return KnowledgeSourceCopyCounts(
         expired_sources_week=sum(
@@ -2084,22 +2164,28 @@ class _WorkerViewer:
     """Who the caller is to a namespace's sources: a namespace administrator, which no
     request narrowed to an audience is, or a worker registration's canonical owner who
     still writes there. Each grant and the caller's subject are read at most once per
-    request, and only once a source needs them."""
+    request, and only once a source needs them, except the admin grant of the namespace a
+    list or an inspect names, which each reads first, whatever the namespace or the source
+    holds: a grant that could not be verified counts the answer as the server's failure,
+    as `live.source.list` counts it, and asked later, that mark would depend on which rows
+    asked, some of them hidden from the caller."""
 
     def __init__(self, caller: _Caller) -> None:
         self._caller = caller
         self._roles: dict[tuple[str, str, Role], bool] = {}
 
     async def _role(self, org: str, namespace: str, role: Role) -> bool:
+        """Whether the caller holds `role` on the namespace; False where the grant is
+        refused or could not be verified. One that could not be verified also counts the
+        answer as the server's failure, through the private work around the read
+        (`keeping_unverified`): the answer shows less than the caller may be shown."""
         key = (org, namespace, role)
         if key not in self._roles:
-            with private_work():
+            with fail_closed.keeping_unverified(private_work()):
                 try:
-                    # What an answer shows; a refusal here refuses nothing the caller asked.
-                    self._roles[key] = await authz.row_in_scope(
-                        org, namespace, role, hides_answer=False
-                    )
+                    self._roles[key] = await authz.row_in_scope(org, namespace, role)
                 except Exception:  # noqa: BLE001 — an unverifiable grant shows nothing
+                    fail_closed.note_answered_unverified()
                     self._roles[key] = False
         return self._roles[key]
 
@@ -2110,6 +2196,10 @@ class _WorkerViewer:
         return not reach.narrowed() and await self._role(org, namespace, Role.ADMIN)
 
     async def owner(self, src: KnowledgeSource) -> bool:
+        """Whether the caller is the canonical owner of the worker registration `src`, a row
+        the answer holds, and still writes in its namespace. The writer grant is read only
+        for the caller's own registration, so its mark depends on no row hidden from the
+        caller."""
         if await self._caller.owner() != (src.org, src.owner_subject):
             return False
         return await self._role(src.org, src.namespace, Role.WRITER)
@@ -2289,9 +2379,8 @@ async def _config_shown(
     if not details:
         return {}
     config = domain.answered_config(src)
-    named = recording_scope.PEOPLE_KEYS & config.keys()
-    if named and not await viewer.admin(src):
-        return {k: v for k, v in config.items() if k not in named}
+    if recording_scope.PEOPLE_KEYS & config.keys() and not await viewer.admin(src):
+        return recording_scope.without_people(config)
     return config
 
 
@@ -2358,16 +2447,16 @@ async def _require_rate_owner(src: KnowledgeSource) -> None:
         raise accounts.unavailable()
 
 
-async def _sources_and_states(
+async def _sources_states_and_exclusions(
     org: str, namespace: str
-) -> tuple[list[KnowledgeSource], dict[str, dict[str, str]]]:
+) -> tuple[list[KnowledgeSource], dict[str, dict[str, str]], dict[str, exclusion_store.StoredList]]:
     """The namespace's sources and their sync states, both read sequentially: a list that
     follows the caller's own change of a source, as the dashboard's does, holds the items
-    and channels that change stored."""
+    and channels that change stored. Then each source's stored exclusion list, by name."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
         states = await store.read_states(org, namespace, {s.name: s.source_id for s in found})
-    return found, states
+    return found, states, await exclusion_store.read(org, namespace, [s.name for s in found])
 
 
 async def handle_knowledge_source_list(
@@ -2378,16 +2467,23 @@ async def handle_knowledge_source_list(
     ch.set_query_tag("knowledge.source.list")
     if input.presentable:
         return await presenters.list_presentable(input)
-    found, states = await _sources_and_states(input.org, input.namespace)
-    lists = await exclusion_store.read(input.org, input.namespace, [s.name for s in found])
+    found, states, lists = await _sources_states_and_exclusions(input.org, input.namespace)
     entries = []
     caller = _Caller()
     viewer = _WorkerViewer(caller)
+    # Read and cached first, so its mark depends only on the token and the namespace named.
+    await viewer.admin_in(input.org, input.namespace)
     now = utc_now()
     titles: dict[str, str | None] = {}
+    counted = await _counts_decided(
+        input.org,
+        input.namespace,
+        any(domain.retention_governed(s) or copies_labelled(s) for s in found),
+        op="knowledge.source.list",
+    )
     # Before the entries: a Slack source's notice names its retention and reaction.
     views, mining_raw = await _governed(
-        input.org, input.namespace, found, states, op="knowledge.source.list"
+        input.org, input.namespace, found, states, counted=counted, op="knowledge.source.list"
     )
     cards = await catalog_admin.cards_of(
         found, op="knowledge.source.list", admin=lambda: viewer.admin(found[0])
@@ -2473,6 +2569,7 @@ async def handle_knowledge_source_list(
         )
     _fill_rates(found, entries, await _list_rates(input.org, rated, viewer), sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
+    _withhold_unserved(found, entries, counted)
     await _fill_revocations(
         input.org,
         input.namespace,
@@ -2483,9 +2580,23 @@ async def handle_knowledge_source_list(
         "knowledge.source.list",
     )
     await _fill_access_counts(
-        input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
+        input.org,
+        input.namespace,
+        found,
+        entries,
+        states,
+        viewer,
+        now,
+        op="knowledge.source.list",
+        counted=counted,
     )
-    await _count_held(input.org, input.namespace, found, entries)
+    await _count_held(
+        input.org,
+        input.namespace,
+        found,
+        entries,
+        admin=lambda: viewer.admin_in(input.org, input.namespace),
+    )
     mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
     await _fill_mailboxes(found, entries, states, viewer, mail, cards.contracts)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
@@ -2502,6 +2613,7 @@ async def handle_knowledge_source_list(
         viewer,
         op="knowledge.source.list",
         sync_block_shown=synced,
+        counted=counted,
     )
     counts = await _fill_mining(input.org, found, entries, synced, op="knowledge.source.list")
     await _fill_mining_views(
@@ -2843,16 +2955,19 @@ async def _fill_coverage(
     *,
     op: str,
     sync_block_shown: Container[str],
+    counted: bool,
     include_samples: bool = False,
 ) -> None:
     """Fill progress, last good passes and unread items. Only sources in
     `sync_block_shown` show their last good pass. Only inspect asks for sampled items. The
-    viewer must administer the namespace to see unread counts."""
+    viewer must administer the namespace to see unread counts, and of a source whose
+    copies carry their uploads' labels, be `counted` (`_counts_decided`), as the counts of
+    every such source's progress follow (`source_passes.counts_shown_to`)."""
     covered = await source_passes.coverage(
-        org, namespace, found, details, op=op, sync_block_shown=sync_block_shown
+        org, namespace, found, details, op=op, sync_block_shown=sync_block_shown, counted=counted
     )
     unread = await source_unread.answers(
-        found, details, admin=viewer.admin, op=op, rows=include_samples
+        found, details, admin=viewer.admin, op=op, rows=include_samples, counted=counted
     )
     for src, entry in zip(found, entries, strict=True):
         entry.unread = unread.get(src.name)
@@ -2884,18 +2999,27 @@ async def source_syncs(org: str, namespace: str) -> list[tuple[str, str, Knowled
     return out
 
 
+async def _counts_decided(org: str, namespace: str, makes: bool, *, op: str) -> bool:
+    """Whether the answer of `op`, a source read, carries the counts it makes over every
+    document of `namespace` (`served_counts.counts_whole`, which holds the request's store
+    figures back where it answers False): decided once per request, before any count is
+    read. True, reading no scope, for a read that makes none (`makes`)."""
+    return await served_counts.counts_whole(org, namespace, op=op) if makes else True
+
+
 async def _governed(
     org: str,
     namespace: str,
     found: list[KnowledgeSource],
     syncs: Mapping[str, Mapping[str, str]] | None,
     *,
+    counted: bool,
     op: str,
 ) -> tuple[dict[str, GovernanceView], dict[str, str]]:
     """The governance view of each source that takes retention (`_governance`), and each
     source's stored mining options as its switch reads them (`_mining_options`), for the
     answer of `op`."""
-    views = await _governance(org, namespace, found, syncs)
+    views = await _governance(org, namespace, found, syncs, counted=counted)
     return views, await _mining_options(org, namespace, found, views, op=op)
 
 
@@ -2903,19 +3027,25 @@ async def _governance(
     org: str,
     namespace: str,
     found: list[KnowledgeSource],
-    syncs: Mapping[str, Mapping[str, str]] | None = None,
+    syncs: Mapping[str, Mapping[str, str]] | None,
+    *,
+    counted: bool,
 ) -> dict[str, GovernanceView]:
     """The governance view of each source that takes retention
     (`domain.retention_governed`), from its controls, acting changes, governance row, rules
     and sync state (`syncs`, the caller's read; read here when None): four statements and
     the namespace's retention, whatever the count. One admin check: every pending change
-    field and the rules show to an admin only."""
+    field and the rules show to an admin only. What the rows count is of every document,
+    so it goes only to a caller `counted` (`_counts_decided`); to any other caller the
+    views answer none of it."""
     from server.knowledge.app import source_controls  # it imports this module
 
     if not any(domain.retention_governed(s) for s in found):
         return {}
     admin = await source_controls.is_admin(org, namespace)
-    return await source_controls.governance_views(org, namespace, found, admin=admin, syncs=syncs)
+    return await source_controls.governance_views(
+        org, namespace, found, admin=admin, counted=counted, syncs=syncs
+    )
 
 
 def _fill_governance(
@@ -2925,13 +3055,16 @@ def _fill_governance(
 ) -> None:
     """The retention, window, reaction and exclusion rule fields of each source with a
     view, and a recording source's held store deletions in its sync block; a source whose
-    retention or rules cannot be read shows blocked."""
+    retention or rules cannot be read shows blocked. `counts_withheld` where the view's
+    counts were not made for the caller."""
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
         if view is None:
             continue
         for field, value in view.fields().items():
             setattr(entry, field, value)
+        if view.counts_withheld:
+            entry.counts_withheld = True
         if entry.sync is not None and view.store_deleted_held:
             entry.sync.store_deleted_held = view.store_deleted_held
         if view.unreadable and entry.sync is not None:
@@ -3079,28 +3212,24 @@ async def registered_source_ids(org: str, namespace: str, kind: str, *, limit: i
     return await store.registered_source_ids(org, namespace, kind, limit=limit)
 
 
-async def document_address(org: str, namespace: str, value: str) -> str | None:
-    """The address of the stored document `value` names (`document_addresses_in`); None
-    when it names none."""
-    return (await document_addresses_in(org, namespace, [value]))[value]
+async def document_address(
+    org: str, namespace: str, value: str, *, scope: LabelScope | None = None
+) -> str | None:
+    """The address of the stored document `value` names (`document_addresses_in`, a form
+    the label scope `scope` leaves out holding nothing); None when it names none."""
+    return (await document_addresses_in(org, namespace, [value], scope=scope))[value]
 
 
-async def document_addresses_in(
+async def document_address_forms(
     org: str, namespace: str, values: Sequence[str], *, src: KnowledgeSource | None = None
-) -> dict[str, str | None]:
-    """For each of `values`, keyed as given, the address of the stored document of the
-    namespace it names, live or a tombstone still in its restore window: the first of
-    its `source_links.document_addresses` that is one, else None. One value names one
-    document, and its forms come most likely first (the thread a Slack link points at
-    before its channel-day). With `src`, each form is read as `src` stores its copy
-    (`domain.stored_uri`: a mirrored source's, in its mirror, with its suffix). One
-    team-id read, only when a value is a Slack message link, and one head read over every
-    candidate."""
-    # in-body: restore's own imports reach this module
-    from server.knowledge.app import restore
-
+) -> dict[str, list[str]]:
+    """For each of `values`, keyed as given, the addresses it may name a document of the
+    namespace by, most likely first, each once (`source_links.document_addresses`; with
+    `src`, as `src` stores its copy). Read from the text and the namespace's Slack team
+    ids, one read of them only when a value is a Slack message link, and from no
+    document, so what is stored at any form changes nothing."""
     teams = await slack_team_ids(org, namespace) if any(map(is_slack_message_link, values)) else ()
-    candidates = {
+    return {
         v: list(
             dict.fromkeys(
                 domain.stored_uri(src, a) if src is not None else a
@@ -3109,21 +3238,73 @@ async def document_addresses_in(
         )
         for v in values
     }
-    heads = await document_state.head_facts(
-        org, namespace, {a for found in candidates.values() for a in found}
-    )
+
+
+async def document_addresses_in(
+    org: str,
+    namespace: str,
+    values: Sequence[str],
+    *,
+    src: KnowledgeSource | None = None,
+    scope: LabelScope | None = None,
+) -> dict[str, str | None]:
+    """For each of `values`, keyed as given, the address of the stored document of the
+    namespace it names, live or a tombstone still in its restore window: the first of
+    its forms (`document_address_forms`) that is one, else None. One value names one
+    document, and its forms come most likely first (the thread a Slack link points at
+    before its channel-day). With `src`, each form is read as `src` stores its copy
+    (`domain.stored_uri`: a mirrored source's, in its mirror, with its suffix). With
+    `scope`, the request's label scope of `namespace`, a form whose newest row it leaves
+    out holds nothing, as a form with no row, and so does one whose document a labelled
+    write moved into the derived shadow under a set the scope does not read: the
+    tombstone the move left under the namespace is judged by the shadow's row
+    (`documents.label_hidden` with `deleted_heads`). None reads every row. The reads are
+    `judged_document_addresses`'s."""
+    return (await judged_document_addresses(org, namespace, values, src=src, scope=scope))[0]
+
+
+async def judged_document_addresses(
+    org: str,
+    namespace: str,
+    values: Sequence[str],
+    *,
+    src: KnowledgeSource | None = None,
+    scope: LabelScope | None = None,
+) -> tuple[dict[str, str | None], set[str]]:
+    """`document_addresses_in`, and apart from it the forms among those it read that
+    `scope` hides (none without a scope): for a caller that also takes an address with a
+    row of any age unless the scope hides it (`legal_holds._validated`), and so reads each
+    form's labels once. One team-id read, only when a value is a Slack message link, then
+    a head read of every form, and with a scope a label read of every form under the
+    namespace and under its shadow, whatever the forms hold (none in an org that holds no
+    labelled row while the scope leaves no row of the namespace out, and of the namespace
+    alone in such an org while the scope leaves rows out): each one statement for each
+    list a parameter carries."""
+    # in-body: restore's own imports reach this module
+    from server.knowledge.app import restore
+
+    candidates = await document_address_forms(org, namespace, values, src=src)
+    addresses = sorted({a for found in candidates.values() for a in found})
+    heads = await document_state.head_facts(org, namespace, addresses)
+    hidden: set[str] = set()
+    if scope is not None:
+        with sequential_reads():  # where the last write is, as the heads are read
+            hidden = await documents_repo.label_hidden(
+                org, namespace, addresses, scope=scope, deleted_heads=True
+            )
     floor = utc_now() - restore.RESTORE_WINDOW
 
     def stored(address: str) -> bool:
         head = heads.get(address)
-        if head is None:
+        if head is None or address in hidden:
             return False
         if not head.deleted:
             return True
         deleted_at = as_aware_utc(head.superseded_at)
         return deleted_at is not None and deleted_at >= floor
 
-    return {v: next(filter(stored, found), None) for v, found in candidates.items()}
+    found = {v: next(filter(stored, forms), None) for v, forms in candidates.items()}
+    return found, hidden
 
 
 async def handle_knowledge_source_inspect(
@@ -3132,13 +3313,15 @@ async def handle_knowledge_source_inspect(
     from server.knowledge.app import slack_sources, tracker_sources  # they import this module
 
     plan = await _inspect_plan(input)
-    with private_work() if plan.marked else contextlib.nullcontext():
+    with fail_closed.private_answer(plan.marked):
         # The caller may have just updated the source: a replica behind that write would
         # answer its previous mining switch (in the row) or options (in the controls, below).
         with sequential_reads():
             src = await _source_or_404(input.org, input.namespace, input.name)
         caller = _Caller()
         viewer = _WorkerViewer(caller)
+        # Read and cached first, so its mark depends only on the token and the source named.
+        await viewer.admin_in(src.org, src.namespace)
         owned, details = await _source_access(src, caller)
         states = await _inspected_states(src, details)
         detail = _state_detail(states.get(src.name))
@@ -3146,12 +3329,23 @@ async def handle_knowledge_source_inspect(
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
         lists = await exclusion_store.read(src.org, src.namespace, [src.name])
         excluded = _exclusions(src, lists.get(src.name))
+        # One decision for every count of every document inspect makes: the governance
+        # view's, the turn times' and a namespace assignment's turn counts.
+        counted = await _counts_decided(
+            src.org,
+            src.namespace,
+            domain.retention_governed(src)
+            or (details and _turn_timed(src))
+            or copies_labelled(src),
+            op="knowledge.source.inspect",
+        )
         with sequential_reads():
             views, mining_raw = await _governed(
                 src.org,
                 src.namespace,
                 [src],
                 states if _inspect_reads_state(src, details) else None,
+                counted=counted,
                 op="knowledge.source.inspect",
             )
         seen = await source_items_view.read(
@@ -3244,6 +3438,7 @@ async def handle_knowledge_source_inspect(
             "knowledge.source.inspect", src.org, src.namespace, [(src.name, output.access_rule)]
         )
         await _fill_inspected_sync(src, output, detail)
+        _withhold_unserved([src], [output], counted)
         await _fill_revocations(
             src.org,
             src.namespace,
@@ -3280,8 +3475,9 @@ async def handle_knowledge_source_inspect(
             viewer,
             utc_now(),
             op="knowledge.source.inspect",
+            counted=counted,
         )
-        await _fill_documents(plan, src, output, owned=owned, details=details)
+        await _fill_documents(plan, src, output, owned=owned, details=details, counted=counted)
         if (
             src.credential_mode in ("shared", "crawl")
             and output.access_rule is not None
@@ -3298,7 +3494,9 @@ async def handle_knowledge_source_inspect(
         await _fill_controls(src, output, views, viewer)
         await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
-        await _fill_inspected_coverage(src, output, detail, viewer, details=details)
+        await _fill_inspected_coverage(
+            src, output, detail, viewer, details=details, counted=counted
+        )
         await _fill_overlaps(src, output, detail, details=details)
         await _fill_observed(src, output, viewer)
         return output
@@ -3307,11 +3505,14 @@ async def handle_knowledge_source_inspect(
 async def _fill_inspected_sync(
     src: KnowledgeSource, output: KnowledgeSourceInspectOutput, detail: dict[str, Any]
 ) -> None:
-    """Inspect's two reads of its sync block: the live copies a withheld source holds, and
-    the container past the health's bound longest."""
+    """What inspect adds to its sync block: the live copies a withheld source holds that
+    the caller's scope of the namespace serves (one statement, `count_assigned_copies`,
+    sent for a withheld source alone, after the scope's load) and the container past the
+    health's bound longest, worked out from `detail` with no read."""
     if output.sync.copies_withheld is not None:
+        labels = await label_scope.scope(src.org, [src.namespace])
         output.sync.copies_withheld = await store.count_assigned_copies(
-            src.org, src.namespace, src.source_id
+            src.org, src.namespace, src.source_id, labels=labels
         )
     if total := output.sync.containers_total:
         # Inspect serves no health: the bound is the one list judges by.
@@ -3422,12 +3623,15 @@ async def _fill_documents(
     *,
     owned: bool,
     details: bool,
+    counted: bool,
 ) -> None:
     """`output.documents` of `knowledge.source.inspect`: a mirrored source's titles the
     caller may read, with its permission evidence for an owner of a connected one, or the
     stored documents of a served source a read serves the caller (`_served_documents`),
-    with their item times and holds. Each names the class its title is read by: a served
-    document the class its row is read by (`fenced_class`), a mirrored one `imported`."""
+    with their item times and holds, and to a caller shown its details its turn times
+    (`_fill_turn_times`, counted only for a caller `counted`). Each names the class its
+    title is read by: a served document the class its row is read by (`fenced_class`), a
+    mirrored one `imported`."""
     if src.access == domain.MIRRORED_ACCESS and details:
         titles = await source_titles.collect(
             plan, src.namespace, limit=200, source_id=src.source_id
@@ -3457,7 +3661,7 @@ async def _fill_documents(
         docs = await _served_documents(src)
         held = await legal_holds.fill_sources(src.org, src.namespace, [output])
         uris = [str(d.get("source_uri") or "") for d in docs]
-        precisions = await _fill_turn_times(src, output, uris) if details else {}
+        precisions = await _fill_turn_times(src, output, uris, counted=counted) if details else {}
         output.documents = [
             KnowledgeSourceDocument(
                 source_uri=uri,
@@ -3483,11 +3687,16 @@ async def _served_documents(src: KnowledgeSource) -> list[dict[str, Any]]:
     (`store.source_documents`), less those a read leaves out for the caller: a source
     withheld past its deletion bound (`copy_freshness.served`) and a row the caller's label
     condition hides (`documents.label_hidden`). Every reader of the namespace calls
-    inspect, so it names no document a search would not serve them."""
+    inspect, so it names no document a search would not serve them. The documents read
+    takes every row under the source's tag whatever label columns it carries, so the
+    request holds its store figures back by the target's scope and the org before it
+    (`documents.judged_scope`)."""
+    scope = await documents_repo.judged_scope(src.org, src.namespace)
     docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
     uris = [str(d.get("source_uri") or "") for d in docs]
     served = await copy_freshness.served(src.org, src.namespace, uris)
-    kept = set(served) - await documents_repo.label_hidden(src.org, src.namespace, served)
+    hidden = await documents_repo.label_hidden(src.org, src.namespace, served, scope=scope)
+    kept = set(served) - hidden
     return [d for d, uri in zip(docs, uris, strict=True) if uri in kept]
 
 
@@ -3552,6 +3761,7 @@ async def _fill_inspected_coverage(
     viewer: _WorkerViewer,
     *,
     details: bool,
+    counted: bool,
 ) -> None:
     """Inspect's `progress`, `last_good_pass` and `unread` (with its sampled items) of
     `src`, from the sync-state `detail` the handler read (`_inspected_states`), with
@@ -3576,6 +3786,7 @@ async def _fill_inspected_coverage(
             viewer,
             op="knowledge.source.inspect",
             sync_block_shown={src.name} if _sync_block_shown(src, details) else (),
+            counted=counted,
             include_samples=True,
         )
 
@@ -3630,18 +3841,29 @@ async def _archive_imports(
     return await archive_import.jobs_for_inspect(src)
 
 
+def _turn_timed(src: KnowledgeSource) -> bool:
+    """Whether inspect counts `src`'s documents by their turn maps' precision
+    (`_fill_turn_times`): a served source whose documents get one."""
+    return domain.served(src) and domain.turn_mapped(src)
+
+
 async def _fill_turn_times(
-    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, uris: list[str]
+    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, uris: list[str], *, counted: bool
 ) -> dict[str, str]:
     """The source's meeting and chat documents by their turn maps' precision into
     `output` ({} when it holds none), and the precision of each of `uris`; nothing for a
     source whose documents get no turn map (`domain.turn_mapped`), so no count of
-    `pending` waits for a map nothing writes. A failed read leaves both empty."""
+    `pending` waits for a map nothing writes. The count takes every live document of the
+    source, so a caller not `counted` (`_counts_decided`) is answered {} with
+    `counts_withheld`, and it is not read; each of `uris` is a document the caller is
+    served. A failed read leaves both empty."""
     if not domain.turn_mapped(src):
         return {}
+    if not counted:
+        output.counts_withheld = True
     namespace, tag = domain.home(src)
     try:
-        counts = await discussion_turns.precision_counts(src.org, namespace, tag)
+        counts = await discussion_turns.precision_counts(src.org, namespace, tag) if counted else {}
         precisions = await discussion_turns.precisions_of(src.org, namespace, uris)
     except Exception as e:  # noqa: BLE001 — the turn times must not fail the source's inspect
         degradations.partial("knowledge.source.inspect", "turn_times_unread", e)
@@ -5152,13 +5374,14 @@ async def _set_profile(
     worker's own registration takes none: its items are its worker's. A preview answers
     the text of the items it lists, so it leaves a read receipt of each, at the revision
     it read, as a read of the items would (`records_receipts`), and it masks none of it,
-    so it is refused where a field class is hidden from the caller. An apply that changed
-    the profile of a source this build re-derives answers the backfill it starts, which
-    runs only where its copies live: none for a mirrored source in a namespace with no
-    live mirror, nor for an assigned one."""
+    so it is refused where a field class is hidden from the caller. A preview answers the
+    source's name and the preview, and nothing of its registration: the op's gate admits
+    a writer, and the registration is the admin's. An apply that changed the profile of a
+    source this build re-derives answers the backfill it starts, which runs only where
+    its copies live: none for a mirrored source in a namespace with no live mirror, nor
+    for an assigned one."""
     if not domain.is_assigned(src):
         _require_native(src)
-    registration = await card_update_registration(src)
     if input.dry_run:
         await field_masking.refuse_hidden(
             src.org, [src.namespace], "knowledge.source.update's profile preview"
@@ -5168,7 +5391,9 @@ async def _set_profile(
             return await source_profile.preview(src, sent)
 
         preview = await records_receipts()(dry_run)(input)
-        return KnowledgeSourceUpdateOutput(name=src.name, preview=preview, **registration)
+        return KnowledgeSourceUpdateOutput(name=src.name, preview=preview)
+    # Read before the apply: a registration that cannot be read fails with nothing stored.
+    registration = await card_update_registration(src)
     answer = await source_profile.apply(src, sent)
     derivation = None
     if answer.changed and domain.governed(src) and await item_links_write.home_of(src):
@@ -5421,7 +5646,10 @@ async def _update(
         and options == src.kind_options
         and config is None
     ):
-        return KnowledgeSourceUpdateOutput(name=src.name, **_registration_answer(src, links.value))
+        return KnowledgeSourceUpdateOutput(
+            name=src.name,
+            **_registration_answer(src, links.value, config_sent=input.config is not None),
+        )
     updated, change, registered = await _commit_update(
         src,
         input,
@@ -5440,11 +5668,20 @@ async def _update(
     boards_added, boards_removed = _boards_change(src, updated)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
-        added=change.added,
-        removed=change.removed,
-        probe=config.probe if config is not None else covered,
+        added=source_items_view.update_team_items(updated, change.added),
+        removed=source_items_view.update_team_items(updated, change.removed),
+        probe=source_items_view.update_probe(
+            updated, config.probe if config is not None else covered
+        ),
         notice=config.notice if config is not None else "",
-        **_registration_answer(updated, links.value),
+        # A switch alone is stored on the source as it is now (`_commit_update`), whose
+        # config another write may have replaced since this call read it.
+        **_registration_answer(
+            updated,
+            links.value,
+            config_sent=config is not None
+            or (input.config is not None and updated.config == src.config),
+        ),
         boards_added=boards_added,
         boards_removed=boards_removed,
         applied=registered.applied,
@@ -6403,12 +6640,21 @@ async def _set_worker_rate_budget(src: KnowledgeSource, budget: dict[str, Any]) 
             await _update_state(fresh, state, {rate_budget.DETAIL_KEY: budget or None})
 
 
-def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[str, Any]:
-    """What an update answers of the registration it leaves `src` with."""
+def _registration_answer(
+    src: KnowledgeSource, recording_links: bool, *, config_sent: bool = False
+) -> dict[str, Any]:
+    """What an update answers of the registration it leaves `src` with, a tracker source's
+    team items as `source_items_view.update_team_items` answers them. An update narrowed
+    to an audience answers the config without the people it names
+    (`recording_scope.PEOPLE_KEYS`) unless the call sent it (`config_sent`): the stored
+    config is then the one the call sent."""
+    config = domain.answered_config(src)
+    if reach.narrowed() and not config_sent:
+        config = recording_scope.without_people(config)
     return {
-        "items": src.items,
+        "items": source_items_view.update_team_items(src, src.items),
         "include": _answered_include(src),
-        "config": domain.answered_config(src),
+        "config": config,
         "repo": src.repo,
         **options_shown(src),
         "recording_links": recording_links,
@@ -6419,8 +6665,11 @@ async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
     """What a card update answers of the registration it leaves as it was: all of it for a
     shared source, whose details are the namespace's (`_source_access`), a chat source's
     channel items as list and inspect show them to the admin who sent it
-    (`source_items_view.update_view`); and only the repository of a connected, crawl or
-    worker source, whose details are its owner's, operator's or worker's."""
+    (`source_items_view.update_view`) and a tracker source's team items as
+    `source_items_view.update_team_items` answers them; and only the repository of a
+    connected, crawl or worker source, whose details are its owner's, operator's or
+    worker's. Its callers answer it only to a caller they asked for the source's admin
+    grant; a profile preview, which a writer may send, answers none of it."""
     if src.credential_mode != "shared" or domain.is_worker_source(src):
         return {"repo": src.repo}
     answer = _registration_answer(src, await recording_links_in_force(src))
@@ -7490,6 +7739,12 @@ async def handle_knowledge_source_remove(
 ) -> KnowledgeSourceRemoveOutput:
     name = _confirmed_removal_name(input)
     reason, requester = _removal_asked_by(input)
+    # Its reads and its counts take every copy, whatever the caller reads: decided before
+    # the first, by the label state alone.
+    await served_counts.held_back(input.org)
+    whole = await served_counts.counts_whole(
+        input.org, input.namespace, op="knowledge.source.remove"
+    )
     if input.delete_documents:
         from server.knowledge.app import source_rules  # it imports this module
 
@@ -7546,25 +7801,20 @@ async def handle_knowledge_source_remove(
                 # Before the retired row: the worker reads the change to remove every copy
                 # for good, and reads none as a restorable retirement.
                 at, change = await _write_removal_change(src, worker, reason, requester, stamp)
-            copies = await _removal_copies(src, stamp, worker=worker, queued=pending_delete)
+            copies = await _removal_copies(
+                src, stamp, worker=worker, queued=pending_delete, counted=whole
+            )
             retired = domain.retired(src, pending_delete)
             from server.knowledge.app.source_push import retire
 
             await retire(src)
             await _write_removed(retired, queued)
-            await _mark_removed(src, stamp)
-            await _drop_presenters(src)
-            await _drop_exclusions(src)
-            await _drop_audits(src.org, src.namespace, [src])
-            await catalog_admin.blank_card(src)
-            unsettled = await _drop_governance(src.org, src.namespace, [src])
-            if src.kind in ARCHIVE_KINDS:
-                await _end_import_jobs(src)
+            unsettled = await _drop_removed_state(src, stamp)
             await _retract_late_links(src)  # last: a slow pass costs no other step
     # After the lease: candidates are paged, and a failure leaves them to governance.
     await _cancel_candidates(src, unsettled.get(src.name, []))
     catalog_admin.start_index(src)
-    withheld = src.access in domain.MIRROR_ACCESS
+    mirrored = src.access in domain.MIRROR_ACCESS
     if change is not None:
         # Outside the sources lease: the change is written and the row inactive, so the
         # worker removes whatever this request's bound leaves.
@@ -7576,27 +7826,58 @@ async def handle_knowledge_source_remove(
 
         note_budget_shape("assigned")  # the request retires copies before it answers
         pending = await retire_removed(src)
-    return KnowledgeSourceRemoveOutput(
-        name=src.name,
-        documents_pending=0 if withheld else pending,
-        documents_on_hold=on_hold,
-        copies=copies,
-        documents_withheld=withheld and change is not None,
-        change_id=change.change_id if change is not None else "",
+    # The copies are never counted for a mirror's removal for good, and are answered only
+    # to a caller whose labels hide none of them; the audit row records them whoever the
+    # caller (`served_counts.answered`).
+    counted = not (mirrored and change is not None)
+    out = served_counts.answered(
+        KnowledgeSourceRemoveOutput(
+            name=src.name,
+            documents_pending=(0 if mirrored else pending) if counted else None,
+            documents_on_hold=on_hold if counted else None,
+            copies=copies,
+            documents_withheld=not counted,
+            change_id=change.change_id if change is not None else "",
+        )
     )
+    if whole:
+        return out
+    return out.model_copy(
+        update={"documents_pending": None, "documents_on_hold": None, "documents_withheld": True}
+    )
+
+
+async def _drop_removed_state(src: KnowledgeSource, at: datetime) -> dict[str, list[str]]:
+    """Under the sources lease, once the registry row of `src` is retired: the removal's
+    mark at `at` (`_mark_removed`), then what the source leaves goes with it, in order:
+    its presenters, its exclusion list, its extractor audits, its catalog card, its
+    governance (`_drop_governance`, whose unsettled check ids it answers) and a chat
+    archive's open import jobs."""
+    await _mark_removed(src, at)
+    await _drop_presenters(src)
+    await _drop_exclusions(src)
+    await _drop_audits(src.org, src.namespace, [src])
+    await catalog_admin.blank_card(src)
+    unsettled = await _drop_governance(src.org, src.namespace, [src])
+    if src.kind in ARCHIVE_KINDS:
+        await _end_import_jobs(src)
+    return unsettled
 
 
 # `copies` of a removal that queued the purge of a rolling source's copies.
 _PURGING = "purging"
 
 
-async def _removal_copies(src: KnowledgeSource, at: datetime, *, worker: bool, queued: bool) -> str:
+async def _removal_copies(
+    src: KnowledgeSource, at: datetime, *, worker: bool, queued: bool, counted: bool
+) -> str:
     """A removal's `copies`: `purging` once it queued the purge of a rolling source's
-    copies, else a worker source's word ("" for any other source). Called before the row
-    is retired, the last time the source's mode reads as it was."""
+    copies, else a worker source's word ("" for any other source), the word of a source
+    that holds copies when the caller is not `counted` (`_removed_copies`). Called before
+    the row is retired, the last time the source's mode reads as it was."""
     if await _queue_rolling_purge(src, at):
         return _PURGING
-    return await _removed_copies(src, queued=queued) if worker else ""
+    return await _removed_copies(src, queued=queued, counted=counted) if worker else ""
 
 
 async def _queue_rolling_purge(src: KnowledgeSource, at: datetime) -> bool:
@@ -7879,22 +8160,40 @@ async def _copies_for_good(
         return at, await store.count_documents(src.org, *domain.home(at))
 
 
-async def _removed_copies(src: KnowledgeSource, *, queued: bool) -> str:
+async def _removed_copies(src: KnowledgeSource, *, queued: bool, counted: bool) -> str:
     """`copies` of a removed worker source: `retiring` when it holds a stored copy,
     `none` otherwise. The caller holds the sources lease and reads this before the
     retirement runs. An assigned source's copies are counted in its namespace; a mirrored
     one's, and a source worker's registration's, in the mirror its retirement was queued
-    under (`queued`), and a `live` one or a namespace without a mirror stores none."""
+    under (`queued`), and a `live` one or a namespace without a mirror stores none. A
+    caller who is not `counted`, whose labels may hide a copy, is answered `retiring`
+    wherever copies are counted, with no count read: `none` would tell that no hidden
+    copy was there."""
     from server.knowledge.app.mirrors import live_mirror
 
     with sequential_reads():
         if domain.is_assigned(src) and src.access == domain.NAMESPACE_ACCESS:
+            if not counted:
+                return "retiring"
             held = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
         elif queued and (mirror := await live_mirror(src.org, src.namespace)):
+            if not counted:
+                return "retiring"
             held = await store.count_documents(src.org, mirror, domain.source_id_tag(src.source_id))
         else:
             held = 0
     return "retiring" if held else "none"
+
+
+async def served_copies(src: KnowledgeSource, home: str) -> int:
+    """How many live copies of the assigned source `src` stored at `home` an answer to the
+    caller counts: in the namespace itself, those the caller's scope of it serves
+    (`store.count_assigned_copies` with `labels`), since a copy there carries its upload's
+    label, which can hold a removal entry the caller does not hold; in a mirror, whose
+    copies carry no label and are read through their own lists, every one, with no scope
+    read. A count that decides what happens to the copies counts every one itself."""
+    labels = await label_scope.scope(src.org, [home]) if home == src.namespace else None
+    return await store.count_assigned_copies(src.org, home, src.source_id, labels=labels)
 
 
 async def _drop_presenters(src: KnowledgeSource) -> None:
@@ -8941,8 +9240,9 @@ def _added_switch(input: KnowledgeSourceAddInput, response: Mapping[str, Any]) -
 
 
 def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> dict[str, Any]:
-    """What an add's audit row records: the source as stored, never the
-    credential. `loom.audit_log` outlives the source and must hold no secret."""
+    """What an add's audit row records: the source as stored, its items as
+    `source_items_view.audit_items` names them, never the credential. `loom.audit_log`
+    outlives the source and must hold no secret."""
     tier = {**({} if input.tier is None else {"tier": input.tier}), **_override_audit()}
     if input.credential_mode == "crawl":
         return {
@@ -8972,7 +9272,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "namespace": input.namespace,
         "name": response["name"],
         "kind": response["kind"],
-        "items": response["items"],
+        "items": source_items_view.audit_items(response, "items"),
         "include": response["include"],
         "config": response["config"],
         "mine_decisions": _added_switch(input, response),
@@ -9026,7 +9326,8 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
 
 
 def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any) -> dict[str, Any]:
-    """Which source changed and the items added and removed, never the credential."""
+    """Which source changed and the items added and removed
+    (`source_items_view.audit_items`), never the credential."""
     if input.derivation is not None:  # sent alone (`_require_derivation_alone`)
         return {
             "org": input.org,
@@ -9107,8 +9408,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         "org": input.org,
         "namespace": input.namespace,
         "name": response["name"],
-        "added": response["added"],
-        "removed": response["removed"],
+        "added": source_items_view.audit_items(response, "added"),
+        "removed": source_items_view.audit_items(response, "removed"),
         "include": response["include"] if input.include is not None else None,
         "mine_decisions": input.mine_decisions,
         **({} if input.recording_links is None else {"recording_links": input.recording_links}),
@@ -9145,8 +9446,12 @@ def _terms_audit(sent: Mapping[str, Any] | None) -> dict[str, Any]:
 def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any) -> dict[str, Any]:
     """Which source was removed and, for a removal with its documents, why, the requester
     sent (`audit_requester`: a principal, or an email address's keyed hash), what is left
-    and the change that records it, which holds the requester in full. A mirrored source's
-    count is withheld."""
+    and the change that records it, which holds the requester in full and the copies
+    found. The counts are those of the answer before they were cut for its caller
+    (`served_counts.whole`), null for a mirror's removal for good, which counts none, with
+    the lapsed removal entries they were decided under (`served_counts.labels`): each
+    reader of the namespace's audit is served them where its labels hide no copy they
+    count (`served_counts.audit_subject`)."""
     subject: dict[str, Any] = {
         "org": input.org,
         "namespace": input.namespace,
@@ -9155,12 +9460,14 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     }
     if not input.delete_documents:
         return subject
-    withheld = bool(response.get("documents_withheld"))
+    answer = served_counts.whole(response)
+    withheld = bool(answer.get("documents_withheld"))
     return subject | {
         "reason": input.reason or "privacy",
         **audit_requester(input.org, input.namespace, input.requester),
-        "documents_pending": None if withheld else response.get("documents_pending", 0),
-        "documents_on_hold": response.get("documents_on_hold", 0),
+        "documents_pending": None if withheld else answer.get("documents_pending", 0),
+        "documents_on_hold": None if withheld else answer.get("documents_on_hold", 0),
+        LABELS_FIELD: served_counts.labels(),
         "change_id": response.get("change_id", ""),
     }
 
@@ -9178,6 +9485,7 @@ __all__ = [
     "deactivate_namespace_sources",
     "document_address",
     "document_addresses_in",
+    "judged_document_addresses",
     "failing_sources",
     "held_partition_sources",
     "mark_removal_done",

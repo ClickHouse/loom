@@ -14,7 +14,8 @@ replays (`Reader`):
   did not see its heads could have run since, so the replay ends each of its versions whose
   head is an erased user's with an `erased` head, and writes `<erased>` in a person column
   that names the erased user, as the erasure's step would have (`erasure_heads`): the
-  version answers as missing and never serves;
+  version answers as missing and never serves. As that step, the restore skips a document an
+  active legal hold names and writes its `hold_waits` rows instead;
 - the `withdrawn` heads a closing row holds, which the next holder wrote to end a batch
   that did not land.
 
@@ -36,7 +37,9 @@ again inserts the same rows in the same order, which leaves each key's newest.
 then rebuilds each holder's row with its count of code rows
 (`vector_codes.rebuild_bitmaps`), which a row inserted twice would have summed twice.
 `embed_queue` rows go in whole too: the writer sets their `ins_time`, which their key holds,
-so a copy in the backup is the same row and the table folds the two.
+so a copy in the backup is the same row and the table folds the two. So do the rows of the
+per-document tables a ReplacingMergeTree keeps by their own `version`: the table keeps each
+key's row of the highest version, whatever order they arrive in.
 `term_df` and `metering` deltas are not replayed: a backup copies a sum and the rows it
 counts at different times, and a sum has no key to cut by, so the restore recounts each
 namespace's `term_df` from its postings and its counts of chunks without a vector from its
@@ -49,7 +52,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Final, Protocol
 from uuid import UUID
 
@@ -57,6 +60,7 @@ from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.content_batch import StoredHead
+from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.memory.domain.trust import principal_subject
 
 BATCH: Final = "batch"
@@ -66,7 +70,8 @@ CLOSING: Final = "closing"
 KEY: Final = "key"  # a MergeTree table: a row whose key the table does not hold
 HEAD: Final = "head"  # `heads`: a row whose key and head version the table does not hold
 NEWEST: Final = "newest"  # versioned by insert time: each key's newest logged row
-WHOLE: Final = "whole"  # every row: bitmaps that only union, rows keyed by their own time
+# every row: bitmaps that only union, rows keyed by their own time or replaced by version
+WHOLE: Final = "whole"
 
 
 @dataclass(frozen=True)
@@ -91,6 +96,9 @@ class Table:
 _IDS: Final = ("org_id", "ns_id")
 _DOC: Final = (("doc_key",), "FixedString(16)")
 _VERSION: Final = (("content_version",), "UInt64")
+# The key of both posting tables, and the prefix of it a presence read filters by.
+_POSTING_KEY: Final = (*_IDS, "term", "level", "doc_key8", "content_version", "chunk")
+_POSTING: Final = (("term", "level", "doc_key8"), "Tuple(UInt64, UInt16, UInt64)")
 
 
 def _table(
@@ -108,17 +116,19 @@ TABLES: Final[Mapping[str, Table]] = {
         _table("segments", ("content_version", *_IDS, "doc_key", "chunk"), KEY, _VERSION),
         _table("vectors", ("content_version", *_IDS, "doc_key", "chunk", "model"), KEY, _VERSION),
         _table("chunk_terms", ("content_version", *_IDS, "doc_key", "chunk"), KEY, _VERSION),
-        _table(
-            "postings",
-            (*_IDS, "term", "level", "doc_key8", "content_version", "chunk"),
-            KEY,
-            (("term", "level", "doc_key8"), "Tuple(UInt64, UInt16, UInt64)"),
+        *(_table(t, _POSTING_KEY, KEY, _POSTING) for t in POSTING_TABLES),
+        _table("dataset_rows", (*_IDS, *cb.PER_DOCUMENT["dataset_rows"]), KEY, _DOC),
+        # The per-document tables a ReplacingMergeTree keeps by their row's `version`.
+        *(
+            _table(t, (*_IDS, *key), WHOLE)
+            for t, key in cb.PER_DOCUMENT.items()
+            if t not in ("dataset_rows", "document_mark_events")
         ),
         _table(
-            "dataset_rows",
-            (*_IDS, "doc_key", "content_version", "dataset_id", "snapshot_id", "row_id"),
+            "document_mark_events",
+            (*_IDS, *cb.PER_DOCUMENT["document_mark_events"]),
             KEY,
-            _DOC,
+            (("repo_id",), "String"),
         ),
         _table(
             "embed_queue",
@@ -241,39 +251,41 @@ def unknown_since(found: Sequence[Batch]) -> datetime | None:
 
 
 @dataclass(frozen=True)
-class Erased:
-    """The user erasures that may have run after a batch of unknown outcome was logged:
-    the users whose versions they end, as `heads.user_id` holds them, and every spelling of
-    theirs they scrub from a person column, lower-cased."""
+class Erasure:
+    """A user erasure that may have run after a batch of unknown outcome was logged: its
+    ledger id, the user whose versions it ends, as `heads.user_id` holds them, and every
+    spelling of theirs it scrubs from a person column, lower-cased."""
 
-    users: frozenset[str] = frozenset()
-    names: frozenset[str] = frozenset()
+    id: UUID
+    user: str
+    names: frozenset[str]
 
 
-def erasure_heads(found: Sequence[Batch], erased: Erased, version: int) -> list[dict[str, Any]]:
-    """The heads the erasures `erased` would have written over the versions of each batch
-    of `found` whose outcome is unknown, at head version `version`, above the batch's: an
-    `erased` head for a version whose head is an erased user's, and for another version
-    whose head names an erased user, a head row with `<erased>` in those columns. A batch a
-    record names gets none."""
-    out: dict[tuple[bytes, int], dict[str, Any]] = {}
+def erasure_heads(
+    found: Sequence[Batch], erasures: Sequence[Erasure], version: int
+) -> list[tuple[dict[str, Any], list[Erasure]]]:
+    """The heads the erasures `erasures` would have written over the versions of each batch
+    of `found` whose outcome is unknown, at head version `version`, above the batch's, each
+    with the erasures that reach its version: an `erased` head for a version whose head is
+    an erased user's, and for another version whose head names an erased user, a head row
+    with `<erased>` in those columns. A batch a record names gets none."""
+    out: dict[tuple[bytes, int], tuple[dict[str, Any], list[Erasure]]] = {}
     for b in found:
         if b.recorded:
             continue
         for row in b.rows.get("heads", ()):
-            at = {**row, "head_version": version}
-            if str(row.get("user_id", "")) in erased.users:
-                out[cb.version_of(row)] = cb.head_row(
-                    {**at, "state": "erased", **cb.ERASED_COLUMNS}
-                )
+            user = str(row.get("user_id", ""))
+            person = {c: principal_subject(str(row.get(c, ""))).lower() for c in cb.PERSON_COLUMNS}
+            by = [e for e in erasures if e.user == user or not e.names.isdisjoint(person.values())]
+            if not by:
                 continue
-            named = [
-                c
-                for c in cb.PERSON_COLUMNS
-                if principal_subject(str(row.get(c, ""))).lower() in erased.names
-            ]
-            if named:
-                out[cb.version_of(row)] = cb.head_row({**at, **dict.fromkeys(named, ERASED)})
+            at = {**row, "head_version": version}
+            if any(e.user == user for e in by):
+                head = cb.head_row({**at, "state": "erased", **cb.ERASED_COLUMNS})
+            else:
+                names = frozenset().union(*(e.names for e in by))
+                head = cb.head_row({**at, **{c: ERASED for c, n in person.items() if n in names}})
+            out[cb.version_of(row)] = (head, by)
     return list(out.values())
 
 
@@ -288,6 +300,8 @@ def _text(value: Any) -> str:
         return value.encode().hex().upper()
     if isinstance(value, UUID | int):
         return str(value).encode().hex().upper()
+    if isinstance(value, date):
+        return value.isoformat().encode().hex().upper()
     raise TypeError(f"a key column holds a {type(value).__name__}")
 
 
@@ -400,7 +414,7 @@ __all__ = [
     "TABLES",
     "WHOLE",
     "Batch",
-    "Erased",
+    "Erasure",
     "LogRow",
     "Reader",
     "Table",

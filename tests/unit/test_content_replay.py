@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.erasure.domain.scopes import ERASED
+from server.erasure.store.census import CONTENT_MOVED
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_replay as replay
 from server.knowledge.domain.access_groups import GROUP_ZERO
@@ -28,6 +29,8 @@ DOC_A = bytes(range(16))
 DOC_B = bytes(range(1, 17))
 WIDE = b"w" * 16
 NARROW = b"n" * 16
+# A user erasure of bob, spelled as his step folds his names.
+BOBS = replay.Erasure(uuid.UUID(int=1), "bob", frozenset({"bob"}))
 
 
 def _head(doc: bytes, version: int, hv: int, state: str = "live", **row: Any) -> dict[str, Any]:
@@ -67,7 +70,7 @@ def _log(
     hv = cb.head_version(epoch, batch)
     if rows is None:
         rows = {"heads": [_head(DOC_A, hv, hv)]} if kind == replay.BATCH else {}
-    return Log(7, 9, 0, hv, kind, prev_landed, cb.payload(rows), written)
+    return Log(7, 9, "acme", 0, hv, kind, prev_landed, cb.payload(rows), written)
 
 
 def _versions(found: list[replay.Batch]) -> list[int]:
@@ -213,6 +216,20 @@ def test_a_logged_batch_comes_back_as_inserted() -> None:
     assert found[0].size == len(logged.payload) > 0
 
 
+def test_a_logged_batchs_pair_rows_come_back_as_inserted_and_replay_by_their_key() -> None:
+    hv = cb.head_version(1, 1)
+    posting = {"org_id": 7, "ns_id": 9, "term": 3, "level": 1, "doc_key8": 99}
+    posting |= {"content_version": hv, "chunk": 0, "term_count": 2, "hidden_passage": 0}
+    pair = {**posting, "term": 4}
+    rows = {"postings": [posting], "pair_postings": [pair], "heads": [_head(DOC_A, hv, hv)]}
+    found = replay.batches([_log(1, 1, rows=rows), _log(1, 1, replay.CLOSING)])
+    assert found[0].rows["pair_postings"] == [pair]
+    pairs = replay.TABLES["pair_postings"]
+    assert replay.candidates(pairs, found) == [pair]
+    assert replay.missing(pairs, [pair], {replay.present_key(pairs, posting)}) == [pair]
+    assert replay.missing(pairs, [pair], {replay.present_key(pairs, pair)}) == []
+
+
 # -- what a restored table lacks ----------------------------------------------------------
 
 
@@ -233,6 +250,55 @@ def test_each_replayed_tables_key_is_its_sort_key() -> None:
 def test_every_table_a_batch_logs_is_replayed_or_named() -> None:
     logged = set(cb.INSERT_ORDER) - cb.NOT_LOGGED
     assert logged == set(replay.TABLES) | replay.NOT_REPLAYED
+
+
+def test_every_per_document_table_a_shard_holds_is_carried_and_replayed() -> None:
+    """Each cell table whose rows of a content document move to its shard is one a batch
+    carries, with the version columns the writer fills in, and replays by its key."""
+    assert set(cb.PER_DOCUMENT) == set(CONTENT_MOVED)
+    for table in cb.PER_DOCUMENT:
+        assert cb.CARRIED[table] == ("doc_key", "content_version"), table
+        assert table in replay.TABLES and table in cb.BEFORE_HEADS, table
+
+
+def test_a_per_document_tables_sealed_columns_hold_the_text_a_seal_gives() -> None:
+    """The writer seals each `*_enc` column of a per-document row into the text
+    `content_seal.seal` gives, so each such column of the schema is a String."""
+    text = (ROOT / "schemas/content_schema.sql").read_text()
+    for m in re.finditer(r"CREATE TABLE (\w+)\n\((.*?)\n\)\nENGINE", text, re.S):
+        if m[1] in cb.PER_DOCUMENT:
+            for column in re.findall(r"`(\w+)`", m[2]):
+                sealed = column.endswith(cb.SEALED_SUFFIX)
+                assert not sealed or re.search(rf"`{column}` String", m[2]), column
+
+
+def test_a_per_document_table_replaced_by_version_gets_every_logged_row() -> None:
+    """The table keeps each key's row of the highest `version`, whatever the order the rows
+    arrive in: a later batch's lower version goes in beside the higher one, which stays."""
+    table = replay.TABLES["document_parses"]
+    higher = {"org_id": 7, "ns_id": 9, "doc_key": DOC_A, "version": 5, "parser": "new"}
+    lower = {**higher, "version": 3, "parser": "old"}
+    batches = [
+        replay.Batch(1, {"document_parses": [higher]}),
+        replay.Batch(2, {table.name: [lower]}),
+    ]
+    rows = replay.candidates(table, batches)
+    assert rows == [higher, lower]
+    assert replay.missing(table, rows, set()) == [higher, lower]
+
+
+def test_a_mark_events_row_is_found_by_its_day() -> None:
+    table = replay.TABLES["document_mark_events"]
+    row = {
+        "org_id": 7,
+        "ns_id": 9,
+        "repo_id": "r",
+        "day": date(2026, 1, 2),
+        "doc_key": DOC_A,
+        "mark_id": uuid.UUID(int=1),
+    }
+    assert replay.present_key(table, row)[3] == b"2026-01-02".hex().upper()
+    assert replay.missing(table, [row], {replay.present_key(table, row)}) == []
 
 
 def test_a_merge_tree_row_is_inserted_only_when_its_key_is_missing() -> None:
@@ -361,36 +427,37 @@ def test_an_erased_users_version_of_an_unknown_batch_is_ended() -> None:
     theirs = _head(DOC_A, hv, hv, user_id="bob", title="secret")
     found = replay.batches([_log(1, 2, rows={"heads": [theirs]})])
     at = cb.head_version(2, 0)
-    heads = replay.erasure_heads(found, replay.Erased(frozenset({"bob"})), at)
+    heads = replay.erasure_heads(found, [BOBS], at)
     assert len(heads) == 1
-    ended = heads[0]
+    ended, by = heads[0]
     assert (ended["state"], ended["head_version"], ended["title"]) == ("erased", at, "")
     assert ended["access_group"] == GROUP_ZERO and ended["user_id"] == "-"
     assert cb.version_of(ended) == (DOC_A, hv)
+    assert by == [BOBS]
 
 
 def test_an_erased_person_named_on_an_unknown_batch_is_scrubbed() -> None:
     hv = cb.head_version(1, 2)
     named = _head(DOC_A, hv, hv, published_by="human:Bob", protected_by="human:ann")
     found = replay.batches([_log(1, 2, rows={"heads": [named]})])
-    erased = replay.Erased(names=frozenset({"bob"}))
-    (head,) = replay.erasure_heads(found, erased, cb.head_version(2, 0))
+    # Cy's erasure spells no one the head names: it does not reach the version.
+    cys = replay.Erasure(uuid.UUID(int=2), "cy", frozenset({"cy"}))
+    ((head, by),) = replay.erasure_heads(found, [BOBS, cys], cb.head_version(2, 0))
     assert head["state"] == "live"
     assert (head["published_by"], head["protected_by"]) == (ERASED, "human:ann")
+    assert by == [BOBS]
 
 
 def test_a_batch_a_record_names_gets_no_erasure_head() -> None:
     hv = cb.head_version(1, 1)
     theirs = _head(DOC_A, hv, hv, user_id="bob")
     found = replay.batches([_log(1, 1, rows={"heads": [theirs]}), _log(1, 1, replay.CLOSING)])
-    erased = replay.Erased(frozenset({"bob"}), frozenset({"bob"}))
-    assert replay.erasure_heads(found, erased, cb.head_version(2, 0)) == []
+    assert replay.erasure_heads(found, [BOBS], cb.head_version(2, 0)) == []
 
 
 def test_another_users_version_of_an_unknown_batch_is_kept() -> None:
     found = replay.batches([_log(1, 2)])
-    erased = replay.Erased(frozenset({"bob"}), frozenset({"bob"}))
-    assert replay.erasure_heads(found, erased, cb.head_version(2, 0)) == []
+    assert replay.erasure_heads(found, [BOBS], cb.head_version(2, 0)) == []
 
 
 def test_unknown_since_is_the_earliest_unknown_batchs_log_time() -> None:

@@ -427,7 +427,7 @@ jobs:
           done
           uvx --python "$PYTHON_VERSION" --from "$coverage_package" coverage lcov -o "$RUNNER_TEMP/python.lcov"
       - name: Report Python changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@a8d3c1ed71c9087e4bdc6d2aedd9ee97f0cae379
         with:
           component: Python server and SDK
           report: ${{ runner.temp }}/python.lcov
@@ -1107,7 +1107,7 @@ jobs:
       - name: Collect dashboard unit coverage
         run: npm run test -- --coverage --testTimeout=10000
       - name: Report dashboard changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@a8d3c1ed71c9087e4bdc6d2aedd9ee97f0cae379
         with:
           component: Dashboard
           working-directory: frontend
@@ -1174,7 +1174,8 @@ jobs:
     # steps after it, about 10. Its TypeScript, AutoGen and CrewAI recall steps, the first
     # of which also runs the TypeScript SDK's read for an audience, add about 5 to those,
     # each under a limit of its own (8 and 10 minutes, 18 together).
-    timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 60 }}
+    # A busy runner reached 88% of a numbered part in an hour.
+    timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 75 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1460,7 +1461,7 @@ jobs:
           SHARD_PART: ${{ matrix.part }}
           LOOM_TEST_SHARD: ${{ matrix.part }}/20
         run: >-
-          pytest tests/integration -q --durations=20 -m "not undeclared"
+          pytest tests/integration -v --durations=20 -m "not undeclared"
           --ignore=tests/integration/test_mirror_checked_search_http.py
           --ignore=tests/integration/test_mirror_checked_list_http.py
           --ignore=tests/integration/test_per_item_reads.py
@@ -1734,9 +1735,16 @@ jobs:
       # make a mirror, and the server with mirrored sources on sets it at its boot, on the
       # same database), so that server refuses a session-content call that declares
       # nothing: a builder that loses its declaration fails here.
-      - name: Install Rust for live SDK contracts
+      # Compile before starting the five-minute clock for the live requests.
+      - name: Build the Rust SDK live tests
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
-        run: rustup toolchain install stable --profile minimal
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo test --manifest-path sdk/rust/Cargo.toml --test live --test live_identity --features blocking --no-run
       - name: Rust SDK live contracts (auth on)
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
         timeout-minutes: 6
@@ -1744,6 +1752,8 @@ jobs:
           LOOM_AUTH_REQUIRED: "true"
           LOOM_BASE_URL: http://localhost:7778
           RUSTUP_TOOLCHAIN: stable
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
         run: pytest -q tests/integration/_rust_sdk_ci.py
       # LangChain's knowledge retriever over the mirrored copy of the per-item recall cases,
       # and its memory retriever over the rows drawn from a copy, served in this process,
@@ -1862,12 +1872,8 @@ jobs:
       - name: analyzer statement corpus
         if: matrix.part == 'isolation' && steps.migrate.outcome == 'success' && !cancelled()
         run: pytest tests/analyzer -q
-      # CrewAI's memory recall over the rows drawn from a copy, served in this process on a
-      # loopback port to a SyncAgent that runs its own loop. The crewai extra installs beside
-      # the server with uv.lock's versions as constraints, so a resolution that would change
-      # a package of the server's environment fails the step. It adds packages no other step
-      # should see, so this step comes last. The import check comes first: without the extra
-      # the case would skip, not fail.
+      # CrewAI and the server require different versions of httpx. Only the client
+      # interpreter sees the extra. Fail the step if that interpreter cannot import it.
       - name: CrewAI memory recall per-item reads (auth on)
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
         timeout-minutes: 10
@@ -1875,13 +1881,11 @@ jobs:
           LOOM_AUTH_REQUIRED: "true"
           LOOM_BASE_URL: http://localhost:7778
           CREWAI_DISABLE_TELEMETRY: "true"
+          LOOM_CREWAI_CLIENT: ${{ runner.temp }}/loom-crewai-client
         run: |
-          uv export --frozen --no-hashes --no-emit-project --extra dev --extra code \
-            -o "$RUNNER_TEMP/server-locked.txt"
           uv pip install --python "$PWD/.venv/bin/python" \
-            --constraints "$RUNNER_TEMP/server-locked.txt" \
-            -r <(python scripts/gates/sdk_extra_requirements.py crewai)
-          python -c 'import crewai.memory.unified_memory'
+            --target "$LOOM_CREWAI_CLIENT" './sdk/python[crewai]'
+          PYTHONPATH="$LOOM_CREWAI_CLIENT" python -S -P -c 'import crewai.memory.unified_memory, loom.integrations.crewai'
           pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_crew_s_memory_recall_reads_as_the_client_asks
       - name: Upload server log on failure
         if: failure()
@@ -1907,10 +1911,8 @@ jobs:
     name: pytest integration on the oldest ClickHouse release
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # About 2 minutes of setup and 17 to 20 of pytest, of which the vector index read
-    # cases wait about 150 s (tests/integration/test_vector_index_read.py); a slow runner
-    # takes more.
-    timeout-minutes: 30
+    # One runner executes every marked case, including the vector index waits.
+    timeout-minutes: 75
     # The posture of the integration job's numbered parts on the other release:
     # tests/unit/test_ci_clickhouse_pin.py holds the two envs equal but for the image.
     env:
@@ -2058,8 +2060,9 @@ jobs:
     runs-on: ubuntu-latest
     # tests/unit/test_test_shards.py holds a storage part's files to the minutes of the
     # seconds in tests/shard_weights_postgres.json that end inside this limit (`_FIT`, with
-    # its arithmetic). The isolation profile shares the job and its limit.
-    timeout-minutes: 120
+    # its arithmetic). A storage part can take 88 minutes before the reconcile
+    # drills, which take about 55 minutes against the rows that part left.
+    timeout-minutes: ${{ matrix.profile == 'isolation' && 120 || 150 }}
     strategy:
       fail-fast: false
       matrix:
@@ -2275,6 +2278,7 @@ jobs:
           tests/integration/test_run_read_items_pg.py
           tests/integration/test_label_sets_pg.py
           tests/integration/test_doctor_rollback_pg.py
+          tests/integration/test_namespace_rollback_resend.py
           tests/integration/test_label_item_upkeep_pg.py
           tests/integration/test_publication_holder_recheck.py
           tests/integration/test_namespace_invites_pg.py
@@ -2290,6 +2294,7 @@ jobs:
           tests/integration/test_org_identity_ch.py::test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
           tests/integration/test_org_identity_ch.py::test_under_postgres_a_retirement_leaves_an_alias_rewritten_since_its_pick
           tests/integration/test_mail_guard_probes.py::test_under_the_postgres_authority_each_person_store_is_read_on_its_head
+          tests/integration/test_memory_records_roundtrip.py::test_a_rewritten_record_reads_back_under_the_postgres_authority
           tests/integration/test_grant_cache_spellings.py
           tests/integration/test_grants_resolve.py
           tests/integration/test_grant_field_classes.py
@@ -2568,6 +2573,8 @@ jobs:
           tests/integration/test_org_delete_content_pg.py
           tests/integration/test_content_backups_pg.py
           tests/integration/test_content_restore_pg.py
+          tests/integration/test_content_move_pg.py
+          tests/integration/test_cell_move_content_pg.py
           tests/integration/test_content_metering_pg.py
           tests/integration/test_permission_feeds_pg.py
           tests/integration/test_vector_training_pg.py
@@ -2575,9 +2582,11 @@ jobs:
           tests/integration/test_org_lists_pg.py
           tests/integration/test_content_search_pg.py
           tests/integration/test_bench_content_scale_pg.py
+          tests/integration/test_bench_content_scale_suites_pg.py
           tests/integration/test_shard_reads_pg.py
           tests/integration/test_shard_sync_pg.py
           tests/integration/test_content_cutover_pg.py
+          tests/integration/test_content_documents_pg.py
           tests/integration/test_recall_check_pg.py
           tests/integration/test_content_vectors_shard.py
           tests/integration/test_embed_drain_pg.py
@@ -2595,6 +2604,7 @@ jobs:
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py
           tests/integration/test_org_model_calls_pg.py
+          tests/integration/test_org_embedding_endpoint_pg.py
           tests/integration/test_namespace_types_pg.py
           tests/integration/test_org_retention_pg.py
           tests/integration/test_instances_pg.py
@@ -3105,6 +3115,9 @@ jobs:
       LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       # The caller the acting-for and ceiling cases send as, as the integration jobs trust it.
       LOOM_TRUSTED_CALLERS: gateway
+      # Delegation on: the leakage file's delegated read case reads as a person through a
+      # bot's delegation token, which a server with delegation off refuses.
+      LOOM_AUTH_DELEGATION_ENABLED: "true"
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777
@@ -3188,9 +3201,12 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
+      # `-rfEs --no-fold-skipped`: the short summary names each failed, errored and skipped
+      # case by its node id, a skip with its reason. Without the flag pytest folds skips
+      # that share a `pytest.skip` call into one line that names no case.
       - name: pytest tenant isolation
         run: >-
-          pytest -q
+          pytest -q -rfEs --no-fold-skipped
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_read_scope_isolation.py
           tests/integration/test_role_matrix.py
@@ -3247,7 +3263,8 @@ jobs:
     needs: [validate-ref, clickhouse]
     name: builds N-1 and N on one ClickHouse
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Each boot order builds both dashboards and runs the compatibility suite.
+    timeout-minutes: 45
     env:
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
     steps:
@@ -3286,8 +3303,16 @@ jobs:
       # ClickHouse release can refuse, and a published tag cannot change. The step checks
       # that the published build serves beside head on head's schema, not that it installs
       # on an empty ClickHouse or that head migrates a schema the published build created.
-      - name: Published build event-view compatibility
-        run: python scripts/gates/mixed_version.py --require --base v1.5.0 --schema-from-head
+      # Before the first compatible release has a tag, test both boot orders with the parent.
+      - name: Event-view compatibility on the schema from head
+        run: |
+          version=$(python -c 'from server import __version__; print(__version__)')
+          tag=$(git tag --list v1.5.0)
+          base=refs/tags/v1.5.0
+          if [[ "$version" == 1.5.0 && -z "$tag" ]]; then
+            base=HEAD~1
+          fi
+          python scripts/gates/mixed_version.py --require --base "$base" --schema-from-head
 
   mixed-version-pg:
     needs: [validate-ref, clickhouse]
@@ -3426,6 +3451,9 @@ jobs:
           if [[ "$COLLECT_RUST_COVERAGE" == true ]]; then
             cargo llvm-cov --locked --all-targets $RUST_SDK_FEATURES --no-report
           else
+            # Each contract test links the SDK. Bound concurrent links and omit the
+            # incremental cache and debug symbols on this single-use runner.
+            export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
             cargo test --locked --all-targets $RUST_SDK_FEATURES
           fi
           cargo test --locked --doc $RUST_SDK_FEATURES
@@ -3437,7 +3465,7 @@ jobs:
       - name: Report Rust SDK changed-line coverage
         if: steps.rust-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@a8d3c1ed71c9087e4bdc6d2aedd9ee97f0cae379
         with:
           component: Rust SDK
           working-directory: sdk/rust
@@ -3502,7 +3530,7 @@ jobs:
       - name: Report TypeScript SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@a8d3c1ed71c9087e4bdc6d2aedd9ee97f0cae379
         with:
           component: TypeScript SDK
           working-directory: sdk/typescript

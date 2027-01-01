@@ -12,11 +12,14 @@ postings ranges (`content_search.candidate_sql`). The union of the shards' vecto
 is rescored by int8 in rounds (`vector_leg.rescore_rounds`), a drained shard asked for more
 below its bound only when a round may need them; beside the rounds, the best C lexical
 candidates are completed from `chunk_terms` in one keyed statement a shard. The two legs are
-fused by reciprocal rank over a fixed depth of each, and the page alone is checked: one
-statement a shard holding one of the page's candidates or its margin's reads their heads by
-key, checks them, and reads the passing page candidates' segments; the margin replaces what
-the check refused, and a refill round reads more of the fused list only once the margin runs
-out. One Postgres statement reads the page's source keys.
+fused by reciprocal rank over a depth of each (`fusion_depth`): the setting's, or three
+times the page and at least 20 when that is more, as main's search fuses. The rounds send at
+least that depth to rescoring, up to `content_rescore_limit`, and no later round lengthens
+the fused list. The page alone is checked: one statement a shard holding one of the page's
+candidates or its margin's reads their heads by key, checks them, and reads the passing page
+candidates' segments; the margin replaces what the check refused, and a refill round reads
+more of the fused list only once the margin runs out. One Postgres statement reads the
+page's source keys.
 
 A statement a shard has not answered by the shard's p95 for its kind is sent again on a new
 connection to the same service, and the first answer wins (`hedged`). The search answers by
@@ -80,7 +83,7 @@ from server.knowledge.app import (
     vector_leg,
 )
 from server.knowledge.app.content_glossary import Match
-from server.knowledge.app.search_legs import read_fusion
+from server.knowledge.app.search_legs import fused_rows, read_fusion
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.vector_leg import ShardCandidates
 from server.knowledge.domain import content_glossary as glossary_domain
@@ -88,7 +91,13 @@ from server.knowledge.domain import content_postings, content_seal, segments
 from server.knowledge.domain import content_search as domain
 from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
 from server.knowledge.domain.content_glossary import Synonyms
-from server.knowledge.domain.content_postings import Hit, LexicalPlan, ScopeStats, Summed
+from server.knowledge.domain.content_postings import (
+    Hit,
+    LexicalPlan,
+    QueryPair,
+    ScopeStats,
+    Summed,
+)
 from server.knowledge.domain.content_search import (
     HEDGE_AT,
     SET_ASIDE_AT,
@@ -101,6 +110,7 @@ from server.knowledge.store import content_search as store
 from server.knowledge.store import shard_holds, source_keys, vector_codes
 from server.knowledge.store.content_search import HeadCheck, PageKey, ShardAnswer
 from server.knowledge.store.vector_codes import LegQuery
+from server.llm.embedding_route import Reads
 from server.memory.domain.definitions import Name
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -123,10 +133,10 @@ SEGMENTS: Final = "segments"
 # The coverage reason of a page still short after its last refill round.
 PAGE_SHORT: Final = "page_short"
 # The coverage reason of the namespaces whose chunks wait for a vector, or are outside their
-# org's embedding cap, searched by their words alone.
+# org's embedding cap, searched by their words alone (not at all by a vector-only search).
 UNEMBEDDED: Final = "unembedded"
 # The lexical leg's plan of a scope with no term statistics: it reads nothing.
-_NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), ())
+_NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), (), (), {}, {})
 
 
 class Stage(StrEnum):
@@ -144,8 +154,9 @@ class Stage(StrEnum):
 @dataclass(frozen=True)
 class ContentHit:
     """One passage of the page: its document's namespace, address, title and tags, its
-    content version, chunk and window text, its fused score, its rank in each leg and, for
-    one only the glossary leg's names found, the name its text holds."""
+    content version, chunk and window text, its fused score, its rank in each leg, for one
+    only the glossary leg's names found, the name its text holds, its head's stored class
+    and revision, and whether its segment's section is noise."""
 
     namespace: str
     source_uri: str
@@ -158,6 +169,9 @@ class ContentHit:
     vector_rank: int | None
     lexical_rank: int | None
     glossary_name: str | None = None
+    source_class: str = ""
+    revision: int = 0
+    noise: bool = False
 
 
 @dataclass(frozen=True)
@@ -603,7 +617,8 @@ def _send(
 ) -> Awaitable[ShardAnswer]:
     """`s`'s candidate statement, hedged as `kind`: a follow-up (`after`) is timed apart, as
     it reads the vector leg alone. The glossary leg's `synonyms` join its lexical leg, which
-    returns at most `room` passages the names alone found."""
+    returns at most `room` passages the names alone found. Of a namespace spread over
+    shards, it reads the documents whose buckets `s` holds."""
     sql, params, run_with = store.candidate_sql(
         org_id,
         [e.ns_id for e in s.entries],
@@ -621,6 +636,11 @@ def _send(
         synonyms=synonyms,
         room=room,
         org_lists=s.planned.org_lists,
+        owned=content_directory.owned_keys(s.entries, s.shard),
+        pair_reads=plan.pair_reads,
+        rarer_idfs=plan.rarer_idfs,
+        n=plan.summed.n,
+        pair_chunks=plan.pair_chunks.get(s.shard, {}),
     )
 
     def run(client: ch.ContentShardClient, query_id: str) -> Awaitable[ShardAnswer]:
@@ -667,14 +687,16 @@ async def _resolve(
 
 
 async def _query_vectors(
-    query: str, models: Collection[str], until: float
+    query: str, models: Collection[str], until: float, reads: Reads
 ) -> tuple[dict[str, LegQuery], bool]:
     """The query's vector under each of `models`, embedded at once by the monotonic time
-    `until`, and whether an embed was still waited on then. A model whose embed failed as a
-    call the answer can do without, or did not answer by `until`, has none, and its slices'
-    vector leg is lost; their lexical leg still runs."""
+    `until` for a search reading `reads` with them, and whether an embed was still waited
+    on then. A model whose embed failed as a call the answer can do without, or did not
+    answer by `until`, has none, and its slices' vector leg is lost; their lexical leg
+    still runs."""
     embeds = {
-        m: asyncio.ensure_future(content_embedding.documents_vector(query, m)) for m in models
+        m: asyncio.ensure_future(content_embedding.documents_vector(query, m, reads=reads))
+        for m in models
     }
     if not embeds:
         return {}, False
@@ -756,21 +778,24 @@ async def _statistics(
         return None, stats
     if stats is None:
         return leg, more
-    return leg, ScopeStats(
-        stats.chunks, stats.length, {**more.terms, **stats.terms}, stats.namespaces
-    )
+    return leg, dataclasses.replace(stats, terms={**more.terms, **stats.terms})
 
 
 def _lexical_plan(
-    stats: ScopeStats, terms: Sequence[int], leg: Synonyms | None, shares: Mapping[int, float]
+    stats: ScopeStats,
+    terms: Sequence[int],
+    pairs: Sequence[QueryPair],
+    leg: Synonyms | None,
+    shares: Mapping[int, float],
 ) -> LexicalPlan:
-    """The lexical leg's plan from the scope's term statistics, for a reader of `shares[ns]`
-    of each namespace: with the glossary leg's names, each term it reads is read as a query
-    term is, and the terms it scores take the leg's IDFs (`content_glossary.summed`)."""
+    """The lexical leg's plan from the scope's term statistics and the query's `pairs`, for
+    a reader of `shares[ns]` of each namespace: with the glossary leg's names, each term it
+    reads is read as a query term is, and the terms it scores take the leg's IDFs
+    (`content_glossary.summed`)."""
     if leg is None:
-        return content_bm25.lexical_plan(stats, terms, shares)
-    plan = content_bm25.lexical_plan(stats, leg.terms(), shares)
-    return LexicalPlan(glossary_domain.summed(plan.summed, stats, leg), plan.reads)
+        return content_bm25.lexical_plan(stats, terms, shares, pairs)
+    plan = content_bm25.lexical_plan(stats, leg.terms(), shares, pairs)
+    return dataclasses.replace(plan, summed=glossary_domain.summed(plan.summed, stats, leg))
 
 
 def completion_count(entries: Collection[Entry]) -> int:
@@ -780,6 +805,14 @@ def completion_count(entries: Collection[Entry]) -> int:
         one=settings.knowledge_content_lexical_completion_one_namespace,
         more=settings.knowledge_content_lexical_completion_more_namespaces,
     )
+
+
+def fusion_depth(limit: int) -> int:
+    """How many of each leg's best a search for a page of `limit` fuses: the setting's, or
+    what main's search fuses (`search_legs.fused_rows`) when that is more. Each leg fuses at
+    most what it holds: the vector leg its rescored candidates, at most
+    `content_rescore_limit`, and the lexical leg its C completed ones."""
+    return max(settings.knowledge_content_fusion_depth, fused_rows(limit))
 
 
 async def _candidates(
@@ -832,7 +865,8 @@ async def _candidates(
 
     # The plans are read beside the embeds, so each slice's model is planned: a slice whose
     # model has no vector by the cut-off is then left out of its shard's statement.
-    embedding = asyncio.ensure_future(_query_vectors(query, models, ready))
+    reads = Reads.of(org, (e.namespace for e in entries))
+    embedding = asyncio.ensure_future(_query_vectors(query, models, ready, reads))
     (embedded, embed_late), (leg, stats), (plans, plan_late, plan_failed) = await asyncio.gather(
         embedding,
         _statistics(org_id, entries, terms, match, embedding, ready, found, max_age_s=shared_age),
@@ -848,7 +882,8 @@ async def _candidates(
         # Off the event loop: a whole org's plan takes tens of milliseconds, a read a
         # (namespace, term).
         shares = _readable_shares(plans.values())
-        plan = await asyncio.to_thread(_lexical_plan, stats, terms, leg, shares)
+        pairs = content_bm25.query_pairs(query)
+        plan = await asyncio.to_thread(_lexical_plan, stats, terms, pairs, leg, shares)
     slice_count = sum(len(s.stats) for s in shards.values())
     for s in shards.values():
         s.planned = vector_leg.plan(s.stats, slice_count=slice_count)
@@ -1146,9 +1181,9 @@ async def _held_keys(
 ) -> dict[tuple[int, bytes, int], content_seal.DocumentKey]:
     """The document keys `held_keys` rows keep, by (ns_id, doc_key, content_version), for
     each candidate of `page` whose head in `checked` holds a key whose source key was not
-    read: a version a document hold keeps once its source key is gone. One read a
-    (namespace, shard), each by the deadline: a read cut or failed opens none of its
-    versions, and says so in `lost`."""
+    read: a version a document hold keeps once its source key is gone.
+    `shard_holds.held_document_keys` runs once a (namespace, shard) with such a version, by
+    the deadline: a run cut or failed opens none of its versions, and says so in `lost`."""
     missing: dict[tuple[int, int], set[tuple[bytes, int]]] = {}
     for f in page:
         head = checked[f.key].head
@@ -1256,6 +1291,9 @@ async def _hits(
             vector_rank=f.vector_rank,
             lexical_rank=f.lexical_rank,
             glossary_name=name,
+            source_class=str(c.head["source_class"]),
+            revision=int(c.head["revision"]),
+            noise=opened[0].noise,
         )
     return out, unnamed
 
@@ -1277,12 +1315,12 @@ def _coverage(
 ) -> list[LegCoverage]:
     """The answer's coverage: the namespaces left out; the namespaces whose chunks wait for
     a vector, or are outside their org's embedding cap (`waiting`), searched by their words
-    alone; then one knowledge entry for the first that holds of: the deadline cut an embed,
-    the term statistics, a shard's plan or statement, a stage, or the glossary leg's match;
-    the term statistics, a shard's plan or statement failed, or a namespace's vector leg was
-    lost (named); an early page left a shard unanswered; the page is short after its last
-    refill round; the lexical leg's read of a term stopped at a namespace's boundary (`cut`,
-    named), which also marks the entry's `lexical` as capped."""
+    alone, if at all; then one knowledge entry for the first that holds of: the deadline cut
+    an embed, the term statistics, a shard's plan or statement, a stage, or the glossary
+    leg's match; the term statistics, a shard's plan or statement failed, or a namespace's
+    vector leg was lost (named); an early page left a shard unanswered; the page is short
+    after its last refill round; the lexical leg's read of a term stopped at a namespace's
+    boundary (`cut`, named), which also marks the entry's `lexical` as capped."""
     out = []
     left = content_directory.left_out_coverage(sorted(found.left_out))
     if left is not None:
@@ -1386,6 +1424,7 @@ async def search(
     principals: frozenset[bytes],
     *,
     limit: int,
+    lexical_weight: float,
     whole_org: bool = False,
     early: bool = False,
     include_hidden: bool = False,
@@ -1394,9 +1433,9 @@ async def search(
     audience: Collection[str] = (),
     labels: LabelScope | None = None,
     mirrors: Mapping[str, ReadPlan] | None = None,
-    lexical_weight: float = 1.0,
     glossary: bool | None = None,
     glossary_namespaces: Sequence[str] = (),
+    vector_only: bool = False,
 ) -> ContentAnswer:
     """Search `namespaces` of `org`, the token's org, each one the caller reads (all the
     org's with `whole_org`), for `query`, as a caller of `principals`, for a page of `limit`
@@ -1405,15 +1444,21 @@ async def search(
     read unless a person asks over HTTP. `strict`: refuse a caller whose withhold state was
     not read (`StampsUnread`). `labels`: main's label scope of the read. `mirrors`: the
     mirror leg's plan of each mirror namespace read; a mirrored copy of one without a plan
-    is not served. `lexical_weight` scales the lexical leg's fusion weight as main's does.
-    `glossary`: run the glossary leg (None: as `content_search_glossary` says) over the
-    definitions of `glossary_namespaces`, or of the first of `namespaces`, each checked as a
-    read before anything is read (`content_glossary`)."""
+    is not served. `lexical_weight` scales the lexical leg's fusion weight as main's does;
+    it has no default, so each caller passes the weight it serves. `glossary`: run the
+    glossary leg (None: as `content_search_glossary` says) over the definitions of
+    `glossary_namespaces`, or of the first of `namespaces`, each checked as a read before
+    anything is read (`content_glossary`). `vector_only`: no term is read and no glossary leg
+    runs, so the vector leg alone ranks, as a semantic read does."""
     if include_hidden:
         document_rules.require_person("include_hidden")
     started = time.monotonic()
     async with content_glossary.matching(
-        org, namespaces, query, glossary=glossary, glossary_namespaces=glossary_namespaces
+        org,
+        namespaces,
+        query,
+        glossary=False if vector_only else glossary,
+        glossary_namespaces=glossary_namespaces,
     ) as match:
         plans = mirrors or {}
         shown = frozenset(
@@ -1421,7 +1466,7 @@ async def search(
             for name, plan in plans.items()
             for source in access_scope.shown_sources(plan, name)
         )
-        terms = content_bm25.query_terms(query)
+        terms = [] if vector_only else content_bm25.query_terms(query)
         vectors: dict[str, LegQuery] = {}
         room = glossary_search.glossary_room(limit)
         for attempt in range(2):
@@ -1469,8 +1514,7 @@ async def search(
             return ContentAnswer([], coverage, 0, 0, match.result() if match is not None else None)
         org_id = scope.entries[0].org_id
         keep = vector_leg.keep(len(scope.shards))
-        # A namespace with no serving model has no vectors yet: its lexical leg is all it
-        # has.
+        # A namespace with no serving model has no vectors yet: only its words can find it.
         unembedded = [e.namespace for e in scope.entries if e.models and e.models[0] not in vectors]
         # Rescoring, its follow-ups and completion end by their cut-off, leaving the page
         # its p99.
@@ -1526,8 +1570,9 @@ async def search(
         )
         count = completion_count(scope.entries)
         completing = _Lost()
+        depth = fusion_depth(limit)
         rescoring, completed = await asyncio.gather(
-            vector_leg.rescore_rounds(vector, send=rescore, more=more, until=until),
+            vector_leg.rescore_rounds(vector, send=rescore, more=more, until=until, least=depth),
             _complete(org_id, lexical[:count], scope.plan, completing, until, scope.synonyms),
         )
         _timed(scope.shape, Stage.RESCORING, stage_started, sent=lost.sent or completing.sent)
@@ -1553,19 +1598,18 @@ async def search(
                 domain.Ranked(c.shard, c.key, c.score, c.hidden, c.hidden_passage, c.named)
                 for c in completed
             ],
-            depth=settings.knowledge_content_fusion_depth,
+            depth=depth,
             k=fusion.k,
             weights=fusion.weights,
         )
         check = HeadCheck(labels, include_hidden, shared_only)
         page, hits = await _page_stage(org, fused, limit, scope, check, shown, plans, lost)
-        waiting = [e.namespace for e in scope.entries if e.ns_id in found.unembedded]
         coverage = _coverage(
             found,
             lost,
             early=early,
             unembedded=unembedded,
-            waiting=waiting,
+            waiting=[e.namespace for e in scope.entries if e.ns_id in found.unembedded],
             rescoring_cut=rescoring.cut,
             page=page,
             glossary_cut=match is not None and match.cut,
@@ -1593,6 +1637,7 @@ __all__ = [
     "answer_times",
     "budget_s",
     "completion_count",
+    "fusion_depth",
     "hedged",
     "reset",
     "scope_class",

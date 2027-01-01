@@ -33,6 +33,7 @@ from pydantic import BaseModel
 
 from server.code.api.models_grep import CodeGrepOutput
 from server.code.api.models_search import CodeSearchOutput
+from server.code.api.models_symbol import CodeCallersOutput
 from server.core import request_work
 from server.core.fresh import FreshState
 from server.core.ifc import DEFAULT_LABEL
@@ -201,6 +202,13 @@ def _rows_of_constants(payload: dict[str, Any], key: str, value: Any) -> bool:
     return key == "rows" and value == [] and bool(payload.get("constants"))
 
 
+def _rows_of_result(payload: dict[str, Any], key: str, value: Any) -> bool:
+    """Whether `value` is the empty `rows` of a query result (`prompt_fence.rows_head`):
+    one that read no row. Its `rows` is what says its columns are a query result's, which
+    the fence reads them by, so it stays."""
+    return value == [] and prompt_fence.rows_head(payload, key) is not None
+
+
 def _has_memory_address(row: dict[str, Any]) -> bool:
     """A projected memory.get can omit the ID. A miss or unchanged read has no writer."""
     if row.get("unchanged"):
@@ -220,7 +228,8 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     and the copy holds the payload's own object there: a column the source names as a
     diagnostic key is the source's, and a table's row is read by the columns that
     `constants` does not hold, so a constant left out would shift every cell after it.
-    A result set's empty `rows` stays beside its constants (`_rows_of_constants`).
+    A result set's empty `rows` stays beside its constants (`_rows_of_constants`), and a
+    query result's beside its columns (`_rows_of_result`).
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
     "broken". A non-empty `degraded` is kept at the top only: a section's copy
@@ -246,6 +255,7 @@ def lean(payload: Any, *, top: bool = False) -> Any:
                 and k not in KEEP_EMPTY
                 and not (top and isinstance(v, list))
                 and not (k in whole and _rows_of_constants(payload, k, v))
+                and not _rows_of_result(payload, k, v)
             ):
                 continue
             out[k] = lv
@@ -291,7 +301,8 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     itself, as `structuredContent` carries it, except what renders as nothing or breaks a
     line (`json_literal`)."""
     fenced, count = prompt_fence.fence_untrusted(leaned, prompt_fence.new_nonce())
-    separators = (",", ":") if output_model is CodeSearchOutput else None
+    compact = output_model is CodeSearchOutput or output_model is CodeCallersOutput
+    separators = (",", ":") if compact else None
     text = json_literal(fenced, default=str, separators=separators)
     name = coverage_field(output_model)
     block = leaned.get(name) if name and isinstance(leaned, dict) else None
@@ -515,8 +526,10 @@ def mcp_op_result(
     hint: tuple[str, str] | None,
     *,
     toolset: str | None = None,
+    schema_profile: str | None = None,
     trim: bool = True,
     reads_by_address: bool = True,
+    public_import: tuple[str, str] | None = None,
 ) -> Any:
     """The structured result an MCP `tools/call` returns for a registry op: the lean
     shape, a knowledge.search hit trimmed by `lean_document_hit` (`reads_by_address`
@@ -570,13 +583,13 @@ def mcp_op_result(
 
         followups: frozenset[str] = frozenset()
         if op_name == "code.grep" and (arguments or {}).get("include_body") is False:
-            # Both are code tools, which the listing of code tools alone keeps:
-            # the toolset decides, whatever the URL's profile.
             candidates = {"loom_code_read", "loom_code_edit_context"}
-            followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
+            followups = frozenset(
+                candidates.intersection(listed_tool_names(toolset, schema_profile))
+            )
         elif op_name == "code.search":
-            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset))
-        out = lean_code(op_name, out, arguments, followups=followups)
+            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset, schema_profile))
+        out = lean_code(op_name, out, arguments, followups=followups, public_import=public_import)
     # The request's fallbacks at the top, after the lean pass dropped the sections'
     # copies (`lean`).
     out = on_response(_with_ignored_args(op_name, out, arguments))

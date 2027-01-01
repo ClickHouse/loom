@@ -94,8 +94,12 @@ def decision_filter_where(
     """The predicates of a decision read's people and origin over a leg's rows (`alias.` on
     each column; "" for none), [] for no filter: the people tags' `hasAny` and the origin's
     semi-join on the edges of the names `label` reads (`decision_filters.people_origin_sql`). Its
-    window is the search's own `since` and `until`. `params` gains the values it binds."""
-    return people_origin_sql(f, label, params, alias=alias) if f is not None else []
+    window is the search's own `since` and `until`. `params` gains the values it binds. A
+    leg reads the search copy, which holds no `high` row and no `sensitivity` column, so
+    the people's predicate tests the tags alone."""
+    if f is None:
+        return []
+    return people_origin_sql(f, label, params, alias=alias, high_rows=False)
 
 
 def agent_filter(agent: Any) -> str:
@@ -144,7 +148,8 @@ def reads_whole_namespace(q: Any) -> bool:
 
 def label_of(q: SearchQuery) -> LabelScope:
     """What `q` may read of its namespace: the request's label scope, which
-    `retrieval.label.labelled` loads where a search starts. While a loader is installed, a
+    `retrieval.label.labelled` loads where a search starts. While a loader answers
+    `label_scope.scope` (`label_scope.scoped`: one installed, or a `judged_as` binding), a
     query that skipped the load is refused, so no leg reads past the request's lapsed
     removals. Without one (unit tests, the CLI) it reads the namespace's plain filter, as
     `label_scope.scope` answers there. A scope loaded for another namespace is refused
@@ -153,7 +158,7 @@ def label_of(q: SearchQuery) -> LabelScope:
         if q.label.targets != (q.namespace,):
             raise RuntimeError("a memory search leg read a label scope of another namespace")
         return q.label
-    if label_scope.installed():
+    if label_scope.scoped():
         raise RuntimeError("a memory search leg read a query whose label scope was not loaded")
     return label_scope.every_row(q.namespace)
 
@@ -175,21 +180,13 @@ def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e", *, table
     return label_scope.namespaces_sql(label_of(q), params, alias=alias, table=table)
 
 
-def fact_table(q: SearchQuery) -> str:
-    """The table the fact leg's namespace condition lets the reader's own per-item rows in
-    through (`names_sql`): the embeddings, or none for a search at another time, whose
-    as-of set and other statements serve none of them (`store.past_time_search`), so its
-    vector leg ranks none either."""
-    return "" if q.as_of_set is not None else EMBEDDINGS
-
-
 def names_key_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
     """`q`'s namespace names alone (`label_scope.key_sql`), the same for every version of a
     row: the pruning term of a PREWHERE, and the term of a read that serves no row of its
     own, which leaves the rows to `names_sql`: a key set (the parent keys a date join reads,
     key match's pre-check) or an idf count. A shadow the reader reads its own rows of is
     among the names, as `names_sql` lets them in."""
-    return label_scope.key_sql(label_of(q), params, alias=alias, table=fact_table(q))
+    return label_scope.key_sql(label_of(q), params, alias=alias, table=EMBEDDINGS)
 
 
 def identity_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
@@ -229,17 +226,25 @@ def user_session_bounds(
     return bounds
 
 
+def run_bound(run_id: str | None, params: dict[str, Any], alias: str = "e") -> list[str]:
+    """The run condition of a read over a table of memory rows that stores the run a row
+    was written under (`alias.` on the column; "" for none), its value bound in `params`
+    as `run_id`. None names every run. The run is no column of a row's identity, and
+    versions of one row can store different runs: the term tests the version a statement
+    reads, and is not among the terms the fact leg's head set takes (`identity_tests`)."""
+    if run_id is None:
+        return []
+    col = f"{alias}." if alias else ""
+    params["run_id"] = run_id
+    return [f"{col}run_id = {{run_id:String}}"]
+
+
 def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
     """The read's user, session and run bounds over a table of memory rows (`alias.` on
     each column; "" for none), binding `user_id`, `session_id`, `session_ids` and
     `run_id`. The fact leg and the chunk leg, its chunks and the parent rows that decide
     them, bound a read with these, so a row outside the read decides nothing."""
-    bounds = identity_bounds(q, params, alias)
-    if q.run_id is not None:
-        col = f"{alias}." if alias else ""
-        bounds.append(f"{col}run_id = {{run_id:String}}")
-        params["run_id"] = q.run_id
-    return bounds
+    return identity_bounds(q, params, alias) + run_bound(q.run_id, params, alias)
 
 
 # The fact leg's tests of a row's agent and vector model, columns of its identity
@@ -300,7 +305,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     vector = (_MODEL_TEST, "e.embedding_dim > 0") if ranked else ()
     # `ns` stays bound for the tables the legs read beside the rows (categories, digests).
     params: dict[str, Any] = {"org": q.org, "ns": q.namespace, "scope": q.scope}
-    names = names_sql(q, params, table=fact_table(q))
+    names = names_sql(q, params, table=EMBEDDINGS)
     identity = ["e.org = {org:String}", names, "e.scope = {scope:String}"]
     if ranked:
         params.update(model=q.embedding_model, q=q.query_vec, top_k=int(q.top_k))

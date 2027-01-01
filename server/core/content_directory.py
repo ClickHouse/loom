@@ -45,9 +45,18 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import ch, content_keys, grant_cache, leases, naming, pg, pg_generations
-from server.core.errors import BackendUnavailableError, ErasureRunningError
-from server.core.listed_names import NAME_NOT_SHOWN, quoted_scope
+from server.core import (
+    ch,
+    content_keys,
+    content_load,
+    grant_cache,
+    leases,
+    naming,
+    pg,
+    pg_generations,
+)
+from server.core.errors import BackendUnavailableError, ErasureRunningError, NamespaceRestoring
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.core.logging_config import log_value
 from server.core.read_envelope import LegCoverage
 from server.core.ttl_cache import TtlCache
@@ -75,9 +84,11 @@ REPLACED = "replaced"
 ID_BITS = 48
 _ORG_IDS = "loom.content_org_ids"
 _NS_IDS = "loom.content_ns_ids"
-# Writer buckets: at most 16 on one shard, at most 64 for a namespace spread over shards.
+# Writer buckets: at most 16 for a namespace on one shard; for one spread over shards, a
+# multiple of its shard count with at most 64 on any one shard, which each bucket's range
+# of access-group indexes needs (`access_groups.BUCKET_RANGES`), and no cap on the total.
 ONE_SHARD_BUCKETS = 16
-SPREAD_BUCKETS = 64
+SHARD_BUCKETS = 64
 WRITER_LEASE = "content-writer"
 _DATABASE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 
@@ -90,18 +101,6 @@ class ShardRefused(ValueError):
 class NamespaceNotPlaced(RuntimeError):
     """A created content namespace has no directory row, or its shard no placement row past
     its first generation: only a bug causes it."""
-
-
-class NamespaceRestoring(BackendUnavailableError):
-    """503 `namespace_restoring`: a writer's namespace is being restored. Retry once the
-    restore ends."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            "this namespace is being restored: retry once the restore ends",
-            reason="namespace_restoring",
-            retry_after_s=30,
-        )
 
 
 @dataclass(frozen=True)
@@ -144,9 +143,31 @@ class Entry:
     def shard_ids(self) -> tuple[int, ...]:
         return tuple(dict.fromkeys(r.shard for r in self.shards))
 
+    def placed_like(self, other: Entry) -> bool:
+        """Whether `other` has this row's ids, bucket count, shard entries and generation:
+        a flip, a renumbering, a change of bucket count and a restore each change one."""
+        return (self.ns_id, self.writer_buckets, self.shards, self.generation) == (
+            other.ns_id,
+            other.writer_buckets,
+            other.shards,
+            other.generation,
+        )
+
     def buckets_on(self, shard: int) -> list[int]:
         """The writer buckets whose documents `shard` holds."""
         return [b for r in self.shards if r.shard == shard for b in range(r.first, r.last + 1)]
+
+    def owned(self, shard: int) -> tuple[int, int] | None:
+        """The first 8 bytes of the document keys whose bucket `shard` holds, as the least
+        and the greatest (`bucket_keys`), for a namespace spread over shards; None for one
+        on a single shard, which owns every key, or on none of `shard`. Between a split's
+        flip and its drop the source copy keeps the moved buckets' rows as they were at the
+        flip (only an erasure's heads and a hold's kept keys reach it after): no read of it
+        serves them, and only the shard that owns a document decides by its heads."""
+        found = [r for r in self.shards if r.shard == shard]
+        if len(self.shards) == 1 or not found:
+            return None
+        return bucket_keys(found[0].first, found[-1].last, self.writer_buckets)
 
     def lease_names(self) -> list[str]:
         return writer_leases(self.org_id, self.ns_id, self.writer_buckets)
@@ -171,13 +192,16 @@ class Warehouse:
     process reads. A single-service warehouse names one endpoint in both: that service
     merges and takes every search. `cloud_service` is the ClickHouse Cloud service whose
     backups hold the warehouse's storage, '' for a warehouse whose shards Loom backs up
-    (docs/architecture/content-shards.md#backups)."""
+    (docs/architecture/content-shards.md#backups). `writer_replicas` is the least replicas
+    the writer service keeps (under autoscaling, its minimum replicas), which the compaction
+    pass waits for (docs/architecture/content-shards.md#with-a-writer-replica-down)."""
 
     name: str
     writer: str
     search: str
     search_replicas: tuple[int, int] = (1, 1)
     cloud_service: str = ""
+    writer_replicas: int = 1
 
 
 @dataclass(frozen=True)
@@ -230,13 +254,35 @@ def one_entry(shard: int, writer_buckets: int) -> tuple[ShardRange, ...]:
     return (ShardRange(0, writer_buckets - 1, shard),)
 
 
+def bucket_keys(first: int, last: int, writer_buckets: int) -> tuple[int, int]:
+    """The least and the greatest first 8 bytes, big-endian, of a document key in writer
+    buckets `first` to `last` of `writer_buckets` (`doc_bucket`)."""
+    lo = -((-first << 64) // writer_buckets)
+    hi = -((-(last + 1) << 64) // writer_buckets) - 1
+    return lo, hi
+
+
+def owned_keys(entries: Iterable[Entry], shard: int) -> dict[int, tuple[int, int]]:
+    """The key range `shard` owns of each of `entries` spread over shards, by `ns_id`
+    (`Entry.owned`): a read of the shard keeps those namespaces' rows in it."""
+    return {e.ns_id: found for e in entries if (found := e.owned(shard)) is not None}
+
+
+def merged(ranges: Iterable[ShardRange]) -> tuple[ShardRange, ...]:
+    """`ranges` with each run of neighbours on one shard joined into one entry."""
+    out: list[ShardRange] = []
+    for r in ranges:
+        if out and out[-1].shard == r.shard and out[-1].last + 1 == r.first:
+            out[-1] = ShardRange(out[-1].first, r.last, r.shard)
+        else:
+            out.append(r)
+    return tuple(out)
+
+
 def check_ranges(ranges: Sequence[ShardRange], writer_buckets: int) -> None:
     """Refuse a shard list that does not cover buckets 0 to `writer_buckets - 1` once, in
-    order, or a bucket count past its bound (16 on one shard, 64 spread)."""
-    shards = len({r.shard for r in ranges})
-    bound = ONE_SHARD_BUCKETS if shards == 1 else SPREAD_BUCKETS
-    if not 1 <= writer_buckets <= bound:
-        raise ShardRefused(f"a namespace on {shards} shard(s) takes 1 to {bound} buckets")
+    order, one contiguous entry a shard, or a bucket count it cannot take: 1 to 16 on one
+    shard; spread over shards, a multiple of their count with at most 64 on any one."""
     following = 0
     for r in ranges:
         if r.first != following or r.last < r.first:
@@ -244,6 +290,43 @@ def check_ranges(ranges: Sequence[ShardRange], writer_buckets: int) -> None:
         following = r.last + 1
     if following != writer_buckets:
         raise ShardRefused("the shard entries must cover every writer bucket")
+    shards = len({r.shard for r in ranges})
+    if shards != len(ranges):
+        raise ShardRefused("a shard holds one contiguous range of a namespace's buckets")
+    if shards == 1 and writer_buckets > ONE_SHARD_BUCKETS:
+        raise ShardRefused(f"a namespace on one shard takes 1 to {ONE_SHARD_BUCKETS} buckets")
+    if shards > 1 and writer_buckets % shards:
+        raise ShardRefused(f"a namespace on {shards} shards takes a multiple of {shards} buckets")
+    if any(r.last - r.first >= SHARD_BUCKETS for r in ranges):
+        raise ShardRefused(f"a shard holds at most {SHARD_BUCKETS} of a namespace's buckets")
+
+
+def moved_ranges(entry: Entry, first: int, last: int, target: int) -> tuple[ShardRange, ...]:
+    """`entry`'s shard entries once its writer buckets `first` to `last` move to shard
+    `target`: the buckets one entry holds, at its start or its end or all of it, so the
+    shard it leaves keeps one contiguous range. ShardRefused for other buckets, a target
+    that holds some of the namespace, or a list `check_ranges` refuses."""
+    if target in entry.shard_ids():
+        raise ShardRefused("the namespace is on that shard already")
+    held = [r for r in entry.shards if r.first <= first and last <= r.last]
+    if first > last or not held:
+        raise ShardRefused("the buckets to move must lie in one shard's entry")
+    [r] = held
+    if r.first != first and r.last != last:
+        raise ShardRefused("the buckets to move must start or end their shard's entry")
+    out: list[ShardRange] = []
+    for e in entry.shards:
+        if e != r:
+            out.append(e)
+            continue
+        if first > e.first:
+            out.append(ShardRange(e.first, first - 1, e.shard))
+        out.append(ShardRange(first, last, target))
+        if last < e.last:
+            out.append(ShardRange(last + 1, e.last, e.shard))
+    ranges = merged(out)
+    check_ranges(ranges, entry.writer_buckets)
+    return ranges
 
 
 def bucket_change(entry: Entry, count: int) -> tuple[ShardRange, ...]:
@@ -277,19 +360,33 @@ def _ranges(value: Any) -> tuple[ShardRange, ...]:
 # -- routing to a shard -------------------------------------------------------------------
 
 
-def _endpoint(name: str) -> tuple[str, int] | None:
+def _parsed_endpoint(name: str) -> tuple[str, int] | None:
+    """`name` as (host, port), or None when it is not `host:port`."""
     host, sep, port = name.rpartition(":")
     if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
         return None
     return host, int(port)
 
 
-def _route(shard: Shard, endpoint: str) -> tuple[str, int, str]:
-    found = _endpoint(endpoint)
+def _host_port(endpoint: str) -> tuple[str, int]:
+    """`endpoint` as (host, port). BackendUnavailableError for one that is not `host:port`,
+    which only a registry row edited by hand holds (`check_warehouse`): a statement routed
+    there fails as one sent to a service that does not answer does, but the error's cause, a
+    ShardRefused, tells a step that waits for such a service (`ch_errors.shard_cause`) that
+    this one will not answer later either."""
+    found = _parsed_endpoint(endpoint)
     if found is None:
-        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
-    host, port = found
-    return host, port, shard.database
+        raise BackendUnavailableError(
+            "a content warehouse service has no host:port endpoint"
+        ) from ShardRefused(
+            f"the registry names service endpoint {quoted_name(endpoint)}, which "
+            "register_warehouse refuses: it is not host:port"
+        )
+    return found
+
+
+def _route(shard: Shard, endpoint: str) -> tuple[str, int, str]:
+    return (*_host_port(endpoint), shard.database)
 
 
 def writer_route(shard: Shard, warehouse: Warehouse) -> tuple[str, int, str]:
@@ -316,10 +413,7 @@ async def warehouse_client(name: str, database: str = "default") -> ch.ContentSh
     """The client of `database` on warehouse `name`'s writer service: a restore's reach to
     a service before it names a shard, to restore a database into it or drop one."""
     warehouse = await get_warehouse(name)
-    found = _endpoint(warehouse.writer)
-    if found is None:
-        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
-    return await ch.content_shard_client(*found, database)
+    return await ch.content_shard_client(*_host_port(warehouse.writer), database)
 
 
 async def service_clients(warehouse: Warehouse) -> list[ch.ContentShardClient]:
@@ -331,10 +425,7 @@ async def service_clients(warehouse: Warehouse) -> list[ch.ContentShardClient]:
 
 async def endpoint_client(endpoint: str) -> ch.ContentShardClient:
     """A client of the service at `endpoint` (`host:port`) on its `default` database."""
-    found = _endpoint(endpoint)
-    if found is None:
-        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
-    return await ch.content_shard_client(*found, "default")
+    return await ch.content_shard_client(*_host_port(endpoint), "default")
 
 
 async def search_client(shard_id: int) -> ch.ContentShardClient:
@@ -383,6 +474,20 @@ async def writing() -> AsyncIterator[Writing]:
     await pg_generations.notify(w.notices)
 
 
+def check_warehouse(
+    name: str, writer: str, search: str, search_replicas: tuple[int, int] = (1, 1)
+) -> None:
+    """Refuse a warehouse `register_warehouse` refuses: no name, a service endpoint not
+    `host:port`, or search replicas not at least 1 with the most no fewer."""
+    if not name:
+        raise ShardRefused("a warehouse needs a name")
+    if not (_parsed_endpoint(writer) and _parsed_endpoint(search)):
+        raise ShardRefused("a warehouse service's endpoint is host:port")
+    least, most = search_replicas
+    if not 1 <= least <= most:
+        raise ShardRefused("a search service's replicas are at least 1, the most no fewer")
+
+
 async def register_warehouse(
     w: Writing,
     name: str,
@@ -398,13 +503,8 @@ async def register_warehouse(
     names its one endpoint in both, and its one service's replicas. `cloud_service` names
     the ClickHouse Cloud service whose backups hold the warehouse; without one, Loom backs
     up its shards."""
-    if not name:
-        raise ShardRefused("a warehouse needs a name")
-    if not (_endpoint(writer) and _endpoint(search)):
-        raise ShardRefused("a warehouse service's endpoint is host:port")
+    check_warehouse(name, writer, search, search_replicas)
     least, most = search_replicas
-    if not 1 <= least <= most:
-        raise ShardRefused("a search service's replicas are at least 1, the most no fewer")
     await w.conn.execute(
         "INSERT INTO loom.content_warehouses "
         "(warehouse, services, search_replicas_min, search_replicas_max, cloud_service) "
@@ -419,48 +519,116 @@ async def register_warehouse(
     return Warehouse(name, writer, search, (least, most), cloud_service)
 
 
-async def register_shard(
-    w: Writing, kind: str, org: str, warehouse: str, database: str, target_bytes: int
-) -> int:
-    """Register a content shard, database `database` of registered warehouse `warehouse`:
-    `pooled` with no org, or `dedicated` to its one `org`. A warehouse holds pooled shards or
-    one org's dedicated shards, never both, and each of its shards has a database of its own.
-    The new shard's id."""
+async def set_writer_replicas(w: Writing, name: str, replicas: int) -> None:
+    """Record that registered warehouse `name`'s writer service keeps at least `replicas`
+    replicas. ShardRefused for fewer than 1 or a warehouse not registered."""
+    if replicas < 1:
+        raise ShardRefused("a writer service runs at least 1 replica")
+    found = await w.conn.fetchval(
+        "UPDATE loom.content_warehouses SET writer_replicas = $2 WHERE warehouse = $1 "
+        "RETURNING warehouse",
+        name,
+        replicas,
+    )
+    if found is None:
+        raise ShardRefused(f"warehouse {name} is not registered")
+    await w.bump("", REGISTRY_KIND)
+
+
+def check_shard(
+    kind: str,
+    org: str,
+    database: str,
+    target_bytes: int,
+    others: Iterable[tuple[str, str, str]],
+) -> None:
+    """Refuse a shard `register_shard` refuses, beside `others`, the (kind, org, database)
+    of each shard its warehouse holds: a kind not in `SHARD_KINDS`, a dedicated shard with
+    no org or a pooled one with an org, a database name not of a-z, 0-9 and '_', no target
+    size, a database the warehouse holds already, or a warehouse of the other kind or of
+    another org's dedicated shards."""
     if kind not in SHARD_KINDS:
         raise ShardRefused(f"a shard is one of {', '.join(SHARD_KINDS)}")
     if (kind == "dedicated") != bool(org):
         raise ShardRefused("a dedicated shard names its one org, and a pooled one names none")
     if not _DATABASE.match(database) or target_bytes <= 0:
         raise ShardRefused("a shard needs a database name of a-z, 0-9, '_' and a target size")
+    for other_kind, other_org, other_database in others:
+        if other_database == database:
+            raise ShardRefused("the warehouse already holds a shard in that database")
+        if other_kind != kind:
+            raise ShardRefused("a warehouse holds pooled or dedicated shards, never both")
+        if kind == "dedicated" and other_org != org:
+            raise ShardRefused("the warehouse holds another org's dedicated shards")
+
+
+def issued_here(shard_id: int) -> bool:
+    """Whether `shard_id` carries this cell's number: this cell's own sequence drew it."""
+    return shard_id >> ID_BITS == settings.cell_number
+
+
+def check_shard_id(shard_id: int) -> None:
+    """Refuse an id another cell gave a shard (`register_shard`'s `shard_id`) that carries
+    this cell's number: this cell's own sequence draws those."""
+    if issued_here(shard_id):
+        raise ShardRefused(
+            f"shard {shard_id} carries this cell's number: --shard names the id another "
+            "cell gave a shard"
+        )
+
+
+async def register_shard(
+    w: Writing,
+    kind: str,
+    org: str,
+    warehouse: str,
+    database: str,
+    target_bytes: int,
+    *,
+    shard_id: int = 0,
+) -> int:
+    """Register a content shard, database `database` of registered warehouse `warehouse`:
+    `pooled` with no org, or `dedicated` to its one `org`. A warehouse holds pooled shards or
+    one org's dedicated shards, never both, and each of its shards has a database of its own.
+    A new shard's id carries this cell's number above its sequence, as an org's id does, so
+    one id names one shard in the fleet; `shard_id` registers a shard another cell
+    registered under the id it gave it, which an org moving between the two cells needs
+    (docs/architecture/cells.md#content-shards). The shard's id."""
     registered = await w.conn.fetchval(
         "SELECT true FROM loom.content_warehouses WHERE warehouse = $1 FOR UPDATE", warehouse
     )
     if not registered:
         raise ShardRefused("the warehouse is not registered")
-    for other in await w.conn.fetch(
+    others = await w.conn.fetch(
         "SELECT kind, org, database FROM loom.content_shards WHERE warehouse = $1", warehouse
-    ):
-        if other["database"] == database:
-            raise ShardRefused("the warehouse already holds a shard in that database")
-        if other["kind"] != kind:
-            raise ShardRefused("a warehouse holds pooled or dedicated shards, never both")
-        if kind == "dedicated" and other["org"] != org:
-            raise ShardRefused("the warehouse holds another org's dedicated shards")
-    shard_id = await w.conn.fetchval(
+    )
+    places = [(r["kind"], r["org"], r["database"]) for r in others]
+    check_shard(kind, org, database, target_bytes, places)
+    if shard_id:
+        check_shard_id(shard_id)
+    else:
+        [shard_id] = await _draw(w.conn, "loom.content_shard_ids", 1)
+    # A drawn id too: a rewound sequence draws one again.
+    if await w.conn.fetchval("SELECT true FROM loom.content_shards WHERE shard = $1", shard_id):
+        raise ShardRefused(f"shard {shard_id} is registered here already")
+    await w.conn.execute(
         "INSERT INTO loom.content_shards (org, shard, kind, warehouse, database, target_bytes) "
-        "VALUES ($1, nextval('loom.content_shard_ids'), $2, $3, $4, $5) RETURNING shard",
+        "VALUES ($1, $2, $3, $4, $5, $6)",
         org,
+        shard_id,
         kind,
         warehouse,
         database,
         target_bytes,
     )
     await w.bump("", REGISTRY_KIND)
-    return int(shard_id)
+    return shard_id
 
 
 _SHARD_COLUMNS = "shard, kind, org, warehouse, database, state, target_bytes"
-_WAREHOUSE_COLUMNS = "warehouse, services, search_replicas_min, search_replicas_max, cloud_service"
+_WAREHOUSE_COLUMNS = (
+    "warehouse, services, search_replicas_min, search_replicas_max, cloud_service, writer_replicas"
+)
 
 
 def _shard(row: Mapping[str, Any]) -> Shard:
@@ -493,25 +661,83 @@ def check_shard_for(shard: Shard, org: str) -> None:
         raise ShardRefused("the shard takes no new namespace")
 
 
-async def _pick(conn: Any, org: str, named: int | None) -> Shard:
-    """The shard a new namespace of `org` goes to: `named` when given, else the org's first
-    dedicated shard, else the first pooled one. Never another org's dedicated shard. The
-    choice by free capacity needs the shards' metering rows, which no shard has yet, and
-    with none the design takes the first."""
+async def _pick(
+    conn: Any, org: str, named: int | None, *, other_than: Collection[int] = ()
+) -> Shard:
+    """The shard a new namespace of `org` goes to: `named` when given, else of the org's
+    dedicated shards, or of the pooled ones when it has none, one drawn by free capacity
+    (`content_load.by_free_capacity`), by the totals the metering worker recorded on their
+    rows, never one of `other_than`. Never another org's dedicated shard."""
     if named is not None:
         shard = await _registered_shard(conn, named)
         check_shard_for(shard, org)
         return shard
     rows = await conn.fetch(
-        f"SELECT {_SHARD_COLUMNS} FROM loom.content_shards "
-        "WHERE state = 'active' AND (org = $1 OR kind = 'pooled') ORDER BY shard",
+        f"SELECT {_SHARD_COLUMNS}, {_LOAD_COLUMNS} FROM loom.content_shards "
+        "WHERE state = 'active' AND (org = $1 OR kind = 'pooled') "
+        "AND NOT shard = ANY($2::bigint[]) ORDER BY shard",
         org,
+        sorted(other_than),
     )
-    shards = [_shard(r) for r in rows]
-    candidates = [s for s in shards if s.kind == "dedicated"] or shards
+    shards = [(_shard(r), _load(r)) for r in rows]
+    candidates = [c for c in shards if c[0].kind == "dedicated"] or shards
     if not candidates:
-        raise ShardRefused("no active content shard is registered")
-    return candidates[0]
+        raise ShardRefused(
+            "no other active content shard takes the namespace"
+            if other_than
+            else "no active content shard is registered"
+        )
+    return content_load.by_free_capacity([(s, s.target_bytes, load) for s, load in candidates])
+
+
+async def read_shard(shard_id: int) -> Shard:
+    """Shard `shard_id`'s row read from Postgres and not the cache: a move's read of whether
+    a restore replaced its target."""
+    async with pg.connection() as conn:
+        return await _registered_shard(conn, shard_id)
+
+
+async def pick_shard(org: str, *, other_than: Collection[int]) -> int:
+    """The shard a move of a namespace of `org` goes to when the operator names none: the
+    one a new namespace of `org` would go to, of the shards but `other_than`, those that
+    hold the namespace (`_pick`)."""
+    async with pg.connection() as conn:
+        return (await _pick(conn, org, None, other_than=other_than)).shard
+
+
+_LOAD_COLUMNS = "metered_hour, stored_bytes, written_bytes, search_cpu_us"
+
+
+def _load(row: Mapping[str, Any]) -> content_load.Load | None:
+    if row["metered_hour"] is None:
+        return None
+    return content_load.Load(
+        row["metered_hour"],
+        int(row["stored_bytes"]),
+        int(row["written_bytes"]),
+        int(row["search_cpu_us"]),
+    )
+
+
+async def record_load(shard_id: int, load: content_load.Load) -> None:
+    """Record `load` as shard `shard_id`'s totals, which placement reads; an older hour's
+    never replaces a newer one's. The registry carries no totals, so its generation stays."""
+    await pg.execute_in_transaction(
+        "UPDATE loom.content_shards SET metered_hour = $2, stored_bytes = $3, "
+        "written_bytes = $4, search_cpu_us = $5 "
+        "WHERE shard = $1 AND (metered_hour IS NULL OR metered_hour <= $2)",
+        shard_id,
+        load.hour,
+        load.stored_bytes,
+        load.written_bytes,
+        load.search_cpu_us,
+    )
+
+
+async def loads() -> dict[int, content_load.Load]:
+    """Each metered shard's recorded totals, by shard."""
+    rows = await pg.fetch(f"SELECT shard, {_LOAD_COLUMNS} FROM loom.content_shards")
+    return {int(r["shard"]): load for r in rows if (load := _load(r)) is not None}
 
 
 async def _draw(conn: Any, sequence: str, count: int) -> list[int]:
@@ -554,17 +780,23 @@ async def _org_id(conn: Any, org: str) -> tuple[int, bool]:
     ), False
 
 
-async def _refuse_held(conn: Any, shard: Shard, org_id: int, ns_ids: Sequence[int]) -> None:
-    """Refuse ids `shard`'s `placement` already holds, which a rewound sequence would issue
-    again. The warehouse's row is read in the caller's transaction `conn`, and the shard on
-    its writer service, since the check decides a placement."""
+async def writer_on(conn: Any, shard: Shard) -> ch.ContentShardClient:
+    """The client of `shard`'s writer service, its warehouse's row read on `conn`: in the
+    caller's transaction, or at a cell whose registry this process does not cache."""
     row = await conn.fetchrow(
         f"SELECT {_WAREHOUSE_COLUMNS} FROM loom.content_warehouses WHERE warehouse = $1",
         shard.warehouse,
     )
     if row is None:
         raise NamespaceNotPlaced("a content shard names a warehouse not registered")
-    c = await ch.content_shard_client(*writer_route(shard, _warehouse(row)))
+    return await ch.content_shard_client(*writer_route(shard, _warehouse(row)))
+
+
+async def _refuse_held(conn: Any, shard: Shard, org_id: int, ns_ids: Sequence[int]) -> None:
+    """Refuse ids `shard`'s `placement` already holds, which a rewound sequence would issue
+    again. The warehouse's row is read in the caller's transaction `conn`, and the shard on
+    its writer service, since the check decides a placement."""
+    c = await writer_on(conn, shard)
     if await held(c, org_id, ns_ids):
         raise ShardRefused("the shard already holds an id this cell issued again")
 
@@ -675,20 +907,186 @@ async def set_state(
     return await _entry_of(w.conn, org, row)
 
 
-async def begin_key_step(w: Writing, entry: Entry) -> None:
+def _same_place(row: Mapping[str, Any], entry: Entry, state: str) -> bool:
+    """Whether the locked `row` is still placed like `entry` (`Entry.placed_like`), in
+    `state`."""
+    return str(row["state"]) == state and _entry(entry.org, entry.org_id, row).placed_like(entry)
+
+
+async def start_move(w: Writing, entry: Entry, target: int, first: int, last: int) -> Entry:
+    """A namespace move's first step (docs/architecture/content-shards.md
+    #moving-a-namespace): `entry`'s row `moving`, its writer buckets `first` to `last`
+    targeted at shard `target` (`moved_ranges`), which may take the namespace
+    (`check_shard_for`) and holds none of its buckets: all of them, or a split's range.
+    ShardRefused when the row is not `active` at `entry`'s ids, bucket count, shards and
+    generation, a change of bucket count, a restore, a drop or another move having come
+    first, or is in a namespace erasure's key step (`begin_key_step`). The row as
+    written."""
+    row = await _row_for_update(w.conn, entry.org, entry.namespace)
+    if not _same_place(row, entry, "active"):
+        raise ShardRefused("the namespace changed or is not active: read it again")
+    if await w.conn.fetchval(
+        "SELECT key_step FROM loom.content_namespaces WHERE org = $1 AND namespace = $2",
+        entry.org,
+        entry.namespace,
+    ):
+        raise ShardRefused("an erasure of the namespace is running: retry after it")
+    target_ranges = moved_ranges(entry, first, last, target)
+    return await set_state(w, entry.org, entry.namespace, "moving", target=target_ranges)
+
+
+async def lock_shard(conn: Any, shard_id: int) -> None:
+    """Lock shard `shard_id`'s row until the transaction of `conn` ends: a restore writes
+    its run's row under it (`content_restores.start_run`). A move's flip onto the shard, a
+    move's claim of the drop of its source copy once it flipped onto the shard, and a
+    restore's set-back of a namespace onto its source copy there, read the row under a
+    share lock (`_check_move_target`, `restore_runs_on`, `check_set_back`): each commits
+    before the run's row, which the run then finds, or finds the run, which the flip
+    refuses, the claim waits for, and the set-back heeds where it is a whole one."""
+    await conn.execute("SELECT 1 FROM loom.content_shards WHERE shard = $1 FOR UPDATE", shard_id)
+
+
+async def lock_entry(conn: Any, org: str, namespace: str) -> Entry | None:
+    """`namespace`'s row, read under its lock until the transaction of `conn` ends, None
+    when it is gone: a move's claim of its source copy's drop reads the row under it, and a
+    restore's set-back of the namespace reads the move under it (`lock_namespace`), so one
+    of them owns the source copy (`content_moves.claim_drop`)."""
+    row = await _locked_row(conn, org, namespace)
+    return None if row is None else await _entry_of(conn, org, row)
+
+
+async def lock_namespace(conn: Any, org: str, namespace: str) -> None:
+    """Lock `namespace`'s row until the transaction of `conn` ends, as `lock_entry` does,
+    without reading it."""
+    await _locked_row(conn, org, namespace)
+
+
+async def restore_runs_on(conn: Any, shard_id: int, org: str) -> bool:
+    """Whether a restore of shard `shard_id`, whole or of `org`'s namespaces (a whole one
+    alone for `org` ''), is unfinished, read under a share lock on the shard's row until the
+    transaction of `conn` ends: a restore writes its run's row under that row's lock
+    (`lock_shard`), so a run's row commits before this read or after the transaction."""
+    await conn.execute("SELECT 1 FROM loom.content_shards WHERE shard = $1 FOR SHARE", shard_id)
+    return await _restoring(conn, [shard_id], org)
+
+
+async def _restoring(conn: Any, shard_ids: list[int], org: str) -> bool:
+    found = await conn.fetchval(
+        "SELECT count(*) > 0 FROM loom.content_restores WHERE shard = ANY($1::bigint[]) "
+        "AND org IN ('', $2) AND step <> 'done'",
+        shard_ids,
+        org,
+    )
+    return bool(found)
+
+
+async def _check_move_target(conn: Any, entry: Entry) -> None:
+    """ShardRefused when a shard of `entry`'s move target entries, which name a split's
+    source and the namespace's other shards too, is not `active` or has an unfinished
+    restore, whole or of `entry`'s org. The shards' rows are read under a share lock, which
+    a restore's run row is written under (`lock_shard`)."""
+    targets = sorted({r.shard for r in entry.target})
+    states = await conn.fetch(
+        "SELECT state FROM loom.content_shards WHERE shard = ANY($1::bigint[]) FOR SHARE",
+        targets,
+    )
+    if len(states) != len(targets) or any(r["state"] != "active" for r in states):
+        raise ShardRefused("a shard the move flips is not active: run the move after its restore")
+    if await _restoring(conn, targets, entry.org):
+        raise ShardRefused("a restore of a shard the move flips runs: run the move after it")
+
+
+async def check_set_back(conn: Any, shard_id: int) -> None:
+    """ShardRefused when shard `shard_id`, which holds the source copy a restore of a move's
+    target sets the namespace back on, is not `active` or has an unfinished whole restore,
+    read once the set-back started: a whole restore unfinished before then ends the move
+    instead (`content_restore.set_back`), so one found here wrote its run row during the
+    set-back. A restore of one org there is no bar: it restores only the namespaces the
+    directory places on the shard, and the set-back's namespace is placed on the target
+    until the set-back ends. One that takes the namespace once it is placed back, from a
+    backup older than that, replays its logs from the flip (`content_moves.set_back_flip`).
+
+    The set-back reads this in the transaction that turns the namespace `restoring` and
+    again in the one that places it on the shard, under a share lock on the shard's registry
+    row (`restore_runs_on`). A whole restore writes its run row under that row's lock before
+    it reads the shard's namespaces, so it finds the namespace placed back, or the set-back
+    refuses."""
+    if await restore_runs_on(conn, shard_id, ""):
+        raise ShardRefused(
+            "a whole restore of the move's source shard runs: run this restore again"
+        )
+    state = await conn.fetchval("SELECT state FROM loom.content_shards WHERE shard = $1", shard_id)
+    if state != "active":
+        raise ShardRefused(
+            "the move's source shard is not active: run this restore again once it is"
+        )
+
+
+async def check_move_target(entry: Entry) -> None:
+    """`flip_move`'s check of `entry`'s move target, which a move makes before it stops the
+    namespace's writes for the flip, and the flip makes again."""
+    async with pg.transaction() as conn:
+        await _check_move_target(conn, entry)
+
+
+async def flip_move(w: Writing, entry: Entry, generation: int) -> Entry:
+    """A namespace move's flip: `entry`'s `moving` row `active` on its target entries at
+    `generation`, the one the move's `placement` rows hold, its target cleared. ShardRefused
+    when the row no longer is `moving` at `entry`'s ids, bucket count, shards, target and
+    generation, so a move whose namespace an erasure renumbered, or whose move an erasure
+    aborted, never flips; or when a target shard is not `active` or has an unfinished
+    restore (`_check_move_target`): a restore that reads the moves flipped onto the shard
+    after its run row finds this one, or this one refuses (`lock_shard`). The row as
+    written."""
+    row = await _row_for_update(w.conn, entry.org, entry.namespace)
+    if not (_same_place(row, entry, "moving") and _ranges(row["target"]) == entry.target):
+        raise ShardRefused("the namespace's move was aborted or its row changed")
+    if generation <= entry.generation:
+        raise ShardRefused("a moved namespace serves at a later generation")
+    await _check_move_target(w.conn, entry)
+    row = await w.conn.fetchrow(
+        "UPDATE loom.content_namespaces SET state = 'active', shard = target, target = '[]', "
+        "generation = $3, version = version + 1 "
+        f"WHERE org = $1 AND namespace = $2 RETURNING {_ENTRY_COLUMNS}",
+        entry.org,
+        entry.namespace,
+        generation,
+    )
+    await w.bump(entry.org)
+    return await _entry_of(w.conn, entry.org, row)
+
+
+async def abort_move(w: Writing, org: str, namespace: str, ns_id: int) -> Entry | None:
+    """End the move of `namespace` while its row is `moving` at `ns_id`: `active` on the
+    shards it had, its target cleared. The row as written, or None when it was not moving
+    at that id."""
+    row = await _locked_row(w.conn, org, namespace)
+    if row is None or str(row["state"]) != "moving" or int(row["ns_id"]) != ns_id:
+        return None
+    return await set_state(w, org, namespace, "active")
+
+
+async def begin_key_step(w: Writing, entry: Entry) -> Entry:
     """Mark `entry`'s namespace as in a namespace erasure's key step, in the transaction
     that read its holds: from its commit until the key transaction clears it (`renumber`),
     or the erasure fails or a later hold read refuses it (`end_key_step`), a hold placement
-    on the namespace answers ERASURE_RUNNING (`pg_legal_holds.in_key_step`). ShardRefused
-    when the row no longer has the `ns_id` and the bucket count `entry` read."""
+    on the namespace answers ERASURE_RUNNING (`pg_legal_holds.in_key_step`), and a move of
+    it refuses to start (`start_move`). ShardRefused when the row no longer has the `ns_id`
+    and the bucket count `entry` read, whose leases the erasure holds, or is neither
+    `active` nor left `dropping` by a held erasure step: a move started since. The row as
+    read under its lock, on the shards and at the generation a move that flipped since
+    gave it."""
     row = await _row_for_update(w.conn, entry.org, entry.namespace)
     _check_unchanged(row, entry)
+    if str(row["state"]) not in ("active", "dropping"):
+        raise ShardRefused(f"the namespace turned {row['state']} while its writers were stopped")
     await w.conn.execute(
         "UPDATE loom.content_namespaces SET key_step = true, version = version + 1 "
         "WHERE org = $1 AND namespace = $2",
         entry.org,
         entry.namespace,
     )
+    return await _entry_of(w.conn, entry.org, row)
 
 
 async def end_key_step(w: Writing, entry: Entry) -> None:
@@ -734,14 +1132,34 @@ async def renumber(w: Writing, org: str, namespace: str) -> tuple[Entry, Entry]:
     return old, new
 
 
+_OPEN_MOVE = (
+    "SELECT EXISTS (SELECT 1 FROM loom.content_moves "
+    "WHERE org = $1 AND namespace = $2 AND ended_at IS NULL)"
+)
+# Until a move drops its source copy, it deletes the moved buckets' rows there by the
+# document keys the count it started at gives them.
+_MOVE_OPEN = "the namespace has an unfinished move: change its buckets after it"
+
+
+async def bucket_plan(entry: Entry, count: int) -> tuple[ShardRange, ...]:
+    """`entry`'s shard entries for `count` writer buckets (`bucket_change`), refused while a
+    move of the namespace is unfinished, as `set_writer_buckets` refuses them: read before
+    a change of bucket count stops any writer, and by its dry run."""
+    if await pg.fetchval(_OPEN_MOVE, entry.org, entry.namespace):
+        raise ShardRefused(_MOVE_OPEN)
+    return bucket_change(entry, count)
+
+
 async def set_writer_buckets(w: Writing, entry: Entry, count: int) -> Entry:
     """A change of `entry`'s writer-bucket count to `count`, made while its writers are
     stopped (`content_writer.change_buckets`): the shard entries for the new count
     (`bucket_change`), and a released lease row for each bucket that has none, in the same
     transaction. ShardRefused when the row no longer has the `ns_id` and the count `entry`
-    read. The row as written."""
+    read, or while a move of the namespace is unfinished. The row as written."""
     row = await _row_for_update(w.conn, entry.org, entry.namespace)
     _check_unchanged(row, entry)
+    if await w.conn.fetchval(_OPEN_MOVE, entry.org, entry.namespace):
+        raise ShardRefused(_MOVE_OPEN)
     now = await _entry_of(w.conn, entry.org, row)
     ranges = bucket_change(now, count)
     row = await w.conn.fetchrow(
@@ -825,7 +1243,7 @@ async def end_restore(
         raise ShardRefused("the namespace changed while it was being restored")
     if generation <= entry.generation:
         raise ShardRefused("a restored namespace serves at a later generation")
-    ranges = tuple(
+    ranges = merged(
         ShardRange(r.first, r.last, into if into and r.shard == lost else r.shard)
         for r in _ranges(row["shard"])
     )
@@ -860,11 +1278,22 @@ async def forget_leases(w: Writing, org_id: int, ns_id: int) -> None:
 async def forget_org(org: str, org_id: int, warehouses: Collection[str], limit: int) -> None:
     """An org deletion's directory rows, once no shard holds a row of the org
     (docs/architecture/content-shards.md#deleting-an-org): its writer lease rows, its
-    namespaces' rows, at most `limit` a transaction, its dedicated shards' rows, the
-    warehouses of `warehouses` no shard row names any more, then its `content_orgs` row,
-    last, so a step cut short finds the org's id again."""
+    namespaces' moves, then their rows, at most `limit` a transaction each, its dedicated
+    shards' rows, the warehouses of `warehouses` no shard row names any more, then its
+    `content_orgs` row, last, so a step cut short finds the org's id again."""
     async with writing() as w:
         await leases.delete_rows(w.conn, f"{WRITER_LEASE}:{org_id}:")
+    while True:
+        async with pg.transaction() as conn:
+            n = await conn.fetchval(
+                "WITH gone AS (DELETE FROM loom.content_moves WHERE org = $1 "
+                "AND move_id IN (SELECT move_id FROM loom.content_moves WHERE org = $1 "
+                "ORDER BY move_id LIMIT $2) RETURNING 1) SELECT count(*) FROM gone",
+                org,
+                limit,
+            )
+        if n < limit:
+            break
     while True:
         async with writing() as w:
             n = await w.conn.fetchval(
@@ -891,6 +1320,73 @@ async def forget_org(org: str, org_id: int, warehouses: Collection[str], limit: 
     async with writing() as w:
         await w.conn.execute("DELETE FROM loom.content_orgs WHERE org = $1", org)
         await w.bump(org)
+
+
+# -- an org's move between cells (docs/architecture/cells.md#content-shards) ---------------
+
+
+async def org_rows(conn: Any, org: str) -> list[Entry]:
+    """Every directory row of `org` on `conn`, in namespace order: a read of a cell whose
+    directory this process does not cache."""
+    org_id = await conn.fetchval("SELECT org_id FROM loom.content_orgs WHERE org = $1", org)
+    if org_id is None:
+        return []
+    rows = await conn.fetch(
+        f"SELECT {_ENTRY_COLUMNS} FROM loom.content_namespaces WHERE org = $1 ORDER BY namespace",
+        org,
+    )
+    return [_entry(org, int(org_id), r) for r in rows]
+
+
+async def shards_on(conn: Any) -> dict[int, Shard]:
+    """Every shard row on `conn`, by id."""
+    rows = await conn.fetch(f"SELECT {_SHARD_COLUMNS} FROM loom.content_shards")
+    return {s.shard: s for s in map(_shard, rows)}
+
+
+async def warehouses_on(conn: Any) -> dict[str, Warehouse]:
+    """Every warehouse row on `conn`, by name."""
+    rows = await conn.fetch(f"SELECT {_WAREHOUSE_COLUMNS} FROM loom.content_warehouses")
+    return {w.name: w for w in map(_warehouse, rows)}
+
+
+async def next_generation(w: Writing, org: str) -> None:
+    """At the switch of `org`'s move to this cell: every namespace of `org` one generation
+    on, so a writer of the cell it left, still at the old one, fails the head-insert guard
+    once `placement` names this cell at the new one, and a released lease row for each of
+    its writer buckets, which the move found released or expired at the cell it left."""
+    rows = await w.conn.fetch(
+        "UPDATE loom.content_namespaces SET generation = generation + 1, version = version + 1 "
+        "WHERE org = $1 RETURNING ns_id, writer_buckets",
+        org,
+    )
+    if not rows:
+        return
+    org_id = int(await w.conn.fetchval("SELECT org_id FROM loom.content_orgs WHERE org = $1", org))
+    names = [
+        name
+        for r in rows
+        for name in writer_leases(org_id, int(r["ns_id"]), int(r["writer_buckets"]))
+    ]
+    await leases.insert_released(w.conn, names)
+    await w.bump(org)
+
+
+async def detach(w: Writing, org: str) -> list[int]:
+    """At removal of `org` from the cell it left: its dedicated shards' rows, and the rows
+    of their warehouses no other shard names. The shards detached."""
+    rows = await w.conn.fetch(
+        "DELETE FROM loom.content_shards WHERE org = $1 RETURNING shard, warehouse", org
+    )
+    if not rows:
+        return []
+    await w.conn.execute(
+        "DELETE FROM loom.content_warehouses AS w WHERE warehouse = ANY($1::text[]) "
+        "AND NOT EXISTS (SELECT 1 FROM loom.content_shards s WHERE s.warehouse = w.warehouse)",
+        sorted({str(r["warehouse"]) for r in rows}),
+    )
+    await w.bump("", REGISTRY_KIND)
+    return sorted(int(r["shard"]) for r in rows)
 
 
 # A change of model's directory writes serialise on this lock, so two processes starting
@@ -1304,20 +1800,29 @@ def _warehouse(row: Mapping[str, Any]) -> Warehouse:
     writer, search = row["services"]
     replicas = (int(row["search_replicas_min"]), int(row["search_replicas_max"]))
     return Warehouse(
-        str(row["warehouse"]), str(writer), str(search), replicas, str(row["cloud_service"])
+        str(row["warehouse"]),
+        str(writer),
+        str(search),
+        replicas,
+        str(row["cloud_service"]),
+        int(row["writer_replicas"]),
     )
 
 
 async def registry() -> _Registry:
-    """Every shard and warehouse row, as this process last read them while still current."""
+    """Every shard and warehouse row, as this process last read them while still current.
+    The deployment's rows and generation are every caller's, so their reads are the
+    request's private work (`ch.uncounted_in_request`)."""
     cached = _registry.get("")
     if cached is not None:
-        checked = await current("", REGISTRY_KIND, cached.generation, cached.checked_at)
+        with ch.uncounted_in_request():
+            checked = await current("", REGISTRY_KIND, cached.generation, cached.checked_at)
         if checked is not None:
             cached.checked_at = checked
             return cached
     started = _registry.generation
-    row = await pg.fetchrow(_READ_REGISTRY, REGISTRY_KIND)
+    with ch.uncounted_in_request():
+        row = await pg.fetchrow(_READ_REGISTRY, REGISTRY_KIND)
     read = _Registry(
         int(row["g"] or 0),
         time.monotonic(),

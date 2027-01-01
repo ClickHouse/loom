@@ -12,6 +12,7 @@ from server.core.vectors.index.classes import BASES
 from server.core.vectors.private_first import each
 from server.core.vectors.search_settings import vector_search_settings
 from server.embedding.bound import bounded_embed
+from server.llm.embedding_route import Reads
 from server.memory.app import graph_support
 from server.observability import degradations
 from server.observability.otel import traced
@@ -40,6 +41,13 @@ async def _ann_entity_boosts(
     (`graph_support.withheld`). Matches above a 0.5 similarity threshold
     contribute boost weighted by similarity, attenuated when a query
     entity links to many memories (the spread factor).
+
+    An edge stores the agent and the user of the memory it names, and neither a session
+    nor a run. A read bounded to a session does not open this read
+    (`side_legs._session_bounded`). A read filtered to a run does, with no run term: the
+    run is a filter of the request and no bound of a token's read scope, the read
+    returns no row content, and a boost counts only for a key a leg serves inside the
+    read's run.
 
     Returns: (namespace, memory_key) → cumulative boost (capped per-key
     at 0.5 so a single strong entity match can't dominate the composite rank).
@@ -137,7 +145,7 @@ async def _ann_entity_boosts(
         # The boost runs as a task beside the vector legs, so it is charged to no `stage_ms`
         # stage; this span is the only place its wall is attributable.
         try:
-            emb = await bounded_embed(embedder, entity, actual_work)
+            emb = await bounded_embed(embedder, entity, actual_work, reads=Reads.of(org, scoped))
             with traced(
                 "ch.query.entity_vectors",
                 op="entity_boost",

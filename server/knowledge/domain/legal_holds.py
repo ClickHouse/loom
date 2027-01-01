@@ -29,6 +29,7 @@ from server.core.errors import ValidationError
 from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name, shadow_targets
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
+from server.knowledge.domain.served_counts import AuditCounts
 from server.knowledge.domain.sources import normalize_name, source_tag
 
 # The number of the migration that creates loom.legal_holds;
@@ -98,6 +99,22 @@ def unreadable_message(verb: str) -> str:
     """The message of a refusal for unread holds, by what the call would have done:
     KeyError for a verb no caller words."""
     return UNREADABLE[verb]
+
+
+# LegalHoldError's message for one held document, to a caller who may not see the hold, by
+# what the call would have done: delete or move it (`delete`), or drop its source tags
+# (`retag`).
+PRESERVED: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "delete": (
+            "A namespace admin has preserved this document, so it can't be deleted or moved now."
+        ),
+        "retag": (
+            "A namespace admin has preserved this document, so its source:* tags can't be "
+            "changed now. Keep them in the write."
+        ),
+    }
+)
 
 
 class HoldsUnreadable(Exception):
@@ -198,23 +215,67 @@ def would_run_sha256(
     erasures: Iterable[tuple[str, int, int]],
     still_held: Iterable[tuple[str, int]],
     truncated: bool,
+    withheld: bool = False,
 ) -> str:
     """The hash a confirming update or release sends: over the hold, the targets it lets
     go, and exact aggregates of what that lets run (each kept group's count and XOR of
     record hashes, each waiting erasure's count and XOR), never an address list, so it
-    covers every record whatever their number."""
-    body = {
+    covers every record whatever their number. With `withheld`, for a caller whose
+    counts are withheld, the aggregates are empty and the body says so: the hash binds
+    the hold and the targets alone, so it tells nothing of what they let run."""
+    body: dict[str, Any] = {
         "deferred_deletions": dict(counts),
         "groups": sorted([list(g) for g in groups]),
         "erasures": sorted([list(e) for e in erasures]),
         "still_held": sorted([list(s) for s in still_held]),
         "truncated": truncated,
     }
+    if withheld:
+        body["withheld"] = True
     digest = hashlib.sha256(b"loom-hold-release:v1\n")
     digest.update(label.encode() + b"\n")
     digest.update(",".join(sorted(removed_keys)).encode() + b"\n")
     digest.update(json.dumps(body, sort_keys=True, separators=(",", ":")).encode() + b"\n")
     return digest.hexdigest()
+
+
+# The audit events of the hold ops that change a hold. Each subject records its counts over
+# every document they cover, whoever sent the op: a placement's `documents`, an update's or
+# a release's `would_run.documents` and `would_run.erasures`. Each reader is served them as
+# `audit_subject` cuts them.
+PLACE_EVENT = "knowledge.legal_hold.place"
+AUDIT_EVENTS = frozenset(
+    {PLACE_EVENT, "knowledge.legal_hold.update", "knowledge.legal_hold.release"}
+)
+
+
+def audit_subject(
+    event_type: str, subject: Mapping[str, Any], shown: AuditCounts
+) -> dict[str, Any]:
+    """A hold op's stored audit `subject` as a reader `shown` its counts reads it: each
+    count it is not served null, with `counts_withheld` true beside them, so a withheld
+    count never reads as a part of the count or as one the row did not record. A
+    `would_run` that is no object, which no builder writes, is withheld from every reader,
+    since its counts cannot be told apart. Every other key as stored."""
+    out = dict(subject)
+    withheld = False
+    if event_type == PLACE_EVENT:
+        if not shown.documents and "documents" in out:
+            out["documents"] = None
+            withheld = True
+    elif isinstance(run := out.get("would_run"), Mapping):
+        cut = dict(run)
+        for key, served in (("documents", shown.documents), ("erasures", shown.erasures)):
+            if not served and key in cut:
+                cut[key] = None
+                withheld = True
+        out["would_run"] = cut
+    elif "would_run" in out:
+        out["would_run"] = None
+        withheld = True
+    if withheld:
+        out["counts_withheld"] = True
+    return out
 
 
 def repository_record_name(rid: str) -> str:

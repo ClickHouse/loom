@@ -20,6 +20,7 @@ import server.tracker.app.sources as h
 import server.tracker.domain.sources as qs
 from server.auth.context import current_auth_var
 from server.core.errors import AuthInsufficientError, GrantBusyError, ValidationError
+from server.core.listed_names import LISTED_BYTES, NAME_NOT_SHOWN
 from server.core.secrets_at_rest import resealed
 from server.settings import settings
 from server.tracker.api.models import (
@@ -35,10 +36,21 @@ from server.tracker.app.sources import (
     handle_tracker_source_set_mapping,
 )
 from server.tracker.domain import contract as rc
+from server.tracker.domain import store_loom
 from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.scope import Audience, Reach
 from server.tracker.store.source import source_health
-from tests.unit.test_tracker_source_add import KEY, ORG, PRIV, _add_input, _auth, _cfg
+from tests.unit.principals import acting_as, principal
+from tests.unit.test_tracker_source_add import (
+    KEY,
+    ORG,
+    PRIV,
+    READ_NS,
+    _add_input,
+    _auth,
+    _cfg,
+    _loom_gates,
+)
 from tests.unit.test_tracker_sources import _full_schema
 
 __all__ = ["_cfg"]  # the registry fakes of the source write tests
@@ -174,6 +186,54 @@ async def test_an_admin_of_another_namespace_of_the_source_is_refused(_cfg) -> N
     finally:
         current_auth_var.reset(token)
     assert len(ch.inserted["loom.qa_sources"]) == rows
+
+
+async def _refuses(auth: Any, org: str, namespace: str, *, flagged: bool) -> bool:
+    """`_admits` for a caller who administers no namespace of the source."""
+    return False
+
+
+async def test_a_refusal_names_an_operator_of_another_org_as_it_is_in_the_org(
+    _cfg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform admin of another org is `platform:<subject>` in ORG, in a refusal too,
+    never the member of ORG who shares its handle."""
+    await handle_tracker_source_add(_add_input())
+    monkeypatch.setattr(h, "_admits", _refuses)
+    operator = principal("platform_admin", org="ops", namespaces=("*",), subject="bob")
+    with pytest.raises(AuthInsufficientError, match="'platform:bob'"):
+        await h._require_admin(operator, ORG, PRIVATE)
+    # `_authority` and `_check_store_spec` read the request's token
+    with acting_as(operator), pytest.raises(AuthInsufficientError, match="'platform:bob'"):
+        await h._authority(ORG, SOURCE, "one")
+    _loom_gates(monkeypatch, admin=False)
+    spec = store_loom.StoreSpec(read_namespaces=[READ_NS])
+    with acting_as(operator), pytest.raises(AuthInsufficientError, match="'platform:bob'"):
+        await h._check_store_spec(ORG, spec)
+
+
+@pytest.mark.parametrize(
+    ("subject", "shown"),
+    [
+        # fits the bound alone, and is past it only as `platform:<subject>`
+        ("b" * (LISTED_BYTES - 6), NAME_NOT_SHOWN),
+        ("bob's", "'platform:bob\\x27s'"),
+    ],
+    ids=["past-the-bound-in-the-org", "escaped"],
+)
+async def test_a_source_refusal_escapes_and_bounds_the_operator_as_named_in_the_org(
+    _cfg: Any, monkeypatch: pytest.MonkeyPatch, subject: str, shown: str
+) -> None:
+    """Fails when `_authority` writes the operator unescaped, or writes it whole when its
+    name in ORG, `platform:<subject>`, is past the bound on a listed name."""
+    await handle_tracker_source_add(_add_input())
+    monkeypatch.setattr(h, "_admits", _refuses)
+    operator = principal("platform_admin", org="ops", namespaces=("*",), subject=subject)
+    with acting_as(operator), pytest.raises(AuthInsufficientError) as refused:
+        await h._authority(ORG, SOURCE, "one")
+    assert str(refused.value) == (
+        f"principal {shown} does not administer tracker source '{SOURCE}'"
+    )
 
 
 @pytest.mark.parametrize(

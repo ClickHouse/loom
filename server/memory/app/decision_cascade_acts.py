@@ -17,21 +17,23 @@ import logging
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Final
+from datetime import UTC, datetime
+from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
-from server.core import governance_journal
+from server.core import audit_label, governance_journal
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc, to_naive_utc_second
 from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.naming import key_names
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.memory.api.models_lifecycle import MemoryDemoteInput
 from server.memory.app import (
     decision_current,
+    decision_gates,
     decision_lineage,
     decision_lineage_links,
     decision_purge,
@@ -41,7 +43,7 @@ from server.memory.app import (
     webhooks,
 )
 from server.memory.app.decision_review import review_lease
-from server.memory.domain import lock
+from server.memory.domain import lock, protection
 from server.memory.domain.decision_removal import (
     DocRef,
     VersionPlan,
@@ -58,6 +60,7 @@ from server.memory.domain.delete_marks import (
 )
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
+    EXTRACTOR_ACTORS,
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
     MARKABLE_STATES,
@@ -76,8 +79,10 @@ from server.memory.domain.lineage import (
     privacy_marked,
 )
 from server.memory.domain.promotion_source import promotion_keys
+from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.review_state import live_reviews
+from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.upstream import Edge, counted
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import (
@@ -93,7 +98,7 @@ from server.memory.store import shared as shared_repo
 from server.memory.store.decision_purge import EXTRACTOR, SHARED, Held, key_of, writer_of
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import IdentityKey
-from server.observability import metrics
+from server.observability import audit, metrics
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -105,6 +110,9 @@ DERIVED_GROUPS_PER_PASS: Final = 50
 # The audit reason of R4w's retire: another hand deleted a row resting on a rolling copy,
 # and its edges are kept for the copy's window.
 WINDOW_DELETE: Final = "deleted_in_window"
+# The fields of an audit subject that name the decision's document: left out of a subject
+# about a decision whose label the batch did not read (`Batch.labelled`).
+DOCUMENT_FIELDS: Final = frozenset({"address_sha256", "doc_namespace"})
 
 
 @dataclass(slots=True)
@@ -113,10 +121,21 @@ class Batch:
     edges that are not deleted, in address order; `live`: whether each cited document is
     live where its last write is; `causes`: (cause, record time) of each gone edge;
     `purge_waits`: the keys whose version purge `act_versions` left for the mutation
-    tables; `leased`: the keys whose review lease the cascade holds through their act
+    tables or for the purge under the key's other name, which leaves rows there
+    (`_take_beside`); `leased`: the keys whose review lease the cascade holds through their act
     (`decision_cascade._act_privately`); `gone_whole`: the re-derivation plan of each key
     `act_versions` judged deleted whole, noted once the delete took it out of every read
-    (`note_gone_whole`)."""
+    (`note_gone_whole`); `beside`: the served row under a key's other name while its head
+    is under the namespace's name (a supersede that failed), or the cascade's tombstone
+    there under a privacy cause, whose purge is owed, and `beside_authors` the author of
+    each served one's content (`decision_cascade._where_stored`); `unjudged_there`: the
+    row under a key's other name that is neither the head nor beside it (a move back's
+    tombstone, another hand's, a row in a status the cascade does not judge), which no
+    verdict judges; `taken`: the keys whose row beside `act_versions` tombstoned
+    (`_take_beside`); `acted_there`: the keys an act wrote something of under their other
+    name (a row there tombstoned or retired, a version there redacted, the purge there run
+    while a row stands there, or a delete that purges both names), whose audit subjects
+    carry the label of the row there (`labelled`)."""
 
     org: str
     namespace: str
@@ -130,6 +149,11 @@ class Batch:
     purge_waits: set[str] = field(default_factory=set)
     leased: set[str] = field(default_factory=set)
     gone_whole: dict[str, decision_rederive.Queueing] = field(default_factory=dict)
+    beside: Mapping[str, MemoryRow] = field(default_factory=dict)
+    beside_authors: Mapping[str, str] = field(default_factory=dict)
+    unjudged_there: Mapping[str, MemoryRow] = field(default_factory=dict)
+    taken: set[str] = field(default_factory=set)
+    acted_there: set[str] = field(default_factory=set)
 
     def key(self, memory_key: str) -> MemoryKey:
         return (self.namespace, EXTRACTOR_AGENT, "-", "-", memory_key)
@@ -154,23 +178,50 @@ class Batch:
         reason: str,
         cause: str,
         ref: DocRef,
+        *,
+        row: MemoryRow | None = None,
         **counts: int,
     ) -> None:
-        head = self.heads.get(memory_key)
+        """An audit subject about the decision `memory_key`: its head's, or `row`'s for an
+        act on another of its rows (`labelled`)."""
+        head = row or self.heads.get(memory_key)
         edges = self.edges[memory_key]
-        self.subjects.append(
-            {
-                "memory_id": head.memory_id if head is not None else edges[0].memory_id,
-                "action": action,
-                "reason": reason,
-                "cause": cause,
-                "address_sha256": address_sha256(ref[1]),
-                "doc_namespace": ref[0],
-                "pass_id": self.pass_id,
-                **counts,
-            }
-        )
+        subject = {
+            "memory_id": head.memory_id if head is not None else edges[0].memory_id,
+            "action": action,
+            "reason": reason,
+            "cause": cause,
+            "address_sha256": address_sha256(ref[1]),
+            "doc_namespace": ref[0],
+            "pass_id": self.pass_id,
+            **counts,
+        }
+        self.subjects.append(self.labelled(memory_key, subject))
         metrics.record_decision_cascade(action, 1)
+
+    def labelled(self, memory_key: str, subject: dict[str, Any]) -> dict[str, Any]:
+        """`subject`, an audit subject about the decision `memory_key` and one of its
+        documents, carrying the label of the decision's head as the batch read it, and for a
+        key an act wrote something of under its other name (`acted_there`) that of the row
+        beside the head (`beside`) or the row there no verdict judges (`unjudged_there`), if
+        any (`audit_label.with_labels`), whether or not the act wrote a row a note reaches:
+        a decision carries the removal entries of the documents it is mined from, so only a
+        reader of the decision, who reads or reached the document, is served the row. An act
+        on the head alone takes no label of a row there, so whether its subject is served
+        does not turn on a row its reader may not read. For a key whose head the batch did
+        not read (a purge that took the head and confirmed on a later pass), whose label is
+        not known, the subject leaves the document out (`DOCUMENT_FIELDS`), which is what
+        the label guards, and is stored as the request's notes leave it: the record of the
+        purge stays listed and tells no reader the document."""
+        head = self.heads.get(memory_key)
+        if head is None:
+            return {k: v for k, v in subject.items() if k not in DOCUMENT_FIELDS}
+        there = None
+        if memory_key in self.acted_there:
+            there = self.beside.get(memory_key) or self.unjudged_there.get(memory_key)
+        rows = [head, *([there] if there is not None else [])]
+        labels = [audit_label.label_of(r) for r in rows]
+        return audit_label.with_labels(self.org, self.namespace, subject, labels)
 
     def first_gone(self, memory_key: str) -> DocRef:
         """The first gone own document, else the first document: what an audit row
@@ -178,15 +229,34 @@ class Batch:
         own = self.own(memory_key) or self.edges[memory_key]
         return next((e.address for e in own if not self.live(e.address)), own[0].address)
 
+    def document(self, memory_key: str) -> dict[str, str]:
+        """The fields of an audit subject that name the document it is about
+        (`first_gone`)."""
+        ref = self.first_gone(memory_key)
+        return {"address_sha256": address_sha256(ref[1]), "doc_namespace": ref[0]}
+
+
+@dataclass(slots=True)
+class _Unaddressed(Batch):
+    """A batch of keys whose edges all read `deleted` (`settle_in_shadow`): no edge
+    stands, no document is read, and an audit subject names none, since a `deleted` edge
+    keeps no address."""
+
+    def document(self, memory_key: str) -> dict[str, str]:
+        return {}
+
 
 def verdict_of(
     batch: Batch, memory_key: str, authors: Mapping[str, str], others: set[str], now: datetime
 ) -> tuple[Verdict | None, str]:
     """The key's verdict, and why a person or a process stands behind its served head
     (`frozen_by` over the row, its own kept edge and the author of its content; '' for
-    none). The verdict is None for a served head whose author was not read: the frozen
-    rule is never guessed. A key the orphaned purge marked reads no author: no one can
-    read it, so nobody stands behind it, and `decide` deletes it whole."""
+    none). A reason on the row beside keeps that row against a delete `decide` gives for
+    the head, unless a provider's terms took a source (`_keeps_beside`): the head keeps
+    its own verdict. The verdict is None for a served head or row beside it whose author
+    was not read: the frozen rule is never guessed. A key the orphaned purge marked reads
+    no author: no one can read it, so nobody stands behind it, and `decide` deletes it
+    whole."""
     head = batch.heads.get(memory_key)
     edges = batch.edges[memory_key]
     views = [
@@ -221,7 +291,64 @@ def verdict_of(
                 return None, ""
             kept = next((e for e in batch.own(memory_key) if e.state == "kept"), None)
             frozen = decision_lineage.frozen_by(head, kept, content_author=author)
+    if _beside_reason(batch, memory_key) is None:
+        return None, ""
     return decide(head=view, frozen=frozen, edges=views, now=now), frozen
+
+
+def _beside_reason(batch: Batch, memory_key: str) -> str | None:
+    """Why a person or a process stands behind the served row beside the key's head
+    (`Batch.beside`), read as `verdict_of` reads the head's: '' for none, for no served
+    row there and for a key the orphaned purge marked; None when its author was not
+    read."""
+    beside = batch.beside.get(memory_key)
+    edges = batch.edges[memory_key]
+    if beside is None or not decision_lineage.served(beside) or orphan_marked(edges):
+        return ""
+    author = batch.beside_authors.get(memory_key)
+    if author is None:
+        return None
+    return decision_lineage.frozen_by(
+        beside, _beside_kept(batch, memory_key), content_author=author
+    )
+
+
+def _beside_kept(batch: Batch, memory_key: str) -> LineageEdge | None:
+    """The `kept` edge of the row beside the key's head (`Batch.beside`), None for none."""
+    beside = batch.beside.get(memory_key)
+    if beside is None:
+        return None
+    own = own_edges(beside.memory_id, batch.edges[memory_key])
+    return next((e for e in own if e.state == "kept"), None)
+
+
+def _kept_beside_by(batch: Batch, memory_key: str, cause: str) -> str:
+    """Why a removal under `cause` leaves the row beside the key's head (`Batch.beside`)
+    as it is: the reason a person or a process stands behind it (`_beside_reason`), '' for
+    none and under a provider's terms. A delete then tombstones the head alone
+    (`retire_for_privacy`) and purges the namespace's name alone (`act_deletes`, which
+    writes why to the key's `deleted` edges, a restore the row's `kept` edge records
+    first, `_restored_beside`), as the expiry does (`decision_rederive._expire_key`), once the
+    row's history there lost the delete's texts (`_redact_kept_whole`), and a version plan
+    leaves the row, whose history loses the plan's (`_take_beside`)."""
+    return "" if cause in TERMS_CAUSES else _beside_reason(batch, memory_key) or ""
+
+
+def _restored_beside(batch: Batch, memory_key: str, kept: str) -> bool:
+    """Whether the row a delete leaves beside the key's head for the reason `kept`
+    (`_kept_beside_by`; '' for none) has a person's restore on its own `kept` edge
+    (`decision_lineage.restore_recorded`), whatever reason comes first: the purge writes
+    it, the one reason the row cannot show (`decision_purge.purge_decisions`)."""
+    beside = batch.beside.get(memory_key)
+    if not kept or beside is None:
+        return False
+    return decision_lineage.restore_recorded(beside, _beside_kept(batch, memory_key))
+
+
+def _keeps_beside(batch: Batch, memory_key: str, cause: str) -> bool:
+    """Whether a removal under `cause` leaves the row beside the key's head as it is
+    (`_kept_beside_by`)."""
+    return bool(_kept_beside_by(batch, memory_key, cause))
 
 
 async def act(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
@@ -301,7 +428,12 @@ async def _keep(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
     and check flags are emptied. An own edge whose document is live follows it: `kept`
     or `retired` goes `live` (R11), any other stays. So a mark that reaches the row only
     through an earlier edge writes no own edge at a live document, and the key settles;
-    an own edge at a gone document takes the mark's privacy cause and loses its quotes."""
+    an own edge at a gone document takes the mark's privacy cause and loses its quotes.
+    For a row stored apart under a privacy cause, the steps of a version plan that leave
+    the row run first (`_settle_apart`), and the edges are written once they are done:
+    while they wait, or when they fail, the edges to keep stay in their state, emptied of
+    their words (`_empty_in_place`), so the key is selected again, which a `kept` edge under
+    a privacy cause of a served decision is not."""
     version = int(batch.heads[memory_key].version)
     kept: dict[str, list[LineageEdge]] = defaultdict(list)
     back: list[LineageEdge] = []
@@ -315,6 +447,15 @@ async def _keep(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
         cause = _marking(batch, memory_key, e)
         if cause and _unlike(e, verdict.kept_by, cause, version):
             kept[cause].append(e)
+    if verdict.cause in PRIVACY_CAUSES and _apart_by_version(batch, memory_key):
+        settled = False
+        try:
+            settled = await _settle_apart(batch, memory_key, verdict)
+        finally:
+            if not settled:  # the settle waits, or raised
+                await _empty_in_place(batch, [e for es in kept.values() for e in es])
+        if not settled:
+            return False
     for cause, edges in sorted(kept.items()):
         written = await store.set_edge_state(
             edges,
@@ -344,6 +485,88 @@ async def _keep(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
                 batch.first_gone(memory_key),
             ),
         )
+    return True
+
+
+async def _empty_in_place(batch: Batch, edges: Sequence[LineageEdge]) -> None:
+    """`edges` that carry words (quotes, check flags, a speaker) written in their state,
+    cause and reason with none, while their keep waits for the settle of a decision stored
+    apart (`_keep`): the decision stays served, so none of them may serve a removed
+    document's words. One rewritten since the read is left to the next pass."""
+    groups: dict[tuple[str, str, str], list[LineageEdge]] = defaultdict(list)
+    for e in edges:
+        if e.quotes or e.check_flags or e.speaker or e.speaker_keys:
+            groups[(e.state, e.cause, e.kept_by)].append(e)
+    for (state, cause, kept_by), group in sorted(groups.items()):
+        await store.set_edge_state(
+            group, state=state, cause=cause, kept_by=kept_by, pass_id=batch.pass_id, scrub_text=True
+        )
+
+
+async def _settle_apart(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
+    """The steps of a version plan that leave the row as it is, for a decision kept by its
+    row stored apart (`judged_whole`) under a privacy cause, once every live server keeps
+    one record per mined decision. Its records and its memory versions from before the move
+    stay under the namespace's name, where `memory.history` serves them: its rows
+    (`past_time`), its `decision_versions` (`decision_history.versions`, over
+    `decision_versions_read.versions`), and `memory.chain`'s version ends
+    (`decision_history._served_in`). The plan keeps the active version by the row's reason
+    (`verdict.kept_by`), so it moves no row (`move_row` False), and it strips no version for
+    its remaining sources to state again, since that would write the row, which takes no new
+    version there: such a version is purged. Under the decision's review lease, never waited
+    for, unless the cascade holds it (`batch.leased`), the kept versions are restamped
+    without the people fields the removed author's source gave them and the rest settled
+    (`decision_purge.settle_versions`), then, unless the mutation tables are behind, the
+    row's own history under the other name loses the texts of the versions a removed source
+    supported, its own text kept (`_redact_kept_there`), and once nothing of them is left
+    there, those versions are purged (`decision_purge.purge_versions`). No protection rule
+    judges these writes, as none judges a plan's. False leaves the key for the next pass,
+    which selects it again (a busy lease, a purge or redaction waiting, which names the key
+    in `batch.purge_waits`, a record moved since its read)."""
+    if not await decision_gates.versions_ready():
+        return True
+    try:
+        with protection.exempt("source_purge"):
+            if memory_key in batch.leased:
+                return await _settle_apart_leased(batch, memory_key, verdict)
+            memory_id = str(batch.heads[memory_key].memory_id)
+            async with review_lease(batch.org, memory_id, wait_s=0):
+                return await _settle_apart_leased(batch, memory_key, verdict)
+    except (OverloadedError, PreconditionFailedError):
+        return False  # judged again next pass
+
+
+async def _settle_apart_leased(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
+    """`_settle_apart` under the decision's review lease."""
+    head = batch.heads[memory_key]
+    planned = await _plan(batch, memory_key, head, verdict.kept_by, apart=True)
+    if planned is None or planned.plan.current is None:
+        return True  # no version to settle: the row alone is kept
+    plan, key = planned.plan, batch.key(memory_key)
+    if not (plan.purged or plan.retired or plan.restamped or plan.scrub or plan.proposals):
+        return True
+    await decision_purge.settle_versions(batch.org, key, plan, row=head)
+    if plan.purged or plan.scrub or plan.proposals:
+        if await decision_purge.mutations_behind():
+            batch.counts["purge_deferred"] += 1
+            batch.purge_waits.add(memory_key)
+            return False
+        if await _redact_kept_there(batch, memory_key, head, planned.versions, plan, behind=False):
+            batch.purge_waits.add(memory_key)
+            return False  # the row's history waits, and the plan's purge with it
+        await decision_purge.purge_versions(batch.org, key, plan)
+    batch.counts["versions_purged"] += len(plan.purged)
+    batch.counts["versions_retired"] += len(plan.retired)
+    batch.audit(
+        memory_key,
+        "versions",
+        f"source_removed:{plan.cause}",
+        plan.cause,
+        next(at for at, c in _removals(batch, memory_key).items() if c == plan.cause),
+        versions_purged=len(plan.purged),
+        versions_retired=len(plan.retired),
+        versions_rederiving=0,
+    )
     return True
 
 
@@ -435,10 +658,14 @@ async def _drop(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
     """R2, R4: the row is gone or another hand deleted it; its own live edges go, each
     only up to the version read. Under R4 a PR's edge stays while its address reads live:
     it is how read-back tells a person's delete of a decision the PR states
-    (`lineage.deleted_by_principal`), and no arm selects a tombstoned row by it."""
+    (`lineage.deleted_by_principal`), and no arm selects a tombstoned row by it. A served
+    row stored apart that `judged_whole` drops keeps its edges at live documents, and
+    stays."""
     own = batch.own(memory_key)
     if memory_key in batch.heads:
         own = [e for e in own if not (is_pr_address(e.source_uri) and batch.live(e.address))]
+    if _served_apart(batch, memory_key):
+        own = [e for e in own if not batch.live(e.address)]
     await store.drop_edges(batch.org, own)
     return True
 
@@ -472,9 +699,10 @@ def by_version(batch: Batch, memory_key: str) -> bool:
     """Whether the key is judged version by version (`act_versions`): a served decision
     one of whose own documents a privacy removal took, or one gone while another is left.
     A decision with an own `refused` edge, or an earlier edge a privacy removal marks, is
-    judged whole, as is one whose every document went without a privacy cause."""
+    judged whole, as is one whose every document went without a privacy cause, and one
+    stored apart (`judged_whole`)."""
     head = batch.heads.get(memory_key)
-    if head is None or not decision_lineage.served(head):
+    if head is None or not decision_lineage.served(head) or _served_apart(batch, memory_key):
         return False
     own = batch.own(memory_key)
     if any(e.state == "refused" for e in own) or any(
@@ -483,6 +711,51 @@ def by_version(batch: Batch, memory_key: str) -> bool:
         return False
     out = _removals(batch, memory_key)
     return any(c in PRIVACY_CAUSES for c in out.values()) or 0 < len(out) < len(own)
+
+
+def _served_apart(batch: Batch, memory_key: str) -> bool:
+    """Whether the key's head as the batch read it is served and stored under the key's
+    other name, where a move stored the decision (`decision_cascade._where_stored`)."""
+    head = batch.heads.get(memory_key)
+    return head is not None and head.namespace != batch.namespace and decision_lineage.served(head)
+
+
+def _apart_by_version(batch: Batch, memory_key: str) -> bool:
+    """Whether the key's served head is stored apart (`_served_apart`) in the state
+    `by_version` judges version by version under the namespace's name: a removal reached
+    an own edge or document (`_removals`), no own edge is refused and no earlier edge
+    marked."""
+    return (
+        _served_apart(batch, memory_key)
+        and not any(e.state == "refused" for e in batch.own(memory_key))
+        and not any(_marking(batch, memory_key, e) for e in batch.earlier(memory_key))
+        and bool(_removals(batch, memory_key))
+    )
+
+
+def judged_whole(batch: Batch, memory_key: str, verdict: Verdict, frozen: str) -> Verdict:
+    """The verdict of a key whose served head is stored apart, judged whole, never version
+    by version (`by_version`): a decision's row there takes no new version
+    (`labels.refuse_kind_row_in_shadow`), so no plan moves the row off what a removal
+    took. Once a removal reached an own edge or document, and no own edge is refused and
+    no earlier edge marked (`_apart_by_version`), the row stays while a person or a
+    process stands behind it (`_active_frozen`), its own edges at removed documents kept
+    (R8, with their quotes emptied under a privacy cause, and the plan's steps that leave
+    the row run over its versions, `_settle_apart`), unless a provider's terms took a
+    source. Otherwise, under a privacy cause (a provider's terms first), it goes whole,
+    as when a plan keeps no version (`_whole`); with none, its own edges at gone documents
+    are dropped and the row stays served with the rest, so a document that left takes
+    none of it, as the tombstone under the namespace's name was judged (R4). Any other
+    key, and a delete `decide` gave, keep `verdict`."""
+    if verdict.action == "delete" or not _apart_by_version(batch, memory_key):
+        return verdict
+    removals = _removals(batch, memory_key)
+    private = [c for c in removals.values() if c in PRIVACY_CAUSES]
+    cause = next((c for c in private if c in TERMS_CAUSES), (private or [*removals.values()])[0])
+    kept_by = _active_frozen(batch, memory_key, frozen)
+    if kept_by and cause not in TERMS_CAUSES:
+        return Verdict("keep", cause, kept_by)
+    return Verdict("delete" if private else "drop", cause)
 
 
 async def act_versions(
@@ -501,20 +774,22 @@ async def act_versions(
     then its lineage link set sent as the plan left it. `removed`: the item addresses of
     the sources a privacy removal reached (None when none reached the key), whose links
     the set erases before the plan's first write, so the key settles only once no link
-    row names a removed item. `frozen` is why a person or a process stands behind the
-    row (`verdict_of`). `behind`: the mutation tables are behind
-    (`decision_purge.mutations_behind`), so the purge of a plan that purges a version
-    waits for a later pass, and only the steps before it run. Answers the verdict left to
-    run: `verdict` when no version is read, a delete (a retire with no privacy cause) when
-    no version stays or the row cannot state the one left (`_after_refusal`), the versions
-    its remaining sources could have stated again kept for the delete to note
-    (`_gone_whole`), `none` once applied or while a lock holds the row against a removal
-    with no privacy cause (the row's live edge at the gone document brings the key back
-    at the namespace's next sweep); None leaves the key for the next pass (a busy lease,
-    a head or edge moved since the read, an own edge that names no version pinned before
-    a settle that makes another version active (`_pinned`), an erase not sent, a purge
-    left for a later pass, which `batch.purge_waits` names, a write contended or
-    failed)."""
+    row names a removed item. Before the plan's settle, what a privacy plan takes is
+    purged under the key's other name too, the row beside the head there that states it
+    first, unless a person or a process stands behind that row (`_take_beside`). `frozen` is why
+    a person or a process stands behind the head (`verdict_of`). `behind`: the mutation
+    tables are behind (`decision_purge.mutations_behind`), so the purge of a plan that
+    purges a version waits for a later pass, and only the steps before it run. Answers
+    the verdict left to run: `verdict` when no version is read, a delete (a retire with
+    no privacy cause) when no version stays or the row cannot state the one left
+    (`_after_refusal`), the versions its remaining sources could have stated again kept
+    for the delete to note (`_gone_whole`), `none` once applied or while a lock holds the
+    row against a removal with no privacy cause (the row's live edge at the gone document
+    brings the key back at the namespace's next sweep); None leaves the key for the next
+    pass (a busy lease, a head or edge moved since the read, an own edge that names no
+    version pinned before a settle that makes another version active (`_pinned`), an
+    erase not sent, a purge left for a later pass, which `batch.purge_waits` names, a
+    write contended or failed)."""
     head = batch.heads[memory_key]
     try:
         async with decision_lineage_links.holding(
@@ -528,7 +803,7 @@ async def act_versions(
             )
             if planned is None:
                 return verdict
-            plan, queueing = planned
+            plan, queueing = planned.plan, planned.q
             if plan.current is None:
                 return _gone_whole(batch, memory_key, plan, queueing)
             if plan.moves and lock.refuses(stored, "value"):
@@ -545,8 +820,13 @@ async def act_versions(
             if links is not None and removed is not None:
                 with pipeline_actor(CASCADE_ACTOR):
                     await links.send(without=removed, erase=True)
+            waits = await _take_beside(
+                batch, memory_key, plan, planned.versions, now, behind=behind
+            )
             try:
-                applied = await _apply(batch, memory_key, plan, now, behind=behind, q=queueing)
+                applied = await _apply(
+                    batch, memory_key, plan, now, behind=behind, q=queueing, hold=waits
+                )
             except HTTPException as e:
                 if (left := _after_refusal(e, plan)).action == "none":
                     return left
@@ -572,6 +852,206 @@ async def _send_left(links: decision_lineage_links.Held) -> None:
             await links.send()
     except Exception as e:  # noqa: BLE001 — the plan landed; its links wait for the next event
         log.warning("decision_cascade: lineage links of %s not sent: %s", links.memory_key, e)
+
+
+async def _take_beside(
+    batch: Batch,
+    memory_key: str,
+    plan: VersionPlan,
+    versions: Sequence[VersionRead],
+    now: datetime,
+    *,
+    behind: bool,
+) -> bool:
+    """What `plan` takes under the key's other name. Where a person or a process stands
+    behind the served row beside the key's head there and no provider's terms took a source
+    (`_keeps_beside`), the row stays served, and its history loses only the texts the plan
+    takes, its own text kept (`_redact_kept_there`). A privacy plan that purges, strips or
+    scrubs takes there the texts of the versions it purges or strips, each in both its stage
+    forms (`VersionRead.statement_hashes`), and those of the memory versions it scrubs under
+    the namespace's name (`VersionPlan.scrub`, which outlives a strip that emptied a
+    version's statement), and none of the versions that stay: the set the redaction there
+    matches, read once (`decision_purge.stating_under_other_name`) where that name holds a
+    row, and each take of a row is judged against it. A served row beside that states one of
+    those texts is tombstoned with the cascade's privacy trace for the plan's cause
+    (`cascade_privacy_trace`), so it leaves every read with the head's settle. Such a plan,
+    or a cascade tombstone under a privacy cause there (an earlier pass's), whatever the
+    plan, then purges the key under the other name alone on every pass until nothing of it
+    is left there, whether or not a row there was read: a purge deletes the row at once and
+    may leave the delete of its history for a later call, and a name with nothing left reads
+    clean at once (`decision_purge.purge_other_name`). Where that name holds a served row
+    that states another text, or a row no verdict judges (`Batch.unjudged_there`), only the
+    memory versions there that state a text the plan takes are redacted
+    (`decision_purge.redact_other_name`), and the row and the rest of its history stay. A
+    live row no verdict judges, in a status the cascade does not judge, is one no one stands
+    behind: when it states a text the plan takes, it is tombstoned first, since a redaction
+    refuses a live head's version, with the cascade's retire trace (`cascade_trace`), under
+    which it stays a row no verdict judges, counted `retired` with a `retired` audit
+    subject. The version of a row there that states such a text, its tombstone's once it is
+    retired, joins the redaction on every pass, as read under the key's other name, not from
+    ClickHouse's history, which may not hold it yet. Answers whether that purge or redaction
+    waits (the mutation tables behind, `behind`, or something left there, a version not yet
+    in ClickHouse's history included), for which the plan's purge and edges wait too
+    (`_apply`'s `hold`), so the key is selected again until nothing is left there. A
+    redaction refused as the row's live head, which only a head written there since the read
+    can be, ends the wait, the shadow's version left, counted `other_name_refused`, logged
+    and noted a failure of the pass (`_redact_there`)."""
+    beside = batch.beside.get(memory_key)
+    takes = plan.cause in PRIVACY_CAUSES and bool(plan.purged or plan.rederived or plan.scrub)
+    if _keeps_beside(batch, memory_key, plan.cause):
+        if not takes or beside is None:
+            return False
+        return await _redact_kept_there(batch, memory_key, beside, versions, plan, behind=behind)
+    served = beside is not None and decision_lineage.served(beside)
+    if not takes and (beside is None or served):
+        return False
+    key = batch.key(memory_key)
+    row = beside if served else batch.unjudged_there.get(memory_key)
+    if takes and row is not None:
+        goes, stays = _texts(plan, versions)
+        found = await decision_purge.stating_under_other_name(
+            batch.org, key, goes, scrubbed=plan.scrub, keeping=stays
+        )
+        states = row_content_sha256(row) in (goes | set(found.values()))
+        if served and states:
+            batch.acted_there.add(memory_key)
+            await _tombstone(row, cascade_privacy_trace(plan.cause))
+            batch.taken.add(memory_key)
+        else:
+            if states:
+                # Named on every pass: a version ClickHouse's history does not hold yet,
+                # which its read misses, counts as left (`redact_other_name`).
+                version = int(row.version)
+                if row.tombstoned_at is None:
+                    version = await _retire_there(batch, memory_key, row, plan)
+                found = {**found, version: row_content_sha256(row)}
+            return await _redact_there(
+                batch, memory_key, plan.scrub, goes, stays, found, behind=behind
+            )
+    if behind:
+        return True
+    if beside is not None:
+        batch.acted_there.add(memory_key)  # the purge there takes that row
+    due = due_by(batch, [memory_key], now)
+    done = await decision_purge.purge_other_name(batch.org, [key], vectors="window", due_by=due)
+    return not done
+
+
+def _texts(plan: VersionPlan, versions: Sequence[VersionRead]) -> tuple[set[str], set[str]]:
+    """The content hashes of the texts `plan` takes, each form of a version it purges or
+    strips (`VersionRead.statement_hashes`) less every form of a version it keeps, and
+    those of the versions it keeps."""
+    going = {*plan.purged, *(s.record_id for s in plan.rederived)}
+    stays = {h for v in versions if v.version_id not in going for h in v.statement_hashes}
+    goes = {h for v in versions if v.version_id in going for h in v.statement_hashes} - stays
+    return goes, stays
+
+
+async def _redact_kept_there(
+    batch: Batch,
+    memory_key: str,
+    row: MemoryRow,
+    versions: Sequence[VersionRead],
+    plan: VersionPlan,
+    *,
+    behind: bool,
+) -> bool:
+    """A privacy plan's redaction of the history of a row a person or a process keeps under
+    the key's other name (the served row beside the head, or the head stored apart): the
+    memory versions there that state a text `plan` takes go, and the row's own text in each
+    stage form (`decision_purge.own_forms`) is kept with the texts of the versions that
+    stay, so its live version is never among them. Answers whether the redaction waits
+    (`_redact_kept`)."""
+    goes, stays = _texts(plan, versions)
+    keeping = stays | decision_purge.own_forms(row, [v.statement_hashes for v in versions])
+    return await _redact_kept(batch, memory_key, goes, keeping, plan.scrub, behind=behind)
+
+
+async def _redact_kept(
+    batch: Batch,
+    memory_key: str,
+    goes: Collection[str],
+    keeping: Collection[str],
+    scrubbed: Collection[int],
+    *,
+    behind: bool,
+    written_by: Collection[str] = (),
+) -> bool:
+    """The memory versions under the key's other name that state one of the texts `goes`,
+    that of one of the memory versions `scrubbed` under the namespace's name, or one that
+    one of the actors `written_by` wrote there, and none of `keeping`, read
+    (`decision_purge.stating_under_other_name`) and redacted: `written_by` serves a caller
+    that reads no version, once a purge took the namespace's name (`settle_in_shadow`).
+    Answers whether the redaction waits (`_redact_there`)."""
+    found = await decision_purge.stating_under_other_name(
+        batch.org,
+        batch.key(memory_key),
+        goes,
+        scrubbed=scrubbed,
+        keeping=keeping,
+        written_by=written_by,
+    )
+    return await _redact_there(
+        batch, memory_key, scrubbed, goes, keeping, found, behind=behind, written_by=written_by
+    )
+
+
+async def _redact_there(
+    batch: Batch,
+    memory_key: str,
+    scrubbed: Collection[int],
+    goes: Collection[str],
+    keeping: Collection[str],
+    found: Mapping[int, str],
+    *,
+    behind: bool,
+    written_by: Collection[str] = (),
+) -> bool:
+    """The redaction of the memory versions `found` under the key's other name
+    (`decision_purge.redact_other_name`, over the texts `goes`, the memory versions
+    `scrubbed` and the texts the actors `written_by` wrote there, less `keeping`), unless
+    the mutation tables are behind. Answers
+    whether it waits: behind with a version found, or a version left there after it,
+    one whose write had not reached ClickHouse's history included. A version refused as
+    the row's live head, which only a head written there since the read can be, ends the
+    wait, counted `other_name_refused`, logged and noted a failure of the pass."""
+    if behind:
+        return bool(found)
+    if found:
+        batch.acted_there.add(memory_key)
+    out = await decision_purge.redact_other_name(
+        batch.org,
+        batch.key(memory_key),
+        goes,
+        found=found,
+        scrubbed=scrubbed,
+        keeping=keeping,
+        written_by=written_by,
+    )
+    if out.refused:
+        batch.counts["other_name_refused"] += out.refused
+        log.warning(
+            "decision_cascade: %d version(s) of %s in %s/%s refused under the other name",
+            out.refused,
+            memory_key,
+            batch.org,
+            batch.namespace,
+        )
+        pass_context.note_failure(RuntimeError("HEAD_REFUSED"), "redact_other_name")
+        return False
+    return out.left
+
+
+async def _retire_there(batch: Batch, memory_key: str, row: MemoryRow, plan: VersionPlan) -> int:
+    """The cascade's tombstone of the live row under the key's other name that no verdict
+    judges, under the retire trace for the plan's cause, counted and audited as a retire
+    of that row. Answers its version, which holds the row's text."""
+    batch.acted_there.add(memory_key)
+    version = await _tombstone(row, cascade_trace(plan.cause))
+    batch.counts["retired"] += 1
+    ref = next(at for at, c in _removals(batch, memory_key).items() if c == plan.cause)
+    batch.audit(memory_key, "retired", f"source_removed:{plan.cause}", plan.cause, ref, row=row)
+    return version
 
 
 async def _pinned(batch: Batch, memory_key: str, active: str | None) -> bool:
@@ -657,9 +1137,15 @@ async def _unmoved(batch: Batch, memory_key: str) -> MemoryRow | None:
     return head if unmoved else None
 
 
+class _Planned(NamedTuple):
+    plan: VersionPlan
+    q: decision_rederive.Queueing | None
+    versions: Sequence[VersionRead]  # what the plan was made over
+
+
 async def _plan(
-    batch: Batch, memory_key: str, head: MemoryRow, frozen: str
-) -> tuple[VersionPlan, decision_rederive.Queueing | None] | None:
+    batch: Batch, memory_key: str, head: MemoryRow, frozen: str, *, apart: bool = False
+) -> _Planned | None:
     """The plan over the decision's versions, its proposals included, as stored now, for
     its `head` as read again: a person or a process stands behind the active version by
     its row's reason (`frozen`), and behind any other version a standing review names
@@ -669,8 +1155,10 @@ async def _plan(
     is made again for, kept as it is when they stated it again for this removal already
     (a replay), and purged otherwise; a replay also scrubs the memory versions an earlier
     pass read as holding the removed words before its strip hid them from this read
-    (`Queueing.scrub`). None when the decision holds no active record, or more review
-    records than one read folds: the caller judges it whole."""
+    (`Queueing.scrub`). `apart`: `head` is stored under the key's other name
+    (`_settle_apart`), so no version is queued, and the row's tags, which no write takes
+    off there, are not read. None when the decision holds no active record, or more
+    review records than one read folds: the caller judges it whole."""
     key = batch.key(memory_key)
     with own_write_reads():
         read = await decision_versions_read.versions(
@@ -688,7 +1176,10 @@ async def _plan(
     if active is not None and frozen:
         reasons[active] = frozen
     own, out = batch.own(memory_key), _removals(batch, memory_key)
-    plan = decide_versions(versions, own, out, frozen=reasons, row_tags=head.tags or ())
+    row_tags = () if apart else head.tags or ()
+    plan = decide_versions(versions, own, out, frozen=reasons, row_tags=row_tags)
+    if apart:
+        return _Planned(plan, None, versions)
     removed = {
         at: batch.causes.get((memory_key, *at), ("", None))[1]
         for at, cause in out.items()
@@ -701,12 +1192,12 @@ async def _plan(
             own,
             out,
             frozen=reasons,
-            row_tags=head.tags or (),
+            row_tags=row_tags,
             queued_ids=q.sources,
             restated_ids=q.restated,
             prior_scrub=q.scrub,
         )
-    return plan, q
+    return _Planned(plan, q, versions)
 
 
 async def _reviewed(
@@ -744,13 +1235,15 @@ async def _apply(
     *,
     behind: bool,
     q: decision_rederive.Queueing | None = None,
+    hold: bool = False,
 ) -> bool:
     """Apply `plan` under the decision's lease. The versions it strips are queued for
     their remaining sources first (`decision_rederive.queue`, with `q`), so no stripped
     version is left unqueued; one an earlier attempt queued keeps its row, its tries and
     its spend. The versions settle next (`decision_purge.settle_versions`), so the row
-    states none that goes or is stripped. Then the purge, unless the mutation tables are
-    behind (`behind`) and the plan purges a version or a stripped version's text: for a
+    states none that goes or is stripped. Then the purge, unless the purge of the row
+    beside the head waits (`hold`, `_take_beside`), or the mutation tables are behind
+    (`behind`) and the plan purges a version or a stripped version's text: for a
     provider's terms the rows derived from the decision first ("Terms causes"), then the
     versions (`decision_purge.purge_versions`), then the versions the remaining sources
     could have stated again noted purged and the queued ones released to the worker,
@@ -764,8 +1257,8 @@ async def _apply(
     key = batch.key(memory_key)
     if q is not None and plan.rederived:
         await decision_rederive.queue(batch.org, key, plan, q, plan.cause)
-    await decision_purge.settle_versions(batch.org, key, plan)
-    deferred = behind and bool(plan.purged or plan.scrub)
+    await decision_purge.settle_versions(batch.org, key, plan, row=batch.heads[memory_key])
+    deferred = hold or (behind and bool(plan.purged or plan.scrub))
     if deferred:
         batch.purge_waits.add(memory_key)
     else:
@@ -778,7 +1271,9 @@ async def _apply(
                 return False
         await decision_purge.purge_versions(batch.org, key, plan)
         if q is not None:
-            await decision_rederive.after_purge(batch.org, key, q, plan.cause, now)
+            await decision_rederive.after_purge(
+                batch.org, key, q, plan.cause, now, head=batch.heads[memory_key]
+            )
     head = await _head_now(batch, memory_key)
     if head is None:
         return False
@@ -849,9 +1344,11 @@ async def _empty_dropped(batch: Batch, memory_key: str, plan: VersionPlan) -> bo
 async def retire_for_privacy(batch: Batch, deletes: Sequence[tuple[str, Verdict]]) -> set[str]:
     """Phase 1 of each delete, never gated: stamp the key's unmarked live, retired and
     refused edges, own and earlier, with the privacy cause (state, `changed_at` and
-    `judged_version` kept), then tombstone a standing head, so the decision leaves every
-    read at once. Answers the keys done; no audit row yet. `privacy_retired` counts a key
-    only when this pass wrote its mark or its tombstone, not one waiting on its purge."""
+    `judged_version` kept), then tombstone a standing head and the row beside it
+    (`Batch.beside`), unless a person or a process stands behind that row
+    (`_keeps_beside`), so what the purge takes leaves every read at once. Answers the keys
+    done; no audit row yet. `privacy_retired` counts a key only when this pass wrote its
+    mark or its tombstone, not one waiting on its purge."""
     done: set[str] = set()
     for memory_key, verdict in deletes:
         try:
@@ -859,10 +1356,15 @@ async def retire_for_privacy(batch: Batch, deletes: Sequence[tuple[str, Verdict]
             if marked is None:
                 continue  # an edge rewritten since the read: decided again next pass
             wrote = marked > 0
-            head = batch.heads.get(memory_key)
-            if head is not None and head.tombstoned_at is None:
-                await _tombstone(head, cascade_privacy_trace(verdict.cause))
-                wrote = True
+            rows = [batch.heads.get(memory_key)]
+            if memory_key not in batch.taken and not _keeps_beside(
+                batch, memory_key, verdict.cause
+            ):
+                rows.append(batch.beside.get(memory_key))
+            for row in rows:
+                if row is not None and row.tombstoned_at is None:
+                    await _tombstone(row, cascade_privacy_trace(verdict.cause))
+                    wrote = True
             done.add(memory_key)
             if wrote:
                 batch.counts["privacy_retired"] += 1
@@ -885,7 +1387,13 @@ async def note_gone_whole(batch: Batch, deleted: Sequence[tuple[str, Verdict]]) 
         if q is None:
             continue
         try:
-            await decision_rederive.purged_whole(batch.org, batch.key(memory_key), q, verdict.cause)
+            await decision_rederive.purged_whole(
+                batch.org,
+                batch.key(memory_key),
+                q,
+                verdict.cause,
+                head=batch.heads[memory_key],
+            )
         except Exception as e:  # noqa: BLE001 — one key's rows must not stop the batch's purge
             log.warning("decision_cascade: re-derivation rows of %s not ended: %s", memory_key, e)
             pass_context.note_failure(e, "rederive_gone")
@@ -955,25 +1463,40 @@ async def purge_derived_of(
     cause: str,
     due_by: datetime,
     purging: Collection[str],
+    apart: Collection[str] = (),
 ) -> set[str]:
-    """The keys of `memory_keys` whose derived rows are all gone. A derived row is a row,
-    of any identity, at the `from_key` of a counted `derived_from` edge into one of them
+    """The keys of `memory_keys` whose derived rows are all gone. A derived row is a row, of
+    any identity, at the `from_key` of a counted `derived_from` edge into one of them
     declared no earlier than its head was created, written since that head was (the
-    namespace's promoted row included): it is taken out of every read, then purged, and
-    the other rows at its key stay with what serves them. It is audited on the pass whose
-    purge deleted its head; a later pass that finds it again by its history while that
-    history's mutation runs purges it again, unaudited. One hop: an edge into a derived
-    row is not followed, nor a `depends_on` edge or a run reflection's. The extractor's
-    row at a key of `purging` is its own decision's, and one whose own edges carry a
-    provider's terms mark is left to its own cascade, which purges what was derived from
-    it first: the decisions it derives from wait for it, unless it would wait on them in
-    turn (`_waiting_on`). A key is answered once no derived row is found at its edges or
-    every one found reads clean after the purge, and at once, with no read, when the
-    batch did not read its head: its derived rows went before its own purge started (a
-    retry), or another removal took the head, which leaves what was derived from it. A
-    row that did not leave reads (none does once the pass is asked to stop), failed, is
-    past the pass's budget of groups, or has rows left keeps its decisions for the next
-    pass. The reads that decide what goes are sequential, with the condition cache off."""
+    namespace's promoted row included), under the namespace's name or its derived shadow's,
+    where a labelled write stores it while its edge stays under the namespace's name: it is
+    taken out of every read, then purged under the name that holds it, and the other rows at
+    its key under either name stay with what serves them. A derived row's identity under the
+    other name whose head there is a move's tombstone (`Held.moved`), the history a move
+    left when the row changed names (a labelled write moving it into the shadow), is the
+    same memory under the same id: it goes with the row whenever it was written, keeps
+    nothing, and is purged before the row, which waits, out of reads, until that history
+    reads clean (its mutation runs after the call, and may be held back), so that no later
+    pass finds that history with no derived row to find it by; the budget takes or leaves
+    the two together, as it does two served rows of one writer and key under both names.
+    A memory is audited by its served row, once for both names where both go on one pass,
+    on the pass whose purge deleted that row's head; a later pass that finds it again by its
+    history while that history's mutation runs purges it again, unaudited. One hop: an edge
+    into a derived row is not followed, nor a `depends_on` edge or a run reflection's. The
+    extractor's row at a key of `purging` is its own decision's, and one whose own edges
+    carry a provider's terms mark is left to its own cascade, which purges what was derived
+    from it first: the decisions it derives from wait for it, unless it would wait on them
+    in turn (`_waiting_on`). `apart`: the keys of `purging` whose row under the key's other
+    name a person or a process keeps (`_keeps_beside`), which stays at its key as a kept
+    row: such a key is never taken whole, so its procedure runs, learning candidates and
+    suggestions, the key's whichever name holds its row, stay. A key is answered once no
+    derived row is found at its edges or every one found reads clean after the purge, and at
+    once, with no read, when the batch did not read its head: its derived rows went before
+    its own purge started (a retry), or another removal took the head, which leaves what was
+    derived from it. A row that did not leave reads (none does once the pass is asked to
+    stop), failed, is past the pass's budget of groups, or has rows left keeps its decisions
+    for the next pass. The reads that decide what goes are sequential, with the condition
+    cache off."""
     headed = [k for k in memory_keys if k in batch.heads]
     if not headed:
         return set(memory_keys)
@@ -990,6 +1513,9 @@ async def purge_derived_of(
     derived = [
         i for i, h in sorted(found.items()) if to_naive_utc(h.written_at) >= since[key_of(i)]
     ]
+    # The history a move left under a derived row's other name is that row's memory.
+    halves = {o for i in derived if (o := other_name(i)) in found and found[o].moved}
+    derived = sorted(set(derived) | halves)
     marked = await _terms_marked(batch, [key_of(i) for i in derived if writer_of(i) == EXTRACTOR])
     waiting = marked - await _waiting_on(batch, marked, memory_keys)
     derived = [i for i in derived if not (writer_of(i) == EXTRACTOR and key_of(i) in marked)]
@@ -1001,18 +1527,51 @@ async def purge_derived_of(
     sources = await _promotion_sources(batch, promoted)
     ready, with_head = await _leave_reads(batch, taken, promoted, cause)
     gone: set[IdentityKey] = set()
+    audited: set[str] = set()
+    # A purge per name: a labelled write stores a derived row in the derived shadow. What a
+    # write records under the namespace's name beside a row of either name goes first, once;
+    # each purge keeps what a row staying under either name shares, and audits the heads it
+    # deleted, so a later call that fails loses none of them. A move's tombstone keeps
+    # nothing: the memory lives on under the other name. The decision's own row under the
+    # other name, which a person or a process keeps, stays.
+    staying = {other_name((batch.org, *batch.key(k))) for k in apart}
+    kept = {i for i in set(found) - set(ready) if not found[i].moved} | staying
+
+    def waits(ident: IdentityKey) -> bool:
+        # A row waits until the move's tombstone of its memory under the other name reads
+        # clean: that history's mutation may be held back, and the row, out of reads by its
+        # cascade tombstone, is found again by the next pass with the history it waits for.
+        half = other_name(ident)
+        return not found[ident].moved and half in halves and half not in gone
+
     if ready:
-        purged = await decision_purge.purge_derived(
-            batch.org,
-            batch.namespace,
-            ready,
-            kept=found.keys() - set(ready),
-            cause=cause,
-            pass_id=batch.pass_id,
-            due_by=due_by,
-        )
-        gone = purged.confirmed
-        _audit_derived(batch, purged.deleted & with_head, into, held, sources, cause)
+        await decision_purge.purge_key_derived(batch.org, batch.namespace, ready, kept=kept)
+    # A call takes the rows of its name that wait for nothing; a row whose tombstone under
+    # the other name read clean in a later call goes in a second round (a move back into
+    # the namespace's name leaves it in the shadow).
+    pending = list(ready)
+    called = True
+    while called:
+        called = False
+        for name in key_names(batch.namespace):
+            if not (rows := [i for i in pending if i[1] == name and not waits(i)]):
+                continue
+            called = True
+            purged = await decision_purge.purge_derived(
+                batch.org,
+                name,
+                rows,
+                kept=kept,
+                cause=cause,
+                pass_id=batch.pass_id,
+                due_by=due_by,
+            )
+            gone |= purged.confirmed
+            done = set(rows)
+            pending = [i for i in pending if i not in done]
+            _audit_derived(
+                batch, purged.deleted & with_head, into, held, sources, cause, audited=audited
+            )
     left = {key_of(i) for i in derived if i not in gone} | waiting
     return {k for k in memory_keys if not into.get(k, set()) & left}
 
@@ -1071,13 +1630,30 @@ async def _waiting_on(batch: Batch, marked: set[str], memory_keys: Collection[st
 
 
 def _within_budget(batch: Batch, identities: Sequence[IdentityKey]) -> list[IdentityKey]:
-    """The rows of the purge groups (`decision_purge.groups_of`) the pass's budget still
-    holds, in identity order: a writer with many keys runs several groups, so the last
-    writer taken may give only its first keys. The pass's counts keep what it spent."""
+    """The rows of the purge groups (`decision_purge.groups_of`, those of the namespace's
+    name, then of its derived shadow's) the pass's budget still holds, in identity order:
+    a writer with many keys runs several groups, so the last writer taken may give only
+    its first keys. Two rows of one writer and key under both names, a derived row and
+    its move's tombstone or two served rows of one memory, are taken or left together:
+    a tombstone's history never goes while its row is served, and a memory is audited
+    once by the pass that takes both. The pass's counts keep what it spent."""
     room = max(0, DERIVED_GROUPS_PER_PASS - batch.counts["derived_groups"])
-    chosen = decision_purge.groups_of(identities)[:room]
+    pairs = set(identities)
+    rows = list(identities)
+    while True:
+        chosen = [
+            (name, writer, keys)
+            for name in key_names(batch.namespace)
+            for writer, keys in decision_purge.groups_of([i for i in rows if i[1] == name])
+        ][:room]
+        taken = [(batch.org, name, *writer, k) for name, writer, keys in chosen for k in keys]
+        held = set(taken)
+        out = {i for i in taken if (pair := other_name(i)) in pairs and pair not in held}
+        if not out:
+            break
+        rows = [i for i in rows if i not in out]
     batch.counts["derived_groups"] += len(chosen)
-    return [(batch.org, batch.namespace, *writer, k) for writer, keys in chosen for k in keys]
+    return taken
 
 
 async def _promotion_sources(
@@ -1150,23 +1726,34 @@ def _audit_derived(
     held: Mapping[IdentityKey, Held],
     sources: Mapping[str, str],
     cause: str,
+    *,
+    audited: set[str],
 ) -> None:
-    """One audit subject per row whose head the pass's purge deleted, naming the first
-    decision, in key order, it was derived from: its `memory_id`, or for a promoted row
-    that of the row it was promoted from (by key in `sources`; its own id is no memory
-    row's), left out when none was read."""
+    """One audit subject per memory whose head the pass's purge deleted, naming the first
+    decision, in key order, it was derived from, and that decision's document
+    (`Batch.document`): its `memory_id`, or for a promoted row that of the row it was
+    promoted from (by key in `sources`; its own id is no memory row's), left out when none
+    was read. Each carries that decision's label (`Batch.labelled`), beside the label the
+    pass noted of the row itself. A move's tombstone is its memory's history, audited by
+    the row it moved, and a `memory_id` in `audited`, which an earlier call of the derived
+    purge audited (the same memory's row under the other name), is not audited again; this
+    call's join it once it is done, so two rows of one call (a promoted row and its source)
+    each get theirs."""
     of_key: dict[str, str] = {}
     for memory_key, from_keys in sorted(into.items()):
         for from_key in from_keys:
             of_key.setdefault(from_key, memory_key)
+    subjects = 0
+    mine: set[str] = set()
     for ident in sorted(gone):
-        ref = batch.first_gone(of_key[key_of(ident)])
-        subject = {
+        if held[ident].moved:
+            continue
+        decision = of_key[key_of(ident)]
+        subject: dict[str, Any] = {
             "action": "deleted",
             "reason": f"derived_from:{cause}",
             "cause": cause,
-            "address_sha256": address_sha256(ref[1]),
-            "doc_namespace": ref[0],
+            **batch.document(decision),
             "pass_id": batch.pass_id,
         }
         if writer_of(ident) == SHARED:
@@ -1174,10 +1761,15 @@ def _audit_derived(
         else:
             memory_id = held[ident].memory_id
         if memory_id:
+            if memory_id in audited:
+                continue
+            mine.add(memory_id)
             subject["memory_id"] = memory_id
-        batch.subjects.append(subject)
-    batch.counts["derived_deleted"] += len(gone)
-    metrics.record_decision_cascade("derived_deleted", len(gone))
+        batch.subjects.append(batch.labelled(decision, subject))
+        subjects += 1
+    audited |= mine
+    batch.counts["derived_deleted"] += subjects
+    metrics.record_decision_cascade("derived_deleted", subjects)
 
 
 async def _demote(batch: Batch, memory_key: str, cause: str) -> None:
@@ -1209,22 +1801,34 @@ async def _quietly(step: Awaitable[Any], what: str) -> bool:
 async def act_deletes(
     batch: Batch, ready: Sequence[tuple[str, Verdict]], now: datetime
 ) -> list[str]:
-    """Phase 2: purge the keys, one call per cause; audit the confirmed ones. For a
-    provider's terms the rows derived from the keys go first (`purge_derived_of`), and a
-    key whose derived rows are not all confirmed gone waits for the next pass. Answers the
-    keys still holding edges that are not deleted (unconfirmed: a mutation still
-    running), or every key of a call that failed."""
-    by_cause: dict[str, list[str]] = defaultdict(list)
+    """Phase 2: purge the keys, one call per cause, the keys whose row beside the head a
+    person or a process stands behind (`_kept_beside_by`) in a call of their own for each
+    reason, which purges the namespace's name alone once that row's history there lost the
+    texts the delete takes (`_redact_kept_whole`), and writes that reason to the key's
+    `deleted` edges, or a restore the row's `kept` edge records, whatever reason comes
+    first, which the lineage worker's residue pass cannot read from the row
+    (`_restored_beside`, `decision_purge.purge_decisions`); audit the confirmed ones. For a
+    provider's terms the rows derived from the keys go first (`purge_derived_of`), and a key
+    whose derived rows are not all confirmed gone waits for the next pass. Answers the keys
+    still holding edges that are not deleted (unconfirmed: a mutation still running, or a
+    redaction under the other name waiting), or every key of a call that failed."""
+    by_cause: dict[tuple[str, str], list[str]] = defaultdict(list)
     for memory_key, verdict in ready:
-        by_cause[verdict.cause].append(memory_key)
+        kept = _kept_beside_by(batch, memory_key, verdict.cause)
+        mark = RESTORED if _restored_beside(batch, memory_key, kept) else kept
+        by_cause[(verdict.cause, mark)].append(memory_key)
+        if not kept:
+            batch.acted_there.add(memory_key)  # its purge takes the row there too
     purging = {memory_key for memory_key, _verdict in ready}
+    # The keys whose row under the other name stays: no derived purge takes them whole.
+    apart = {k for (_cause, kept), keys in by_cause.items() if kept for k in keys}
     pending: list[str] = []
-    for cause, memory_keys in sorted(by_cause.items()):
+    for (cause, kept), memory_keys in sorted(by_cause.items()):
         due = due_by(batch, memory_keys, now)
         if cause in TERMS_CAUSES:
             try:
                 done = await purge_derived_of(
-                    batch, memory_keys, cause=cause, due_by=due, purging=purging
+                    batch, memory_keys, cause=cause, due_by=due, purging=purging, apart=apart
                 )
             except Exception as e:  # noqa: BLE001 — the keys keep their mark and are purged later
                 log.warning(
@@ -1235,8 +1839,12 @@ async def act_deletes(
                 continue
             pending += [k for k in memory_keys if k not in done]
             memory_keys = [k for k in memory_keys if k in done]
-            if not memory_keys:
-                continue
+        if kept:
+            waiting = [k for k in memory_keys if not await _redact_kept_whole(batch, k)]
+            pending += waiting
+            memory_keys = [k for k in memory_keys if k not in waiting]
+        if not memory_keys:
+            continue
         keys = [batch.key(k) for k in memory_keys]
         try:
             # The lineage link erase and the holders' sets the purge sends are the cascade's.
@@ -1248,6 +1856,9 @@ async def act_deletes(
                     pass_id=batch.pass_id,
                     vectors="window",
                     due_by=due,
+                    kept_there=(
+                        dict.fromkeys(memory_keys, kept) if kept else decision_purge.NONE_KEPT
+                    ),
                 )
             left: set[str] = set()
             if confirmed < len(keys):
@@ -1268,15 +1879,118 @@ async def act_deletes(
     return pending
 
 
+async def _redact_kept_whole(batch: Batch, memory_key: str) -> bool:
+    """The redaction, before a delete purges the namespace's name alone, of the history
+    of the row beside the head a person or a process keeps (`_keeps_beside`): the delete
+    takes the whole decision, so the text of each of its records, in either stage form,
+    and of each of its memory versions under the namespace's name leaves that row's
+    history there, read from what only the purge deletes, and the row's own text stays in
+    either form (`decision_purge.whole_texts`). Answers whether the purge
+    may run: False while a version is left there, or when a read or the redaction failed,
+    so the key keeps its mark and a later pass redacts and purges it. A version the
+    redaction refuses as the row's live head, which only a head written there since the
+    read can be, ends the wait, as in a plan's redaction (`_redact_there`)."""
+    row = batch.beside[memory_key]
+    try:
+        texts = await decision_purge.whole_texts(batch.org, batch.key(memory_key), row)
+        return not await _redact_kept(
+            batch, memory_key, texts.goes, texts.keeping, texts.scrubbed, behind=False
+        )
+    except Exception as e:  # noqa: BLE001 — one key's failure must not stop the batch's purge
+        log.warning(
+            "decision_cascade: redaction of %s under the other name failed: %s", memory_key, e
+        )
+        pass_context.note_failure(e, "redact_other_name")
+        return False
+
+
+class Settled(NamedTuple):
+    """What `settle_in_shadow` leaves: the keys of its `taken` whose purge may run, and
+    whether a key is left for a later turn (a version left in a kept row's history, or
+    rows derived from a decision left)."""
+
+    ready: list[str]
+    left: bool
+
+
+async def settle_in_shadow(
+    *,
+    org: str,
+    namespace: str,
+    pass_id: str,
+    rows: Mapping[str, MemoryRow],
+    kept: Collection[str],
+    taken: Mapping[str, str],
+    counts: Counter[str],
+) -> Settled:
+    """What the cascade does before the lineage worker's residue pass purges keys of
+    `namespace` whose edges all read `deleted` and whose rows a purge of the namespace's
+    name alone left under the key's other name (`decision_residue`); `rows`: each key's
+    row there as the pass read it. The history of the row of each key of `kept`, which
+    stays under a privacy cause, loses the memory versions there that state a text the
+    extractor wrote (`EXTRACTOR_ACTORS`), its own text kept as decided and as proposed
+    (`decision_purge.own_forms`, from the row's text: the records went with that purge), as
+    a delete's redaction keeps it (`_redact_kept_whole`). The rows derived from each key of
+    `taken` (key → its purge's cause) under a provider's terms go first
+    (`purge_derived_of`), audited naming no document (`_Unaddressed`). Answers the keys of
+    `taken` whose purge may run, those not under a provider's terms and those whose
+    derived rows are all gone, and whether a key is left."""
+    batch = _Unaddressed(
+        org=org,
+        namespace=namespace,
+        pass_id=pass_id,
+        heads=rows,
+        edges={k: [] for k in [*kept, *taken]},
+        live=lambda _ref: False,
+        causes={},
+        counts=counts,
+    )
+    left = False
+    for k in kept:
+        left |= await _redact_kept(
+            batch,
+            k,
+            goes=(),
+            keeping=decision_purge.own_forms(rows[k], ()),
+            scrubbed=(),
+            behind=False,
+            written_by=EXTRACTOR_ACTORS,
+        )
+    terms = [k for k, cause in taken.items() if cause in TERMS_CAUSES]
+    done: set[str] = set()
+    try:
+        for cause in sorted({taken[k] for k in terms}):
+            done |= await purge_derived_of(
+                batch,
+                [k for k in terms if taken[k] == cause],
+                cause=cause,
+                due_by=datetime.now(UTC),
+                purging=set(terms),
+            )
+    finally:
+        await audit.emit_many(
+            "decision.cascade",
+            org=org,
+            namespace=namespace,
+            actor=CASCADE_ACTOR,
+            subjects=batch.subjects,
+        )
+    ready = [k for k in taken if k not in terms or k in done]
+    return Settled(ready, left or len(done) < len(terms))
+
+
 __all__ = [
     "Batch",
+    "Settled",
     "act",
     "act_deletes",
     "act_versions",
     "by_version",
     "due_by",
+    "judged_whole",
     "note_gone_whole",
     "purge_derived_of",
     "retire_for_privacy",
+    "settle_in_shadow",
     "verdict_of",
 ]

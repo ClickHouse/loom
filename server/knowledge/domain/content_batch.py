@@ -3,12 +3,14 @@ Pure: no I/O.
 
 A batch is a list of entries, each a change to one document of the writer's bucket: a new
 content version, a head change that keeps its content (a narrowing, `hidden_visible`, a
-label), a deletion, a restore, a take-back, an erasure, or rows of the per-document tables
-for a stored version alone (a carry). Each entry names the head it was built on (`over`) and
-the versions it carries columns from (`built_from`), and the batch checks both against the
-heads it reads before it writes anything (`check`), as main's commit checks its writer's
-read. It also inserts the vectors the embedder returned for the bucket's documents
-(`Embedded`), each only while its version's head is `live` (`landing`). Its rows are
+label), a deletion, a restore, a take-back, an erasure, rows of the per-document tables
+for a stored version alone (a carry), whose sealed columns the writer seals under the
+version's document key (`seal_carried`), or a source turn's sync entries alone. Each entry
+names the head it was built on (`over`) and the versions it carries columns from
+(`built_from`), and the batch checks both against the heads it reads before it writes
+anything (`check`), as main's commit checks its writer's read. It also inserts the vectors
+the embedder returned for the bucket's documents (`Embedded`), each only while its
+version's head is `live` (`landing`). Its rows are
 inserted in a fixed order (`INSERT_ORDER`): the batch log first, every row a version needs,
 then the heads, its commit point, then the sync entries. A head row's `head_version` is the
 writer's epoch above its batch number within the epoch (`head_version`), so every holder's
@@ -22,8 +24,8 @@ import json
 import math
 import time
 from collections.abc import Container, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from dataclasses import asdict, dataclass, field, fields
+from datetime import date, datetime
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Final
@@ -32,11 +34,11 @@ from uuid import UUID
 from server.core.vectors.prefix import CONTENT_DIMS, parse_prefix_label
 from server.erasure.domain import scopes
 from server.knowledge.domain.access_groups import GROUP_ZERO, Group, Member
-from server.knowledge.domain.content_postings import CORPUS_TERM
-from server.knowledge.domain.content_seal import DIRECT, doc_address
-from server.knowledge.domain.hidden_text import HiddenSpan
+from server.knowledge.domain.content_postings import CORPUS_TERM, Chunk, Posting, posting_rows
+from server.knowledge.domain.content_seal import DIRECT, DocumentKey, doc_address, place, seal
+from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
-from server.knowledge.domain.segments import Segment
+from server.knowledge.domain.segments import Segment, window_text
 
 # A batch number is the low 32 bits of `head_version`; a holder whose counter would pass
 # the last one releases its lease and takes it again, under a new epoch.
@@ -54,8 +56,27 @@ BEFORE_HEADS: Final = (
     "vector_codes_org",
     "chunk_terms",
     "postings",
+    "pair_postings",
     "term_df",
+    "datasets",
     "dataset_rows",
+    "discussion_turns",
+    "document_parses",
+    "document_anchors",
+    "document_facets",
+    "document_facet_items",
+    "document_links",
+    "document_link_targets",
+    "document_marks",
+    "document_mark_events",
+    "document_open_marks",
+    "item_derivations",
+    "knowledge_held_items",
+    "item_links",
+    "item_link_ends",
+    "address_aliases",
+    "address_alias_owners",
+    "link_audit_labels",
     "embed_queue",
     "access_groups",
     "access_members",
@@ -107,11 +128,12 @@ class Op(StrEnum):
     WRITE = "write"  # a new content version, live; the one it replaces superseded
     METADATA = "metadata"  # a new head row for the same content version
     DELETE = "delete"  # `deleted`, which a restore undoes
-    RESTORE = "restore"  # `live` again, with its postings and term counts
+    RESTORE = "restore"  # `live` again, with its postings, pairs and term counts
     TAKE_BACK = "take_back"  # a writer's take-back of its own version, `taken_back`
     ERASE = "erase"  # an erasure step's `erased` head, deletion evidence
     SCRUB = "scrub"  # an erasure step's head row naming no erased person, its state kept
     CARRY = "carry"  # rows of the `CARRIED` tables for a stored version, and no head row
+    SYNC = "sync"  # a source turn's sync entries alone, and no head row
 
 
 # The head states an op writes for the version it acts on.
@@ -125,6 +147,7 @@ STATE_OF: Final = MappingProxyType(
         Op.ERASE: "erased",
         Op.SCRUB: "",
         Op.CARRY: "",  # writes no head row
+        Op.SYNC: "",  # writes no head row
     }
 )
 # The ops an erasure step sends, which the writer runs ahead of its queued batches.
@@ -248,17 +271,87 @@ ERASED_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
     }
 )
 
-# The per-document tables whose rows an entry carries, a write's or a carry's (a dataset's
-# rows, a hold's kept key and wait, an upload's sealed original), each with the version
-# columns the writer fills in for the version it writes or carries them for.
+# The cell's per-document tables whose rows of a content document its shard holds
+# (`census.CONTENT_MOVED`), each with its sort key after (org_id, ns_id), which places the
+# values its sealed columns hold (`seal_carried`) and which a replay finds a row by
+# (tests/unit/test_content_replay.py checks them against schemas/content_schema.sql).
+PER_DOCUMENT: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        "datasets": ("doc_key", "content_version", "dataset_id"),
+        "dataset_rows": ("doc_key", "content_version", "dataset_id", "snapshot_id", "row_id"),
+        "discussion_turns": ("doc_key", "revision"),
+        "document_parses": ("doc_key",),
+        "document_anchors": ("code_namespace", "path", "qualified_name", "doc_key", "anchor_key"),
+        "document_facets": ("field", "value", "doc_key"),
+        "document_facet_items": ("doc_key", "field", "value"),
+        "document_links": ("doc_key", "kind", "edge_id"),
+        "document_link_targets": ("target_namespace", "target_key", "kind", "doc_key", "edge_id"),
+        "document_marks": ("doc_key", "cause", "mark_id"),
+        "document_mark_events": ("repo_id", "day", "doc_key", "mark_id"),
+        "document_open_marks": ("doc_key", "section_key", "cause"),
+        "item_derivations": ("doc_key",),
+        "knowledge_held_items": ("doc_key", "match_hmac"),
+        "item_links": ("doc_key", "asserter", "relation", "to_key", "from_key"),
+        "item_link_ends": ("end_key", "relation", "direction", "other_key", "doc_key", "asserter"),
+        "address_aliases": ("alias_key", "canonical_address", "doc_key"),
+        "address_alias_owners": ("doc_key", "alias_key", "canonical_address"),
+        "link_audit_labels": ("source_name", "extractor_id", "extractor_version", "sample_id"),
+    }
+)
+# A per-document table's column that holds the document's text or a participant, sealed
+# under the document key, ends so; an entry holds its value plain.
+SEALED_SUFFIX: Final = "_enc"
+
+# The tables whose rows an entry carries, a write's or a carry's (the per-document tables, a
+# hold's kept key and wait, an upload's sealed original), each with the version columns the
+# writer fills in for the version it writes or carries them for.
 CARRIED: Final = MappingProxyType(
     {
-        "dataset_rows": ("doc_key", "content_version"),
+        **dict.fromkeys(PER_DOCUMENT, ("doc_key", "content_version")),
         "held_keys": ("doc_key", "content_version"),
         "hold_waits": ("doc_key",),
         "document_blobs": (),
     }
 )
+
+
+def _key_part(value: Any) -> int | str | bytes:
+    """A sort key value as a sealed value's place takes it: a UUID and a day as text."""
+    if isinstance(value, int | str | bytes):
+        return value
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    raise TypeError(f"a sort key column holds a {type(value).__name__}")
+
+
+def seals(table: str, row: Mapping[str, Any]) -> bool:
+    """Whether `row` of `table` holds a column the writer seals."""
+    return table in PER_DOCUMENT and any(c.endswith(SEALED_SUFFIX) for c in row)
+
+
+def seal_carried(
+    table: str, row: Mapping[str, Any], key: DocumentKey | None, org_id: int, ns_id: int
+) -> dict[str, Any]:
+    """`row` of `table`, its version's columns filled in, as its shard stores it: each
+    sealed column of a per-document table, which an entry holds plain, sealed under its
+    version's document key `key` at its own place, the row's ids, document and version and
+    the rest of its sort key (`PER_DOCUMENT`), so it opens in no other row. ValueError for a
+    row with a sealed column and no key."""
+    if not seals(table, row):
+        return dict(row)
+    if key is None:
+        raise ValueError(f"a {table} row seals its text under its version's document key")
+    rest = [
+        _key_part(row[c]) for c in PER_DOCUMENT[table] if c not in ("doc_key", "content_version")
+    ]
+    doc_key, version = bytes(row["doc_key"]), int(row["content_version"])
+    out = dict(row)
+    for c, value in row.items():
+        if c.endswith(SEALED_SUFFIX):
+            out[c] = seal(value, key, place(table, c, org_id, ns_id, doc_key, version, *rest))
+    return out
 
 
 def head_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -287,9 +380,11 @@ class Entry:
     `CARRIED` tables it writes. `erasure`: an erasure step's entry (`ERASURE_OPS`), which
     the writer runs ahead of its queued batches; a `SCRUB` sets person columns alone. A
     `CARRY` writes its rows for `content_version` and nothing else, so they reach the batch
-    log, which a restore replays. `changed_at`: when the upstream last changed a write's
-    document, which its org's embedding cap reads (`embed_controls`); None for a direct
-    write, changed when it is written."""
+    log, which a restore replays. `sync`: a source turn's sync entries, which the batch
+    inserts after its heads; a `SYNC` carries them alone, its `source_uri` only choosing its
+    writer bucket. `changed_at`: when the upstream last changed a write's document, which
+    its org's embedding cap reads (`embed_controls`); None for a direct write, changed when
+    it is written."""
 
     source_uri: str
     op: Op
@@ -324,6 +419,9 @@ class Entry:
                 raise ValueError("a write carries its segments")
             if self.group is None:
                 raise ValueError("a write carries its access group")
+        elif self.op is Op.SYNC:
+            if not self.sync or self.content_version or self.head or self.rows or self.segments:
+                raise ValueError("a sync entry carries a turn's sync entries, and only them")
         elif self.content_version <= 0:
             raise ValueError(f"a {self.op} names the content version it acts on")
         elif self.segments and self.op is not Op.RESTORE:
@@ -498,16 +596,18 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
     Any other op treats a withdrawn or taken-back version as one with none, and a head
     change acts only on the head it read: a row it wrote for another version would sort
     above the head and replace it. Of two entries of one document in a batch, both built on
-    its head, the second is refused as moved: the first commits. A carry changes no head:
-    it is refused only for a version with no head row, whatever its newest head's state."""
+    its head, the second is refused as moved: the first commits. A carry changes no head
+    (`_carry_refusal`), and a turn's sync entries alone are never refused."""
     docs = by_document(heads)
     out: list[Refusal | None] = []
     taken: set[bytes] = set()
     for e in entries:
         own = docs.get(e.doc_key, [])
+        if e.op is Op.SYNC:
+            out.append(None)
+            continue
         if e.op is Op.CARRY:
-            known = any(h.content_version == e.content_version for h in own)
-            out.append(None if known else Refusal.ABSENT)
+            out.append(_carry_refusal(e, own))
             continue
         # A withdrawn version was never acknowledged, and a taken-back one has no head:
         # only an erasure step acts on either.
@@ -539,14 +639,37 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
     return out
 
 
+def carries_document_rows(entry: Entry) -> bool:
+    """Whether `entry` carries rows of a per-document table (`PER_DOCUMENT`)."""
+    return any(t in PER_DOCUMENT for t in entry.rows)
+
+
+def _carry_refusal(entry: Entry, own: Sequence[StoredHead]) -> Refusal | None:
+    """A carry's refusal: ABSENT for a version with no head row. A legal hold's rows go onto
+    a version whatever its newest head's state. Per-document rows do not go onto an erased
+    version (ERASED), nor onto a withdrawn or taken-back one, which has no head (ABSENT): a
+    carry writes no head row, so the masking pass, which takes an ended version's rows by
+    the head rows that end it, would never take them."""
+    found = [h for h in own if h.content_version == entry.content_version]
+    if not found:
+        return Refusal.ABSENT
+    if not carries_document_rows(entry):
+        return None
+    state = max(found, key=lambda h: h.head_version).state
+    if state == "erased":
+        return Refusal.ERASED
+    return Refusal.ABSENT if state in (WITHDRAWN, TAKEN_BACK) else None
+
+
 def held(entry: Entry, heads: Sequence[StoredHead], holds: HeldSet | None) -> Refusal | None:
     """Step 2: an entry that deletes a held document, or writes a head without a
     `source:<name>` tag a hold keeps it by, is refused as held. A write's head carries the
     tags it names, none when it names none; a head change keeps the stored tags unless it
     names others. `holds` None: they could not be read, or more were active than a build
     takes, so every document is held. An erasure step and a take-back are not a caller's
-    deletion, and a carry writes no head: they are never refused here."""
-    if entry.op in (*ERASURE_OPS, Op.TAKE_BACK, Op.RESTORE, Op.CARRY):
+    deletion, and a carry and a turn's sync entries write no head: they are never refused
+    here."""
+    if entry.op in (*ERASURE_OPS, Op.TAKE_BACK, Op.RESTORE, Op.CARRY, Op.SYNC):
         return None
     head = current(heads)
     if head is None:
@@ -594,6 +717,44 @@ def chunk_terms(doc_key: bytes, rows: Iterable[Any]) -> list[dict[str, Any]]:
     ]
 
 
+def postings_and_pairs(
+    *,
+    org_id: int,
+    ns_id: int,
+    doc_key: bytes,
+    content_version: int,
+    group_index: int,
+    segments: Sequence[Segment],
+    contexts: Sequence[str],
+) -> tuple[list[Posting], list[Posting]]:
+    """The postings and the pairs (`content_postings.posting_rows`) of a version from its
+    segments, in chunk order, and their contexts, as a write, a restore and the cutover copy
+    index it: a chunk's text is its window's, and its hidden mark and passage are its
+    segment's."""
+    chunks = [
+        Chunk(
+            s.chunk,
+            window_text(segments, i),
+            contexts[i],
+            ChunkMark(reason=s.hidden_reason, hidden=s.hidden),
+        )
+        for i, s in enumerate(segments)
+    ]
+    postings, pairs = posting_rows(
+        org_id=org_id,
+        ns_id=ns_id,
+        doc_key=doc_key,
+        content_version=content_version,
+        group_index=group_index,
+        chunks=chunks,
+    )
+    passages = {s.chunk: s.hidden_passage for s in segments}
+    return (
+        [p._replace(hidden_passage=passages[p.chunk]) for p in postings],
+        [p._replace(hidden_passage=passages[p.chunk]) for p in pairs],
+    )
+
+
 # A restore's marker: a `pass_sets` row in a partition no pass run's number takes, naming
 # the deleted version a restore makes live again and the head it read. The batch inserts it
 # before the version's rows, so a masking delete that could take them reads it and leaves
@@ -630,6 +791,8 @@ def _plain(value: Any) -> Any:
         return {"u": str(value)}
     if isinstance(value, datetime):
         return {"t": value.isoformat()}
+    if isinstance(value, date):
+        return {"day": value.isoformat()}
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
     if isinstance(value, dict):
@@ -647,6 +810,8 @@ def _value(value: Any) -> Any:
             return UUID(value["u"])
         if "t" in value:
             return datetime.fromisoformat(value["t"])
+        if "day" in value:
+            return date.fromisoformat(value["day"])
         return {k: _value(v) for k, v in value["d"].items()}
     return value
 
@@ -720,22 +885,9 @@ def entry_to_wire(e: Entry) -> Any:
             "content_sha256": e.content_sha256,
             "head": dict(e.head),
             "sealed": dict(e.sealed),
+            # Every field of a segment but its context, which a write carries apart.
             "segments": [
-                {
-                    "chunk": s.chunk,
-                    "chunk_count": s.chunk_count,
-                    "window_start": s.window_start,
-                    "window_end": s.window_end,
-                    "text": s.text,
-                    "path": list(s.path),
-                    "speakers": list(s.speakers),
-                    "blanks": [list(b) for b in s.blanks],
-                    "hidden": s.hidden,
-                    "hidden_reason": s.hidden_reason,
-                    "hidden_passage": s.hidden_passage,
-                    "spans": [h.to_dict() for h in s.spans],
-                }
-                for s in e.segments
+                {k: v for k, v in asdict(s).items() if k != "context"} for s in e.segments
             ],
             "contexts": list(e.contexts),
             "group": None
@@ -779,6 +931,17 @@ def vector_from_wire(value: Any) -> Embedded:
     )
 
 
+# A forwarded segment carries every field of the build that sent it, and a build that
+# predates a new field reads past it (`entry_from_wire`).
+_SEGMENT_FIELDS: Final = frozenset(f.name for f in fields(Segment))
+_SPAN_FIELDS: Final = frozenset(f.name for f in fields(HiddenSpan))
+
+
+def _known(d: Mapping[str, Any], names: frozenset[str]) -> dict[str, Any]:
+    """The entries of `d` whose keys are in `names`."""
+    return {k: v for k, v in d.items() if k in names}
+
+
 def entry_from_wire(value: Any) -> Entry:
     """An entry `entry_to_wire` wrote; ValueError for one that is not."""
     d = _value(value)
@@ -797,11 +960,11 @@ def entry_from_wire(value: Any) -> Entry:
         segments=tuple(
             Segment(
                 **{
-                    **s,
+                    **_known(s, _SEGMENT_FIELDS),
                     "path": tuple(s["path"]),
                     "speakers": tuple(s["speakers"]),
                     "blanks": tuple((int(a), int(b)) for a, b in s["blanks"]),
-                    "spans": tuple(HiddenSpan(**h) for h in s["spans"]),
+                    "spans": tuple(HiddenSpan(**_known(h, _SPAN_FIELDS)) for h in s["spans"]),
                 }
             )
             for s in d["segments"]

@@ -14,6 +14,7 @@ import {
 } from "../api";
 import { toastError } from "../components/Toast";
 import { readPlace } from "../lib/place";
+import { FIGURES_WITHHELD } from "../lib/curatorWords";
 import { NO_RUN_HERE } from "../lib/runWords";
 import { useStore } from "../lib/state";
 import { Runs } from "./Runs";
@@ -599,6 +600,31 @@ describe("Runs starts from the agent its address names", () => {
     expect(await within(other).findByText("Did it hold up?")).toBeInTheDocument();
     expect(within(other).getByText(/has no reported memory use or writes/)).toBeInTheDocument();
   });
+
+  // Fails when a pass whose figures the server withholds reads as a run that took no time,
+  // or its replay does not say why its close and its metadata are missing.
+  it("says a withheld pass's duration and figures are withheld", async () => {
+    const withheld = {
+      ...pass,
+      completed_at: "",
+      duration_ms: 0,
+      metadata: { mode: "findings" },
+      counts_withheld: true,
+    };
+    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [withheld], total: 1, paged: true }));
+    getRun.mockImplementation(async () => answer(withheld));
+    show(`${HOME}&agent=loom-curator`);
+    const goal = await screen.findByRole("button", { name: "Curator pass (scheduled)" });
+    const listed = goal.closest("tr") ?? goal.closest("li");
+    expect(listed).not.toBeNull();
+    expect(within(listed as HTMLElement).getByText("withheld")).toBeInTheDocument();
+    expect(within(listed as HTMLElement).queryByText("0s")).toBeNull();
+
+    await userEvent.click(goal);
+    const replay = await screen.findByRole("dialog", { name: "Curator pass (scheduled)" });
+    expect(await within(replay).findByText(FIGURES_WITHHELD)).toBeInTheDocument();
+    expect(within(replay).queryByText(/^took /)).toBeNull();
+  });
 });
 
 // A memory's "Runs that read this" opens the page on `?served_key=<key>`: the list keeps the
@@ -804,5 +830,31 @@ describe("Runs starts from the memory its address names", () => {
     await screen.findByRole("button", { name: "fix the thing" });
     expect(screen.getByText(summary)).toBeInTheDocument();
     expect(screen.getByText("incomplete")).toBeInTheDocument();
+  });
+
+  // Fails when a key whose access the server did not check reads as one no run was served:
+  // its empty list is partial, and the row says nothing is shown, not that nothing matches.
+  it("an unchecked key's empty answer says nothing is shown, and why", async () => {
+    const summary =
+      "Receipts as recorded now in namespace ns: incomplete: the runs that read the item are left out, as it could not be checked against access.";
+    vi.mocked(listRunsPage).mockImplementation(async () => ({
+      runs: [],
+      total: 0,
+      paged: true,
+      coverage: { ...COVERAGE, complete: false, gaps: [{ kind: "receipts", reason: "access_unchecked" }], summary },
+    }));
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    expect(await screen.findByText(summary)).toBeInTheDocument();
+    expect(screen.getByText("incomplete")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Nothing shown for the filters in force"));
+    expect(screen.queryByText(/No runs match/)).toBeNull();
+  });
+
+  // Fails when a key no run was served, with nothing left unchecked, reads as a partial list.
+  it("a complete empty answer says no run matches", async () => {
+    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [], total: 0, paged: true, coverage: COVERAGE }));
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("No runs match the filters in force"));
+    expect(screen.queryByText("incomplete")).toBeNull();
   });
 });

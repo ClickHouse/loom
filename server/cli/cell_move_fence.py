@@ -193,7 +193,6 @@ async def sync(side_: Side, fenced: Iterable[Fenced], seconds: float) -> None:
                 settings={
                     "max_execution_time": max(1, int(seconds)),
                     "receive_timeout": max(1, int(seconds)),
-                    "distributed_ddl_output_mode": "throw",
                     "distributed_ddl_task_timeout": max(1, int(seconds)),
                 },
             )

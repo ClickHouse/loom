@@ -22,6 +22,7 @@ import pytest
 import pytest_asyncio
 
 from server.auth.jwt import mint_token
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import eventually, overrides_adopted, term_leg_joined
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
@@ -598,24 +599,28 @@ async def test_the_person_turn_report_against_a_live_server(
         assert row == (True, example.AGENTS["curator"], "rejected"), agent
 
 
-async def test_a_resolution_names_a_revision_newer_than_the_reported_one(first: Setup) -> None:
+async def test_a_resolution_names_a_revision_newer_than_the_reported_one(
+    control_plane_url: str, tmp_path: Path
+) -> None:
     """What `knowledge.reports.update` checks for `resolve`, on a row of its own: the
     reason the example reads while the row is unchanged, and that a row that was never
     promoted needs no shared copy, so its newer revision resolves the report."""
+    # The guide's shared org must keep exactly the report its run filed.
+    own = Setup(control_plane_url, tmp_path / "resolution.json")
     key = "note/a-reported-note"
     row = {"agent": "-", "memory_key": key}
-    await first.call("reviewer", "memory.set", **row, value={"note": "The first text."})
-    read = await first.call("reporter", "memory.get", **row)
+    await own.call("reviewer", "memory.set", **row, value={"note": "The first text."})
+    read = await own.call("reporter", "memory.get", **row)
     reported = read["version_text"]
     filing = {"kind": "incorrect", "target_kind": "memory", "target_key": key}
     filing.update(target_version=reported, target_sha256=read["content_sha256"])
-    filed = await first.call(
+    filed = await own.call(
         "reporter", "knowledge.reports.submit", agent="-", problem="The note is wrong.", **filing
     )
     resolve = {"report_id": filed["report_id"], "action": "resolve"}
 
     async def refusal(revision: str) -> tuple[str, str]:
-        got = await first.send(
+        got = await own.send(
             "reviewer", "knowledge.reports.update", **resolve, resolution_revision=revision
         )
         assert got.status_code == 422, got.text
@@ -625,17 +630,17 @@ async def test_a_resolution_names_a_revision_newer_than_the_reported_one(first: 
 
     said = f"the target has no revision newer than reported revision {reported}"
     assert await refusal(reported) == ("not_newer", said)
-    unchanged = await first.call("reviewer", "knowledge.reports.get", report_id=filed["report_id"])
+    unchanged = await own.call("reviewer", "knowledge.reports.get", report_id=filed["report_id"])
     assert (unchanged["report"]["state"], unchanged["report"]["version"]) == ("open", 1)
 
     # A writer's edit of a row that has no shared copy is the revision readers are
     # served: a resolution must name it, and one that does is accepted.
-    await first.call("curator", "memory.set", **row, value={"note": "The second text."})
-    edited = (await first.call("reviewer", "memory.get", **row))["version_text"]
+    await own.call("curator", "memory.set", **row, value={"note": "The second text."})
+    edited = (await own.call("reviewer", "memory.get", **row))["version_text"]
     assert int(edited) > int(reported)
     said = f"readers are served revision {edited}, not {reported}"
     assert await refusal(reported) == ("not_served_revision", said)
-    done = await first.call(
+    done = await own.call(
         "reviewer", "knowledge.reports.update", **resolve, resolution_revision=edited
     )
     assert (done["state"], done["version"]) == ("resolved", 2)
@@ -1082,7 +1087,14 @@ async def test_cleanup_erases_marked_namespaces_and_lists_what_remains(
     code, record = cleaned
     assert (code, record["cleanup"]) == (0, "completed")
     assert [e["namespace"] for e in record["erasures"]] == [TEAM, OWN]
-    assert all((e["status"], e["residue_count"]) == ("completed", 0) for e in record["erasures"])
+    # The tokens are answered without counts, which each entry records; each erasure's
+    # ledger row holds a census that found nothing.
+    assert all(
+        (e["status"], e["counts_withheld"], e["residue_count"]) == ("completed", True, None)
+        for e in record["erasures"]
+    )
+    for e in record["erasures"]:
+        assert await asyncio.to_thread(erasure_counts.nothing_left, None, e["erasure_id"]), e
     # The cleanup keeps the run's own record.
     assert record["status"] == "passed" and record["checks"] == second.result["checks"]
 
@@ -1113,7 +1125,9 @@ async def test_the_reporter_erases_its_own_namespace_on_its_registration_grant(
     assert [(g["subject"], g["role"]) for g in grants] == [(SUBJECTS["reporter"], "admin")]
     receipt = {"namespace": OWN, "erasure_id": erased["erasure_id"]}
     status = await second.call("reporter", "erasure.status", **receipt)
-    assert (status["status"], status["residue_count"]) == ("completed", 0)
+    assert status["status"] == "completed", status
+    erasure_counts.withheld(status)
+    assert await asyncio.to_thread(erasure_counts.nothing_left, None, erased["erasure_id"])
     # Its grant does not reach the team namespace.
     request = {"scope_type": "namespace", "scope_value": TEAM, "requester": SUBJECTS["reporter"]}
     assert (await second.send("reporter", "erasure.request", **request)).status_code == 403
@@ -1196,7 +1210,9 @@ async def test_cleanup_reads_an_erasure_whose_answer_was_lost_from_the_ledger(
     # The erasure ran inside the request: its id comes from the ledger, not a second request.
     assert sent.count("/v1/erasure.request") == 1 and "/v1/erasure.list" in sent
     [erased] = record["erasures"]
-    assert (erased["namespace"], erased["status"], erased["residue_count"]) == (OWN, "completed", 0)
+    shown = (erased["namespace"], erased["status"], erased["counts_withheld"])
+    assert (*shown, erased["residue_count"]) == (OWN, "completed", True, None), erased
+    assert await asyncio.to_thread(erasure_counts.nothing_left, None, erased["erasure_id"])
     receipt = {"namespace": OWN, "erasure_id": erased["erasure_id"]}
     status = await partial.call("reporter", "erasure.status", **receipt)
     assert (status["found"], status["scope_value"]) == (True, OWN)
