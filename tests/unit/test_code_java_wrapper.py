@@ -1,0 +1,247 @@
+"""A second call on a returned Java value can run a nested override."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
+from server.code.domain.units import CodeUnit
+
+_SETUP = "My source counts every call to load. I set ready = source.buffered()."
+_QUESTIONS = (
+    "Does ready.buffered() return the same object? "
+    "After advance(), what happens when I call ready.load(item)?"
+)
+_QUERY = f"{_SETUP} {_QUESTIONS}"
+_OWNER = "pkg.Source::Source"
+_FACTORY = (
+    "public final Source<T> buffered() {\n"
+    "  if (!(this instanceof Source.Buffered)) {\n"
+    "    return new Buffered();\n"
+    "  }\n"
+    "  return this;\n"
+    "}\n"
+)
+_OVERRIDE = (
+    "@Override\n"
+    "public T load(Key key) throws IOException {\n"
+    "  if (key.isEmpty()) { return null; }\n"
+    "  return Source.this.load(key);\n"
+    "}\n"
+)
+
+
+def _rows() -> list[CodeUnit]:
+    def row(
+        i: int,
+        name: str,
+        code: str,
+        line: int,
+        *,
+        end: int = 0,
+        kind: str = "function",
+        owner: str = "Source",
+    ) -> CodeUnit:
+        return CodeUnit(
+            unit_id=str(i),
+            path=f"pkg/{owner}.java",
+            kind=kind,
+            symbol=f"pkg.{owner}::{owner}{name}" if kind != "other" else "",
+            start_line=line,
+            end_line=end or line + code.count("\n") - 1,
+            body=code,
+            via="both" if i < 5 else "vector",
+            vector_rank=1 if i == 5 else i + 2,
+            score=1 / (i + 1),
+        )
+
+    return [
+        row(0, "", "class Library {}\n", 1, kind="class_skeleton", owner="Library"),
+        row(1, "", "class Key {}\n", 1, kind="class_skeleton", owner="Key"),
+        row(2, ".Key", "public Key() {}\n", 2, owner="Key"),
+        row(3, "", "/** A buffered view of the source. */\n", 9, kind="other"),
+        row(4, ".Entry.load", "public T load(Key key) { return null; }\n", 9, owner="Cache"),
+        row(5, ".Buffered.load", _OVERRIDE, 21),
+        row(6, "", "public abstract class Source<T> {\n}\n", 4, end=29, kind="class_skeleton"),
+        row(7, ".buffered", _FACTORY, 10),
+        row(
+            8,
+            ".Buffered",
+            "private final class Buffered extends Source<T> {\n}\n",
+            19,
+            end=28,
+            kind="class_skeleton",
+        ),
+    ]
+
+
+def test_repeated_factory_and_override_belong_to_the_assigned_value() -> None:
+    rows = _rows()
+    assert select_java_wrapper(rows, _QUERY, []) == (7, 5)
+    assert wrapper_request(_QUERY) == _QUESTIONS
+    assert rows == _rows()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "return new Buffered();",
+        "if (this instanceof Buffered) { return this; } return new Buffered(this);",
+        "if (!(this instanceof Buffered)) { return new Buffered(); } return this;",
+        "/* return new Unrelated(); */ return new Buffered();",
+    ],
+)
+def test_one_type_accounts_for_every_return(body: str) -> None:
+    rows = _rows()
+    rows[7] = rows[7].model_copy(
+        update={
+            "body": f"public final Source<T> buffered() {{ {body} }}\n",
+            "end_line": 10,
+        }
+    )
+    query = (
+        "Source<T> choice = input.buffered(); Does choice.buffered() allocate? "
+        "What does choice.load(x) return?"
+    )
+    assert select_java_wrapper(rows, query, []) == (7, 5)
+
+
+def test_a_no_argument_override_can_also_be_selected() -> None:
+    rows = _rows()
+    rows[5].body = "@Override public int size() { return 3; }\n"
+    rows[5].symbol = f"{_OWNER}.Buffered.size"
+    rows[5].end_line = rows[5].start_line
+    query = "var page = input.buffered(); Does page.buffered() change page.size()?"
+    assert select_java_wrapper(rows, query, []) == (7, 5)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("ready.load", "source.load"),
+        _QUERY.replace("ready.load", "Cache.load"),
+        _QUERY.replace("ready.buffered()", "other.buffered()"),
+        _QUERY.replace("ready.buffered()", "ready.buffered(7)"),
+        _QUERY.replace("ready = ", ""),
+        _QUERY.replace("ready = ", "this.ready = "),
+        _QUERY.replace("source.buffered()", "params.source.buffered()"),
+        _QUERY.replace("source.buffered()", "source.buffered().clone()"),
+        _QUERY.replace("source.buffered()", 'source.buffered("x")'),
+        _QUERY.replace("ready.load(item)", "ready.load()"),
+        _QUERY.replace("ready.load(item)", "ready.load(one, two)"),
+        _QUERY.replace("ready.load(item)", '"ready.load(item)"'),
+        _QUERY.replace("ready.load(item)", "ready.load(item).next()"),
+        _QUERY.replace("ready.load(item)", "ready.load(item) then ready.reset()"),
+        _QUERY.replace("I set", "ready = before; I set"),
+        _QUERY.replace("Does", "ready = different; Does"),
+        _QUERY.replace("Does", "What does write() do? Does"),
+        "Show me the implementation of Cache.load. " + _QUERY,
+        "Find the caller. " + _QUERY,
+        "Which files contain this? " + _QUERY,
+        _QUERY + " Does a listener call either of them?",
+        _QUERY + " Where are these defined?",
+        _QUERY + " Who calls them?",
+        _QUERY + " Is a caller of the wrapper involved?",
+        _QUERY + " What about a different receiver.load(item)?",
+        _QUERY + " What will unrelated() return?",
+        _QUERY + " What happens in the cache?",
+        _QUERY.replace("ready.load(item)?", "ready.load(item) instead of Cache?"),
+        _QUERY.replace("ready.load(item)?", "ready.load(item) instead of Entry?"),
+        _QUERY.replace("ready.load(item)?", "ready.load(item) instead of load?"),
+        "Trace the execution of load on Cache. " + _QUERY,
+        "Compare Cache with the wrapper. " + _QUERY,
+        _QUERY.replace("ready.load(item)", "ready.load(item).content"),
+        _QUERY.replace("ready.load(item)", "ready.load(item)[0]"),
+        _QUERY + " Which method returns this?",
+        _QUERY.replace("Does", "Who calls"),
+        _QUERY.replace("I call", "a listener calls"),
+        _QUERY.replace("I call", "other code invokes"),
+        _QUERY.replace("ready = source", "ready = ready"),
+    ],
+)
+def test_unclear_bindings_and_other_subjects_keep_the_page(query: str) -> None:
+    assert not select_java_wrapper(_rows(), query, [])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "return this;",
+        "return input;",
+        "if (available) { return new Buffered(); } return this;",
+        "if (other) { return new Buffered(); } return new Alternative();",
+        "return new Buffered(config.mode());",
+        'return new Buffered("x");',
+        "return new Different();",
+        "return new Buffered() {};",
+        "/* return new Buffered(); */ return this;",
+        'log("return new Buffered();"); return this;',
+        "return new Buffered(); } public Source<T> other() { return this;",
+        "if (thisinstanceofBuffered) { return this; } return new Buffered();",
+    ],
+)
+def test_a_mention_of_a_nested_type_does_not_prove_a_binding(source: str) -> None:
+    rows = _rows()
+    rows[7].body = f"public final Source<T> buffered() {{ {source} }}\n"
+    rows[7].end_line = rows[7].start_line
+    assert not select_java_wrapper(rows, _QUERY, [])
+
+
+@pytest.mark.parametrize(
+    ("index", "update"),
+    [
+        (3, {"via": "vector"}),
+        (3, {"end_line": 7}),
+        (3, {"elided": True}),
+        (7, {"namespace": "different"}),
+        (5, {"elided": True}),
+        (5, {"vector_rank": 10}),
+        (5, {"end_line": 27}),
+        (5, {"body": _OVERRIDE.replace("load(Key", "save(Key")}),
+        (5, {"body": _OVERRIDE.replace("@Override", "@Deprecated")}),
+        (5, {"body": _OVERRIDE.replace("Key key", "Key key, Key other")}),
+        (5, {"symbol": f"{_OWNER}.Other.load"}),
+        (5, {"path": "elsewhere/Source.java"}),
+        (5, {"granularity": "skeleton"}),
+        (6, {"body": "class Different {}"}),
+        (6, {"end_line": 22}),
+        (7, {"body": _FACTORY.replace("final ", "")}),
+        (7, {"body": _FACTORY.replace("Source<T>", "Object")}),
+        (7, {"body": _FACTORY.replace("buffered()", "buffered(int limit)")}),
+        (7, {"body": _FACTORY[:-2]}),
+        (7, {"end_line": 17}),
+        (7, {"path": "elsewhere/Source.java"}),
+        (8, {"body": "/* class Buffered extends Source {} */"}),
+        (8, {"body": "class Buffered extends Unrelated {}"}),
+        (8, {"end_line": 22}),
+        (8, {"start_line": 12}),
+        (8, {"symbol": f"{_OWNER}.Buffered#2"}),
+        (8, {"namespace": "different"}),
+    ],
+)
+def test_conflicting_or_partial_evidence_keeps_the_page(index: int, update: dict[str, Any]) -> None:
+    rows = _rows()
+    rows[index] = rows[index].model_copy(update=update)
+    assert not select_java_wrapper(rows, _QUERY, [])
+
+
+@pytest.mark.parametrize("index", [5, 6, 7, 8])
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_overloads_and_ambiguous_owners_can_be_outside_the_page(
+    index: int, duplicate: bool
+) -> None:
+    rows = _rows()
+    extra = rows[index].model_copy(update={"unit_id": "extra", "symbol": rows[index].symbol + "#2"})
+    assert not select_java_wrapper(
+        rows if duplicate else [*rows, extra], _QUERY, [extra] if duplicate else []
+    )
+
+
+@pytest.mark.parametrize("index", [5, 6, 7, 8])
+def test_all_parts_must_be_in_the_saved_pool(index: int) -> None:
+    rows = _rows()
+    removed = rows.pop(index)
+    assert not select_java_wrapper(rows, _QUERY, [])
+    assert not select_java_wrapper(rows, _QUERY, [removed])

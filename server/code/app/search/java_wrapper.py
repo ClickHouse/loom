@@ -1,0 +1,247 @@
+"""Follow a Java factory returning a nested wrapper to the override the question calls."""
+
+from __future__ import annotations
+
+import re
+from itertools import chain
+
+from server.code.app.search.definitions import _MAX_NAMES
+from server.code.app.search.java_members import _INERT, _LITERAL, _POLAR, _body, _request
+from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
+from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
+from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.extract.py_layouts import is_vendored
+from server.code.domain.idents import spelled_names
+from server.code.domain.index.package_entries import is_ci_or_docs_path
+from server.code.domain.index.question_kind import asks_about_behavior
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit
+
+_BINDING = re.compile(r"(?<![\w$.])([a-z]\w*) *= *([a-z]\w*)\.([a-z]\w*) *\( *\)(?=`?[.;] )")
+_CALL = re.compile(r"(?<![\w$.])([a-z]\w*)\.([a-z]\w*) *\( *(\w*) *\)(?! *(?:\.\w|\[))")
+_ACTION = re.compile(
+    r"\b(?:show|explain|list|locate|give|identify|describe|which|who|where|compare|trace|"
+    r"called|invoked|delegates?|refers?|usages?|examples?|definitions?)\b",
+    re.I,
+)
+
+
+def wrapper_request(query: str) -> str:
+    """Keep a description of observed calls separate from questions about their callers."""
+    from server.code.app.search.function_question import _LOCATION, _LOOKUP, _OTHER_SUBJECT
+
+    if len(query) > MAX_BODY_CHARS or not query.rstrip().endswith("?"):
+        return ""
+    text = " ".join(query.split())
+    if any(token in text for token in ("```", "~~~", "//", "/*", "::", "->")):
+        return ""
+    if _ACTION.search(text) or _LOOKUP.search(text) or _LOCATION.search(text):
+        return ""
+    if not asks_for_implementation(text) or _OTHER_SUBJECT.search(text):
+        return ""
+    request = _request(text.replace("; ", ". "))
+    return request if asks_about_behavior(request) or _POLAR.search(request) else ""
+
+
+def _calls(query: str) -> tuple[str, str, bool, set[str]] | None:
+    from server.code.app.answer_excerpts import asks_for_named_callers
+
+    if "=" not in query or not (request := wrapper_request(query)):
+        return None
+    text = _LITERAL.sub("#", " ".join(query.split()))
+    binding = _BINDING.search(text)
+    if not binding or len(re.findall(r"(?<![=!<>])=(?!=)", text)) != 1:
+        return None
+    wrapper, source, factory = binding.groups()
+    if source == wrapper or "?" in text[: binding.start()]:
+        return None
+    # The assigned variable must receive both calls. A second qualifier
+    # or a chained expression can change which object runs the method.
+    calls = _CALL.findall(text[binding.end() :])
+    repeated = (wrapper, factory, "")
+    if len(calls) != 2 or repeated not in calls:
+        return None
+    calls.remove(repeated)
+    value, method, argument = calls[0]
+    if value != wrapper or method == factory or len(_CALL.findall(request)) != 2:
+        return None
+    if any(not _CALL.search(part) for part in request.rstrip("?").split("?")):
+        return None
+    subjects = set(re.findall(r"\b\w+\b", _CALL.sub(" ", request)))
+    if subjects.intersection((method, factory)):
+        return None
+    names, _ = spelled_names(text, _MAX_NAMES + 1)
+    allowed = {(source, factory), (wrapper, factory), (wrapper, method)}
+    if len(names) > _MAX_NAMES or any(len(p) > 1 and p not in allowed for p in names):
+        return None
+    if any(asks_for_named_callers(request, name) for name in (factory, method)):
+        return None
+    # An earlier step can position an input for the call.
+    rest = _CALL.sub(" ", text)
+    rest = re.sub(r"\b(?:after|before|following) \w+ *\( *\)", " ", rest, flags=re.I)
+    if "(" in rest or ")" in rest:
+        return None
+    return factory, method, bool(argument), subjects
+
+
+def _source(unit: CodeUnit, name: str) -> str:
+    if not _body(unit, name):
+        return ""
+    lines = retained_source_lines(
+        dict(content=unit.body, start_line=unit.start_line, end_line=unit.end_line)
+    )
+    # Keep literal arguments visible so a nonempty argument list cannot vanish.
+    code = _INERT.sub(lambda m: " " if m[0].startswith("/") else "#", "".join(lines or ()))
+    return " ".join(code.split())
+
+
+def _returned(unit: CodeUnit, owner: str, factory: str) -> str:
+    # A final factory cannot be shadowed when called again on the wrapper.
+    declaration, _, body = _source(unit, factory).partition("{")
+    if not re.fullmatch(
+        rf"public final {re.escape(owner)}(?:<[\w, ]+>)? {re.escape(factory)} *\( *\)",
+        declaration.strip(),
+    ):
+        return ""
+    body = re.sub(r" ?([(){}!;.]) ?", r"\1", body.strip())[:-1]
+    created: list[tuple[str, str]] = re.findall(r"\breturn new ([A-Z]\w*)\((this)?\);", body)
+    if len(created) != 1:
+        return ""
+    nested, argument = created[0]
+    # Only a direct construction or a guard returning the existing
+    # wrapper proves the type of the result on every branch.
+    create = f"return new {nested}({argument});"
+    if body == create:
+        return nested
+    for name in (nested, f"{owner}.{nested}"):
+        guard = f"this instanceof {name}"
+        if body in (
+            f"if(!({guard})){{{create}}}return this;",
+            f"if({guard}){{return this;}}{create}",
+        ):
+            return nested
+    return ""
+
+
+def _override(unit: CodeUnit, method: str, argument: bool) -> bool:
+    declaration = _source(unit, method).partition("{")[0].strip()
+    param = r"(?:final )?[\w.<>[\]]+ \w+" if argument else ""
+    return bool(
+        re.fullmatch(
+            rf"@Override public (?:final )?[\w.<>[\]]+ {re.escape(method)} *\( *{param} *\)"
+            r"(?: throws [\w., ]+)?",
+            declaration,
+        )
+    )
+
+
+def _inside(
+    outer: CodeUnit, inner: CodeUnit, factory: CodeUnit, method: CodeUnit, owner: str, nested: str
+) -> bool:
+    if any(
+        u.kind != "class_skeleton" or u.elided or u.granularity != "unit" for u in (outer, inner)
+    ):
+        return False
+    return (
+        0 < outer.start_line < factory.start_line <= factory.end_line < outer.end_line
+        and outer.start_line < inner.start_line < inner.end_line < outer.end_line
+        and inner.start_line < method.start_line <= method.end_line < inner.end_line
+        and (factory.end_line < inner.start_line or inner.end_line < factory.start_line)
+        and bool(
+            re.match(
+                rf"\s*(?:public )?(?:abstract )?class {re.escape(owner)}\b",
+                outer.body[:MAX_BODY_CHARS],
+            )
+        )
+        and bool(
+            re.match(
+                r"\s*(?:private |protected |public )?(?:static )?(?:final )?class "
+                rf"{re.escape(nested)} extends {re.escape(owner)}(?:<[\w, ]+>)?\s*\{{",
+                inner.body[:MAX_BODY_CHARS],
+            )
+        )
+    )
+
+
+def _anchored(ranked: list[CodeUnit], factory: CodeUnit, base: str) -> bool:
+    # A method retrieved by only one leg needs a first-page match on
+    # the owning type, the method itself or its preceding documentation.
+    return any(
+        u.path == factory.path
+        and u.via == "both"
+        and not u.elided
+        and (u is factory or u.symbol == base or u.end_line + 1 == factory.start_line)
+        for u in ranked[:_FIRST_PAGE]
+    )
+
+
+def select_java_wrapper(
+    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> tuple[int, ...]:
+    """Choose two bodies only when the receiver and returned type agree."""
+    if not ranked or len(ranked) + len(duplicates) > 3 * _POOL or not (calls := _calls(query)):
+        return ()
+    factory, method, argument, subjects = calls
+    rows = list(chain(ranked, duplicates))
+    candidates = [
+        i
+        for i, u in enumerate(rows)
+        if u.path.endswith(".java") and bare_name(unnumbered(u.symbol)) == factory
+    ]
+    if len(candidates) != 1 or candidates[0] >= min(len(ranked), _POOL_KEEP):
+        return ()
+    index = candidates[0]
+    found = ranked[index]
+    path = found.path
+    owner = path.rsplit("/", 1)[-1].removesuffix(".java")
+    base = f"{module_scope(path)}::{owner}"
+    if (
+        found.symbol != f"{base}.{factory}"
+        or found.via not in {"vector", "both", "lexical"}
+        or _noise_path(path, prose=True)
+        or is_generated_file(path)
+        or is_ci_or_docs_path(path)
+        or is_vendored(path)
+        or not _anchored(ranked, found, base)
+        or not (nested := _returned(found, owner, factory))
+    ):
+        return ()
+    wrapper = f"{base}.{nested}"
+    expected = {base, wrapper, f"{wrapper}.{method}"}
+    matches: dict[str, int] = {}
+    for i, u in enumerate(rows):
+        if u.namespace:
+            return ()
+        symbol = unnumbered(u.symbol)
+        if symbol not in expected:
+            # A question can also name another implementation of the same method.
+            if symbol.endswith(f".{method}") and subjects.intersection(
+                symbol.rpartition("::")[2].split(".")[:-1]
+            ):
+                return ()
+            continue
+        if (
+            u.path != path
+            or u.symbol not in expected
+            or u.symbol in matches
+            or i >= min(len(ranked), _POOL_KEEP)
+        ):
+            return ()
+        matches[u.symbol] = i
+    if matches.keys() != expected:
+        return ()
+    outer, inner = ranked[matches[base]], ranked[matches[wrapper]]
+    target = matches[f"{wrapper}.{method}"]
+    override = ranked[target]
+    if (
+        not (
+            override.via == "both"
+            or (override.via == "vector" and 0 < override.vector_rank <= _FIRST_PAGE)
+        )
+        or not _inside(outer, inner, found, override, owner, nested)
+        or not _override(override, method, argument)
+    ):
+        return ()
+    return index, target
