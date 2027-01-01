@@ -38411,7 +38411,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_copy_rule_hidden_bound.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1432. **`knowledge.inspect`'s document check and anchor totals take only the documents
+1436. **`knowledge.inspect`'s document check and anchor totals take only the documents
       its caller's labels serve** (no migration, no setting, no stored form, no wire
       field; `document_anchors.broken` and `totals` keep an anchor only at a live
       document the caller's label scope admits, under the namespace's name and the
