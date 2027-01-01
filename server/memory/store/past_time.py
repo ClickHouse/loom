@@ -42,28 +42,28 @@ statements that test the whole condition on each row (`scope_reduction`, the his
 `before_retained_history`) leave such a version out already, and take the term only
 inside the fence. Nor is it a head: a row key keeps one stored row, so a kept version
 stored over a readable version under the same name and identity is that name's stored
-head. On ClickHouse the heads leg, the change statement's heads and the heads of the
-keys a list reads for a hidden version (`heads_behind`) take the head of a row key whose
+head. On ClickHouse the heads leg, the change statement's heads and the heads of the keys
+a list reads for a hidden version (`heads_behind`) take the head of a row key whose
 stored head the term leaves out from its history instead, its newest version the term
 keeps, judged under the whole condition once taken (`_heads_taken`), and read the history
 only for such row keys. A row key whose history holds no version at or above its stored
 head gives no head, so the head check drops the key under that name
 (`app.past_time.head_verdict`), as for a version the history does not hold yet that may
 be a delete. Under the Postgres authority the authority's heads (`_authority_heads`) are
-read under the whole condition, and so are the change statement's and the list's:
-where one is another person's kept version, the reader may not read that name's head,
-so the name contributes nothing to the key, and a key held under that name alone answers
-as one the reader may not read at every bound (`app.past_time.judge_names`). The term is
-sent whenever the request reads a set of the
-shadow, with an empty list when the shadow holds no kept set it does not read, so whether
-the shadow holds one changes no statement and no column it reads, only the values it binds
-and, past one form field of sets, how many parameters bind them. Every other hidden
-version stays, and still hides the key under its name where it decides and labels it
-`high`, but moves none of the bounds above. The other statements read rows under the
-whole label condition, which leaves such a version out, or read the names alone for a
-fact no kept version changes: `version_rows`, `rows_today` and the change details read
-under the condition; `key_of_id` names a key, which a kept version shares with the shared
-one; `namespaces_of_id` names no shadow; the shared copies carry no label.
+read under the whole condition, and so are the change statement's and the list's: where
+one is another person's kept version, the reader may not read that name's head, so the
+name contributes nothing to the key, and a key held under that name alone answers as one
+the reader may not read at every bound (`app.past_time.judge_names`). The term is sent
+whenever the request reads a set of the shadow, with an empty list when the shadow holds
+no kept set it does not read, so whether the shadow holds one changes no statement and no
+column it reads, only the values it binds and, past one form field of sets, how many
+parameters bind them. Every other hidden version stays, and still hides the key under its
+name where it decides and labels it `high`, but moves none of the bounds above. The other
+statements read rows under the whole label condition, which leaves such a version out, or
+read the names alone for a fact no kept version changes: `version_rows`, `rows_today` and
+the change details read under the condition; `key_of_id` names a key, which a kept
+version shares with the shared one; `namespaces_of_id` names no shadow; the shared copies
+carry no label.
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, named where the head the history had at the record
