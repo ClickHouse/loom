@@ -284,11 +284,8 @@ _RUNTIME_CONDITION = re.compile(
     r"with\s+(?:[\w-]+\s+){1,4}(?:enabled|disabled|on|off)\b)",
     re.I,
 )
-_EVIDENCE_REQUEST = re.compile(
-    r"(?:^including|(?:^|,\s*|\b(?:and|also|please|then)\s+)"
-    r"(?:include|provide|show|give|list|cite))\s+"
-    r"(?:[\w-]+\s+){0,4}(?:links?|citations?|call sites?)\b",
-    re.I,
+_EVIDENCE = re.compile(
+    r"\b(?:links?|citations?|cite|call sites?|references?|line numbers?)\b", re.I
 )
 
 
@@ -378,6 +375,7 @@ def asks_for_behavior_source(query: str) -> bool:
         return True
     prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
     behavior = False
+    expanded = False
     # Setup can come before or after the request. Keep imperative and
     # abbreviated requests like "Point me to the tests." and "Tests please."
     for part in re.split(r"(?<=[.?!;])\s+|\n+", prose):
@@ -387,11 +385,9 @@ def asks_for_behavior_source(query: str) -> bool:
         prefix = part[: ask.start()] if ask else ""
         request = part[len(prefix) :].lstrip(", ")
         text = _runtime_request(prefix, request)
-        if (
-            _source_lookup(text)
-            or _EVIDENCE_REQUEST.match(prefix)
-            or _EVIDENCE_REQUEST.match(text)
-            or (text != request and _EVIDENCE_REQUEST.search(text))
+        expanded |= text != request
+        if _source_lookup(text) or (
+            prefix.lower().startswith("including ") and _source_lookup(prefix)
         ):
             return False
         if ask and " " in text and (text.endswith("?") or ask.start() == 0):
@@ -399,7 +395,9 @@ def asks_for_behavior_source(query: str) -> bool:
                 (_RESULT_QUESTION.match(text) or re.match(r"(?:how|is|are)\b", text, re.I))
                 and _OBSERVATION.search(text)
             )
-    return behavior
+    # Only expand new cases when the caller hasn't also asked for evidence.
+    # A link can otherwise be an input, such as a symbolic link in a directory.
+    return behavior and not (expanded and _EVIDENCE.search(prose))
 
 
 def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:
