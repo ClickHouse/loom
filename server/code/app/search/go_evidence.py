@@ -94,7 +94,9 @@ def _declaration(unit: CodeUnit) -> tuple[str, str] | None:
     if unit.kind != "function":
         return None
     code = _clean(_lines(unit))
-    head = _DECL.match(code)
+    # The braces in an empty interface type do not start the function body.
+    # Keep offsets into the original line for the delimiter check below.
+    head = _DECL.match(re.sub(r"\binterface\{\}", "interface  ", code.partition("\n")[0]))
     if not head or not code.endswith("}"):
         return None
     receiver, owner, name = head.groups("")
@@ -250,4 +252,8 @@ def select_go(
         chosen.append(j)
         if len(chosen) == 4:
             break
+    if len(chosen) == 2 and ")(" in body:
+        from server.code.app.search.go_callbacks import select_callback
+
+        chosen.extend(select_callback(ranked, index, chosen[1], hidden))
     return tuple(chosen) if index or len(chosen) > 1 else ()

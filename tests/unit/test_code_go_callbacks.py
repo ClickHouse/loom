@@ -1,0 +1,274 @@
+"""An invoked callback can explain a failure that the entry point ignores."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.code.app.search.go_callbacks import select_callback
+from server.code.app.search.go_evidence import select_go
+from server.code.domain.extract import bounded_parse
+from server.code.domain.units import CodeUnit
+
+
+def _unit(name: str, line: int, body: str, path: str = "view.go") -> CodeUnit:
+    return CodeUnit(
+        path=path,
+        symbol=f"/.display::{name}",
+        start_line=line,
+        end_line=line + len(body.splitlines()) - 1,
+        body=body,
+        kind="function",
+    )
+
+
+_ENTRY = _unit(
+    "View::Draw",
+    2,
+    """func (v *View) Draw() error {
+    v.Action()(v, []int{})
+    return nil
+}""",
+)
+_FACTORY = _unit(
+    "View::Action",
+    10,
+    """func (v *View) Action() func(*View, []int) {
+    if v.custom != nil { return v.custom }
+    return func(x *View, rows []int) {
+        x.prepare()
+        show := x.display()
+        // A failure here goes to the diagnostic stream.
+        failure := show(x.stream(), x)
+        if failure != nil {
+            x.report(failure)
+        }
+    }
+}""",
+)
+_GET = _unit(
+    "View::display",
+    30,
+    """func (v *View) display() func(w io.Writer, item interface{}) error {
+    if v.format != nil { return v.format.write }
+    return basic
+}""",
+)
+_SET = _unit(
+    "View::SetFormat",
+    40,
+    """func (v *View) SetFormat(s string) {
+    if s == "" {
+        v.format = nil
+        return
+    }
+    v.format = compile(s)
+}""",
+)
+_MAKE = _unit(
+    "compile",
+    2,
+    """func compile(s string) *pattern {
+    return &pattern{
+        text: s,
+        write: func(w io.Writer, item interface{}) error {
+            p := parse(s)
+            return p.Emit(w, item)
+        },
+    }
+}""",
+    "format.go",
+)
+_REPORT = _unit(
+    "View::report",
+    50,
+    """func (a *View) report(items ...interface{}) {
+    a.log(fmt.Sprintln(items...))
+}""",
+)
+_LOG = _unit(
+    "View::log",
+    60,
+    """func (v *View) log(items ...interface{}) {
+    fmt.Fprint(v.diag(), items...)
+}""",
+)
+_POOL = [_ENTRY, _GET, _SET, _LOG, _MAKE, _FACTORY, _REPORT]
+
+
+def test_the_error_handler_and_the_function_that_can_fail_follow_the_callback() -> None:
+    before = [u.model_copy(deep=True) for u in _POOL]
+    assert select_callback(_POOL, 0, 5) == (6, 4)
+    assert _POOL == before
+
+
+def test_a_missing_renderer_leaves_room_for_the_error_handlers_direct_call() -> None:
+    assert select_callback([_ENTRY, _LOG, _REPORT, _FACTORY], 0, 3) == (2, 1)
+
+
+def test_a_value_receiver_can_forward_the_error_unchanged() -> None:
+    entry = _unit("Job::Run", 2, "func (j Job) Run() { j.step()(j) }")
+    factory = _unit(
+        "Job::step",
+        5,
+        """func (j Job) step() func(Job) {
+        return func(work Job) {
+            task := work.next()
+            problem := task()
+            if problem != nil { work.warn(problem) }
+        }
+    }""",
+    )
+    warn = _unit("Job::warn", 20, "func (j Job) warn(e error) { j.append(e) }")
+    save = _unit("Job::append", 23, "func (j Job) append(e error) { j.history.Add(e) }")
+    assert select_callback([warn, factory, entry, save], 2, 1) == (0, 3)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("x.display()", "other.x.display()"),
+        ("x.report(failure)", "other.x.report(failure)"),
+        ("if failure != nil", "if shadow := failure; shadow != nil"),
+        ("x.report(failure)", "x.report(failure); x.report(failure)"),
+        ("x.prepare()", "x.prepare(); x = other"),
+        ("x *View", "x *Other"),
+        ("x.display()", "other.display()"),
+        ("x.prepare()", "x := other"),
+        ("show(x.stream(), x)", "other(x.stream(), x)"),
+        ("failure != nil", "failure == nil"),
+        ("x.report(failure)", "x.report(other)"),
+        ("x.report(failure)", "other.report(failure)"),
+        ("x.report(failure)", 'println("x.report(failure)")'),
+        ("x.report(failure)", "/* x.report(failure) */"),
+    ],
+)
+def test_the_same_receiver_must_handle_the_returned_failure(old: str, new: str) -> None:
+    factory = _FACTORY.model_copy(update={"body": _FACTORY.body.replace(old, new)})
+    assert select_callback([_ENTRY, factory, _REPORT], 0, 1) == ()
+
+
+@pytest.mark.parametrize(
+    "call", ["v.Action()", "v.Action()(other, []int{})", "later := v.Action()"]
+)
+def test_only_the_immediate_invocation_on_the_receiver_counts(call: str) -> None:
+    entry = _ENTRY.model_copy(update={"body": _ENTRY.body.replace("v.Action()(v, []int{})", call)})
+    assert select_callback([entry, _FACTORY, _REPORT], 0, 1) == ()
+
+
+def test_an_ambiguous_or_unreadable_handler_does_not_move_either_result() -> None:
+    assert select_callback(_POOL, 0, 5, [_REPORT]) == ()
+    for changes in (
+        {"elided": True},
+        {"start_line": 8, "end_line": 10},
+        {"path": "alt.go"},
+        {"symbol": "/.display::View::report#2"},
+        {"symbol": "/.display::Other::report"},
+        {"body": _REPORT.body.removesuffix("}")},
+    ):
+        assert select_callback([_ENTRY, _FACTORY, _REPORT.model_copy(update=changes)], 0, 1) == ()
+
+
+def test_the_constructor_needs_a_unique_getter_and_setter_even_below_the_page() -> None:
+    other = _unit("View::Reset", 75, "func (v *View) Reset(s string) { v.format = backup(s) }")
+    for extra in (_GET, _SET, _MAKE, other):
+        assert select_callback([*_POOL, extra], 0, 5) == (6, 3)
+        assert select_callback(_POOL, 0, 5, [extra]) == (6, 3)
+
+
+def test_only_a_local_constructor_that_installs_the_returned_field_counts() -> None:
+    for changes in (
+        {"path": "other/format.go"},
+        {"path": "format_test.go"},
+        {"symbol": "/.others::compile"},
+        {"body": _MAKE.body.replace("write:", "read:")},
+        {"elided": True},
+    ):
+        units = _POOL.copy()
+        units[4] = _MAKE.model_copy(update=changes)
+        assert select_callback(units, 0, 5) == (6, 3)
+
+
+def test_a_conflicting_writer_still_leaves_the_handler() -> None:
+    units = [_ENTRY, _FACTORY, _REPORT, _LOG]
+    assert select_callback(units, 0, 1, [_LOG]) == (2,)
+
+
+def test_a_captured_receiver_can_check_the_error_in_the_if_statement() -> None:
+    entry = _unit("View::Draw", 2, "func (v *View) Draw() { v.Action()() }")
+    factory = _unit(
+        "View::Action",
+        10,
+        """func (p *View) Action() func() {
+            return func() {
+                draw := p.display()
+                if err := draw(p.stream(), p); err != nil { p.report(err) }
+            }
+        }""",
+    )
+    units = [entry, _GET, _SET, _LOG, _MAKE, factory, _REPORT]
+    assert select_go(units, "What happens when I call v.Draw()?") == (0, 5, 6, 4)
+
+
+@pytest.mark.parametrize(
+    ("setup", "expected"),
+    [
+        ("dst := x", (2,)),
+        ("dst := other", ()),
+        ("dst := x; dst = other", ()),
+        ("dst := x; x = other", ()),
+        ("dst := x; f := func() { dst = other }; f()", ()),
+    ],
+)
+def test_an_alias_must_keep_the_same_receiver(setup: str, expected: tuple[int, ...]) -> None:
+    factory = _unit(
+        "View::Action",
+        10,
+        f"""func (p *View) Action() func(*View, []int) {{
+            return func(x *View, rows []int) {{
+                {setup}
+                if err := dst.display()(x.stream(), x); err != nil {{ dst.report(err) }}
+            }}
+        }}""",
+    )
+    assert select_callback([_ENTRY, factory, _REPORT], 0, 1) == expected
+
+
+def test_the_constructor_can_initialize_more_fields_after_the_callback() -> None:
+    units = _POOL.copy()
+    body = _MAKE.body.replace("        text: s,\n", "").replace(
+        "        },", "        },\n        text: s,"
+    )
+    units[4] = _unit("compile", 2, body, "format.go")
+    assert select_callback(units, 0, 5) == (6, 4)
+
+
+def test_an_unavailable_parser_preserves_the_direct_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unavailable(*args: object) -> None:
+        raise ImportError
+
+    monkeypatch.setattr(bounded_parse, "parse", unavailable)
+    assert select_go(_POOL, "What happens when I call v.Draw()?") == (0, 5)
+
+
+def test_the_resolver_observes_the_callers_parse_deadline() -> None:
+    wait = bounded_parse.LockWait(0)
+    token = bounded_parse.LOCK_WAIT.set(wait)
+    try:
+        assert select_callback(_POOL, 0, 5) == ()
+        assert wait.gave_up and bounded_parse.LOCK_WAIT.get() is wait
+    finally:
+        bounded_parse.LOCK_WAIT.reset(token)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("func(w io.Writer, item interface{}) error", "func(w io.Writer, item interface{}) bool"),
+        ("v.format.write", "v.other.write"),
+        ("v.format != nil", "v.format == nil"),
+    ],
+)
+def test_the_getter_must_return_the_checked_fields_error_callback(old: str, new: str) -> None:
+    units = _POOL.copy()
+    units[1] = _GET.model_copy(update={"body": _GET.body.replace(old, new)})
+    assert select_callback(units, 0, 5) == (6, 3)
