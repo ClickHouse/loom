@@ -35258,6 +35258,81 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_decision_review_op.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1337. **A `curator.opinions_request` passes over a proposal stored in the derived shadow,
+      judges the row of an id its worker reads, holds its store figures back, and its
+      audit row carries the removal of each proposal the plan judged** (no migration, no
+      setting, no stored form, no wire field; the answer changes and takes a new
+      `passed_over[].code` value, `labelled`; `curator_requests._plan`,
+      `curator_requests.handle_curator_opinions_request`, `curator.chosen_rows`,
+      `curator.opinion_rows`). N answers a proposal its caller reads only in the shadow
+      under `passed_over` as `labelled`, with its key and title, and neither files, prices
+      nor counts it in `asked` or the estimate; it counts in the audit row's `passed_over`
+      as a missing id does. A client that does not know the code shows the `title` sent,
+      as the dashboard and `loom curator opinions` do. N-1 asks about one the caller's
+      label scope reads, files it in the request row and counts it in `asked`, the
+      estimate and the audit row, while its worker, which reads under the plain filter,
+      never asks about it. N reads every row of each id sent, newest first, and of the
+      rows the caller reads judges the one its worker would read: the newest of the id's
+      rows under the namespace's own name that is neither marked `high` nor filed under a
+      user or a session, else the newest. N's worker reads the newest such row of an id
+      before its cut. N-1 cuts both reads at as many rows as ids, so an id that names
+      several rows, as a namespace restored into itself under another agent holds a
+      proposal's id under a second key, can push another id out, which its plan passes
+      over as `not_pending` and its worker never asks about; N-1's plan judges whichever
+      of an id's rows it read last, and its worker the oldest in its cut. So a request N-1
+      filed with one copy's hash prefix can be skipped by N's worker, and one N filed by
+      N-1's worker, where the copies' texts differ. N holds the call's store figures back
+      under the caller's label scope before its first read, as `curator.status` does, so
+      its `Server-Timing` carries no `ch` part and its ledger row no statement figures in
+      an org that may hold a labelled row; N-1 counts them. N's audit row of a filed
+      request carries in `row_labels` the entry of each proposal the plan judged, asked
+      about or passed over, whose judged row carries a removal, since a newer copy of an
+      id that is passed over can displace an older one the plan would ask about; N-1's
+      carries none, and every reader of the namespace is served it. Both builds judge
+      `row_labels` the same way, so a stored row is served alike by either build. While
+      both serve, one plan can ask about a shadow proposal on N-1 and pass it over on N. A
+      request N-1 filed with one is taken by either worker, which asks nothing about it,
+      and `curator.status` serves its figures withheld (`asked` 0,
+      `counts_withheld: true`), as it serves every request's in an org that may hold a
+      labelled row, which an org with a shadow row is. Rows already written are not
+      rewritten. A rollback needs no step, and no operator step is needed.
+      `tests/unit/test_curator_requests.py` and `tests/unit/test_curator_opinions.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1338. **`memory.record.query` judges a record by its writer's memory row before its
+      `LIMIT`** (no migration, setting, stored form or wire field;
+      `record_query._build_record_query`, `_build_record_query_at`,
+      `record_history_start`). Under a label scope that leaves out a removal of the
+      namespace, N leaves out in the query's statement each active record whose writer's
+      memory row at the key carries a removal the request does not hold, at present and at
+      a past time; at a past time, under any scope whose condition reads a label column
+      (`LabelScope.reads_labels`: one that leaves out a removal, or reads label sets of
+      the derived shadow), it also leaves out each record whose current row the scope
+      leaves out; where a past-time read's record history starts, N counts only the
+      versions of those records the request reads now. N-1 drops those records after the
+      statement's `LIMIT`; where the history starts it leaves out, as N does, an active
+      record whose writer's row carries a removal the request does not hold, but counts
+      the versions of a record whose current row the scope leaves out. So, while both
+      serve, a page N-1 serves beside such a record holds fewer records than its `limit`
+      with `truncated` set, or none, where N serves a full page of the records the reader
+      reads; a past-time page N-1 leaves empty that way also asks where the record history
+      starts, and N-1 can answer an earlier `retained_from` and no
+      `before_retained_history` gap where N answers the history of the records the reader
+      reads. N holds the request's store figures back by its scope before the statement
+      (`request_work.withhold_store_parts_under`): always under a scope whose condition
+      reads a label column, and under any other in an org that may hold a labelled row, so
+      its `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`. N-1 holds
+      them back only when it reads the writers' rows of a record on its page in an org
+      that may hold a labelled row (`request_work.withhold_store_parts_in`). Under the
+      Postgres authority, N waits at the namespace's delivery barrier for memory rows
+      before its first statement for a request whose scope leaves out a removal, at
+      present too, once the query is checked, and answers 503 `PROJECTION_BEHIND` past it;
+      N-1 waits only before a past-time read's history start. A request whose condition
+      reads no label column sends the statements it sends on N-1. Both builds read the
+      same rows and write nothing, so a rollback needs no step, and the upgrade needs no
+      operator step. `tests/unit/test_record_query_page_label_scope.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
 1337. **A source's removal, retention preview and rule preview count its documents only for
       a caller whose labels hide none of the namespace's** (no migration, no setting, no
       stored form; wire fields `counts_withheld` on `would_delete` and on a rule preview,
