@@ -264,14 +264,14 @@ def _resend(names: list[str]) -> str:
 async def _erase_own(org: str, own: list[str], actor: str, again: str) -> str:
     """Erase the person's own namespaces `own` in one erasure: its id, once it completed
     (`_completed`). Any failure before the erasure answered answers the 503 of
-    `_erasure_failed`, a refusal too: its authorization reads what `_refuse_unread` just
+    `_unfinished_erasure`, a refusal too: its authorization reads what `_refuse_unread` just
     read, so it refuses only when that read changed, and a resend reads it again."""
     try:
         erased = await namespace_purge.erase_namespaces(
             org, own, requester=actor, external=True, answers_its_id=True
         )
     except Exception as e:  # re-raised as 503 naming the removal that finishes it
-        raise _erasure_failed(org, ", ".join(map(quoted_name, own)), again, e) from e
+        raise _unfinished_erasure(org, ", ".join(map(quoted_name, own)), again, e) from e
     return _completed(erased.erasure_id, erased.status, again)
 
 
@@ -279,27 +279,30 @@ async def _erase_rows(org: str, person: str, actor: str) -> str:
     """Erase what was filed under `person` as an end user (`erase_user`): its id, once it
     completed (`_completed`). Its refusals (4xx) go out as they are, since each names its
     own remedy (a 409 `too_many_spellings` asks for a release first); any other failure, a
-    store's 503 too, answers the 503 of `_erasure_failed`."""
+    store's 503 too, answers the 503 of `_unfinished_erasure`."""
     try:
         erased = await erasure.erase_user(org, person, requester=actor)
     except Exception as e:  # a refusal goes out as it is, the rest as a 503
         if isinstance(e, LoomServerError) and e.status_code < 500:
             raise
         what = f"what was filed under {quoted_name(person)} as an end user"
-        raise _erasure_failed(org, what, _AGAIN, e) from e
+        raise _unfinished_erasure(org, what, _AGAIN, e) from e
     return _completed(erased.erasure_id, erased.status, _AGAIN)
 
 
-def _erasure_failed(org: str, what: str, again: str, cause: Exception) -> BackendUnavailableError:
-    """The 503 of the erasure of `what`, which failed before it answered: it ends with
-    `again` and keeps the cause's wait (or 1 s), `operation` and `outcome_unknown`. Called
-    while `cause` is handled, so the log keeps its words and reason."""
+def _unfinished_erasure(
+    org: str, what: str, again: str, cause: Exception
+) -> BackendUnavailableError:
+    """The 503 of the erasure of `what`, which failed before it answered, logged with
+    `cause`: it ends with `again` and keeps the cause's wait (or 1 s), `operation` and
+    `outcome_unknown`."""
     extra = cause.extra if isinstance(cause, LoomServerError) else {}
-    log.exception(
+    log.error(
         "person.remove: the erasure of %s in org %s failed, reason %s",
         log_value(what),
         log_value(org),
         log_value(extra.get("reason") or "none"),
+        exc_info=cause,
     )
     # The dashboard shows this message as it is, so it names no wire field; the cause's
     # own text, which can ask for some other step, and its reason stay in the log above.
