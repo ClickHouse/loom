@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
+from server.code.app.search.definitions import _definition_leg
 from server.code.app.search.related_methods import place_java_context
 from server.code.app.search.serve import _serve_page
-from server.code.domain.extract.chunker import _ELIDE_DEFAULT, continuation_prefix
+from server.code.domain.extract.chunker import _ELIDE_DEFAULT, chunk_file, continuation_prefix
+from server.code.domain.extract.lang_java import parse_java
 from server.code.domain.units import CodeUnit, budget_units
 from server.settings import settings
 from tests.unit.test_code_java_context import _function
@@ -208,6 +212,7 @@ def test_only_a_unique_varargs_declaration_allows_different_counts(
     rows = _rows()
     rows[0].body = rows[0].body.replace("int field0;", declaration)
     st = _state(1, 2)
+    st.java_methods["encode"] = (rows[0].path, rows[0].symbol + ".encode")
     place_java_context(st, rows, _QUERY.replace('"  a  "', '"key", "value"'), [])
     assert bool(st.body_group) is matches
 
@@ -225,6 +230,7 @@ def test_an_overload_outside_the_page_can_rule_out_the_example(hidden: bool, var
         rows.append(method)
     query = _QUERY.replace('"  a  "', '"key", "value"')
     st = _state(1, 2)
+    st.java_methods["encode"] = (rows[0].path, rows[0].symbol + ".encode")
     place_java_context(st, rows, query, [method] if hidden else [])
     assert bool(st.body_group) is varargs
 
@@ -276,12 +282,72 @@ async def test_a_varargs_example_checks_inherited_overloads(
         rows.append(parent)
     query = _QUERY.replace('"  a  "', '"key", "value"')
     st = _state(1, 2)
+    st.java_methods["encode"] = (rows[0].path, rows[0].symbol + ".encode")
     ordered = await _order(st, rows, query)
     await _serve(st, ordered, query, 850)
     assert bool(st.body_group) is matches
     if not matches:
         assert inherits in st.result.units[0].body
         assert st.result.units == budget_units(ordered[:5], 850)[0]
+
+
+@pytest.mark.parametrize("other", ["missing", "none", "annotation", "interface", "tail"])
+async def test_only_the_index_can_rule_out_an_elided_fixed_overload(other: str) -> None:
+    rows = _rows()
+    signature = "    public String encode(String... args) { return args[0]; }\n"
+    fixed = "    @Deprecated\n    public String encode(String key) { return key.trim(); }\n"
+    parent = " implements Encoder" if other == "interface" else ""
+    extra = fixed if other in {"annotation", "tail"} else ""
+    source = f"class FrameWriter{parent} {{\n{signature}{extra}}}\n".encode()
+    parsed = parse_java(rows[0].path, source)
+    symbols = list(parsed.symbols)
+    outline = next(c for c in chunk_file(parsed) if c.kind == "class_skeleton")
+    assert outline.content.count("encode(") == 1
+    rows[0].body = outline.content
+    if other == "tail":
+        rows[0].body = rows[0].body.partition("@Deprecated")[0]
+    if other == "interface":
+        interface = _unit(6, "Encoder")
+        base = "interface Encoder {\n" + fixed.replace("public", "default") + "}\n"
+        parsed_base = parse_java(interface.path, base.encode())
+        symbols.extend(parsed_base.symbols)
+        interface.body = next(
+            c.content for c in chunk_file(parsed_base) if c.kind == "class_skeleton"
+        )
+        assert "encode(" not in interface.body
+        rows.append(interface)
+        rows[2].body = rows[2].body.replace(
+            "class FrameWriter {", "class FrameWriter implements Encoder {"
+        )
+    query = _QUERY.replace('"  a  "', '"key", "value"')
+    st = _state(1, 2)
+    repo = AsyncMock()
+    repo.symbols_named.return_value = [
+        dict(name=s.name, qualified_name=s.qualified_name, kind=s.kind, path=s.path)
+        for s in symbols
+        if s.name == "encode" and other != "missing"
+    ]
+    repo.definition_chunks.return_value = []
+    await _definition_leg(
+        repo,
+        "o",
+        "n",
+        "m",
+        query=query,
+        long_report=False,
+        run=True,
+        work={},
+        path_prefix="",
+        scope=None,
+        java_methods=st.java_methods,
+    )
+    repo.symbols_named.assert_awaited_once()
+    assert "encode" in repo.symbols_named.await_args.args[2]
+    ordered = await _order(st, rows, query)
+    await _serve(st, ordered, query, 750)
+    assert bool(st.body_group) == (other == "none")
+    if other != "none":
+        assert st.result.units == budget_units(ordered[:5], 750)[0]
 
 
 @pytest.mark.parametrize("top_k", [3, 5])

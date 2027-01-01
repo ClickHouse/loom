@@ -344,7 +344,9 @@ def place_java_context(
             st.group_question = query
             return order
     if not (selected := select_java_context(ranked, query, duplicates)):
-        documented, request = select_documentation(ranked, query, duplicates, reserved)
+        documented, request = select_documentation(
+            ranked, query, duplicates, reserved, st.java_methods
+        )
         if not documented:
             return ranked
         if len(documented) == 1 or all(ranked[i].kind == "other" for i in documented):

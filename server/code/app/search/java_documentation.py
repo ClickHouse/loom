@@ -32,6 +32,7 @@ _LINK = re.compile(r"\{@link(?:plain)?\s+([A-Z]\w*)?#(\w+)(?=[(}\s])")
 _METHOD_LINK = re.compile(r"\{@link(?:plain)?\s+#(\w+)\((\w+)\)(?=[}\s])")
 _CHAIN = re.compile(r"(?<![\w$.])([a-z]\w*)((?:\.[a-z]\w* *\([^()]*\)){2,})")
 _TYPE = re.compile(r"\b[A-Z]\w*\b")
+_Methods = dict[str, tuple[str, str] | None]
 _TYPE_ARGS = r"(?: *<[A-Z]\w*(?: *, *[A-Z]\w*)*>)?"
 
 
@@ -499,7 +500,13 @@ def _literal_type(value: str) -> str:
 
 
 def _same_action(
-    pool: list[CodeUnit], method: str, text: str, receiver: str, example: str, name: str
+    pool: list[CodeUnit],
+    method: str,
+    text: str,
+    receiver: str,
+    example: str,
+    name: str,
+    methods: _Methods,
 ) -> bool:
     """Only matching literal types can identify the same overload in an example."""
     signatures: set[tuple[str, ...]] = set()
@@ -519,13 +526,17 @@ def _same_action(
             signatures.add(tuple(kinds))
     if len(signatures) == 1:
         return True
-    # A single varargs declaration can explain different argument counts.
+    # An outline can stop at an annotation and hide the entire signature.
+    # Require one declaration in the name lookup as well as the visible varargs.
+    root = pool[0]
+    if methods.get(method) != (root.path, f"{root.symbol}.{method}"):
+        return False
     types = {kind for signature in signatures for kind in signature}
     return len(types) == 1 and _only_varargs(pool, method, types.pop())
 
 
 def _configured_example(
-    pool: list[CodeUnit], head: CodeUnit, text: str, request: str
+    pool: list[CodeUnit], head: CodeUnit, text: str, request: str, methods: _Methods
 ) -> tuple[int, ...]:
     """Match a fluent setup and operation in the example and a setting in its continuation."""
     page = pool[:_FIRST_PAGE]
@@ -549,7 +560,7 @@ def _configured_example(
     names = re.findall(rf"\b{owner}\s+([a-z]\w*)\s*=\s*new\s+{owner}\s*\(", code)
     if (
         len(names) != 1
-        or not _same_action(pool, actions[0], text, receiver, code, names[0])
+        or not _same_action(pool, actions[0], text, receiver, code, names[0], methods)
         or not any(
             obj == names[0] and call.replace(" ", "") == setup.replace(" ", "")
             for obj, call in _CHAIN.findall(code)
@@ -592,6 +603,7 @@ def _group(
     text: str,
     request: str,
     calls: set[str],
+    methods: _Methods,
 ) -> tuple[int, ...]:
     page = ranked[:_FIRST_PAGE]
     root = page[0]
@@ -632,7 +644,7 @@ def _group(
         if not (doc := _class_doc(u, ranked)):
             continue
         if u.path == root.path:
-            if pair := _configured_example(pool, u, text, request):
+            if pair := _configured_example(pool, u, text, request, methods):
                 return (*pair, i)
             if peer := _linked_peer(pool, owners, text, request, calls, doc):
                 return (*peer, i)
@@ -843,7 +855,11 @@ def _result_outline(pool: list[CodeUnit], text: str, request: str) -> tuple[int,
 
 
 def select_documentation(
-    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit], reserved: tuple[int, ...]
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    reserved: tuple[int, ...],
+    methods: _Methods,
 ) -> tuple[tuple[int, ...], str]:
     """Use physical evidence from the same bounded ranking, before file decay."""
     from server.code.app.answer_excerpts import called_names
@@ -885,7 +901,7 @@ def select_documentation(
     selected = (
         _receiver_pair(ranked, duplicates, text, request, calls)
         if page[0].kind == "function"
-        else _group(ranked, duplicates, reserved, text, request, calls)
+        else _group(ranked, duplicates, reserved, text, request, calls, methods)
     )
     if not selected and result:
         selected = _result_outline(ranked + duplicates, text, request)

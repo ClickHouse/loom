@@ -706,7 +706,8 @@ async def _definition_leg(
                     names,
                     pasted_calls,
                     work=work,
-                    java_methods=java_methods if "=" in prose else None,
+                    # A fluent call can need the same overload check as an assignment.
+                    java_methods=java_methods if "=" in prose or ")." in prose else None,
                     script_definitions=script_definitions if "import" in prose else None,
                     asks_tests=asks_tests,
                     long_report=long_report,
