@@ -613,17 +613,27 @@ The query's kept-term pairs are a second source of candidates: its words split a
 a writer pairs a chunk's, each pair once (`content_bm25.query_pairs`). Pairs have no
 statistics, so no read of one can stop at a boundary: each (namespace, pair) is a scan of
 its own of `pair_postings`, its best rows in (level, key) order to a limit, which the server
-reads in order a granule at a time and stops. It reads its limit and about a granule past
-it in each part, however long the pair's list, as a cut read of a word reads its range and
-a granule either side. The limit counts the rows read, as a word's boundary does, and the
-scan keeps those the caller reads. A shard's statement holds at most
-`knowledge_content_lexical_pair_reads` such scans: with m of the scope's namespaces on the
-shard that holds the most of them, the plan reads the query's first pairs, that setting over
-m of them, and none past that many namespaces on a shard; at 0 it reads none.
+reads in order a granule at a time and stops. It reads its limit and a few granules past it
+in each part, the blocks in flight when the limit is reached, however long the pair's list.
+On a shard that owns part of a spread namespace's keys, the scan reads that key range alone,
+which the key's index finds within each level, so its limit counts the rows the shard
+serves. The limit counts the rows read, as a word's boundary does, and the scan keeps those
+the caller reads.
 
-The pairs read within the words' budget. With u terms under the cap and p pairs read, every
-target in a namespace, a term's or a pair's, is u / (u + p) of the words' target there, and
-a pair's limit on each of the namespace's shards is its target over their number, so the
+Pairs recover the chunks a cut read of a term misses, so the plan gives them to the
+namespaces where the words' reads at their whole target are cut (a term the statistics hold
+no postings of counts as read whole): the namespace with the most cut reads first, then the
+one with the most counted chunks, each all the query's pairs before the next takes any, and
+a namespace whose terms are all read whole reads none. A shard's statement holds at most
+`knowledge_content_lexical_pair_reads` such scans, so a namespace takes as many pairs as the
+fullest of its shards has room for, those whose rarer term is rarest first; at 0 the plan
+reads none. A statement of both legs and five query terms over 240 namespaces at 128 cut
+ranges holds the server's default parse limits with 31 pair reads, where the setting allows
+24 and reads 16 by default.
+
+The pairs read within the words' budget. With u terms under the cap and p pairs read in a
+namespace, every target there, a term's or a pair's, is u / (u + p) of the words' target,
+and a pair's limit on each of the namespace's shards is its target over their number, so the
 plan's targets with the pairs sum to its targets without them. A query with no term under
 the cap reads no pair. N, the lengths and the IDFs stay the words'. A pair row's weight in
 the shard's score takes an IDF from the pair's rows the shard read, counted as N counts

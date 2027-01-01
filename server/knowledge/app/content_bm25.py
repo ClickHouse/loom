@@ -196,7 +196,7 @@ def lexical_plan(
         widen_below=settings.knowledge_content_lexical_widen_below_share,
         widen_max=settings.knowledge_content_lexical_widen_max,
         query_pairs=pairs,
-        pair_reads=settings.knowledge_content_lexical_pair_reads,
+        max_pair_reads=settings.knowledge_content_lexical_pair_reads,
     )
 
 

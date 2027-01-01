@@ -295,8 +295,9 @@ def lexical_sql(
 
 
 # A pair read reads `pair_postings` in (level, key) order a granule at a time
-# (`019_pair_postings.sql`), so it stops within a granule of its limit in each part, where
-# one scan of several keys reads each pair's list to its end.
+# (`019_pair_postings.sql`), so it stops a few granules past its limit in each part, the
+# blocks in flight when it is reached, where one scan of several keys reads each pair's list
+# to its end.
 _PAIR_READ = "max_block_size = 256, read_in_order_use_buffering = 0"
 
 
@@ -312,9 +313,10 @@ def _pair_rows(
 ) -> str:
     """The rows the pair `reads` of one shard find that the caller reads, each with its
     pair's IDF and marked as a pair's: each read its own scan of one (namespace, pair) to
-    its limit, and the IDF from the rows the shard read of the pair, with `rarer_idfs`, the
-    scope's `n` and the shard's counted chunks `shard_n`
-    (docs/architecture/content-shards.md#the-lexical-leg). Values bound in `params`."""
+    its limit, of the keys the shard owns of a namespace of `owned`, and the IDF from the
+    rows the shard read of the pair, with `rarer_idfs`, the scope's `n` and the shard's
+    counted chunks `shard_n` (docs/architecture/content-shards.md#the-lexical-leg). Values
+    bound in `params`."""
     at = {ns: i for i, ns in enumerate(ns_ids)}
     terms = sorted({r.term for r in reads})
     params.update(
@@ -330,10 +332,16 @@ def _pair_rows(
     scans = []
     for j, r in enumerate(reads, 1):
         i, k = at[r.ns_id], terms.index(r.term) + 1
+        # The keys the shard owns of a namespace spread over shards, in the scan's bounds,
+        # so its limit counts them alone and the key index skips the rest of each level.
+        mine = ""
+        if r.ns_id in owned:
+            params[f"x_own_lo{i}"], params[f"x_own_hi{i}"] = owned[r.ns_id]
+            mine = f" AND doc_key8 BETWEEN {{x_own_lo{i}:UInt64}} AND {{x_own_hi{i}:UInt64}}"
         scans.append(
             f"(SELECT *, _pl[{j}] AS lim, bitmapContains(_r{i}, group_index) AS readable "
             f"FROM pair_postings WHERE org_id = {{org_id:UInt64}} AND ns_id = {{rn{i}:UInt64}} "
-            f"AND term = _pt[{k}] ORDER BY level, doc_key8 LIMIT _pl[{j}])"
+            f"AND term = _pt[{k}]{mine} ORDER BY level, doc_key8 LIMIT _pl[{j}])"
         )
     # N counts the visible chunks of each namespace's namespace-wide groups alone.
     wide = (
@@ -342,14 +350,14 @@ def _pair_rows(
         "AND ns_id IN {x_pair_ns:Array(UInt64)} AND principal = {r_wide:FixedString(16)} "
         "GROUP BY ns_id"
     )
-    reached = (
+    marked = (
         "SELECT *, count() OVER (PARTITION BY ns_id, term) >= lim AS reached, "
         f"hidden = 0 AND (ns_id, group_index) IN ({wide}) AS counted "
         f"FROM ({' UNION ALL '.join(scans)})"
     )
-    found = (
+    tallied = (
         "SELECT *, countIf(counted) OVER (PARTITION BY term) AS found, "
-        f"max(reached) OVER (PARTITION BY term) AS cut FROM ({reached})"
+        f"max(reached) OVER (PARTITION BY term) AS cut FROM ({marked})"
     )
     # Read whole, the count against the shard's chunks; cut, or counting no fewer rows than
     # the shard's statistics count chunks, the rarer word's bound, never below the count.
@@ -362,11 +370,10 @@ def _pair_rows(
         f"least({bound}, {bm25.idf_sql('found', '{x_n:UInt64}')}), "
         f"{bm25.idf_sql('found', '{x_shard_n:UInt64}')})"
     )
-    owned_only = vector_codes.owned_term(params, owned, "doc_key8")
     return (
         "WITH {x_pair_terms:Array(UInt64)} AS _pt, {x_pair_limits:Array(UInt32)} AS _pl "
-        f"SELECT {_READ_COLUMNS}, {idf} AS idf, 1 AS pair FROM ({found}) "
-        f"WHERE readable{owned_only} SETTINGS {_PAIR_READ}"
+        f"SELECT {_READ_COLUMNS}, {idf} AS idf, 1 AS pair FROM ({tallied}) "
+        f"WHERE readable SETTINGS {_PAIR_READ}"
     )
 
 

@@ -495,7 +495,7 @@ def plan(
     widen_below: float,
     widen_max: float,
     query_pairs: Sequence[QueryPair] = (),
-    pair_reads: int = 0,
+    max_pair_reads: int = 0,
 ) -> LexicalPlan:
     """The leg's plan over `scope` for the query's `terms`, for a reader of `shares[ns]` of
     each namespace `ns` (missing: not estimated). A term in more than `cap` of the scope's
@@ -504,45 +504,80 @@ def plan(
     a narrow reader of the namespace (`widening`), at that namespace's own boundary
     (`term_read`): a namespace's read depends on its own counts and share alone. In a
     namespace whose statistics hold no postings of the term, written since its slices' last
-    refresh or in none of them, the term is read to that many postings on each shard. The
-    terms share that budget with as many of the `query_pairs` as fit `pair_reads` reads in
-    a shard's statement (docs/architecture/content-shards.md#the-lexical-leg)."""
+    refresh or in none of them, the term is read to that many postings on each shard. A
+    namespace where a term's read is cut shares that budget with the `query_pairs` it reads,
+    at most `max_pair_reads` reads in a shard's statement (`_paired`,
+    docs/architecture/content-shards.md#the-lexical-leg)."""
     terms = list(dict.fromkeys(terms))
     drawn = [t for t in terms if scope.chunks <= 0 or chunks_of(scope, t) <= cap * scope.chunks]
-    # Each pair is read in every namespace, so the shard that holds the most of the scope's
-    # namespaces decides how many pairs fit.
-    spread = Counter(ns for ns, _ in scope.slices)
-    fit = pair_reads // max(Counter(shard for _, shard in scope.slices).values(), default=1)
-    paired = list({p.term: p for p in query_pairs}.values())[:fit] if drawn else []
-    split = len(drawn) / (len(drawn) + len(paired)) if drawn else 1.0
     targets = {
-        ns: margin * budget * widening(shares.get(ns), below=widen_below, most=widen_max) * split
+        ns: margin * budget * widening(shares.get(ns), below=widen_below, most=widen_max)
         for ns in scope.namespaces
     }
-    reads: list[TermRead] = []
-    for t in drawn:
-        held = scope.terms.get(t, {})
-        for ns, target in targets.items():
-            stats = held.get(ns)
-            if stats is None or not stats.crossings:
-                reads.append(TermRead(ns, t, limit=math.ceil(target)))
-            else:
-                reads.append(term_read(ns, t, stats, target))
-    # A pair read's limit holds on each shard, so each takes its share of the target.
-    by_pair = [
-        PairRead(ns, p.term, math.ceil(targets[ns] / shards))
-        for p in paired
-        for ns, shards in spread.items()
-    ]
+    word_reads = [_word_read(scope, ns, t, targets[ns]) for t in drawn for ns in targets]
     words = summed(scope, terms)
     rarer = {
         p.term: bm25.idf(min(chunks_of(scope, p.first), chunks_of(scope, p.second)), words.n)
-        for p in paired
+        for p in query_pairs
     }
+    # The rarest pairs first, in query order between equals.
+    ranked = sorted({p.term: p for p in query_pairs}.values(), key=lambda p: -rarer[p.term])
+    taken = _paired(scope, word_reads, len(ranked), max_pair_reads)
+    for ns, k in taken.items():
+        targets[ns] *= len(drawn) / (len(drawn) + k)
+    reads = [
+        r if r.ns_id not in taken else _word_read(scope, r.ns_id, r.term, targets[r.ns_id])
+        for r in word_reads
+    ]
+    # A pair read's limit holds on each shard, so each takes its share of the target.
+    spread = Counter(ns for ns, _ in scope.slices)
+    pair_reads = tuple(
+        PairRead(ns, p.term, math.ceil(targets[ns] / spread[ns]))
+        for ns, k in taken.items()
+        for p in ranked[:k]
+    )
+    # Each namespace reads a prefix of the ranked pairs: the longest holds every pair read.
+    read = ranked[: max(taken.values(), default=0)]
     chunks: Counter[int] = Counter()
     for (_, shard), counted in scope.slices.items():
         chunks[shard] += counted
-    return LexicalPlan(words, tuple(reads), tuple(by_pair), rarer, dict(chunks))
+    return LexicalPlan(
+        words, tuple(reads), pair_reads, {p.term: rarer[p.term] for p in read}, dict(chunks)
+    )
+
+
+def _word_read(scope: ScopeStats, ns_id: int, term: int, target: float) -> TermRead:
+    """The read of `term` in namespace `ns_id` to about `target` postings: at its boundary
+    there (`term_read`), or, with no postings of it in the statistics, to a limit of that
+    many on each shard."""
+    stats = scope.terms.get(term, {}).get(ns_id)
+    if stats is None or not stats.crossings:
+        return TermRead(ns_id, term, limit=math.ceil(target))
+    return term_read(ns_id, term, stats, target)
+
+
+def _paired(scope: ScopeStats, reads: Sequence[TermRead], pairs: int, most: int) -> dict[int, int]:
+    """How many of the query's `pairs` each namespace reads, at most `most` reads in the
+    statement of each shard that holds it. Pairs recover the chunks a cut read of a word
+    misses, so they go to the namespaces whose `reads` of the words are cut: the most cut
+    reads first, then the most counted chunks, each all its pairs or as many as the fullest
+    of its shards has room for. A namespace whose words are read whole reads none."""
+    cut = Counter(r.ns_id for r in reads if r.level is not None)
+    shards: dict[int, list[int]] = {}
+    rows: Counter[int] = Counter()
+    for (ns, shard), counted in scope.slices.items():
+        shards.setdefault(ns, []).append(shard)
+        rows[ns] += counted
+    room = dict.fromkeys(itertools.chain.from_iterable(shards.values()), most)
+    taken: dict[int, int] = {}
+    for ns in sorted(cut, key=lambda ns: (-cut[ns], -rows[ns], ns)):
+        held = shards.get(ns, [])
+        k = min([pairs, *(room[s] for s in held)]) if held else 0
+        if k > 0:
+            taken[ns] = k
+            for s in held:
+                room[s] -= k
+    return taken
 
 
 class Hit(NamedTuple):

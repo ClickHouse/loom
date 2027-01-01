@@ -216,7 +216,9 @@ async def test_one_statement_returns_both_legs_each_namespaces_placement_and_its
     assert found.placed == {NS: Placed(ORG, NS, 1, "active", 3, "acme", "docs")}
     assert found.counted == {NS: (30, 30)}
     # Of a namespace spread over shards, both legs keep the documents whose keys the shard
-    # owns: every code row here is of keys beginning with 8 zero bytes, outside 2 to 3.
+    # owns: every code row here is of keys beginning with 8 zero bytes, outside 2 to 6. A
+    # pair read of one row spends its limit on an owned key: doc 6, past doc 1's.
+    _insert(shard, "pair_postings", [_posting(PAIR, 1), _posting(PAIR, 6)])
     sql, params, _ = store.candidate_sql(
         ORG,
         [NS],
@@ -229,11 +231,15 @@ async def test_one_statement_returns_both_legs_each_namespaces_placement_and_its
         keep=10,
         lexical=5,
         coarse=64,
-        owned={NS: (2, 3)},
+        owned={NS: (2, 6)},
+        pair_reads=[PairRead(NS, PAIR, 1)],
+        rarer_idfs={PAIR: 1.0},
+        n=30,
+        shard_n=30,
     )
     settings_ = store.candidate_settings(threads=32, min_rows=1000, query_id="q2")
     found = await store.candidates(client, 1, ORG, sql, params, settings_)
-    assert found.vector == [] and [h.doc_key8 for h in found.lexical] == [2, 3]
+    assert found.vector == [] and sorted(h.doc_key8 for h in found.lexical) == [2, 3, 6]
 
 
 def test_the_statement_reads_no_table_by_key_but_postings_and_scans_codes_at_the_defaults() -> None:
@@ -701,14 +707,17 @@ def widest_reads(
 
 def widest_pairs(ns_ids: Sequence[int]) -> dict[str, Any]:
     """The pair reads of the widest query's four pairs the plan sends a statement of
-    `ns_ids`, all on one shard, at the pair-reads setting's cap: as many as the cap, one a
-    namespace, over the cap's namespaces, and none over more."""
+    `ns_ids`, all on one shard, each cutting every word, at the pair-reads setting's cap:
+    as many as the cap, each namespace all four pairs while they fit."""
     terms = [postings.term_id(w) for w in WIDEST_WORDS]
     slices = {(ns, 1): 1000 for ns in ns_ids}
-    scope = ScopeStats(1000 * len(ns_ids), 10_000 * len(ns_ids), {}, tuple(ns_ids), slices)
+    deep = TermStats(1000, ((0, 0, 1 << 40),))
+    held = {t: dict.fromkeys(ns_ids, deep) for t in terms}
+    scope = ScopeStats(1000 * len(ns_ids), 10_000 * len(ns_ids), held, tuple(ns_ids), slices)
     plan = postings.plan(
         scope, terms, {}, budget=16_384, margin=2.0, cap=1.0, widen_below=0.3, widen_max=8.0,
-        query_pairs=content_bm25.query_pairs(" ".join(WIDEST_WORDS)), pair_reads=pair_reads_cap(),
+        query_pairs=content_bm25.query_pairs(" ".join(WIDEST_WORDS)),
+        max_pair_reads=pair_reads_cap(),
     )  # fmt: skip
     return {
         "pair_reads": plan.pair_reads,
@@ -719,13 +728,12 @@ def widest_pairs(ns_ids: Sequence[int]) -> dict[str, Any]:
 
 
 @needs_ch
-@pytest.mark.parametrize("namespaces", [WIDEST, pair_reads_cap()])
 @pytest.mark.parametrize("ranges", cut_ranges_bounds())
 async def test_a_statement_of_both_legs_over_hundreds_of_namespaces_runs_under_the_defaults(
-    shard: SearchShard, monkeypatch: pytest.MonkeyPatch, ranges: int, namespaces: int
+    shard: SearchShard, monkeypatch: pytest.MonkeyPatch, ranges: int
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
-    ns_ids = list(range(NS, NS + namespaces))
+    ns_ids = list(range(NS, NS + WIDEST))
     scope = widest_scope(frozenset({ANA}), ns_ids)
     slices, queries, reads, idfs = widest_reads(ns_ids, np.ones(DIM, dtype=np.float32))
     pairs = widest_pairs(ns_ids)
@@ -735,12 +743,11 @@ async def test_a_statement_of_both_legs_over_hundreds_of_namespaces_runs_under_t
     )  # fmt: skip
     # Five cut reads a namespace in the setting's ranges, at the default and at its cap, a
     # limited one in a branch, the vector leg, a withheld source in every bitmap, and the
-    # most pair reads the plan sends the statement: none over 240 namespaces, and at the
-    # setting's cap one in each of as many. The server's default parse limits: 256 KiB of
-    # text and 50,000 elements of syntax tree.
-    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == namespaces
-    assert len(pairs["pair_reads"]) == (namespaces if namespaces <= pair_reads_cap() else 0)
-    assert all(f"rw{i}" in params for i in range(namespaces))
+    # most pair reads the plan sends the statement: the setting's cap. The server's default
+    # parse limits: 256 KiB of text and 50,000 elements of syntax tree.
+    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST
+    assert len(pairs["pair_reads"]) == pair_reads_cap()
+    assert all(f"rw{i}" in params for i in range(WIDEST))
     assert run_with == {}
     client: Any = shard
     found = await store.candidates(client, 1, ORG, sql, params, {})
@@ -789,7 +796,8 @@ async def test_completion_and_the_final_order_take_the_words_idfs_alone_with_pai
 ) -> None:
     _Search(monkeypatch, [_entry("docs", NS, 1)])
     terms, pairs = content_bm25.query_terms("alpha beta"), content_bm25.query_pairs("alpha beta")
-    scope = _terms(terms, {NS: 10})
+    # Lists past any target: each word's read is cut, so the pair is read.
+    scope = _terms(terms, {NS: 1 << 40})
     with_pairs = content_bm25.lexical_plan(scope, terms, {NS: 1.0}, pairs)
     without = content_bm25.lexical_plan(scope, terms, {NS: 1.0})
     assert with_pairs.pair_reads and with_pairs.summed == without.summed

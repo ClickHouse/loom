@@ -5181,10 +5181,13 @@ settings:
 
   # Reads of the query's pairs of adjacent terms in `pair_postings` one shard's
   # candidate statement holds, each one pair in one namespace, within the budget of the
-  # words: with m of the scope's namespaces on one shard, the lexical leg over content
-  # shards reads the query's first this / m pairs; 0 reads none, and the words their
-  # whole budget (docs/architecture/content-shards.md#the-lexical-leg). [live]
-  # knowledge_content_lexical_pair_reads: 64
+  # words. They go to the namespaces where the lexical leg over content shards cuts a
+  # word's read, the most cut first, each all its pairs, the rarest first when they do
+  # not all fit; 0 reads none, and the words their whole budget. A statement of both
+  # legs and five query terms over 240 namespaces at 128 cut ranges holds the server's
+  # default parse limits with 31 of them: at most 24 keeps a margin, and the default
+  # about half (docs/architecture/content-shards.md#the-lexical-leg). [live]
+  # knowledge_content_lexical_pair_reads: 16
 
   # Key ranges of reads cut at a level one shard's candidate statement holds, whose
   # planning time grows with them: past them, cut reads of one term on the shard share a

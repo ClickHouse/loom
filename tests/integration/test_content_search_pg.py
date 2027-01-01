@@ -303,20 +303,18 @@ async def test_a_chunk_only_its_pair_reaches_is_a_lexical_candidate_with_pairs_a
     }
 
 
-@pytest.mark.parametrize("namespaces", [WIDEST, pair_reads_cap()])
 @pytest.mark.parametrize("ranges", cut_ranges_bounds())
 async def test_a_candidate_statement_of_both_legs_over_hundreds_of_namespaces_runs(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch, ranges: int, namespaces: int
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, ranges: int
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
     entry = await _namespace(shards, "cs-wide")
     shard = entry.shard_of_bucket(0)
-    # Hundreds of namespaces on the shard, each a slice, a withheld copy source and five
-    # terms, four cut at a key and one limited, beside the pair reads the plan sends: none
-    # over 240 namespaces, one in each at the pair-reads setting's cap. The cut reads take
-    # the setting's ranges, at its default and at its cap, and the statement holds the
-    # server's default parse limits.
-    ns_ids = list(range(entry.ns_id, entry.ns_id + namespaces))
+    # 240 namespaces on the shard, each a slice, a withheld copy source and five terms, four
+    # cut at a key and one limited, beside as many pair reads as the pair-reads setting's
+    # cap. The cut reads take the setting's ranges, at its default and at its cap, and the
+    # statement holds the server's default parse limits.
+    ns_ids = list(range(entry.ns_id, entry.ns_id + WIDEST))
     scope = widest_scope(principals(), ns_ids)
     slices, queries, reads, idfs = widest_reads(ns_ids, _query(entry, 0, 1))
     pairs = widest_pairs(ns_ids)
@@ -324,8 +322,8 @@ async def test_a_candidate_statement_of_both_legs_over_hundreds_of_namespaces_ru
         entry.org_id, ns_ids, slices, queries, scope, reads, idfs, 10.0,
         keep=10, lexical=1600, coarse=8, **pairs,
     )  # fmt: skip
-    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == namespaces
-    assert len(params.get("x_pair_limits", ())) == len(pairs["pair_reads"])
+    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST
+    assert len(params["x_pair_limits"]) == pair_reads_cap()
     assert run_with == {}
     client = await content_directory.search_client(shard)
     candidate = store.candidate_settings(threads=4, min_rows=0, query_id="")
