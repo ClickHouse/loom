@@ -750,38 +750,46 @@ async def repo_namespaces_page(
 async def served_mark_namespaces(
     org: str, namespaces: Sequence[str], repo_id: str, *, ch: _CHClient | None = None
 ) -> list[str]:
-    """Those of `namespaces`, in order, that hold an open mark in `repo_id`, or a decision
-    mark of one of its documents, that the request's label scope serves, under the
-    namespace's name or a shadow of it the scope reads, as a stale list's page keeps one
-    (`stale_page`): a mark of a document the condition admits, and of a shadow's only
-    one whose episode it admits (`served_open_rows`). A `repo` list judges its readable
-    candidates (`repo_namespaces_page`, read without a label condition, each under its
-    own name) by it before they count toward its cap. A candidate's mark under its own
-    name is served unless the scope leaves out rows stored there (`LabelScope.leaves_out`:
-    a row carrying a removal the caller does not hold, or any removal where the removals
-    could not be read, and every row under a read of shadows alone), so only those
-    candidates are judged, under their own scope; the rest are kept with no read of the
-    marks, and where none is judged no judgement statement is sent, though the scopes'
-    builds read the label state as any build does. Its caller holds the request's store
-    figures back before its first page of candidates and runs this judgement apart from
-    the request, as private work (`marks_read._served_marks`)."""
+    """Those of `namespaces`, in order, under which `repo_id` holds an open mark, or a
+    decision mark of one of its documents, that the request's label scope serves, as a
+    stale list's page keeps one (`stale_page`): a mark of a document the condition
+    admits, and under a shadow's name only one whose episode it admits
+    (`served_open_rows`). A `repo` list judges its readable candidates by it before they
+    count toward its cap: the names its pages read (`repo_namespaces_page`, without a
+    label condition), each a namespace's own name or its derived shadow's, which stands
+    for its target, under the scope of their targets. Each name is judged by the marks
+    stored under it alone. A target's own name is kept unless the scope leaves out rows
+    stored there (`LabelScope.leaves_out`: a row carrying a removal the caller does not
+    hold, or any removal where the removals could not be read, and every row under a
+    read of shadows alone), and then judged. A shadow's name is judged where the scope
+    reads a set of it (`label_scope.reads_shadows`), and dropped unread where it reads
+    none or its target's own name is kept unread here. Where nothing is judged no
+    judgement statement is sent, though the scopes' builds read the label state as any
+    build does. Its caller holds the request's store figures back before its first page
+    of candidates and runs this judgement apart from the request, as private work
+    (`marks_read._served_marks`)."""
     if not namespaces:
         return []
-    scope = await label_scope.scope(org, namespaces)
-    judged = [ns for ns in namespaces if scope.leaves_out(ns)]
-    unjudged = set(namespaces) - set(judged)
+    targets = list(dict.fromkeys(naming.target_of(ns) for ns in namespaces))
+    scope = await label_scope.scope(org, targets)
+    kept = {ns for ns in namespaces if not naming.is_shadow(ns) and not scope.leaves_out(ns)}
+    readable = set(label_scope.reads_shadows(scope, targets))
+    judged = [
+        ns
+        for ns in namespaces
+        if naming.target_of(ns) not in kept and (ns in readable or not naming.is_shadow(ns))
+    ]
     if not judged:
-        return list(namespaces)
-    if len(judged) < len(namespaces):
-        scope = await label_scope.scope(org, judged)
-    params: dict[str, Any] = {"org": org, "n": 2 * len(judged)}
+        return [ns for ns in namespaces if ns in kept]
+    if (judged_targets := list(dict.fromkeys(map(naming.target_of, judged)))) != targets:
+        scope = await label_scope.scope(org, judged_targets)
+    params: dict[str, Any] = {"org": org, "names": judged, "n": len(judged)}
     marked = _repo_term(params, repo_id)
-    shadows = label_scope.reads_shadows(scope, scope.targets or ())
+    shadows = [ns for ns in judged if naming.is_shadow(ns)]
     marked += served_open_rows(scope, shadows, params, prefix="so")
-    names = label_scope.key_sql(scope, params)
     admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
     open_set = (
-        f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND {names}"
+        f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}"
         f" AND tombstoned_at IS NULL{marked}"
     )
     rows = await (ch or _default_client()).query_all(
@@ -792,8 +800,8 @@ async def served_mark_namespaces(
         " LIMIT {n:UInt32}",
         params,
     )
-    found = {naming.target_of(str(r["namespace"])) for r in rows}
-    return [ns for ns in namespaces if ns in found or ns in unjudged]
+    found = {str(r["namespace"]) for r in rows}
+    return [ns for ns in namespaces if ns in kept or ns in found]
 
 
 async def event_namespaces_page(

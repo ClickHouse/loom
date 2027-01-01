@@ -920,7 +920,9 @@ async def label_judged(
     row of the namespace out and, with `deleted_heads` (as in `label_hidden`), the org
     holds no labelled row either; so a derived shadow's sources always come with their
     rows. With `deleted_heads` a kept source comes with its row under the target, and a
-    source with only a shadow row there is left out or absent."""
+    source with only a shadow row there is left out or absent. The sources are read in
+    slices of one parameter's bound (`ch_params.chunks`), each name's statements once per
+    slice."""
     if scope is None:
         scope = await judged_scope(org, namespace)
     else:
@@ -930,10 +932,13 @@ async def label_judged(
     both = deleted_heads and await judges_deleted_heads(org, namespace)
     if not scope.leaves_out(namespace) and not both:
         return {}, set()
-    kept, hidden = await _by_label(
-        org, namespace, source_uris, scope, ch, own_write, deleted_heads=both
-    )
-    return {uri: rows[0] for uri, rows in kept.items()}, hidden
+    kept: dict[str, dict[str, Any]] = {}
+    hidden: set[str] = set()
+    for part in ch_params.chunks(list(dict.fromkeys(source_uris))):
+        rows, out = await _by_label(org, namespace, part, scope, ch, own_write, deleted_heads=both)
+        kept |= {uri: found[0] for uri, found in rows.items()}
+        hidden |= out
+    return kept, hidden
 
 
 async def judges_deleted_heads(org: str, *namespaces: str) -> bool:
@@ -3121,6 +3126,47 @@ async def list_deleted(
         LIMIT {{lim:UInt32}}""",
         params=params,
     )
+
+
+async def deleted_heads_and(
+    org: str, namespace: str, scope: label_scope.LabelScope, params: dict[str, Any]
+) -> str:
+    """' AND …' for a read of `namespace`'s own rows with `FINAL` that answers from a
+    deleted head (a legal hold's page of documents and its counts per source), keeping a
+    row only where `label_hidden` with `deleted_heads` keeps its address. A live row is
+    kept. A deleted one is left out where the derived shadow's newest row at its address,
+    as `FINAL` resolves it, is one `scope` does not admit and no other person's kept
+    version the request does not read (`_unkept_sql`), and that row is live, or deleted
+    and judged over the namespace's row (`_judged_sql`: at its version or newer). So the
+    tombstone a labelled write left when it moved a document into the shadow under a set
+    the scope does not read is left out; a kept version the scope does not read takes no
+    part. The shadow's rows are read only at the addresses of the namespace's deleted rows,
+    and the namespace's rows at the addresses whose shadow row is deleted and hidden. The
+    rows' own removal entries are the read's to test (`label_scope.removals_and`). '' where
+    no shadow row can outrank a tombstone (`judges_deleted_heads`: a reserved name, an org
+    that holds no labelled row), so the statement is decided by the name and the org's
+    label state, never by a row. Its values are set in `params`, beside `org`, under names
+    that start with `jd` and `dh`."""
+    if not await judges_deleted_heads(org, namespace):
+        return ""
+    target, params["jd_shadow"] = key_names(namespace)
+    params["jd_target"] = target
+    deleted = (
+        "SELECT source_uri FROM loom.documents WHERE org = {org:String}"
+        " AND namespace = {jd_target:String} AND superseded_at IS NOT NULL"
+    )
+    admitted = label_scope.namespaces_sql(scope, params, prefix="dh")
+    hidden = (
+        "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String}"
+        f" AND namespace = {{jd_shadow:String}} AND source_uri IN ({deleted})"
+        f" AND NOT {admitted}{_unkept_sql(params, scope, target, 'dhk')}"
+    )
+    judged = _judged_sql(
+        params, [namespace], f" AND source_uri IN ({hidden} AND superseded_at IS NOT NULL)", scope
+    )
+    return f"""
+          AND (superseded_at IS NULL
+               OR (source_uri NOT IN ({hidden} AND superseded_at IS NULL){judged}))"""
 
 
 def _judged_sql(

@@ -2541,35 +2541,42 @@ class _GoesOn(Exception):
     """The pass got past its refusals to its checks of the orgs."""
 
 
-@pytest.mark.parametrize("postgres", [False, True])
-def test_every_pass_refuses_the_org_calls_without_a_token_write_in_while_auth_is_off(
-    monkeypatch: pytest.MonkeyPatch, postgres: bool
-) -> None:
-    """Fails when a pass takes `self_signup_org` while auth is off here: every call without
-    a token writes in that org, and each pass deletes its orgs' rows here as its own copies.
-    A first pass, its dry run and a resumed pass refuse it under either authority, before
-    they wait for the source's erasures or check the orgs; the resumed one names its
-    absorb's abandon, since another under a new name would be refused beside it. The check
-    is on the orgs that land here: a pass that lands the org under another name goes on,
-    and one that lands another org under its name refuses. With auth on, or for another
-    org, the pass goes on."""
+class _PostgresSide:
+    """A Postgres side whose copy committed `orgs`, or none."""
 
-    class Side:
-        def copied(self, absorb_id: str) -> bool:
-            return False
+    def __init__(self, orgs: list[str] | None = None) -> None:
+        self.orgs = orgs
 
-        def copied_orgs(self, absorb_id: str) -> None:
-            return None
+    def copied(self, absorb_id: str) -> bool:
+        return self.orgs is not None
+
+    def copied_orgs(self, absorb_id: str) -> list[str] | None:
+        return self.orgs
+
+
+# The refusal of the org a call naming none acts in (`ia._refuse_default_org`), 'acme'.
+_DEFAULT_ORG_REFUSAL = (
+    "every call that names no org acts in org 'acme' here (LOOM_SELF_SIGNUP_ORG: with auth "
+    "off each call without a token, with auth on a `*` token's), and an absorb lands orgs "
+    "that are new here: set it on every process here to a name no org uses and keep it until "
+    "the absorb's orgs are served here"
+)
+
+
+def _absorb_of_the_default_org(
+    monkeypatch: pytest.MonkeyPatch, side: _PostgresSide | None, auth_on: bool = False
+) -> tuple[Callable[..., None], dict[str, list[str]], dict[str, dict[tuple[str, str], cc.Done]]]:
+    """An `absorb` of a source holding acme and sandbox where self_signup_org is acme, whose
+    pass raises `_GoesOn` past its refusals; with the claims and records it reads."""
 
     def checks(*args: Any, **kwargs: Any) -> Any:
         raise _GoesOn
 
-    auth = {"on": False}
     begun: dict[str, list[str]] = {}
-    records: dict[str, dict[str, Any]] = {}
+    records: dict[str, dict[tuple[str, str], cc.Done]] = {}
     monkeypatch.setattr(settings, "self_signup_org", "acme")
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: auth["on"])
-    checked = _checked(Side() if postgres else None, held=("acme", "sandbox"))
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: auth_on)
+    checked = _checked(side, held=("acme", "sandbox"))
     monkeypatch.setattr(ia, "_checked", lambda request, say: checked)
     monkeypatch.setattr(ia, "_absorb_key", lambda checked, orgs: "absorb:d:" + ",".join(orgs))
     monkeypatch.setattr(cc, "recorded", lambda client, db, key: records.get(key, {}))
@@ -2586,12 +2593,29 @@ def test_every_pass_refuses_the_org_calls_without_a_token_write_in_while_auth_is
         )
         ia.absorb(request, say=lambda line: None)
 
-    refusal = (
-        "with auth off here, every call without a token writes in org 'acme' "
-        "(self_signup_org), and an absorb lands orgs that are new here: turn auth on here "
-        "and keep it on until the absorb lands"
+    return absorb, begun, records
+
+
+@pytest.mark.parametrize("auth_on", [False, True])
+@pytest.mark.parametrize("postgres", [False, True])
+def test_every_pass_refuses_the_org_a_call_naming_none_acts_in_whatever_auth_says(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, auth_on: bool
+) -> None:
+    """Fails when a pass takes `self_signup_org`: every call that names no org acts in it
+    here, with auth off each call without a token and with auth on a `*` token's, and each
+    pass deletes its orgs' rows here as its own copies. A first pass, its dry run and a
+    resumed pass refuse it under either authority, before they wait for the source's
+    erasures or check the orgs. A first pass on ClickHouse alone offers `--as-org`; a
+    resumed one names its absorb's abandon, since another under a new name would be
+    refused beside it. The check is on the orgs that land here: a pass that lands the org
+    under another name goes on, and one that lands another org under its name refuses. For
+    another org the pass goes on."""
+    absorb, begun, records = _absorb_of_the_default_org(
+        monkeypatch, _PostgresSide() if postgres else None, auth_on
     )
-    first = refusal + ", or on ClickHouse alone land the org under another name with --as-org"
+    first = _DEFAULT_ORG_REFUSAL
+    if not postgres:
+        first += ", or land the org under another name with --as-org"
     for dry_run in (True, False):
         with pytest.raises(ia.AbsorbRefused) as refused:
             absorb("acme", "sandbox", dry_run=dry_run)
@@ -2601,7 +2625,7 @@ def test_every_pass_refuses_the_org_calls_without_a_token_write_in_while_auth_is
     begun[key] = ["acme", "sandbox"]
     with pytest.raises(ia.AbsorbRefused) as refused:
         absorb("acme", "sandbox")
-    assert str(refused.value) == refusal + ia._abandon_line(key)
+    assert str(refused.value) == _DEFAULT_ORG_REFUSAL + ia._abandon_line(key)
     with pytest.raises(_GoesOn):
         absorb("sandbox")
     if not postgres:  # --as-org is ClickHouse's alone
@@ -2610,19 +2634,28 @@ def test_every_pass_refuses_the_org_calls_without_a_token_write_in_while_auth_is
         with pytest.raises(ia.AbsorbRefused) as refused:
             absorb("sandbox", as_org="acme")
         assert str(refused.value) == first
-    auth["on"] = True
+
+
+def test_a_pass_of_an_absorb_whose_postgres_copy_committed_is_not_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass refuses `self_signup_org` once the absorb's Postgres copy committed:
+    its orgs are served here from then on, and no pass deletes a row of theirs here."""
+    absorb, begun, records = _absorb_of_the_default_org(
+        monkeypatch, _PostgresSide(["acme", "sandbox"])
+    )
+    key = "absorb:d:acme,sandbox"
+    records[key] = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme", "sandbox"]), 1, 0)}
+    begun[key] = ["acme", "sandbox"]
     with pytest.raises(_GoesOn):
         absorb("acme", "sandbox")
 
 
-def test_a_pass_of_a_landed_absorb_is_not_refused_while_auth_is_off(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a pass of an absorb that landed `self_signup_org` is refused while auth is
-    off here: it only finishes its fence and deletes nothing here."""
+def test_a_pass_of_a_landed_absorb_is_not_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a pass of an absorb that landed `self_signup_org` is refused: it only
+    finishes its fence and deletes nothing here."""
     key = "absorb:d:acme"
     monkeypatch.setattr(settings, "self_signup_org", "acme")
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: False)
     monkeypatch.setattr(ia, "_checked", lambda request, say: _checked())
     monkeypatch.setattr(
         cc,

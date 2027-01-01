@@ -86,12 +86,14 @@ const CUT_NOTE =
   "This list is cut: it keeps every reported item, the items read most recently, and the newest revisions of each.";
 const EMPTY =
   "No read is on record for this run, and the agent reported no memory it used. A read is listed when its request names this run, as the coding-agent plugins and the SDK's run scope do.";
-const MEMORIES_UNREAD = "This list leaves out the memories: they could not be checked against your access this time.";
-const MEMORIES_RETRY = `${MEMORIES_UNREAD} Try again in a moment.`;
-// The gap a coverage names when the memories were not judged, and the sentence that says it.
-const UNREAD_GAP = { kind: "memory", reason: "access_unchecked" } as const;
+const ITEMS_UNREAD =
+  "This list leaves out the memories, documents and skills: they could not be checked against your access this time.";
+const ITEMS_RETRY = `${ITEMS_UNREAD} Try again in a moment.`;
+// The gap a coverage names when the memories, documents and skills were not judged, and the
+// sentence that says it.
+const UNREAD_GAP = { kind: "receipts", reason: "access_unchecked" } as const;
 const UNREAD_SUMMARY =
-  "Receipts as recorded now in namespace team: incomplete: memory items are left out, as they could not be checked against access.";
+  "Receipts as recorded now in namespace team: incomplete: memory, document and skill items are left out, as they could not be checked against access.";
 const SESSION_NOTE =
   "This run was opened in an MCP session. The list also holds the reads that session made while the run was open, which Loom recorded under the session's run.";
 // An MCP session's run id, as a run opened in that session stores it in its metadata.
@@ -524,11 +526,11 @@ describe("RunReliance", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
-  // Fails when an answer whose memories the server did not judge draws as a run that read
-  // and reported no memory, lists its other items with no word that the memories are left
-  // out, marks its coverage complete, or advises another try past a bound, which another
-  // try does not change.
-  it("says the memories are left out when the server did not judge them", async () => {
+  // Fails when an answer whose memories, documents and skills the server did not judge draws
+  // as a run that read and reported none, lists its catch-up positions with no word that the
+  // others are left out, marks its coverage complete, or advises another try past a bound,
+  // which another try does not change.
+  it("says the memories, documents and skills are left out when the server did not judge them", async () => {
     const unreadCoverage = coverage({ complete: false, gaps: [UNREAD_GAP], summary: UNREAD_SUMMARY });
     const behind = {
       degraded: ["run.reliance: stored_keys_unread (ProjectionBehindError: ClickHouse is behind)"],
@@ -536,33 +538,33 @@ describe("RunReliance", () => {
     };
     getRunReliance.mockResolvedValue(answer([], behind));
     render(<RunReliance identity={identity} runId="r1" />);
-    expect(await screen.findByText(MEMORIES_RETRY)).toBeInTheDocument();
+    expect(await screen.findByText(ITEMS_RETRY)).toBeInTheDocument();
     expect(screen.queryByText(EMPTY)).toBeNull();
     cleanup();
-    const guide = item({ kind: "document", key: "file:///guide.md", revisions: [{ versions: ["3"] }] });
-    getRunReliance.mockResolvedValue(answer([guide], behind));
+    const position = item({ kind: "code_catch_up", key: "dir:src", revisions: [{ versions: ["3"] }] });
+    getRunReliance.mockResolvedValue(answer([position], behind));
     render(<RunReliance identity={identity} runId="r1" />);
-    await rowOf("file:///guide.md");
-    expect(screen.getByText(MEMORIES_RETRY)).toBeInTheDocument();
+    await rowOf("dir:src");
+    expect(screen.getByText(ITEMS_RETRY)).toBeInTheDocument();
     expect(screen.getByText("incomplete")).toBeInTheDocument();
     expect(screen.getByText(UNREAD_SUMMARY)).toBeInTheDocument();
     // Past a bound, no other try is advised.
     for (const reason of ["past the bound of items", "past the bound of keys", "KeyRowsPastCeiling"]) {
       cleanup();
       const bound = { degraded: [`run.reliance: stored_keys_unread (${reason})`], coverage: unreadCoverage };
-      getRunReliance.mockResolvedValue(answer([guide], bound));
+      getRunReliance.mockResolvedValue(answer([position], bound));
       render(<RunReliance identity={identity} runId="r1" />);
-      await rowOf("file:///guide.md");
-      expect(screen.getByText(MEMORIES_UNREAD)).toBeInTheDocument();
-      expect(screen.queryByText(MEMORIES_RETRY)).toBeNull();
+      await rowOf("dir:src");
+      expect(screen.getByText(ITEMS_UNREAD)).toBeInTheDocument();
+      expect(screen.queryByText(ITEMS_RETRY)).toBeNull();
     }
     // An answer that read them says nothing of it.
     cleanup();
-    getRunReliance.mockResolvedValue(answer([guide], { coverage: coverage() }));
+    getRunReliance.mockResolvedValue(answer([position], { coverage: coverage() }));
     render(<RunReliance identity={identity} runId="r1" />);
-    await rowOf("file:///guide.md");
-    expect(screen.queryByText(MEMORIES_UNREAD)).toBeNull();
-    expect(screen.queryByText(MEMORIES_RETRY)).toBeNull();
+    await rowOf("dir:src");
+    expect(screen.queryByText(ITEMS_UNREAD)).toBeNull();
+    expect(screen.queryByText(ITEMS_RETRY)).toBeNull();
     expect(screen.getByText("complete")).toBeInTheDocument();
   });
 
@@ -636,10 +638,10 @@ describe("RunReliance", () => {
       expect((window.history.state as { loomBack?: string }).loomBack).toBe("the request");
     });
 
-    // Fails when a request whose memories the server did not judge, and which it therefore
-    // did not find, reads as a request that served nothing, or speaks of a report a request
-    // does not have.
-    it("a request whose memories were not judged says they are left out", async () => {
+    // Fails when a request whose memories, documents and skills the server did not judge, and
+    // which it therefore did not find, reads as a request that served nothing, or speaks of a
+    // report a request does not have.
+    it("a request whose items were not judged says they are left out", async () => {
       const unreadCoverage = coverage({ complete: false, gaps: [UNREAD_GAP], summary: UNREAD_SUMMARY });
       getRequestServed.mockResolvedValue(
         answer([], {
@@ -649,7 +651,7 @@ describe("RunReliance", () => {
         }),
       );
       render(<RunReliance identity={identity} requestId={REQUEST} />);
-      expect(await screen.findByText(MEMORIES_RETRY)).toBeInTheDocument();
+      expect(await screen.findByText(ITEMS_RETRY)).toBeInTheDocument();
       expect(
         screen.getByText("This request served nothing that was recorded, or nothing that you may list."),
       ).toBeInTheDocument();

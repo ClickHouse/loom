@@ -3016,10 +3016,18 @@ _PG_MEMORY_ROWS: dict[str, tuple[str, tuple[str, ...]]] = {
     _MEMORY_JOURNAL: ("payload", ("row",)),
 }
 _PRINCIPALS_STEP = "pg_memory_principals.scrub"
-# Their rows of any writer that name a user as a principal, counted in a user scope beside
-# the user's own rows (`pg_memory.delete`) and rewritten by `pg_memory_principals.scrub`.
+# The rows that name a commit's writer in an `actor` column of their own, beside its
+# journal row, each by its key after org and namespace: a delivery and a delivery marker,
+# which a read finds its caller's own writes by (`pg_memory.own_unpublished`). A copy's
+# journal row keeps its earlier writer while these name who committed it, so they are
+# matched by their own value across the org, not by the commits a page rewrites.
+_WRITER_ROWS = {"loom.memory_deliveries": "seq", "loom.memory_unconfirmed": "id"}
+# The rows of `_PG_MEMORY_ROWS` of any writer that name a user as a principal, and those of
+# `_WRITER_ROWS` that name them as who committed, counted in a user scope beside the user's
+# own rows (`pg_memory.delete`) and rewritten by `pg_memory_principals.scrub`.
 PG_PRINCIPAL_CENSUS = {
-    f"{c}:pg:{t}": _PRINCIPALS_STEP for t in _PG_MEMORY_ROWS for c in MEMORY_PRINCIPALS
+    **{f"{c}:pg:{t}": _PRINCIPALS_STEP for t in _PG_MEMORY_ROWS for c in MEMORY_PRINCIPALS},
+    **{f"{WRITER}:pg:{t}": _PRINCIPALS_STEP for t in _WRITER_ROWS},
 }
 
 
@@ -3137,6 +3145,50 @@ def _of_commits(alias: str = "", n: int = 2) -> str:
     )
 
 
+def _writers_named(made: str) -> str:
+    """A row (aliased `w.`) of `_WRITER_ROWS` of org `$1` whose writer names the user (`$2`,
+    the spellings widened as `_writer_args` binds them), with `made` (`<` or `>`) committed
+    before or after the time `$3` binds, by its `committed_at`, which the carry-forward of
+    a dropped journal partition moves to the drop's time for a delivery still pointing into
+    it (`pg_journal._carry_forward`)."""
+    where = f"w.org = $1 AND {pg_names_user('w.actor', '$2')}"
+    if made:
+        where += f" AND (w.committed_at AT TIME ZONE 'UTC') {made} $3::timestamp"
+    return where
+
+
+def _rewrite_writers_sql(table: str, made: str) -> str:
+    """The statement locking the rows of `table` (`_WRITER_ROWS`) whose writer names the
+    user (`_writers_named`), by key as its other writers lock them, and writing `<erased>`
+    in their writer."""
+    key = _WRITER_ROWS[table]
+    return (
+        f"WITH locked AS (SELECT w.org, w.namespace, w.{key} FROM {table} w "
+        f"WHERE {_writers_named(made)} ORDER BY w.org, w.namespace, w.{key} FOR UPDATE OF w) "
+        f"UPDATE {table} w SET actor = {_pg_erased('w.actor')} FROM locked l "
+        f"WHERE (w.org, w.namespace, w.{key}) = (l.org, l.namespace, l.{key})"
+    )
+
+
+def _writer_args(org: str, people: list[str], at: datetime | None) -> list[Any]:
+    """What `_writers_named` binds: the org, the user's spellings widened
+    (`pg_spellings.widened`) and, when given, the time bound `at`, naive UTC."""
+    return [org, people] if at is None else [org, people, to_naive_utc(at)]
+
+
+async def _rewrite_writers(conn: Any, args: list[Any], made: str) -> None:
+    """`<erased>` in the writer of each delivery and delivery marker of the org that names
+    the user (`_writers_named`, `args` as `_writer_args` lays them out), one statement a
+    table, each committed on its own, the deliveries first: a clear that locked a delivery
+    first writes its marker, which takes the delivery's writer, before that statement locks
+    the delivery, and a clear after it reads `<erased>`, so the markers' statement finds
+    each marker naming the user. No publisher sends these columns, so nothing is waited
+    out. Sent without a count: they are publication state, not memory rows, and the step
+    counts the memory rows it rewrote."""
+    for table in _WRITER_ROWS:
+        await conn.execute(_rewrite_writers_sql(table, made), *args)
+
+
 def _pg_erased(principal: str) -> str:
     """`<erased>` in place of the principal `principal` (SQL) names, of the kind it named
     (`steps_memory._erased`)."""
@@ -3232,9 +3284,12 @@ async def scrub_pg_principals(
     heads and as many commits' journal rows, each its own transaction followed by the wait
     for the publishers that may still send a row it rewrote as it was, so the ClickHouse
     rewrite after this finds every copy. A page holds its heads' locks to its commit, so a
-    commit of one of them waits for one page, not the whole rewrite. Only the last page
-    marks the step, so a Postgres restore to a point between two pages leaves it unmarked
-    and the replay runs it again. The rows rewritten; nothing without the Postgres
+    commit of one of them waits for one page, not the whole rewrite. Before the pages, it
+    writes `<erased>` in the writer of each delivery and delivery marker of the org that
+    names the user, with `before`, only those committed before it (`_rewrite_writers`).
+    Only the last page marks the step, so a Postgres restore to a point between two pages
+    leaves it unmarked and the replay runs it again. The heads and journal rows rewritten,
+    not the deliveries and markers (`_rewrite_writers`); nothing without the Postgres
     authority."""
     names = sorted({s for s in spellings if not pg.unstorable(s)})
     if not pg.enabled() or pg.unstorable(org) or not names:
@@ -3248,8 +3303,11 @@ async def scrub_pg_principals(
             org, spellings, before=before, conn=conn, wide=wide
         )
         args = [org, *_named_args(names, wide, named, before)]
+        made = "" if before is None else "<"
+        people = pg_spellings.widened(names, wide)
+        await _rewrite_writers(conn, _writer_args(org, people, before), made)
         earlier = await _earlier_fences(conn, org, "loom.memory_deliveries")
-        rewrite = await _PrincipalRewrite.scan(conn, args, "" if before is None else "<")
+        rewrite = await _PrincipalRewrite.scan(conn, args, made)
         return await _pages_waited_out(earlier, lambda: rewrite.page(conn, limit))
 
 
@@ -3363,11 +3421,13 @@ async def _count_principals(
     after: datetime | None = None,
 ) -> dict[str, int]:
     """The rows of `PG_PRINCIPAL_CENSUS` naming the user (`names`, lower-cased and storable,
-    widened by `wide` as `_named_args` binds them) as `_head_page` and `_rewrite_commits`
-    find them, the writer and the resolver on the memories `named`
-    (`memory_names.named_memories`, with no time bound), per census key, one statement a
-    table; with `after`, only in an act made after it, a writer's and a resolver's in a row
-    written after it."""
+    widened by `wide` as `_named_args` binds them), per census key, one statement a table:
+    the heads and journal rows as `_head_page` and `_rewrite_commits` find them, the writer
+    and the resolver on the memories `named` (`memory_names.named_memories`, with no time
+    bound), with `after` only in an act made after it, a writer's and a resolver's in a row
+    written after it; and the deliveries and delivery markers whose writer names the user as
+    `_rewrite_writers` finds them, with `after` those committed after it
+    (`_writers_named`)."""
     out = dict.fromkeys(PG_PRINCIPAL_CENSUS, 0)
     if not names:
         return out
@@ -3382,6 +3442,13 @@ async def _count_principals(
             f"SELECT {counts} FROM {table} WHERE {_names_user_in(table, made)}", *args
         )
         out.update({f"{c}:pg:{table}": int(row[f"n_{c}"] or 0) for c in MEMORY_PRINCIPALS})
+    people = pg_spellings.widened(names, wide)
+    for table in _WRITER_ROWS:
+        named_writer = await conn.fetchval(
+            f"SELECT count(*) FROM {table} w WHERE {_writers_named(made)}",
+            *_writer_args(org, people, after),
+        )
+        out[f"{WRITER}:pg:{table}"] = int(named_writer or 0)
     return out
 
 
@@ -5103,7 +5170,9 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.memory_journal": "pg_memory.delete",
     "pg:loom.memory_vector_stage": "pg_memory.delete",
     "pg:loom.memory_redactions": "pg_memory.delete",
-    # A revision's markers, and in a namespace scope a direct write's (`pg_residue`).
+    # A revision's markers, and in a namespace scope a direct write's (`pg_residue`). A
+    # revision's marker names its delivery's writer, which a user erasure rewrites where it
+    # names the user (`actor:pg:loom.memory_unconfirmed`, `PG_PRINCIPAL_CENSUS`).
     "pg:loom.memory_unconfirmed": "pg_memory.delete",
     "pg:loom.idempotency": "idempotency.delete",
     "pg:loom.knowledge_heads": "pg_knowledge.delete",
@@ -5583,10 +5652,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "back, by the sweep of the id's deletion evidence."
     ),
     "loom.memory_deliveries": (
-        "which targets a revision still owes, by (org, namespace, seq), and the commit time "
-        "naming its journal row; no content; deleted with its revision (`_erase_page`). One "
-        "parked with nothing to send (`pg_memory.PAYLOAD_CLEARED`) points at no journal row, "
-        "so an erasure leaves it: an operator deletes it, or the org's deletion does."
+        "which targets a revision still owes, by (org, namespace, seq), the commit time "
+        "naming its journal row, and the writer who committed it (`actor`); no content; "
+        "deleted with its revision (`_erase_page`). A user erasure writes `<erased>` in a "
+        "writer naming the user (`pg_memory_principals.scrub`, "
+        "`actor:pg:loom.memory_deliveries`). One parked with nothing to send "
+        "(`pg_memory.PAYLOAD_CLEARED`) points at no journal row, so an erasure leaves it: an "
+        "operator deletes it, or the org's deletion does."
     ),
     "loom.memory_journal_floor": (
         "per namespace, the highest seq and newest commit time the journal lacks: a "

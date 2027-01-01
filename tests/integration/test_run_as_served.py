@@ -56,6 +56,7 @@ from tests.integration.test_past_time_shared import _share  # noqa: E402
 from tests.integration.test_past_time_skills import _hours_ago, _Skill  # noqa: E402
 from tests.integration.test_read_receipts import _landed as _landed_in  # noqa: E402
 from tests.integration.test_read_receipts import _read  # noqa: E402
+from tests.integration.test_run_reliance import _store_memories  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -125,6 +126,10 @@ async def _as_served(agent: Any, run: str, items: int, **more: Any) -> dict[str,
 
 def _by_key(answer: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {item["key"]: item for item in answer["items"]}
+
+
+# What an item says of today when no live row of its key is served.
+_GONE_NOW = {"found": False, "version": "", "recorded_at": None, "value": None, "withheld": ""}
 
 
 def _receipts_kept(ch: Any, org: str, namespace: str) -> None:
@@ -210,10 +215,20 @@ async def test_ladder_version_then_nearest_then_none(
 ) -> None:
     """Receipts with no hash, with a version the history does not hold, and with
     neither; a version between two writers' rows of one key; and the version of a
-    shared copy, which the memory history does not hold, of a key no agent wrote and
-    of a key one agent wrote too."""
+    shared copy, which the memory history does not hold, of a key whose one writer
+    deleted it and of a key one agent wrote too. A key no row was ever stored at is not listed."""
     ns = _ns("ladder")
     copy = "the orders cluster is restored from the newest snapshot"
+    # A live shared copy alone does not count as a row stored at its key, so the item is
+    # listed only beside this one. Drop it once a live copy counts.
+    _put(
+        ch_client,
+        {"org": ORG, "namespace": ns},
+        "shared_copy",
+        "a draft of the restore note",
+        _hours_ago(4),
+        tombstoned_at=_hours_ago(4),
+    )
     shared = _share(ch_client, {"org": ORG, "namespace": ns}, "shared_copy", copy, _hours_ago(3))
     beside = _share(ch_client, {"org": ORG, "namespace": ns}, "copy_and_row", copy, _hours_ago(3))
     async with _agent(control_plane_url, ns) as a, _agent(control_plane_url, ns, "other") as b:
@@ -243,7 +258,7 @@ async def test_ladder_version_then_nearest_then_none(
             ],
             datetime.now(UTC).replace(microsecond=0),
         )
-        answer = await _as_served(a, run, 7)
+        answer = await _as_served(a, run, 6)
 
     items = _by_key(answer)
     assert {key: item["revisions"][0]["match"] for key, item in items.items()} == {
@@ -251,7 +266,6 @@ async def test_ladder_version_then_nearest_then_none(
         "by_nearest": "nearest_version",
         # A receipt with neither a hash nor a version names no revision.
         "by_nothing": "none",
-        "never_held": "none",
         # Two writers hold the key below that version: a wrong text is worse than none.
         "two_writers": "none",
         # The memory history holds no such version: the shared copy at it answers.
@@ -260,7 +274,7 @@ async def test_ladder_version_then_nearest_then_none(
     }
     assert items["by_version"]["revisions"][0]["served"]["value"] == f"{FIRST} (by_version)"
     assert items["by_nearest"]["revisions"][0]["served"]["value"] == f"{FIRST} (by_nearest)"
-    for key in ("by_nothing", "never_held", "two_writers"):
+    for key in ("by_nothing", "two_writers"):
         assert items[key]["revisions"][0]["served"] is None
     # The item is listed with what it says today, though no revision of it is named.
     assert items["by_nothing"]["revisions"][0]["versions"] == []
@@ -283,7 +297,7 @@ async def test_ladder_version_then_nearest_then_none(
     assert kinds["memory"] == "identified"
     assert answer["coverage"]["complete"] is False
     [gap] = [g for g in answer["coverage"]["gaps"] if g["kind"] == "memory"]
-    assert (gap["reason"], gap["count"]) == ("not_recorded", 3)
+    assert (gap["reason"], gap["count"]) == ("not_recorded", 2)
 
 
 async def test_not_recorded_is_not_shown_as_not_served(control_plane_url: str) -> None:
@@ -340,6 +354,7 @@ async def test_keys_filter_reaches_an_item_past_the_cap(
     control_plane_url: str, ch_client: Any
 ) -> None:
     ns = _ns("keys")
+    _store_memories(ch_client, ORG, (ns, "oldest"), *((ns, f"item-{n:03d}") for n in range(210)))
     async with _agent(control_plane_url, ns) as a:
         run = await _begin(a)
         now = datetime.now(UTC).replace(microsecond=0)
@@ -655,6 +670,7 @@ async def test_older_build_writes_zero(control_plane_url: str, ch_client: Any) -
 
     ns = _ns("older")
     async with _agent(control_plane_url, ns) as a:
+        await a.memory.set("k", FIRST, memory_type="semantic")
         run = await _begin(a)
         reader = store.Reader(org=ORG, operation="memory.get", request_id="older", run_id=run)
         [row] = store.build_rows(reader, [(Item(MEMORY, ns, "k", 3), Noted(3))])
@@ -690,6 +706,7 @@ async def test_a_cut_list_keeps_the_current_read_of_its_lowest_version(
     )
     assert begun.status_code == 200, begun.text
     run = str(begun.json()["run_id"])
+    _put(ch_client, me, "read-often", FIRST, _now() - timedelta(hours=1))
     lowest = 1_780_000_000_000_000_000
     row = [_now(), me["org"], me["namespace"], "memory", "read-often"]
     receipts = [[*row, lowest + n, "", run, 0] for n in range(RECEIPT_PAIRS)]
@@ -819,9 +836,12 @@ async def _run_with(
     me: dict[str, str],  # noqa: F811
     ch: Any,
     receipts: list[tuple[str, int, str]],
+    *,
+    listed: int | None = None,
 ) -> str:
     """A run opened in the caller's namespace with `receipts` (key, version, hash) under
-    it, once the run's answer lists them."""
+    it, once the run's answer lists them, or `listed` of them."""
+    expected = len(receipts) if listed is None else listed
     _receipts_kept(ch, me["org"], me["namespace"])
     begun = await client.post(
         "/v1/run.begin", json={**_scope(me), "agent": "writer", "goal": "read"}
@@ -837,10 +857,10 @@ async def _run_with(
         column_names=_COLUMNS,
     )
 
-    async def listed() -> bool:
-        return len((await _content_of(client, me, run))["items"]) >= len(receipts)
+    async def answered() -> bool:
+        return len((await _content_of(client, me, run))["items"]) >= expected
 
-    await eventually(listed, description=f"the receipts of {run} are listed")
+    await eventually(answered, description=f"the receipts of {run} are listed")
     return run
 
 
@@ -956,8 +976,7 @@ async def test_deleted_since_is_served_marked(
     ch_client: Any,
 ) -> None:
     """The key a run read was deleted by its writer since: the text the run read is
-    returned, marked deleted. The same for a key a user's erasure removed returns
-    nothing."""
+    returned, marked deleted. A key a user's erasure removed is listed no more."""
     now = _now()
     t1, t2 = now - timedelta(hours=4), now - timedelta(hours=2)
     user = f"alice-{uuid.uuid4().hex[:6]}"
@@ -981,8 +1000,7 @@ async def test_deleted_since_is_served_marked(
     answer = await _content_of(client, me, run)
     items = _by_key(answer)
     assert items["retired"]["revisions"][0]["served"]["value"] == "kept in history"
-    [gone] = items["theirs"]["revisions"]
-    assert (gone["match"], gone["served"]) == ("none", None)
+    assert "theirs" not in items
     assert "alice's note" not in json.dumps(answer)
 
 
@@ -1008,14 +1026,12 @@ async def test_no_revision_held_under_a_users_erasure_shows_no_row_of_today(
     """A receipt names a version the history does not hold, of a key that lies under no
     user and holds a version a consolidation wrote. While a user's erasure is
     unfinished a read by key hides such a key. Fails when the item then shows the row
-    of today: the answer tells the key from one the namespace never held."""
+    of today."""
     text = f"merged from two users' notes {uuid.uuid4().hex[:8]}"
     version = _put(
         ch_client, me, "merged", text, _now() - timedelta(hours=3), tags=["consolidated"]
     )
-    run = await _run_with(
-        client, me, ch_client, [("merged", version - 5, ""), ("never_held", 7, "")]
-    )
+    run = await _run_with(client, me, ch_client, [("merged", version - 5, "")])
     before = _by_key(await _content_of(client, me, run))
     assert before["merged"]["revisions"][0]["match"] == "none"
     assert (before["merged"]["now"]["found"], before["merged"]["now"]["version"]) == (
@@ -1029,8 +1045,7 @@ async def test_no_revision_held_under_a_users_erasure_shows_no_row_of_today(
     finally:
         _ledger_version(ch_client, me, erasure_id, "user_id", "alice", "completed", 2)
     assert during["merged"]["revisions"][0]["match"] == "none"
-    assert during["merged"]["now"] == during["never_held"]["now"]
-    assert during["merged"]["now"]["found"] is False
+    assert during["merged"]["now"] == _GONE_NOW
     assert text not in json.dumps(during)
 
 
@@ -1047,7 +1062,7 @@ async def test_a_fenced_shared_copy_answers_none_and_no_row_of_today(
     own = f"the writer's own draft {uuid.uuid4().hex[:8]}"
     _put(ch_client, me, "copied", own, _now() - timedelta(hours=5))
     shared = _share(ch_client, me, "copied", copy, _now() - timedelta(hours=3))
-    run = await _run_with(client, me, ch_client, [("copied", shared, ""), ("never_held", 7, "")])
+    run = await _run_with(client, me, ch_client, [("copied", shared, "")])
     before = _by_key(await _content_of(client, me, run))["copied"]
     assert before["revisions"][0]["match"] == "version"
     assert before["revisions"][0]["served"]["value"] == copy
@@ -1066,7 +1081,7 @@ async def test_a_fenced_shared_copy_answers_none_and_no_row_of_today(
         "none",
         None,
     )
-    assert during["copied"]["now"] == during["never_held"]["now"]
+    assert during["copied"]["now"] == _GONE_NOW
     assert copy not in json.dumps(answer) and own not in json.dumps(answer)
 
 
@@ -1081,15 +1096,14 @@ async def test_served_text_erased_since_is_unavailable(
     purge: bool,
 ) -> None:
     """A key a run read is erased since, by an erasure of its user or of the namespace,
-    in either mode. Fails when the answer holds its text, or any field or count that
-    tells the erased revision from one the history never held. Fails too when the
+    in either mode. Fails when the answer holds its text, lists the key, or counts it in a
+    memory gap: a key the namespace never held is neither listed nor counted. Fails too when the
     erasure leaves a row of the key in the `by_key` projection of the version history,
     which holds the key and its identity for every version."""
     text = f"must not return {uuid.uuid4().hex[:8]}"
     user = f"alice-{uuid.uuid4().hex[:6]}"
     version = _put(ch_client, me, "erased", text, _now() - timedelta(hours=3), user_id=user)
-    receipts = [("erased", version, ""), ("never_held", version, "")]
-    run = await _run_with(client, me, ch_client, receipts)
+    run = await _run_with(client, me, ch_client, [("erased", version, "")])
     before = _by_key(await _content_of(client, me, run))
     assert before["erased"]["revisions"][0]["served"]["value"] == text
     assert _in_by_key(ch_client, me["org"], "erased") == 1
@@ -1116,40 +1130,33 @@ async def test_served_text_erased_since_is_unavailable(
         assert (answer["found"], answer["items"]) == (False, [])
         assert answer["coverage"]["gaps"] == never["coverage"]["gaps"]
         return
-    items = _by_key(answer)
-    assert items["erased"]["revisions"] == items["never_held"]["revisions"]
-    assert items["erased"]["revisions"][0] == {
-        "versions": [str(version)],
-        "past_time": False,
-        "match": "none",
-        "served": None,
-    }
-    assert items["erased"]["now"] == items["never_held"]["now"]
-    [gap] = [g for g in answer["coverage"]["gaps"] if g["kind"] == "memory"]
-    assert (gap["reason"], gap["count"]) == ("not_recorded", 2)
+    # The key was judged: it is left out because no row holds it, not because the read failed.
+    assert ("receipts", "access_unchecked") not in _gaps(answer)
+    assert answer["items"] == []
+    assert [g for g in answer["coverage"]["gaps"] if g["kind"] == "memory"] == []
 
 
-async def test_a_head_an_erasure_stamped_answers_as_never_held(
+async def test_a_head_an_erasure_stamped_answers_with_no_text(
     client: httpx.AsyncClient,  # noqa: F811
     me: dict[str, str],  # noqa: F811
     ch_client: Any,
 ) -> None:
-    """A key erased in place after the run read it answers as a key the history never
-    held: no text, and no field or count that tells the two apart."""
+    """A key erased in place after the run read it answers with no text and no version
+    of today, and the gap counts it once. A key no row was ever stored at is not listed
+    and not counted."""
     version = _put(ch_client, me, "erased", "must not return", _now() - timedelta(hours=3))
     _stamp_head_deleted(ch_client, me, "erased")
-    answer = await _served_of(
-        client, me, ch_client, [("erased", version, ""), ("never_held", version, "")]
-    )
+    receipts = [("never_held", version, ""), ("erased", version, "")]
+    run = await _run_with(client, me, ch_client, receipts, listed=1)
+    answer = await _content_of(client, me, run)
 
-    items = _by_key(answer)
-    assert items["erased"]["revisions"] == items["never_held"]["revisions"]
-    assert items["erased"]["revisions"][0]["match"] == "none"
-    assert items["erased"]["revisions"][0]["served"] is None
-    assert items["erased"]["now"] == items["never_held"]["now"]
+    [item] = answer["items"]
+    assert item["key"] == "erased"
+    assert [(r["match"], r["served"]) for r in item["revisions"]] == [("none", None)]
+    assert item["now"] == _GONE_NOW
     assert "must not return" not in json.dumps(answer)
     [gap] = [g for g in answer["coverage"]["gaps"] if g["kind"] == "memory"]
-    assert (gap["reason"], gap["count"]) == ("not_recorded", 2)
+    assert (gap["reason"], gap["count"]) == ("not_recorded", 1)
 
 
 # ---------------------------------------------------------------------- documents
@@ -1286,10 +1293,12 @@ _SKILL_COLUMNS = ["ts", "org", "namespace", "kind", "item_key", "version", "cont
 
 
 async def _skills_served(
-    space: Space, ch: Any, receipts: list[tuple[str, int, str]], *, token: str
+    space: Space, ch: Any, receipts: list[tuple[str, int, str]], *, token: str, listed: int
 ) -> dict[str, dict[str, Any]]:
     """The answer with content, by skill name, of a run opened in the space with
-    `receipts` (skill name, revision number, content hash) under it, read as `token`."""
+    `receipts` (skill name, revision number, content hash) under it, read as `token`,
+    once it lists `listed` skills: a skill a read of its revisions finds nothing of for
+    `token` is not listed."""
     _receipts_kept(ch, space.org, space.ns)
     run = str(space.ok("run.begin", space.token("sa:writer"), agent="w", goal="read")["run_id"])
     ch.insert(
@@ -1301,11 +1310,11 @@ async def _skills_served(
         column_names=[*_SKILL_COLUMNS, "run_id"],
     )
 
-    async def listed() -> dict[str, Any]:
+    async def answered() -> dict[str, Any]:
         got = space.ok("run.reliance", token, run_id=run, include_content=True)
-        return got if len(got["items"]) >= len({name for name, _, _ in receipts}) else {}
+        return got if len(got["items"]) >= listed else {}
 
-    answer = await eventually(listed, description=f"the skills of {run} are listed")
+    answer = await eventually(answered, description=f"the skills of {run} are listed")
     assert {item["kind"] for item in answer["items"]} == {"skill"}
     return {**_by_key(answer), "": answer}
 
@@ -1313,7 +1322,9 @@ async def _skills_served(
 async def test_skill_as_served(control_plane_url: str, ch_client: Any) -> None:
     """A run read two revisions of a skill, one of another by its number alone, and one
     of a skill the namespace does not hold: each revision returns the body its rows
-    hold, by the hash the read held or by its number, with what the skill serves now."""
+    hold, by the hash the read held or by its number, with what the skill serves now. The
+    skill the namespace does not hold is not listed, as one the run never read, so the
+    answer names no gap."""
     space = Space(control_plane_url, "ras-skills")
     writer = space.token("sa:writer")
     edited, steady = _Skill(space, ch_client), _Skill(space, ch_client)
@@ -1331,6 +1342,7 @@ async def test_skill_as_served(control_plane_url: str, ch_client: Any) -> None:
             (missing, 1, ""),
         ],
         token=writer,
+        listed=2,
     )
 
     newest, first = items[edited.name]["revisions"]
@@ -1346,22 +1358,18 @@ async def test_skill_as_served(control_plane_url: str, ch_client: Any) -> None:
     assert by_number["match"] == "version" and "each quarter" in by_number["served"]["value"]
     # Today's text is given only beside a revision that is no longer the served one.
     assert items[steady.name]["now"]["value"] is None
-    [none] = items[missing]["revisions"]
-    assert (none["match"], none["served"]) == ("none", None)
-    assert items[missing]["now"]["found"] is False
+    assert missing not in items
     coverage = items[""]["coverage"]
     assert {k["kind"]: k["level"] for k in coverage["kinds"]}["skills"] == "exact"
-    assert [(g["kind"], g["reason"], g["count"]) for g in coverage["gaps"]] == [
-        ("skills", "not_recorded", 1)
-    ]
+    assert coverage["gaps"] == []
 
 
 async def test_skill_revision_deleted_since_is_not_served(
     control_plane_url: str, ch_client: Any
 ) -> None:
     """The revision a run was served was deleted since. Fails when its body is returned,
-    before or after its text rows are gone, or when a viewer receives the body of a
-    revision of a skill archived since."""
+    before or after its text rows are gone, or when a viewer is listed a skill archived
+    since, which serves a reader below writer nothing, or receives its body."""
     from tests.integration._skills import folder, manifest_sha
 
     space = Space(control_plane_url, "ras-skills")
@@ -1381,7 +1389,7 @@ async def test_skill_revision_deleted_since_is_not_served(
     archived.act("archive", 0, _hours_ago(3))
     receipts = [(s.name, 1, s.sha[1]) for s in (kept, removed, archived)]
 
-    items = await _skills_served(space, ch_client, receipts, token=writer)
+    items = await _skills_served(space, ch_client, receipts, token=writer, listed=3)
     for skill in (kept, removed):
         [revision] = items[skill.name]["revisions"]
         assert (revision["match"], revision["served"]) == ("none", None)
@@ -1396,10 +1404,11 @@ async def test_skill_revision_deleted_since_is_not_served(
     assert retired["served"]["since"] == "deleted"
     assert items[archived.name]["now"]["found"] is False
 
-    seen = await _skills_served(space, ch_client, receipts, token=viewer)
+    seen = await _skills_served(space, ch_client, receipts, token=viewer, listed=2)
     assert "retired runbook" not in json.dumps(seen)
     assert "withdrawn runbook" not in json.dumps(seen)
-    for skill in (kept, removed, archived):
+    assert archived.name not in seen
+    for skill in (kept, removed):
         assert [(r["match"], r["served"]) for r in seen[skill.name]["revisions"]] == [
             ("none", None)
         ]
