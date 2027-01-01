@@ -10,7 +10,7 @@ import pytest
 
 from server.code.api.models_search import CodeSearchInput
 from server.code.app import search_cursor
-from server.code.app.search import handler
+from server.code.app.search import handler, shared
 from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.state import _SearchState
 from server.code.domain.extract.chunker import continuation_prefix
@@ -116,19 +116,79 @@ async def test_the_registered_types_and_their_default_reach_the_page(
     assert all(u.elided for u in cards)
 
 
-async def test_an_import_can_end_the_sentence_before_the_factory_call() -> None:
+@pytest.mark.parametrize("with_signature", [False, True])
+async def test_the_first_page_keeps_the_declaration_when_all_four_cards_fit(
+    with_signature: bool,
+) -> None:
     repo, st, rows, hidden = _example()
-    query = _QUERY.replace(" and use", ". I use")
+    order = await place_ranked_calls(
+        cast(Any, repo), "acme", "code-packets", st, rows, _QUERY, hidden
+    )
+    expected = order[:4]
+    if not with_signature:
+        expected[3] = expected[3].model_copy(update={"signature": ""})
+    cards, budget = budget_units(expected, 0, bodies="none")
+    await shared.fill_page(
+        cast(Any, repo),
+        "acme",
+        "code-packets",
+        st.result,
+        order,
+        top_k=5,
+        bodies="none",
+        token_budget=budget,
+    )
+    assert st.result.units == cards and st.result.tokens_returned == budget
+    assert "strict=False" in order[3].signature
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        ". What",
+        ", what",
+        " and then ask what",
+        "? What",
+        " for a new message. What",
+        " with an empty configuration. What",
+        " to deserialize a key. What",
+    ],
+)
+async def test_an_import_can_end_the_sentence_before_the_factory_call(after: str) -> None:
+    repo, st, rows, hidden = _example()
+    query = _QUERY.replace(" and use", ". I use").replace(". What", after)
     order = await place_ranked_calls(
         cast(Any, repo), "acme", "code-packets", st, rows, query, hidden
     )
     assert [u.symbol for u in order[2:4]] == [rows[-2].symbol, rows[-1].symbol]
 
 
+@pytest.mark.parametrize(
+    "after",
+    [
+        ".child",
+        "[0]",
+        " or fallback",
+        " and fallback",
+        " if flag else other",
+        " + other",
+        " == other",
+    ],
+)
+async def test_only_the_factory_result_can_supply_the_receiver(after: str) -> None:
+    repo, st, rows, hidden = _example()
+    query = _QUERY.replace("build()", "build()" + after)
+    order = await place_ranked_calls(
+        cast(Any, repo), "acme", "code-packets", st, rows, query, hidden
+    )
+    assert order is rows
+    assert not repo.reads
+
+
 def _cursor_pool(
-    st: _SearchState, order: list[CodeUnit], monkeypatch: pytest.MonkeyPatch
+    st: _SearchState, order: list[CodeUnit], monkeypatch: pytest.MonkeyPatch, *, served: int = 3
 ) -> list[dict[str, Any]]:
-    st.result.pool, st.result.units = order, order[:3]
+    st.result.pool, st.result.units = order, order[:served]
     monkeypatch.setattr(settings, "code_search_cursor_pool", 5)
     monkeypatch.setattr(search_cursor, "enabled", lambda: True)
     stored: dict[str, Any] = {}
@@ -137,7 +197,7 @@ def _cursor_pool(
         stored.update(json.loads(json.dumps(payload)))
 
     monkeypatch.setattr(search_cursor, "put_pool", save)
-    request = CodeSearchInput(query=_QUERY, top_k=3)
+    request = CodeSearchInput(query=_QUERY, top_k=served)
     cursor, _ = handler._issue_search_cursor(
         request,
         "acme",

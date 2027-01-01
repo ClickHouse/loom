@@ -26,6 +26,11 @@ from server.code.domain.symbol_body import python_function
 from server.code.domain.units import CodeUnit
 
 _FACTORY = re.compile(r"(?<![\w.])(\w+)\s*=(?!=)\s*((?:\w+\.)+)(\w+)\(\s*\)")
+_ASSIGNMENT_END = re.compile(
+    r"(?:[.!?:](?=\s|$)|[;`]|,?\s+(?:and\s+)?"
+    r"(?:I|we|then|call|use|what|which|why|how|when|does|can|will|for|with|to|because)\b)",
+    re.I,
+)
 _OPERATION = re.compile(r"(?<![\w.])((\w+)\.(\w+))\s*\(")
 
 
@@ -81,6 +86,7 @@ def _request(text: str, factory: CodeUnit) -> tuple[str, set[str]] | None:
     match = _FACTORY.search(text)
     if (
         not match
+        or not _ASSIGNMENT_END.match(text, match.end())
         or match[3] != bare_name(factory.symbol)
         or not ("." + factory.symbol.partition("::")[0] + ".").endswith("." + match[2])
         or len(re.findall(r"(?<![=!<>])=(?!=)", text)) != 1
