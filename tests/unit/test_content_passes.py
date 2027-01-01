@@ -1471,15 +1471,18 @@ def test_the_doctor_warns_of_each_shard_whose_rewrite_waits_past_its_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a shard waiting within its bound is reported, one past it is not or
-    without the command that records its warehouse's writer replicas, the shards the cursor
-    had no room for go unreported, the line shows under ClickHouse-only, or an unread
-    cursor passes."""
+    without the command that records its warehouse's writer replicas, a shard the registry
+    no longer serves is reported or stops the line, the shards the cursor had no room for
+    go unreported, the line shows under ClickHouse-only, or an unread cursor passes."""
     from server.cli import doctor
     from server.core import content_directory
     from server.workers import status_store
 
     now = datetime.now(UTC).timestamp()
-    cursor: Any = {"deferred": {"5": int(now - 2 * 3600), "6": int(now + 3600)}, "failed": []}
+    # Shard 7 is a deleted org's and shard 8 one a restore replaced: neither is served.
+    past = int(now - 2 * 3600)
+    deferred = {"5": past, "6": int(now + 3600), "7": past, "8": past}
+    cursor: Any = {"deferred": deferred, "failed": []}
     reads: list[Any] = []
 
     async def read_resume_cursor(worker: str, *, ch: Any = None, **_kw: Any) -> str:
@@ -1491,11 +1494,14 @@ def test_the_doctor_warns_of_each_shard_whose_rewrite_waits_past_its_bound(
     async def client_read(_purpose: str, read: Any) -> Any:
         return await read("cell")
 
-    async def get_shard(shard_id: int) -> Shard:
-        return Shard(shard_id, "pooled", "", f"pool-{shard_id}", "db", "", 0)
+    shards = {s: Shard(s, "pooled", "", f"pool-{s}", "db", "", 0) for s in (5, 6)}
+    shards[8] = Shard(8, "pooled", "", "pool-8", "db", content_directory.REPLACED, 0)
+
+    async def registry() -> Any:
+        return content_directory._Registry(0, 0.0, shards, {})
 
     monkeypatch.setattr(status_store, "read_resume_cursor", read_resume_cursor)
-    monkeypatch.setattr(content_directory, "get_shard", get_shard)
+    monkeypatch.setattr(content_directory, "registry", registry)
     monkeypatch.setattr(doctor, "_doctor_client_read", client_read)
     assert doctor._content_compaction_checks() == [] and reads == []
     monkeypatch.setattr(settings, "storage_authority", "postgres")
@@ -1506,7 +1512,7 @@ def test_the_doctor_warns_of_each_shard_whose_rewrite_waits_past_its_bound(
     command = "`loom content warehouse set --warehouse pool-5 --writer-replicas <n> --apply`"
     assert detail.endswith(command + ")")
     assert reads == [("content_compaction", "cell")]
-    cursor = {"deferred": {"6": int(now + 3600)}, "left": 0}
+    cursor = {"deferred": {"6": int(now + 3600), "7": past}, "left": 0}
     assert doctor._content_compaction_checks() == [
         (
             "content_compaction",

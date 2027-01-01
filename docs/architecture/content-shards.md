@@ -2211,10 +2211,11 @@ characters, and a longer cursor would be cut to text no look reads. A shard it h
 for runs at the next pass over every shard, whole, and may wait up to one interval more. The
 `content_compaction` line of `loom doctor` reads the cursor: it warns of each waiting shard
 past its bound, with the hours past it and the command that records its warehouse's writer
-replicas, and of the shards the cursor had no room for. A waiting shard whose rewrite then
-fails moves to the failed shards, which the line does not check. The pass's worker status
-lists the waiting shards too (`deferred`), but the status row cuts that field at 200
-characters, so it names only the first few.
+replicas, and of the shards the cursor had no room for. It skips a shard the registry no
+longer serves, a deleted org's or one a restore replaced, which has nothing left to rewrite.
+A waiting shard whose rewrite then fails moves to the failed shards, which the line does not
+check. The pass's worker status lists the waiting shards too (`deferred`), but the status
+row cuts that field at 200 characters, so it names only the first few.
 
 ### The space pass
 

@@ -2319,9 +2319,9 @@ def _content_capacity_checks() -> list[tuple[str, str, str]]:
 
 
 def _content_compaction_checks() -> list[tuple[str, str, str]]:
-    """Under the Postgres authority, the `content_compaction` line: a WARN for each content
-    shard whose rewrite waits for a writer replica past its compaction bound, naming its
-    warehouse, and one for the shards the cursor had no room to name, read from the
+    """Under the Postgres authority, the `content_compaction` line: a WARN for each serving
+    content shard whose rewrite waits for a writer replica past its compaction bound, naming
+    its warehouse, and one for the shards the cursor had no room to name, read from the
     compaction worker's cursor; nothing under ClickHouse-only."""
     import asyncio
 
@@ -2333,14 +2333,21 @@ def _content_compaction_checks() -> list[tuple[str, str, str]]:
     from server.core import content_directory
     from server.erasure.workers import content_compaction
 
-    async def waiting(client: Any) -> tuple[dict[int, float], int, dict[int, str]]:
+    async def waiting(client: Any) -> tuple[dict[int, tuple[float, str]], int]:
         late, left = await content_compaction.waiting_past_bound(client)
-        warehouses = {s: (await content_directory.get_shard(s)).warehouse for s in late}
-        return late, left, warehouses
+        # A shard the registry no longer serves, a deleted org's or one a restore replaced,
+        # has nothing left to rewrite; the worker's next look drops it from the cursor.
+        shards = (await content_directory.registry()).shards
+        serving = {
+            s: (hours, shards[s].warehouse)
+            for s, hours in late.items()
+            if s in shards and shards[s].state != content_directory.REPLACED
+        }
+        return serving, left
 
     read = _doctor_client_read("loom doctor reads the content compaction's cursor", waiting)
     try:
-        late, left, warehouses = asyncio.run(asyncio.wait_for(read, timeout=_CONTENT_READ_S))
+        late, left = asyncio.run(asyncio.wait_for(read, timeout=_CONTENT_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [("content_compaction", WARN, f"not checked: {_read_failure(e, _CONTENT_READ_S)}")]
     if not late and not left:
@@ -2353,11 +2360,11 @@ def _content_compaction_checks() -> list[tuple[str, str, str]]:
             WARN,
             f"content shard {shard}'s rewrite has waited for a writer replica {hours:.1f} h "
             f"past its compaction bound; it runs on the replicas that answer once {interval} h "
-            f"past the bound: bring warehouse {warehouses[shard]}'s writer replicas back, or "
-            "record the least its writer service keeps (`loom content warehouse set "
-            f"--warehouse {warehouses[shard]} --writer-replicas <n> --apply`)",
+            f"past the bound: bring warehouse {warehouse}'s writer replicas back, or record "
+            "the least its writer service keeps (`loom content warehouse set "
+            f"--warehouse {warehouse} --writer-replicas <n> --apply`)",
         )
-        for shard, hours in sorted(late.items())
+        for shard, (hours, warehouse) in sorted(late.items())
     ]
     if left:
         text = (
