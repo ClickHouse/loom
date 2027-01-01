@@ -44,7 +44,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple
 
-from server.core import leases, namespace_write_marks, org_registry
+from server.auth import namespace_labels
+from server.core import label_scope, leases, namespace_write_marks, org_registry
 from server.core.background import bounded_gather
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
@@ -241,13 +242,18 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
     """One pass; its outcome counts the edges backfilled, the decisions retired, deleted
     and kept, the decision makers emptied, and the namespaces reached. A candidate page
     cut at its bound or a stop at the deadline share marks the pass behind; purges waiting
-    on a mutation do not."""
+    on a mutation do not. The pass has no caller: each write judges its peers as no
+    principal (`label_scope.peers_judged_as`), and reads the decision's own row, held to
+    its hash, as it would outside."""
     from server.workers.registry import pass_deadline_seconds
 
     global _first_pass_at
     if _first_pass_at is None:
         _first_pass_at = time.time()
-    with record_pass(worker) as rec:
+    with (
+        record_pass(worker) as rec,
+        label_scope.peers_judged_as(namespace_labels.unattended_loader()),
+    ):
         started = time.monotonic()
         deadline = pass_deadline_seconds(worker)
         refused = await org_registry.work_refused()

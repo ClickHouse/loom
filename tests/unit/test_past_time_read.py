@@ -2908,9 +2908,7 @@ def test_the_reduction_under_a_people_tag_filter_keeps_no_key_that_is_ever_high(
         assert _WRITTEN_BY_THE_BOUND in same_form and "ever_high" not in same_form
         assert named == same_form.replace(
             "AS counted_rows", "AS counted_rows, max(sensitivity = 'high') AS ever_high"
-        ).replace(_WRITTEN_BY_THE_BOUND, "").replace(
-            "HAVING counted_rows > 0 AND (", "HAVING counted_rows > 0 AND NOT ever_high AND ("
-        )
+        ).replace(_WRITTEN_BY_THE_BOUND, "").replace(" ) GROUP BY", " AND NOT ever_high ) GROUP BY")
         assert named.count("ever_high") == 2
     assert "ever_high" not in plain
 

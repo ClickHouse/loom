@@ -129,10 +129,10 @@ def _live(spec: BaseSpec) -> str:
 
 def _indexable(spec: BaseSpec) -> str:
     """The live heads of the build's width: the rows a build copies. One head per key:
-    FINAL leaves a key's head alone."""
+    FINAL leaves a key's head alone. The width test reads the size subcolumn, not the
+    vector."""
     return (
-        f"{_live(spec)} AND embedding_dim = {{dim:UInt16}} "
-        f"AND length({spec.column}) = {{dim:UInt16}}"
+        f"{_live(spec)} AND embedding_dim = {{dim:UInt16}} AND {spec.column}.size0 = {{dim:UInt16}}"
     )
 
 

@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, request_work
 from server.core.ch import decision_settings
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client
@@ -124,9 +124,12 @@ def _end(org: str, namespace: str, r: Mapping[str, Any]) -> LinkEnd:
 
 async def _filled(sql: str, params: dict[str, Any], org: str, namespace: str) -> str:
     """`sql` with the label scope's condition of `namespace` at each of its places, `org`
-    and every value of the condition bound in `params`."""
+    and every value of the condition bound in `params`. The statement scans the namespace
+    by its names, so the request's store figures are held back by the scope
+    (`request_work.decided_scope`) before it is built."""
     params["org"] = org
-    return await label_scope.filled(sql, params, org=org, targets=[namespace])
+    label = await request_work.decided_scope(org, [namespace])
+    return label_scope.fill(sql, label, params)
 
 
 _BACKFILL: Final = (
