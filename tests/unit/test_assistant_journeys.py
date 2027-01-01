@@ -35,7 +35,9 @@ from server.auth.jwt import mint_token, verify_token
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import doc_sets
 from server.insights.domain import report
+from server.knowledge.app import doc_set_resolve
 from server.llm import agent as models
+from server.observability.event_args import text_digest
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -365,7 +367,9 @@ BY_MONTH = (
     "ARRAY JOIN tags AS tag WHERE tag IN ('billing', 'login') GROUP BY tag, month "
     "ORDER BY month, tag"
 )
-# Each ticket counts under the first symptom set that holds it.
+# Each ticket counts under the first symptom set that holds it. Each symptom set takes the
+# tickets set's filters, so its cap is spent on tickets alone; the recording cuts only the
+# tickets set, so every count is at least the one shown.
 BY_SYMPTOM = (
     "SELECT multiIf(source_uri IN docs_timeout, 'timeout', source_uri IN docs_crash, 'crash', "
     "source_uri IN docs_slow, 'slow', 'other') AS symptom, toStartOfMonth(dated_at) AS month, "
@@ -373,7 +377,7 @@ BY_SYMPTOM = (
 )
 SYMPTOMS = {
     "tickets": {"tags": ["ticket"]},
-    **{name: {"query": name} for name in ("crash", "slow", "timeout")},
+    **{name: {"query": name, "tags": ["ticket"]} for name in ("crash", "slow", "timeout")},
 }
 FILTERED = "SELECT count() AS n FROM docs_billing"
 BILLING = {"billing": {"tags": ["billing"]}}
@@ -387,18 +391,29 @@ RECORDED_QUERIES: dict[str, tuple[dict[str, Any] | None, str]] = {
 
 
 def _query_answer(args: dict[str, Any]) -> dict[str, Any]:
-    return _recorded("insights.query", RECORDED_QUERIES[args["sql"]][1])
+    sets, name = RECORDED_QUERIES[args["sql"]]
+    assert args.get("doc_sets") == sets
+    return _recorded("insights.query", name)
 
 
 @pytest.mark.parametrize("sql", list(RECORDED_QUERIES), ids=lambda sql: RECORDED_QUERIES[sql][1])
 def test_every_statement_the_journey_sends_is_one_insights_query_reads(sql: str) -> None:
     """The journey answers insights.query from recordings, so a statement the op refuses
-    would pass there unseen: each one parses as a report and names exactly the document
-    sets sent with it, the checks the op makes before it reads anything."""
-    sets, _ = RECORDED_QUERIES[sql]
+    would pass there unseen. Each one passes the checks the op makes before it reads
+    anything: it parses as a report, names exactly the document sets sent with it, and
+    each set's own fields pass. Its recording reports the statement, the digest and the
+    columns the op answers for it."""
+    sets, name = RECORDED_QUERIES[sql]
     plan = report.parse(sql)
-    query = InsightsQueryInput(org=ORG, namespace=NS, sql=sql, doc_sets=sets)
-    assert list(doc_sets.checked(query, plan)) == sorted(sets or {})
+    specs = doc_sets.checked(
+        InsightsQueryInput(org=ORG, namespace=NS, sql=sql, doc_sets=sets), plan
+    )
+    asyncio.run(doc_set_resolve.check(ORG, NS, specs))
+    recorded = _recorded("insights.query", name)
+    statement = doc_sets.statement_of(sql, specs)
+    assert recorded["statement"] == (statement if specs else "")
+    assert recorded["sql_digest"] == text_digest(statement)
+    assert [c["name"] for c in recorded["columns"]] == [f.label() for f in plan.fields]
 
 
 def test_an_aggregate_over_document_sets_is_charted_from_its_receipt(
@@ -441,7 +456,7 @@ def test_an_aggregate_over_document_sets_is_charted_from_its_receipt(
     assert {"tags", "dated_at"} <= {c["name"] for c in table["columns"]}
     kept_rows, kept_digest = by_month["rows"], by_month["sql_digest"]
     cut = [s["name"] for s in by_symptom["doc_sets"] if s["truncated"]]
-    assert cut == ["timeout"] and by_symptom["coverage"]["complete"] is False
+    assert cut == ["tickets"] and by_symptom["coverage"]["complete"] is False
     (set_read,) = filtered["doc_sets"]
     assert filtered["rows"] == [[set_read["documents"]]]
 
