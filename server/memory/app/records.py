@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
@@ -22,7 +22,7 @@ from pydantic import ValidationError as PydanticValidationError
 from server.auth import reach
 from server.core import audit_label, label_scope, pg, pg_lease, request_work
 from server.core.ch import caller_shaped, decision_reads, get_client, own_write_reads
-from server.core.datetimes import as_aware_utc, naive_utc_now, utc_now
+from server.core.datetimes import naive_utc_now, utc_now
 from server.core.errors import (
     AuthInsufficientError,
     OverloadedError,
@@ -1915,7 +1915,7 @@ async def copy_records(
     to_namespace: str,
     to_key: str,
     set_keys: Mapping[str, Any],
-    since: int | None = None,
+    drop: Collection[str] = (),
 ) -> int:
     """Copy every decision record the extractor holds at `memory_key` of `from_namespace`
     into `to_namespace` at `to_key`, each with its record id, status, validity and label,
@@ -1924,14 +1924,12 @@ async def copy_records(
     two stores of its collection), a stored value its field refuses carried as a rewrite
     carries one (`_restamped_fields`). A record the target holds at a version above the
     source's, a copy drawn after the source's last write of it, is left as it is, so a
-    repeat copies only what an earlier call did not and what the source wrote since. With
-    `since`, the stamp before the copy an earlier call landed, a record the target lacks is
-    copied only when the source first wrote it since (`_first_written_since`): one the
-    source held then was in the target once that copy landed, and a write there, such as a
-    redaction, deleted it since. Under
-    the Postgres authority the record locks of the key in the source and of `to_key` in the
-    target are taken and the source's head copied as the target's in that transaction, and
-    the copies go to ClickHouse through a held `record.publish` job
+    repeat copies only what an earlier call did not and what the source wrote since. The
+    records of `drop` are not copied: those of the versions a redaction of an earlier copy
+    in the target scrubbed, which it deleted there. Under the Postgres authority the record
+    locks of the key in the source and of `to_key` in the target are taken and the source's
+    head copied as the target's in that transaction, and the copies go to ClickHouse
+    through a held `record.publish` job
     (`pg_records.copy_heads`). OverloadedError while ClickHouse lacks a record of the
     source's key the authority holds (a job still owes it a row, or the authority's head is
     a record it does not hold) or the head moved since the read; CopyRefused when the target
@@ -1951,8 +1949,7 @@ async def copy_records(
     todo = {
         rid: held
         for rid, held in stored.items()
-        if there.get(rid, 0) < held.version
-        and (since is None or rid in there or _first_written_since(held, since))
+        if there.get(rid, 0) < held.version and rid not in drop
     }
     if not todo:
         return 0
@@ -2013,16 +2010,6 @@ async def copy_records(
             list(rows.values()), [f for rid in sorted(field_rows) for f in field_rows[rid]]
         )
     return len(rows)
-
-
-def _first_written_since(held: record_rewrites.StoredRecord, since: int) -> bool:
-    """Whether the source first wrote the record `held` since the stamp `since`: at a
-    version above it, and created no earlier than the stamp's second. A rewrite keeps a
-    record's creation time, so a record created before the stamp that the source restamped
-    since is not; one whose creation time cannot be read is not either."""
-    created = as_aware_utc(held.row.get("created_at"))
-    floor = datetime.fromtimestamp(since // 1_000_000_000, UTC)
-    return held.version > since and created is not None and created >= floor
 
 
 async def check_copy(

@@ -14,7 +14,7 @@ import contextlib
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,7 +31,9 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision, decision_lineage, decision_moves, decision_purge, records
 from server.memory.domain.change_requests import AskLabel
 from server.memory.domain.decision_lineage_links import ScopeLink, merged
+from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT, SUPPORTING_STATES, LineageEdge
+from server.memory.domain.redaction_lineage import RecordStamp, statement_hashes
 from server.memory.store import decision_moves as move_store
 from server.memory.store.redaction import Version
 from server.observability import audit
@@ -52,6 +54,9 @@ OTHER_ID = "44444444-4444-4444-8444-444444444444"
 # The decision's key held another memory id before: its versions copy with the decision's.
 EARLIER_INCARNATION = "66666666-6666-4666-8666-666666666666"
 KEY = "decision:0123456789abcdef~0123456789abcdef"
+# The decision's records: the head's and a superseded one.
+_RID = "22222222-2222-4222-8222-222222222222"
+_OLD = "33333333-3333-4333-8333-333333333333"
 OTHER_KEY = "decision:fedcba9876543210~0123456789abcdef"
 LINK = ScopeLink("restates", "decision:docs/decision:fedcba9876543210")
 FOREVER = float("inf")
@@ -66,6 +71,7 @@ BETWEEN, DURING = 120, 350
 # The copies the world fixture stands in for, for a test that runs one of them.
 _COPY_RECORDS = records.copy_records
 _COPY_ROWS = move_store.copy_rows
+_SUGGESTED_INPUTS = move_store.suggested_inputs
 
 
 def _row(key: str = KEY, **over: Any) -> SimpleNamespace:
@@ -92,26 +98,53 @@ def _row(key: str = KEY, **over: Any) -> SimpleNamespace:
     return SimpleNamespace(**(base | over))
 
 
-def _document(model: str, version: int) -> dict[str, Any]:
-    """A search document of the key, under `model`, at `version`."""
-    return {"scope": "private", "embedding_model": model, "version": version}
+# The record JSON of the decision's head and of an earlier version, and the content hash of
+# the memory row written from each (`redaction_lineage.statement_hashes`), by which a
+# redaction pairs a record with its version; the content hash of the key's first version.
+_NOW_JSON = '{"outcome": "x", "scope": "ch-1", "origin_item": "page-1"}'
+_EARLIER_JSON = '{"outcome": "w", "scope": "ch-1", "origin_item": "page-1"}'
+NOW = min(statement_hashes(_NOW_JSON, SCHEMA_NAME))
+EARLIER = min(statement_hashes(_EARLIER_JSON, SCHEMA_NAME))
+FIRST = "f" * 64
 
 
-def _chunk(index: int, text: str, created: datetime, *, tombstoned: bool = False) -> dict:
-    """A chunk of the key's long value at `index` holding `text`, created at `created`."""
-    gone = created if tombstoned else None
+def _document(model: str, version: int, sha: str = NOW, excerpt: str = "x") -> dict[str, Any]:
+    """A search document of the key, under `model`, at `version` (that of the memory version
+    it was embedded from, or one above it for a re-embedding), holding the text of content
+    hash `sha`, its excerpt `excerpt`."""
+    return {
+        "scope": "private",
+        "embedding_model": model,
+        "version": version,
+        "content_sha256": sha,
+        "content_excerpt": excerpt,
+    }
+
+
+def _chunk(index: int, text: str, created: datetime, *, tombstoned: datetime | None = None) -> dict:
+    """A chunk of the key's long value at `index` holding `text`, created at `created` and
+    tombstoned at `tombstoned`, which keeps its creation time (`set_chunks`)."""
     return {
         "chunk_index": index,
         "content_sha256": text,
         "created_at": created,
-        "tombstoned_at": gone,
+        "tombstoned_at": tombstoned,
     }
 
 
-def _proposal(proposal_id: str, version: int, state: str = "pending") -> dict[str, Any]:
-    """A proposal of the key at `version`, whose record JSON names a list origin."""
+def _proposal(
+    proposal_id: str, version: int, state: str = "pending", base: str = ""
+) -> dict[str, Any]:
+    """A proposal of the key at `version`, built on the record `base`, whose record JSON
+    names a list origin."""
     record = '{"scope": "ch-1", "outcome": "x"}'
-    return {"proposal_id": proposal_id, "version": version, "state": state, "record_json": record}
+    return {
+        "proposal_id": proposal_id,
+        "version": version,
+        "state": state,
+        "record_json": record,
+        "base_record_id": base,
+    }
 
 
 def _landed(held: list[dict[str, Any]], rows: list[dict[str, Any]], *cols: str) -> list[dict]:
@@ -249,6 +282,18 @@ class _World:
     proposals: dict[str, list[dict[str, Any]]] = field(
         default_factory=lambda: {MIRROR: [_proposal("p-1", 42)], COLLECTION: []}
     )
+    # The versions of the key the collection holds, each with its content hash and whether
+    # it deletes the key or a redaction scrubbed it; the source's records, as a redaction
+    # pairs them with their versions; the values the collection's code links hold a
+    # suggestion from; and the chunks of the source head's value.
+    target_history: list[Version] = field(default_factory=list)
+    source_stamps: list[RecordStamp] = field(default_factory=list)
+    suggested: set[str] = field(default_factory=set)
+    value_chunks: frozenset[tuple[int, str]] = frozenset()
+    # What each copy of the records was told to leave out, and each copy of the keyed rows
+    # which values a copied code link keeps its suggestion from (None for every one).
+    dropped: list[set[str]] = field(default_factory=list)
+    links_kept_from: list[set[str] | None] = field(default_factory=list)
 
 
 class _Control:
@@ -350,6 +395,7 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
         w.log.append(("records", memory_key, kw["from_namespace"], kw["to_namespace"]))
         w.written.append(("records", kw["to_key"]))
         w.log.append(("set_keys", dict(kw["set_keys"])))
+        w.dropped.append(set(kw.get("drop", ())))
         w.records_there = True
         return 2
 
@@ -407,6 +453,8 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
     async def copy_rows(org: str, memory_key: str, ids: Any, **kw: Any) -> list[str]:
         w.log.append(("rows", sorted(ids), kw["to_namespace"]))
         w.written.append(("rows", kw["to_key"]))
+        kept = kw.get("suggested")
+        w.links_kept_from.append(None if kept is None else set(kept))
         w.asks[MIRROR] |= w.filed_before_copy
         w.filed_before_copy = {}
         return list(w.short)
@@ -563,6 +611,21 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
     async def no_sleep(_: float) -> None:
         return None
 
+    async def key_versions(key: Any, memory_ids: Any) -> list[Version]:
+        assert key[:2] == (ORG, COLLECTION) and ID in memory_ids
+        return list(w.target_history)
+
+    async def kind_records(key: Any, schemas: Any) -> list[RecordStamp]:
+        assert key[:2] == (ORG, MIRROR) and list(schemas) == [SCHEMA_NAME]
+        return list(w.source_stamps)
+
+    async def suggested_inputs(org: str, namespace: str, ids: Any) -> set[str]:
+        assert namespace == COLLECTION
+        return set(w.suggested)
+
+    def value_chunks(head: Any, rows: Any) -> frozenset[tuple[int, str]]:
+        return w.value_chunks
+
     async def set_edge_state(edges: list[LineageEdge], **kw: Any) -> int:
         w.log.append(("edges", kw["state"], sorted({str(e.memory_id) for e in edges})))
         return len(edges) - int(w.edges_rewritten)
@@ -620,6 +683,10 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
     monkeypatch.setattr(m.decision_sources, "edges_of_decisions", edges_of)
     monkeypatch.setattr(m.decision_sources, "set_edge_state", set_edge_state)
     monkeypatch.setattr(m.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(m, "key_versions", key_versions)
+    monkeypatch.setattr(m, "kind_records", kind_records)
+    monkeypatch.setattr(m.store, "suggested_inputs", suggested_inputs)
+    monkeypatch.setattr(m, "_value_chunks", value_chunks)
     return w
 
 
@@ -1470,10 +1537,16 @@ def test_a_repeat_over_a_landed_copy_that_stops_carries_an_ask_filed_on_it_back(
     assert world.control.keys == {}
 
 
-# The second the moves' stamps fall in (`STAMP`, a reading of the wall clock in
-# nanoseconds), and the next one.
-STAMP_SECOND = datetime.fromtimestamp(STAMP // 1_000_000_000, UTC)
-NEXT_SECOND = STAMP_SECOND + timedelta(seconds=1)
+# The repeat tests over a copy a redaction in the collection changed since it landed.
+# When the value's chunks were written, and when a later write tombstoned the earlier ones.
+WRITTEN = datetime(2026, 3, 1, 9, 0, 0, tzinfo=UTC)
+LATER = datetime(2026, 3, 2, 9, 0, 0, tzinfo=UTC)
+# The source's records of the decision, as a redaction pairs them with their versions:
+# the earlier version's and the head's.
+_STAMPS = [
+    RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME),
+    RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME),
+]
 
 
 def _held(world: _World, kind: str, *cols: str) -> list[tuple[Any, ...]]:
@@ -1487,6 +1560,19 @@ def _redact(world: _World, kind: str, col: str, value: Any) -> None:
     held[COLLECTION] = [r for r in held[COLLECTION] if r[col] != value]
 
 
+def _earlier_redacted(world: _World) -> None:
+    """A redaction of the copy's earlier version 41 in the collection, which takes no lease:
+    the version keeps its content hash, scrubbed, and the head, version 42, stays live."""
+    world.head = _row(content_sha256=NOW)
+    world.there = _row(namespace=COLLECTION, content_sha256=NOW)
+    world.target_history = [
+        Version(40, FIRST),
+        Version(41, EARLIER, redacted=True),
+        Version(42, NOW),
+    ]
+    world.source_stamps = list(_STAMPS)
+
+
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 def test_a_repeat_over_a_landed_copy_does_not_bring_back_a_proposal_a_redaction_there_deleted(
     world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
@@ -1498,13 +1584,17 @@ def test_a_repeat_over_a_landed_copy_does_not_bring_back_a_proposal_a_redaction_
     stated. Fails when the next assignment's move, over that landed copy, writes the
     deleted proposal again from the source, where it still stands, or leaves out the new
     one or the declined state of the one the collection holds."""
-    world.proposals[MIRROR] = [_proposal("p-earlier", 41), _proposal("p-open", 50)]
+    world.proposals[MIRROR] = [
+        _proposal("p-earlier", 41, base=_OLD),
+        _proposal("p-open", 50, base=_RID),
+    ]
     _left_purging(world, monkeypatch, authority)
+    _earlier_redacted(world)
     _redact(world, "proposals", "proposal_id", "p-earlier")
     world.proposals[MIRROR] = [
-        _proposal("p-earlier", 41),
-        _proposal("p-open", 51, "declined"),
-        _proposal("p-since", AFTER),
+        _proposal("p-earlier", 41, base=_OLD),
+        _proposal("p-open", 51, "declined", base=_RID),
+        _proposal("p-since", AFTER, base=_RID),
     ]
     assert _move() == decision_moves.Moved(KEY, "")
     assert _held(world, "proposals", "proposal_id", "version", "state") == [
@@ -1519,35 +1609,48 @@ def test_a_repeat_over_a_landed_copy_does_not_bring_back_search_rows_a_redaction
 ) -> None:
     """A key left `purging` with the source's head standing, and a redaction of an earlier
     version of the copy in the collection, which takes no lease, then deleted the rows that
-    hold its text: its search document, under the model it was embedded with then, and its
-    chunk, tombstoned since the value changed. At the source the value has since been
-    embedded under another model, and a later value's write tombstoned the chunk the
-    collection serves and wrote another. Fails when the next assignment's move, over that
-    landed copy, writes the deleted rows again from the source, where they still stand, or
-    leaves out the search document or chunk written since, or the tombstone of the chunk
-    the collection holds."""
-    world.documents[MIRROR] = [_document("m-old", 41), _document("m", 42)]
+    do not hold the live head's text: its search document, under the model it was embedded
+    with then, the first version's, and its chunk, which the head's write tombstoned,
+    keeping its creation time. At the source the head's value has since been embedded
+    under another model, at the memory version + 1 a re-embedding writes, its stub document
+    written in full at the stub's own version, as the after-answer step writes it, a
+    fence and a document with no content hash written, and a chunk of the head's value
+    written. Fails when the next assignment's move, over that landed copy, writes the
+    deleted rows again from the source, where they still stand, or a document that names
+    no text, or leaves out the fence, a search document or chunk of the head's value the
+    collection lacks, or the full document over its stub."""
+    world.documents[MIRROR] = [
+        _document("m-first", 40, FIRST),
+        _document("m-old", 41, EARLIER),
+        _document("m", 42, excerpt="stub"),
+    ]
     world.chunks[MIRROR] = [
-        _chunk(0, "earlier text", STAMP_SECOND, tombstoned=True),
-        _chunk(1, "text now", STAMP_SECOND),
+        _chunk(0, "earlier text", WRITTEN, tombstoned=LATER),
+        _chunk(0, "text now", LATER),
     ]
     _left_purging(world, monkeypatch, authority)
-    _redact(world, "documents", "embedding_model", "m-old")
+    _earlier_redacted(world)
+    for model in ("m-first", "m-old"):
+        _redact(world, "documents", "embedding_model", model)
     _redact(world, "chunks", "content_sha256", "earlier text")
-    world.documents[MIRROR].append(_document("m-new", AFTER))
-    world.chunks[MIRROR] = [
-        _chunk(0, "earlier text", STAMP_SECOND, tombstoned=True),
-        _chunk(1, "text now", NEXT_SECOND, tombstoned=True),
-        _chunk(2, "text since", NEXT_SECOND),
+    world.documents[MIRROR] = [
+        _document("m-first", 40, FIRST),
+        _document("m-old", 41, EARLIER),
+        _document("m", 42, excerpt="in full"),
+        _document("m-new", 43),
+        _document("m-fence", 42, "", excerpt=""),
+        _document("m-bare", 42, "", excerpt="bare"),
     ]
+    world.chunks[MIRROR].append(_chunk(1, "more text now", LATER))
+    world.value_chunks = frozenset({(0, "text now"), (1, "more text now")})
     assert _move() == decision_moves.Moved(KEY, "")
     held = (
-        _held(world, "documents", "embedding_model", "version"),
-        _held(world, "chunks", "content_sha256", "tombstoned_at"),
+        _held(world, "documents", "embedding_model", "version", "content_excerpt"),
+        _held(world, "chunks", "chunk_index", "content_sha256", "tombstoned_at"),
     )
     assert held == (
-        [("m", 42), ("m-new", AFTER)],
-        [("text now", NEXT_SECOND), ("text since", None)],
+        [("m", 42, "in full"), ("m-fence", 42, ""), ("m-new", 43, "x")],
+        [(0, "text now", None), (1, "more text now", None)],
     )
 
 
@@ -1558,20 +1661,83 @@ def test_a_repeat_over_a_landed_copy_does_not_bring_back_a_record_a_redaction_th
     version of the copy in the collection, which takes no lease, then deleted that
     version's record (`redaction.kind_record_scrubs`) and kept the head's. Fails when the
     next assignment's move, over that landed copy, copies the deleted record again from the
-    source, where it still stands: the collection lacks it, which a copy with no stamp takes
-    for a record an earlier call did not write."""
+    source, where it still stands: the collection lacks it, which a copy takes for a record
+    an earlier call did not write."""
     monkeypatch.setattr(records, "copy_records", _COPY_RECORDS)
     _left_purging(world, monkeypatch, "clickhouse")
     copied = {str(r["record_id"]): int(r["version"]) for r in held.inserted}
     assert sorted(copied) == sorted([_RID, _OLD])
+    _earlier_redacted(world)
     world.records_there = True
     held.there, held.inserted = {_RID: copied[_RID]}, []
     assert _move() == decision_moves.Moved(KEY, "")
     assert held.inserted == []
 
 
-def _link(path: str, suggestion: str, version: int) -> dict[str, Any]:
-    """The decision's code link to `path` in the mirror, holding `suggestion`."""
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_repeat_over_a_copy_a_redaction_there_took_every_record_of_brings_nothing_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A key left `purging` with the source's head standing, and a person then deleted the
+    copy in the collection and redacted its text, which takes no lease: the redaction of
+    the newest text scrubbed that version and the tombstone that copies it, and deleted
+    the decision's one record, the proposal built on it, its search document, its chunks
+    and every change request, and blanked its code links' suggestions. Fails when the next
+    assignment's move reads the copy, which holds no record, as one stopped before its
+    records and copies it whole again from the source, where everything still stands:
+    the move keeps the stamp the earlier one stored, as over any landed copy, and writes
+    back none of what the redaction removed."""
+    world.source_stamps = [RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME)]
+    world.head = _row(content_sha256=NOW)
+    world.proposals[MIRROR] = [_proposal("p-1", 42, base=_RID)]
+    world.chunks[MIRROR] = [_chunk(0, "text now", WRITTEN)]
+    world.value_chunks = frozenset({(0, "text now")})
+    _left_purging(world, monkeypatch, authority)
+    world.there = _row(namespace=COLLECTION, version=43, content_sha256=NOW, tombstoned_at=LATER)
+    world.target_history = [
+        Version(40, FIRST),
+        Version(41, EARLIER),
+        Version(42, NOW, redacted=True),
+        Version(43, NOW, tombstoned=True, redacted=True),
+    ]
+    world.records_there = False
+    for kind in ("documents", "chunks", "proposals"):
+        getattr(world, kind)[COLLECTION] = []
+    world.redacted[COLLECTION], world.asks[COLLECTION] = set(world.asks[COLLECTION]), {}
+    assert _move() == decision_moves.Moved(KEY, "")
+    there = (world.documents, world.chunks, world.proposals, world.asks)
+    assert [held[COLLECTION] for held in there] == [[], [], [], {}]
+    assert (world.dropped[-1], world.links_kept_from[-1]) == ({_RID}, set())
+    assert world.control.keys == {}
+
+
+def test_a_repeat_after_a_carry_raised_the_stamp_copies_what_the_source_wrote_before_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move whose purge carried an ask filed after its copy, which raised the key's stamp,
+    and then found the source's deletes unconfirmed until its time ran out, leaving the key
+    `purging` with the source's head standing; the source's value was embedded again under
+    another model after the copy and before the carry's stamp, a write that takes no lease.
+    Fails when the next assignment's move, over that landed copy, leaves out the search
+    document the collection lacks, as a copy bounded by the carry's stamp would: the carry
+    copied change requests alone."""
+    world.filed_after_copy = {MIRROR: {"asked after"}}
+    world.confirmed_after = 99
+    with monkeypatch.context() as patch:
+        patch.setattr(decision_moves, "PURGE_WAIT_S", 0.45)
+        assert _move() == decision_moves.Moved(KEY, "purging")
+    assert [v.body for v in world.control.keys.values()] == [
+        {"from": MIRROR, "since": STAMP, "raised": {MIRROR: RAISED}}
+    ]
+    world.there, world.confirmed_after = _row(namespace=COLLECTION), 0
+    world.documents[MIRROR].append(_document("m-new", 43))
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert _held(world, "documents", "embedding_model", "version") == [("m", 42), ("m-new", 43)]
+
+
+def _link(path: str, suggestion: str, version: int, inputs: str) -> dict[str, Any]:
+    """The decision's code link to `path` in the mirror, made from the value `inputs` names
+    and holding `suggestion`."""
     return {
         "org": ORG,
         "code_namespace": "repo",
@@ -1582,7 +1748,9 @@ def _link(path: str, suggestion: str, version: int) -> dict[str, Any]:
         "memory_key": KEY,
         "agent": EXTRACTOR_AGENT,
         "state": "fresh",
+        "inputs_hash": inputs,
         "suggestion": suggestion,
+        "judged_hash": "judged" if suggestion else "",
         "version": version,
     }
 
@@ -1592,12 +1760,14 @@ def test_a_repeat_over_a_landed_copy_does_not_bring_back_a_code_link_suggestion_
     world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A key left `purging` with the source's head standing, and a redaction of an earlier
-    version of the copy in the collection, which takes no lease, then blanked the
-    suggestion of the code link made from that version's value in place, at the link's
-    version (`redaction.key_derivative_scrubs`); the source has since written another
-    link. Fails, on clickhouse-local, when the next assignment's move, over that landed
-    copy, copies the source's link again at that version, which the table serves over the
-    blanked one, or leaves out the link written since."""
+    version of the copy in the collection, which takes no lease, then blanked in place, at
+    the link's version, the suggestion of the code link made from that version's value,
+    and kept the one made from the head's (`redaction.key_derivative_scrubs`). The source
+    has since updated the first link at its version + 1, keeping its suggestion, and made
+    another link from the head's value. Fails, on clickhouse-local, when the next
+    assignment's move, over that landed copy, writes the first link's suggestion back, at
+    its version, which the table serves over the blanked row, or at the version above it,
+    or leaves out a suggestion made from the head's value."""
     tables = (
         "memory_code_links",
         "memory_event_refs",
@@ -1609,28 +1779,46 @@ def test_a_repeat_over_a_landed_copy_does_not_bring_back_a_code_link_suggestion_
         "decision_reviews",
     )
     ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
-    asyncio.run(ch.insert("loom.memory_code_links", [_link("a.py", "earlier rewrite", 10)]))
+    links = [
+        _link("a.py", "earlier rewrite", 10, "inputs-41"),
+        _link("b.py", "rewrite now", 10, "inputs-42"),
+    ]
+    asyncio.run(ch.insert("loom.memory_code_links", links))
 
     async def copy_rows(org: str, memory_key: str, ids: Any, **kw: Any) -> list[str]:
         await _COPY_ROWS(org, memory_key, ids, ch=ch, **kw)
         return []  # clickhouse-local answers no written rows to count
 
+    async def suggested_inputs(org: str, namespace: str, ids: Any) -> set[str]:
+        return await _SUGGESTED_INPUTS(org, namespace, ids, ch=ch)
+
     monkeypatch.setattr(move_store, "copy_rows", copy_rows)
     _left_purging(world, monkeypatch, "clickhouse")
+    _earlier_redacted(world)
+    monkeypatch.setattr(move_store, "suggested_inputs", suggested_inputs)
     blank = (
-        "ALTER TABLE loom.memory_code_links UPDATE suggestion = '' WHERE namespace = {ns:String}"
+        "ALTER TABLE loom.memory_code_links UPDATE suggestion = '', judged_hash = ''"
+        " WHERE namespace = {ns:String} AND inputs_hash = 'inputs-41'"
     )
     asyncio.run(ch.execute(f"{blank} SETTINGS mutations_sync = 2", {"ns": COLLECTION}))
-    asyncio.run(ch.insert("loom.memory_code_links", [_link("b.py", "rewrite since", AFTER)]))
+    since = [
+        _link("a.py", "earlier rewrite", 11, "inputs-41"),
+        _link("c.py", "rewrite since", AFTER, "inputs-42"),
+    ]
+    asyncio.run(ch.insert("loom.memory_code_links", since))
     assert _move() == decision_moves.Moved(KEY, "")
     held = asyncio.run(
         ch.query_all(
-            "SELECT path, suggestion FROM loom.memory_code_links FINAL"
+            "SELECT path, suggestion, judged_hash FROM loom.memory_code_links FINAL"
             " WHERE namespace = {ns:String} ORDER BY path",
             {"ns": COLLECTION},
         )
     )
-    assert [(r["path"], r["suggestion"]) for r in held] == [("a.py", ""), ("b.py", "rewrite since")]
+    assert [(r["path"], r["suggestion"], r["judged_hash"]) for r in held] == [
+        ("a.py", "", ""),
+        ("b.py", "rewrite now", "judged"),
+        ("c.py", "rewrite since", "judged"),
+    ]
 
 
 @pytest.mark.parametrize(("authority", "left"), [("clickhouse", "busy"), ("postgres", "purging")])
@@ -3169,7 +3357,7 @@ def test_every_copy_filters_its_rows_in_an_inner_query() -> None:
     for copy in (
         *move_store._BY_KEY,
         *move_store._BY_IDS,
-        move_store._CODE_LINKS_SINCE,
+        move_store._CODE_LINKS_BLANKED,
         move_store._ASKS,
         move_store._ASKS_SINCE,
         move_store._REVIEWS,
@@ -3225,7 +3413,7 @@ def test_every_copy_writes_the_key_it_is_sent() -> None:
     for copy in (
         *move_store._BY_KEY,
         *move_store._BY_IDS,
-        move_store._CODE_LINKS_SINCE,
+        move_store._CODE_LINKS_BLANKED,
         move_store._ASKS,
         move_store._ASKS_SINCE,
         move_store._REVIEWS,
@@ -3277,8 +3465,6 @@ def test_a_sources_decisions_in_its_mirror_are_read_by_its_id() -> None:
     ]
 
 
-_RID = "22222222-2222-4222-8222-222222222222"
-_OLD = "33333333-3333-4333-8333-333333333333"
 _FIELDS = {
     name: {"field_name": name, "field_type": "string"}
     for name in ("outcome", "scope", "origin_item")
@@ -3287,14 +3473,11 @@ _FIELDS = {
 
 @dataclass
 class _Records:
-    """The source's records of the key (each at version 5 but those `versions` names, and
-    created when `created` says), what the target holds (record id -> version) and
-    receives, and under Postgres the authority's heads, the rows its jobs owe ClickHouse
-    and the rows each copy of the heads was sent."""
+    """The source's records of the key (each at version 5), what the target holds (record
+    id -> version) and receives, and under Postgres the authority's heads, the rows its
+    jobs owe ClickHouse and the rows each copy of the heads was sent."""
 
     ids: list[str] = field(default_factory=lambda: sorted([_RID, _OLD]))
-    versions: dict[str, int] = field(default_factory=dict)
-    created: dict[str, datetime] = field(default_factory=dict)
     heads_copied: list[list[str]] = field(default_factory=list)
     there: dict[str, int] = field(default_factory=dict)
     active_there: set[str] = field(default_factory=set)
@@ -3333,7 +3516,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
         out = {
             rid: record_rewrites.StoredRecord(
                 status,
-                state.versions.get(rid, 5),
+                5,
                 {
                     "record_id": rid,
                     "org": ORG,
@@ -3343,11 +3526,10 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
                     "memory_id": ID,
                     "record_json": text,
                     "status": status,
-                    "version": state.versions.get(rid, 5),
+                    "version": 5,
                     "label_set_id": 0,
                     "reach_removed": [],
-                }
-                | ({"created_at": state.created[rid]} if rid in state.created else {}),
+                },
             )
             for rid, (status, text) in rows.items()
             if rid in wanted
@@ -3461,46 +3643,15 @@ def test_a_record_the_source_wrote_since_its_copy_is_copied_again(held: _Records
     assert str(row["record_id"]) == _RID and row["version"] > 5
 
 
-# A move's stamp, a reading of the wall clock in nanoseconds, and the second it falls in.
-_SINCE = 1_800_000_000_500_000_000
-_SINCE_SECOND = datetime.fromtimestamp(_SINCE // 1_000_000_000, UTC)
-
-
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
-@pytest.mark.parametrize(
-    ("versions", "created", "copied"),
-    [
-        # The superseded record, which a redaction in the target deleted, as the copy that
-        # landed read it.
-        ({}, {}, []),
-        # Restamped by the source since, created before the stamp's second: a rewrite keeps
-        # a record's creation time.
-        ({_OLD: _SINCE + 10}, {_OLD: _SINCE_SECOND - timedelta(seconds=1)}, []),
-        # Restamped since, its creation time unread.
-        ({_OLD: _SINCE + 10}, {}, []),
-        # Written first since, in the stamp's second or later.
-        ({_OLD: _SINCE + 10}, {_OLD: _SINCE_SECOND}, [_OLD]),
-        # The head's record, which the target holds from the copy that landed, rewritten
-        # by the source since.
-        ({_RID: _SINCE + 20}, {}, [_RID]),
-    ],
-)
-def test_a_copy_over_a_landed_copy_writes_only_the_records_the_source_wrote_since(
-    held: _Records,
-    authority: str,
-    versions: dict[str, int],
-    created: dict[str, datetime],
-    copied: list[str],
+def test_a_copy_leaves_out_the_records_a_redaction_in_the_target_deleted(
+    held: _Records, authority: str
 ) -> None:
-    """The target holds the head's record from the copy an earlier move landed, drawn
-    after the stamp that move stored, and lacks the superseded one, which a redaction there
-    deleted. Fails when a copy bounded by that stamp writes a record the target lacks that
-    the source did not first write since the stamp, one restamped since among them, which
-    brings back the text the redaction deleted; or leaves out one the source first wrote
-    since, or the source's later state of one the target holds; or, under Postgres, sends
-    the authority's copy of the heads another record."""
-    held.pg, held.versions, held.created = authority == "postgres", versions, created
-    held.there = {_RID: _SINCE + 5}
+    """The target lacks the superseded record, which a redaction of its version there
+    deleted. Fails when a copy told to leave that record out (`drop`) writes it, which
+    brings back the text the redaction deleted, or, under Postgres, sends the authority's
+    copy of the heads it; or when it leaves out the head's record the target lacks too."""
+    held.pg = authority == "postgres"
     copy = records.copy_records(
         ORG,
         KEY,
@@ -3508,13 +3659,13 @@ def test_a_copy_over_a_landed_copy_writes_only_the_records_the_source_wrote_sinc
         to_namespace=COLLECTION,
         to_key=KEY,
         set_keys=decision_moves.WIDENED,
-        since=_SINCE,
+        drop={_OLD},
     )
-    assert asyncio.run(copy) == len(copied)
+    assert asyncio.run(copy) == 1
     if held.pg:
-        assert held.heads_copied == ([copied] if copied else [])
+        assert held.heads_copied == [[_RID]]
     else:
-        assert sorted(str(r["record_id"]) for r in held.inserted) == copied
+        assert [str(r["record_id"]) for r in held.inserted] == [_RID]
 
 
 def test_a_target_holding_another_decision_at_the_key_is_refused(held: _Records) -> None:

@@ -64,13 +64,13 @@ none, and a key whose request the target lacks stays `purging`. A move of a key 
 `purging` while the source's head stands, over the copy the earlier move landed, keeps that
 stamp, copies the requests above it alone, as a carry does, and then raises it
 (`_move_stamps`): a request the target lacks at or below it was deleted there since, as a
-redaction of the copy deletes them. Its other copies count from the same stamp
-(`_write_target`): a search document, proposal or code link the target lacks is copied only
-when the source wrote it since, a record only when the source first wrote it since, a
-chunk, which carries no version, only while live and created since, and one the target
-holds takes the source's later state of it, except a code link, whose suggestion a
-redaction blanks in place at the link's version; so nothing a redaction of the copy
-removed comes back. An ask or a person's decision reads the memory's head again and draws
+redaction of the copy deletes them. A copy whose every record went with the versions a
+redaction there scrubbed landed too (`_landing`). Every move's other copies leave out what a
+redaction of a copy in the target removed, by the versions the target holds redacted
+(`_redacted`): the records of those versions and the proposals built on them, the search
+documents and chunks of another text than the target's live head, and the suggestions of
+the code links made from another value than the ones the target's links hold a suggestion
+from. An ask or a person's decision reads the memory's head again and draws
 its version once its write holds its place (`change_requests.suggest`), which the purge's
 delete of the head comes before or waits for, so none lands in the source once the deletes
 ran. A decision's address names the store that holds it and its key, so the purge sends
@@ -89,8 +89,7 @@ none where none is stored: a copy holding one the source lacks is then left.
 Each removal is purged again while it is not confirmed, and one left unconfirmed is found
 again by its rows or its edges. A repeat runs every copy again, each landing on what the
 target holds (the versions and records copy only what it lacks or the source wrote
-since, and over a landed copy every copy only what the source wrote since), so a move
-stopped between its copies and its purge completes with no duplicate;
+since), so a move stopped between its copies and its purge completes with no duplicate;
 a widening also purges a move whose source rows are already gone. A widening starts new
 retires and moves for `SWITCH_BUDGET_S` and leaves the rest to the next assignment.
 """
@@ -101,9 +100,16 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from dataclasses import dataclass, field, replace
 from typing import Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
@@ -112,7 +118,6 @@ from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import control_state, label_scope, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client, own_write_reads
-from server.core.datetimes import as_aware_utc
 from server.core.errors import OverloadedError
 from server.core.hashing import hash_text
 from server.core.naming import shadow_of
@@ -148,6 +153,12 @@ from server.memory.domain.lineage import (
     own_edges,
 )
 from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.redaction_lineage import (
+    RecordStamp,
+    Version,
+    records_of_versions,
+    same_text,
+)
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import (
@@ -158,6 +169,8 @@ from server.memory.store import (
     fetch_version_rows,
     insert_embedding_rows,
     insert_memory_versions,
+    key_versions,
+    kind_records,
     memory_rows_by_identity_keys,
     pg_memory,
 )
@@ -1093,12 +1106,14 @@ async def _remove_strays(
 
 class _Versions(NamedTuple):
     """What a move copies of a decision's memory versions (`_versions_to_copy`): the copy of
-    each version the target lacks, oldest first; the source's newest version; and the
-    memory ids its versions held."""
+    each version the target lacks, oldest first; the source's newest version; the memory
+    ids its versions held; and each version the copy adds, with its content hash and
+    whether it deletes the key."""
 
     rows: list[dict[str, Any]]
     version: int
     ids: set[str]
+    added: list[Version]
 
 
 async def _versions_to_copy(
@@ -1122,6 +1137,7 @@ async def _versions_to_copy(
     )
     ids = {str(r.memory_id) for r in own} | {str(head.memory_id)}
     await require_delivered(org, from_store, memory_key, ids, versions)
+    adds = [row for row in own if int(row.version) not in there]
     copies = [
         build_memory_version_row(
             row,
@@ -1130,10 +1146,13 @@ async def _versions_to_copy(
             source_trace=row.source_trace,
             expire_reason=row.expire_reason,
         )
-        for row in own
-        if int(row.version) not in there
+        for row in adds
     ]
-    return _Versions(copies, max((int(r.version) for r in own), default=0), ids)
+    added = [
+        Version(int(r.version), row_content_sha256(r), tombstoned=r.tombstoned_at is not None)
+        for r in adds
+    ]
+    return _Versions(copies, max((int(r.version) for r in own), default=0), ids, added)
 
 
 async def require_delivered(
@@ -1159,6 +1178,137 @@ async def require_delivered(
         raise OverloadedError("a version of the decision is not in ClickHouse yet")
 
 
+@dataclass(frozen=True, slots=True)
+class _Redacted:
+    """What a redaction of a copy of the decision in the target removed there, which a
+    move's copies leave out (`_redacted`), told by the versions the target holds scrubbed:
+    `any`, whether it holds one; `live`, the content hash of the target's live head once
+    the copy lands ('' for none), whose text a redaction keeps; `records`, the ids of the
+    source's records of the scrubbed versions, which the redaction deleted with them, and
+    the proposals built on them (`redaction_lineage.records_of_versions`); `suggested`, the
+    values the target's code links hold a suggestion from (`store.suggested_inputs`); and
+    `head`, the source's head when its value is the live head's, whose chunks a copy may
+    add."""
+
+    any: bool = False
+    live: str = ""
+    records: frozenset[str] = frozenset()
+    suggested: frozenset[str] = frozenset()
+    head: MemoryRow | None = None
+
+    def documents[R: Mapping[str, Any]](self, rows: Iterable[R]) -> list[R]:
+        """The search documents of `rows` a copy writes: a fence, which holds no text, and
+        each holding the live head's text (its real `content_sha256`, the version it was
+        embedded from). A redaction deletes every other one there, one with no real hash
+        judged by its excerpt, which a copy leaves out too."""
+        return [
+            r for r in rows if _fence(r) or same_text(hash_text(r.get("content_sha256")), self.live)
+        ]
+
+    def chunks[R: Mapping[str, Any]](
+        self, rows: Iterable[R], there: Iterable[Mapping[str, Any]]
+    ) -> list[R]:
+        """The chunks of `rows`, the source's, a copy writes. A chunk names no version, and a
+        redaction deletes every chunk there that is not of the live head's value: so each
+        the target holds at the same index and text (`there`), whose state the source's
+        takes, such as the tombstone a later value's write left, and each live one of the
+        source head's value where that is the live head's (`head`)."""
+        rows = list(rows)
+
+        def place(row: Mapping[str, Any]) -> tuple[int, str]:
+            return int(row["chunk_index"]), hash_text(row["content_sha256"])
+
+        held = {place(r) for r in there}
+        value = frozenset() if self.head is None else _value_chunks(self.head, rows)
+        return [
+            r
+            for r in rows
+            if place(r) in held or (r.get("tombstoned_at") is None and place(r) in value)
+        ]
+
+
+_NOTHING_REDACTED: Final = _Redacted()
+
+
+def _fence(row: Mapping[str, Any]) -> bool:
+    """Whether a search document is a fence: no excerpt, terms or vector, no text at all."""
+    return not (
+        row.get("content_excerpt")
+        or int(row.get("embedding_dim") or 0)
+        or row.get("entities")
+        or row.get("concepts")
+    )
+
+
+def _value_chunks(head: MemoryRow, rows: Iterable[Mapping[str, Any]]) -> frozenset[tuple[int, str]]:
+    """The `(chunk_index, content_sha256)` of each chunk a write of `head`'s value writes at
+    its key, under the chunk rule of this build or an earlier one (`set_chunks`), planned as
+    far as the highest index of `rows`."""
+    from server.memory.app.set_chunks import passage_identities, set_chunk_identities
+
+    reach = 1 + max((int(r["chunk_index"]) for r in rows), default=-1)
+    kind = str(getattr(head, "memory_type", "") or "")
+    planned = set_chunk_identities(head.value, kind, head.memory_key, at_least=reach)
+    return planned | passage_identities(head.value, kind)
+
+
+def _live(history: Iterable[Version]) -> Version | None:
+    """The live head of a key's versions: the newest, unless it deletes the key or a
+    redaction scrubbed it, as a redaction reads such a key as holding none."""
+    held = list(history)
+    newest = max((v.version for v in held), default=None)
+    at = [v for v in held if v.version == newest]
+    return None if not at or any(v.tombstoned or v.redacted for v in at) else at[0]
+
+
+def _records_gone(history: Sequence[Version], stamps: Sequence[RecordStamp]) -> set[str]:
+    """The ids of the records of `stamps` that belong to a version `history` holds
+    scrubbed, as a redaction deletes them (`redaction_lineage.records_of_versions`, the
+    live head's run of copies keeping its own)."""
+    live = _live(history)
+    held = records_of_versions(history, (), stamps, live=None if live is None else live.version)
+    return set(held)
+
+
+async def _redacted(
+    org: str,
+    head: MemoryRow,
+    there: MemoryRow | None,
+    versions: _Versions,
+    *,
+    from_store: str,
+    to_store: str,
+    to_key: str,
+) -> _Redacted:
+    """What a redaction of a copy of the decision `head` heads removed in the target at
+    `to_key` (`_Redacted`), read before the move writes: nothing where the target holds no
+    head there (`there`), as for a first move. The versions the target holds
+    (`key_versions`, under the Postgres authority the journal's too), with those the copy
+    adds (`versions`), tell whether one is scrubbed and which is the live head once the
+    copy lands; the source's records and the target's code links are read only where one
+    is."""
+    if there is None:
+        return _NOTHING_REDACTED
+    ids = sorted(versions.ids | {str(there.memory_id)})
+    with decision_reads(), own_write_reads():
+        held = await key_versions((org, *extractor_key(to_store, to_key)), ids)
+    history = [*held, *versions.added]
+    if not any(v.redacted for v in history):
+        return _NOTHING_REDACTED
+    live = _live(history)
+    live_sha = hash_text(live.content_sha256) if live is not None else ""
+    with decision_reads(), own_write_reads():
+        stamps = await kind_records(
+            (org, *extractor_key(from_store, head.memory_key)), [SCHEMA_NAME]
+        )
+        suggested = await store.suggested_inputs(org, to_store, ids)
+    found = _Redacted(
+        True, live_sha, frozenset(_records_gone(history, stamps)), frozenset(suggested)
+    )
+    live_value = same_text(hash_text(row_content_sha256(head)), live_sha)
+    return replace(found, head=head) if live_value else found
+
+
 async def _copy_search(
     org: str,
     memory_key: str,
@@ -1166,21 +1316,21 @@ async def _copy_search(
     from_store: str,
     to_store: str,
     to_key: str,
-    since: int | None = None,
+    redacted: _Redacted = _NOTHING_REDACTED,
 ) -> None:
     """The key's search documents and a long value's chunks, again in the target at
     `to_key` through the paths that write their index copies with them; the chunks under
     the session that key derives (`set_chunk_session_id`). A search document keeps the
     vector of the key it was embedded at: a decision's key is a digest, read by no
-    reader. With `since`, the stamp before the copy an earlier move landed, only those the
-    source wrote since (`_written_since`, `_chunks_since`)."""
+    reader. Where a redaction of a copy in the target removed text (`redacted`), none that
+    holds it (`_Redacted.documents`, `_Redacted.chunks`)."""
     with decision_reads(), own_write_reads():
         documents = await store.embedding_rows(org, from_store, memory_key)
         chunks = await store.chunk_rows(org, from_store, memory_key)
-        if since is not None:
-            there = await store.embedding_rows(org, to_store, to_key)
-            documents = _written_since(documents, there, since, key=_document)
-            chunks = _chunks_since(chunks, await store.chunk_rows(org, to_store, to_key), since)
+        if redacted.any:
+            documents = redacted.documents(documents)
+            if chunks:
+                chunks = redacted.chunks(chunks, await store.chunk_rows(org, to_store, to_key))
     if documents:
         await insert_embedding_rows(
             [{**r, "namespace": to_store, "memory_key": to_key} for r in documents]
@@ -1203,65 +1353,6 @@ async def _copy_search(
         )
 
 
-def _document(row: Mapping[str, Any]) -> tuple[str, str]:
-    """A search document's place at its key: its scope and its model."""
-    return str(row["scope"]), str(row["embedding_model"])
-
-
-def _proposal(row: Mapping[str, Any]) -> str:
-    return str(row["proposal_id"])
-
-
-def _written_since[R: Mapping[str, Any], K](
-    rows: Iterable[R],
-    there: Iterable[Mapping[str, Any]],
-    since: int,
-    *,
-    key: Callable[[Mapping[str, Any]], K],
-) -> list[R]:
-    """The source's `rows` a copy over the copy an earlier move landed writes: each written
-    at a version above `since`, that move's stamp, and each the target holds (`there`, by
-    `key`) at an older version, the source's later state of a row the target holds, such as
-    a proposal a person decided since, written at the version read + 1. One the source held
-    at or below the stamp that the target lacks was in the target once that copy landed,
-    and a write there, such as a redaction, deleted it since."""
-    held = {key(r): int(r["version"]) for r in there}
-
-    def wanted(row: R) -> bool:
-        version, at = int(row["version"]), key(row)
-        return version > since or (at in held and held[at] < version)
-
-    return [r for r in rows if wanted(r)]
-
-
-def _chunks_since[R: Mapping[str, Any]](
-    rows: Iterable[R], there: Iterable[Mapping[str, Any]], since: int
-) -> list[R]:
-    """The source's chunks `rows` a copy over the copy an earlier move landed writes. A
-    chunk carries no version, but its key holds the hash of its text: one the target holds
-    at the same index and hash (`there`) holds no text the target lacks, so the source's
-    state of it is written, such as the tombstone a later value's write left; one the
-    target lacks is written only while live and created in a later second than `since`,
-    that move's stamp, as a value written since leaves its chunks. Any other, an earlier
-    value's chunk a redaction there deleted among them, is not."""
-
-    def place(row: Mapping[str, Any]) -> tuple[int, str]:
-        return int(row["chunk_index"]), hash_text(row["content_sha256"])
-
-    held = {place(r) for r in there}
-    after = datetime.fromtimestamp(since // 1_000_000_000 + 1, UTC)
-    return [
-        r
-        for r in rows
-        if place(r) in held
-        or (
-            r["tombstoned_at"] is None
-            and (created := as_aware_utc(r["created_at"])) is not None
-            and created >= after
-        )
-    ]
-
-
 async def _copy_proposals(
     org: str,
     memory_key: str,
@@ -1270,16 +1361,13 @@ async def _copy_proposals(
     to_store: str,
     to_key: str,
     set_keys: Mapping[str, Any],
-    since: int | None = None,
+    drop: Collection[str] = (),
 ) -> None:
     """The key's proposals, again in the target at `to_key`, each record JSON's scope keys
-    set as the records' (`set_keys`); with `since`, the stamp before the copy an earlier
-    move landed, only those the source wrote since (`_written_since`)."""
+    set as the records' (`set_keys`), but those built on a record of `drop`
+    (`base_record_id`): a redaction of a copy in the target deleted them with it."""
     with decision_reads(), own_write_reads():
         rows = await store.proposal_rows(org, from_store, memory_key)
-        if since is not None:
-            there = await store.proposal_rows(org, to_store, to_key)
-            rows = _written_since(rows, there, since, key=_proposal)
     await store.insert_proposals(
         [
             {
@@ -1291,6 +1379,7 @@ async def _copy_proposals(
                 ),
             }
             for r in rows
+            if str(r.get("base_record_id") or "") not in drop
         ]
     )
 
@@ -1306,15 +1395,17 @@ async def _copy_keyed(
     scope: str,
     stamp: int,
     landed: int | None = None,
+    suggested: Collection[str] | None = None,
 ) -> None:
     """The keyed copies of the key at `to_key`, its change requests last among them, those
     at a version no newer than the move's `stamp` and, over a copy an earlier move landed,
     newer than `landed`, the stamp that move stored for the source's checks, as a carry
-    copies them (`_carry_key`), with their asks' labels (`_with_ask_labels`), and there its
-    code links written since that stamp alone, then the edges, only once every other one
-    wrote whole (`store.copy_rows`): RuntimeError naming what wrote short, so no edge
-    stands at the target beside rows written short. A request above the stamp is left to
-    the purge's check, which finds the target lacks it and carries it (`_carry_asks`)."""
+    copies them (`_carry_key`), with their asks' labels (`_with_ask_labels`), and its code
+    links with a suggestion only where made from a value of `suggested` when given, then
+    the edges, only once every other one wrote whole (`store.copy_rows`): RuntimeError
+    naming what wrote short, so no edge stands at the target beside rows written short. A
+    request above the stamp is left to the purge's check, which finds the target lacks it
+    and carries it (`_carry_asks`)."""
 
     async def rows() -> None:
         short = await store.copy_rows(
@@ -1324,7 +1415,7 @@ async def _copy_keyed(
             from_namespace=from_store,
             to_namespace=to_store,
             to_key=to_key,
-            since=landed,
+            suggested=suggested,
         )
         if not await store.copy_change_requests(
             org,
@@ -1570,14 +1661,16 @@ async def _write_target(
     documents, its proposals, the keyed rows, the change requests at or below the move's
     `stamp` among them, its edges and, last, its records, with the scope links it holds at
     the source. Over the copy an earlier move landed, `landed` is that move's stamp for the
-    source's checks (`_move_stamps`), and the search documents, chunks, proposals, code
-    links, change requests and records are those the source wrote since alone: one the
-    source held then that the target lacks was deleted there since, as a redaction of the
-    copy deletes them (the versions copy only what the target lacks, the edges and the
-    review records only where it holds none). The records go last so that a move stopped
-    before them holds none at the target: an older build takes records stating a part's
-    versions at their times for its own copy of that part, and would purge the
-    collection's decision onto it (rolling-upgrade rule 1124).
+    source's checks (`_move_stamps`), and the change requests are those above it alone.
+    Where the target holds a version a redaction scrubbed, none of the rows the redaction
+    removed is written back (`_redacted`): not the records of the scrubbed versions, nor
+    the proposals built on them, the search documents and chunks of another text than the
+    live head's, or a code link's suggestion made from another value than the target's
+    links hold one from
+    (the versions copy only what the target lacks, so a scrubbed one stays as it is). The
+    records go last so that a move stopped before them holds none at the target: an older
+    build takes records stating a part's versions at their times for its own copy of that
+    part, and would purge the collection's decision onto it (rolling-upgrade rule 1124).
     Their checks run first (`records.check_copy`), as the versions' reads and the
     authority's delivery check do (`_versions_to_copy`), so a target another decision's
     active record holds is refused, and a version the journal has not delivered answers
@@ -1606,6 +1699,9 @@ async def _write_target(
         versions = await _versions_to_copy(
             org, head, from_store=from_store, to_store=to_store, to_key=to_key
         )
+        redacted = await _redacted(
+            org, head, there, versions, from_store=from_store, to_store=to_store, to_key=to_key
+        )
     except records.CopyRefused:
         return _Copied("refused")
     except Exception as e:  # noqa: BLE001 — one decision's move must not stop the others
@@ -1616,7 +1712,12 @@ async def _write_target(
         for copy in versions.rows:
             await insert_memory_versions([copy])
         await _copy_search(
-            org, memory_key, from_store=from_store, to_store=to_store, to_key=to_key, since=landed
+            org,
+            memory_key,
+            from_store=from_store,
+            to_store=to_store,
+            to_key=to_key,
+            redacted=redacted,
         )
         await _copy_proposals(
             org,
@@ -1625,7 +1726,7 @@ async def _write_target(
             to_store=to_store,
             to_key=to_key,
             set_keys=set_keys,
-            since=landed,
+            drop=redacted.records,
         )
         scope = str(set_keys.get("scope") or "")
         await _copy_keyed(
@@ -1638,6 +1739,7 @@ async def _write_target(
             scope=scope,
             stamp=stamp,
             landed=landed,
+            suggested=redacted.suggested if redacted.any else None,
         )
         await records.copy_records(
             org,
@@ -1646,7 +1748,7 @@ async def _write_target(
             to_namespace=to_store,
             to_key=to_key,
             set_keys=set_keys,
-            since=landed,
+            drop=redacted.records,
         )
     except records.CopyRefused:
         return _Copied("refused", wrote=True)
@@ -2080,7 +2182,10 @@ async def _landing(org: str, at: Mapping[str, str], *, from_store: str, to_store
     (`record_ids`), as for a decision with none, whose move copies none. A copy writes its
     head before its edges, and both before its records, so a head and edges with no record
     while the source's key holds records or one of the copy's edges names one are what a
-    move stopped before its records left, or a removal of a copy whose deletes ran."""
+    move stopped before its records left, or a removal of a copy whose deletes ran; but a
+    redaction of the copy there deletes the records of the versions it scrubs, so one whose
+    every record at the source went with a version the target holds scrubbed landed
+    (`_records_redacted`)."""
     with decision_reads(), own_write_reads():
         edged = await store.copied_keys(org, at, from_namespace=from_store, to_namespace=to_store)
     heads = await extractor_heads(org, to_store, [at[k] for k in edged])
@@ -2110,10 +2215,48 @@ async def _landing(org: str, at: Mapping[str, str], *, from_store: str, to_store
         if k in edges_of
     }
     # Records the source still holds, or an edge a placement pinned to a record, which the
-    # move copies before the records, show a copy stopped before its records.
+    # move copies before the records, show a copy stopped before its records, unless a
+    # redaction there took every one of them with its version.
     cut = {k for k in unrecorded if k in sourced or any(e.record_ids for e in edges[k])}
+    cut -= await _records_redacted(
+        org,
+        {k: at[k] for k in cut if k in sourced},
+        {k: {*edged[k], str(copied[k].memory_id)} for k in cut},
+        from_store=from_store,
+        to_store=to_store,
+    )
     landed = {k: head for k, head in copied.items() if k not in cut}
     return _Landing(edged, heads, landed, cut, taken, edges)
+
+
+async def _records_redacted(
+    org: str,
+    at: Mapping[str, str],
+    ids: Mapping[str, Collection[str]],
+    *,
+    from_store: str,
+    to_store: str,
+) -> set[str]:
+    """The keys of `at` (the source's key -> the key its copy is at in the target) whose
+    source holds records, each of which belongs to a version the target holds scrubbed
+    (`_records_gone`, the target's versions read under the memory ids `ids` names for the
+    key): a copy a redaction there took the records of, which had landed whole."""
+
+    async def took(memory_key: str) -> bool:
+        with decision_reads(), own_write_reads():
+            history = await key_versions(
+                (org, *extractor_key(to_store, at[memory_key])), sorted(ids[memory_key])
+            )
+            if not any(v.redacted for v in history):
+                return False
+            stamps = await kind_records(
+                (org, *extractor_key(from_store, memory_key)), [SCHEMA_NAME]
+            )
+        return bool(stamps) and {s.record_id for s in stamps} <= _records_gone(history, stamps)
+
+    keys = sorted(at)
+    took_all = await bounded_gather(MOVES_AT_ONCE, (took(k) for k in keys))
+    return {k for k, ok in zip(keys, took_all, strict=True) if ok}
 
 
 async def _finish_gone(
