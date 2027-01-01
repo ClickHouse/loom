@@ -127,10 +127,10 @@ execution deadline. `run --attempt-budget-usd` caps each coding session, and the
 required `run --max-spend-usd` stops the run before an attempt or blind judgment when
 one more at the $3.60 planning figure could pass it; [the
 architecture](../../docs/architecture/software-factory-evaluation.md) says what each
-cap counts and stops and what stays uncapped. The commands here set `--max-spend-usd`
-to the plan's attempts and blind judgments at that figure, rounded up to the next $10.
-Harbor does not retry failed trials. Explicit resume preserves frozen inputs and
-refuses interrupted paid requests that need reconciliation:
+cap counts, what it stops and what stays uncapped. The commands here set
+`--max-spend-usd` to the plan's attempts and blind judgments at that figure, rounded
+up to the next $10. Harbor does not retry failed trials. Explicit resume preserves
+frozen inputs and refuses interrupted paid requests that need reconciliation:
 
 ```bash
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory resume --output ./factory-run

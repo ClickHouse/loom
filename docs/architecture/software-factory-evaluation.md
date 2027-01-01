@@ -52,8 +52,8 @@ figure. The check bounds only what it sees:
 
 - The last attempt or judgment it admits can pass the amount by what it costs over
   $3.60. `--attempt-budget-usd` limits only the solver session's share of that.
-- An unreported solver or judgment cost counts at $3.60, whatever it was; an attempt's
-  Loom requests are metered beside it.
+- An unreported solver or judgment cost can be more than the $3.60 it counts at; an
+  attempt's Loom requests are metered beside it.
 - Setup spend before the first attempt is metered but not checked.
 
 The launcher refuses an amount below $3.60, which admits no attempt. A stopped run
