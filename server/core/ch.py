@@ -3591,12 +3591,16 @@ async def content_shard_client(host: str, port: int, database: str) -> ContentSh
 
 
 async def disconnect_content_shard_clients() -> None:
-    """Close every content shard client at shutdown."""
-    clients = list(_content_shards.values())
+    """Close every content shard client at shutdown, all at once: a close that fails or
+    hangs leaves none of the others open, and a cut cancels each close still running, which
+    closes its driver's connections without waiting for them. The first failure is raised
+    once every close ended."""
+    clients = [client for client in _content_shards.values() if client.connected]
     _content_shards.clear()
-    for client in clients:
-        if client.connected:
-            await client.disconnect()
+    ended = await asyncio.gather(*(c.disconnect() for c in clients), return_exceptions=True)
+    for result in ended:
+        if isinstance(result, BaseException):
+            raise result
 
 
 def describe_cache_clear() -> None:
