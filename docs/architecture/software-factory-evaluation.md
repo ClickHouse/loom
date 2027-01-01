@@ -3,9 +3,10 @@
 The evaluator asks a coding agent to fix a public issue in its ordinary checkout.
 Harbor runs its built-in Claude Code agent, collects its native trajectory and
 passes the resulting implementation to a separate hidden verifier. The evaluator
-provides no custom coding loop, source tools, hooks, forced retrieval or completion
-review. Claude chooses its reads, edits, commands, retrieval and stopping point, unless
-a per-attempt budget cap ends the session first.
+provides no custom coding loop, source tools, forced retrieval or completion review;
+the Loom arms run Loom's Claude Code plugin, whose hooks add Loom context as they do
+for a user. Claude chooses its reads, edits, commands, retrieval and stopping point,
+unless a per-attempt budget cap ends the session first.
 
 ## Shared execution and project profiles
 
@@ -74,12 +75,24 @@ checkout image, resources and hidden grading contract:
 - Loom with a SCIP code index.
 - Loom with a SCIP code index and historical memory.
 
-Loom connections use the native coding MCP roster. A connection header selects
-its code scope. Native namespace permissions and caller-home resolution select
-its optional memory scope. Code-only arms have no historical memory namespace or
-memory write permission; they see the same coding roster as memory arms. The
-model decides whether to call any advertised tool. No result-count or response
-budget override is supplied by the evaluation.
+Loom arms load Loom's Claude Code plugin, which brings its MCP server, hooks and
+skills. Every arm runs one solver, Harbor's Claude Code agent with one change: it
+adds the attempt's task env to its own and, when that env holds the plugin's
+settings, loads the plugin with `--plugin-dir`. Harbor gives a task's env only to
+`docker compose` when the task uses compose files, as every factory task does, so
+the solver carries it to the agent's commands, where Harbor's secret scrub also
+covers it. The baseline's task holds no settings, so it runs Harbor's own command.
+Every image carries Node for the hooks; the Loom image adds two layers, the plugin
+checkout and the project instructions, because one copy of both would rewrite the
+owner of `/opt` and `/workspace`.
+
+The plugin finds its code scope from the checkout's `origin` remote, and setup checks,
+with a separate credential of the same grants, that it finds the attempt's. A memory
+arm's settings name its memory namespace. A code-only arm runs the plugin's code
+plane, which lists the code tools alone and captures nothing; it has no historical
+memory namespace or memory write permission. The model decides whether to call any
+advertised tool. No result-count or response budget override is supplied by the
+evaluation.
 
 Every attempt has separate credentials. Each memory attempt starts with its own
 writable history, preventing earlier attempts from supplying solutions to later

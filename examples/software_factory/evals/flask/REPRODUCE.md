@@ -92,24 +92,27 @@ the first edit, shell or delegated tool request in the main session. This
 records event order and treats shell reads as possible edits. A pilot describes
 one issue without an uncertainty bound.
 
-Harbor uses its built-in `claude-code` agent, pinned by
-[agent.json](../../harbor/agent.json). Every arm receives the original public
-issue and the same submission note in an ordinary shallow checkout at its buggy
-base. The note scopes changes to the implementation and its tests. Claude
-chooses its reads, edits, commands, retrieval, subagents and
+Harbor runs its built-in `claude-code` agent, pinned by
+[agent.json](../../harbor/agent.json), through one solver for every arm that loads
+the Loom plugin when the attempt's task env holds its settings. Every arm receives
+the original public issue and the same submission note in an ordinary shallow
+checkout at its buggy base. The note scopes changes to the implementation and its
+tests. Claude chooses its reads, edits, commands, retrieval, subagents and
 stopping point, unless a per-attempt budget cap ends the session first. There is no
-factory coding loop, injected source context, forced Loom call or final review turn.
+factory coding loop, forced Loom call or final review turn. In the Loom arms the
+plugin's hooks add Loom context as they do for a user.
 
 All four Loom arms receive the same [retrieval guidance](../../harbor/project-guidance.md)
 in `/workspace/CLAUDE.md`. It routes unchanged indexed source and linked history
 through Loom. Local tools cover source Loom cannot serve, edits, tests and Git.
-The baseline uses the common agent image. The Loom image adds one layer with
-the guidance file. Setup checks identical parent layers and image configuration,
-and the audit checks each attempt's expected image and the staged guidance hash.
+The baseline uses the common agent image, which carries Node for the plugin's
+hooks. The Loom image adds two layers: the plugin checkout and the guidance file.
+Setup checks identical parent layers and image configuration, and the audit checks
+each attempt's expected image, the staged guidance hash and the plugin tree.
 The public reproduction manifest retains the exact instructions for the
 configured workflow. Use a published result's serving revision to reproduce it.
 The [Claude Code setup recipe](../../SETUP.md) shows how to use those instructions
-and the native MCP connection in your own factory.
+and the plugin in your own factory.
 
 The model, Claude Code version, checkout image, one CPU and 2 GiB agent memory
 are shared across arms for each issue. During coding, the sandbox allows the
@@ -117,19 +120,22 @@ provider endpoint and, for Loom arms, their Loom endpoint. Hidden tests and
 reference fixes remain in separate evaluator containers with no network,
 one CPU and 512 MiB. Agent-visible Git history contains only the task base.
 
-Native MCP configuration selects the code namespace and optional historical
-memory namespace. Retrieval uses Loom defaults; no result-count or token-budget
-overrides are supplied. Each attempt has separate credentials and each memory
-attempt has separate writable state. Base/reference controls must qualify the
-same frozen protocol before inference. Harbor retries are disabled; Claude Code
-keeps its native provider behavior. Blind fixed judgments run after coding without
-sending feedback to the solver. The default schedule uses nine judgments.
+Each Loom attempt's task env gives the plugin its server, token and org and, for a
+memory arm, its historical memory namespace; the plugin finds the code namespace
+from the checkout's `origin` remote. Retrieval uses Loom defaults; no result-count
+or token-budget overrides are supplied. Each attempt has separate credentials and
+each memory attempt has separate writable state. Base/reference controls must
+qualify the same frozen protocol before inference. Harbor retries are disabled;
+Claude Code keeps its native provider behavior. Blind fixed judgments run after
+coding without sending feedback to the solver. The default schedule uses nine
+judgments.
 
-Native MCP connections send `Connection: close`. The pinned egress proxy can reuse
-an upstream HTTP connection after the server has closed it, causing the next tool
-request to reset before reaching Loom. Closing each request avoids that stale
-connection across all Loom arms, without retries or execution deadlines. This
-does not change Loom's server defaults or the tools available to Claude.
+The pinned egress proxy can reuse an upstream HTTP connection after the server
+has closed it, causing the next tool request to reset before reaching Loom. The
+plugin's requests cannot ask to close each connection, so the owned server keeps
+an idle connection open for an hour (`LOOM_KEEP_ALIVE_S`), longer than any attempt.
+This avoids that stale connection across all Loom arms, without retries or
+execution deadlines, and does not change the tools available to Claude.
 
 Harbor trajectories supply tool calls and native reported cost, with a marked
 estimate when reported cost is unavailable. Token totals come from the result event

@@ -15,9 +15,8 @@ class ReviewContracts(unittest.TestCase):
         protocol = {
             "server_commit": "a" * 40,
             "loom_mcp": {
-                "schema_profile": "standard",
-                "tool_catalog_sha256": "1" * 64,
-                "standard_catalog_sha256": "1" * 64,
+                "schema_profile": "plugin",
+                "tool_catalog_sha256": {"both": "1" * 64, "code": "2" * 64},
             },
             "controller_source_identity": {
                 "commit": "b" * 40,

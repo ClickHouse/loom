@@ -1,4 +1,4 @@
-"""Native MCP configuration and credentials for isolated Harbor environments."""
+"""Loom plugin settings and credentials for isolated Harbor environments."""
 
 from __future__ import annotations
 
@@ -12,7 +12,10 @@ from .scopes import binding_for
 PROXY_ENV = dict.fromkeys(
     ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"), ""
 )
-MCP_SCHEMA_PROFILES = ("standard", "compact")
+PLUGIN_NAME = "clickhouse-loom"
+# The task env variable that carries a Loom attempt's `--settings` text for the plugin
+# (plugin_agent.FactoryClaudeCode passes it on the command line, not in the env).
+PLUGIN_SETTINGS = "FACTORY_PLUGIN_SETTINGS"
 
 
 def claude_code_options(solver: dict, max_budget_usd: str | None = None) -> dict[str, str]:
@@ -26,13 +29,16 @@ def claude_code_options(solver: dict, max_budget_usd: str | None = None) -> dict
     return options
 
 
-def mcp_endpoint(url: str, schema_profile: str | None) -> str:
-    endpoint = url.rstrip("/") + "/mcp?toolset=coding"
-    if schema_profile is None:
-        return endpoint
-    if schema_profile not in MCP_SCHEMA_PROFILES:
-        raise ValueError("Choose the standard or compact Loom MCP schema profile")
-    return endpoint + "&schema_profile=" + schema_profile
+def plugin_mode(slot: dict) -> str | None:
+    """The plugin's plane for a Loom attempt: `code` for a code-only arm, both planes
+    (no mode) for a memory arm."""
+    return None if slot["memory_enabled"] else "code"
+
+
+def plugin_endpoint(url: str, mode: str | None) -> str:
+    """The plugin's own MCP endpoint (its default `server_url`), on one plane with `mode`."""
+    endpoint = url.rstrip("/") + "/mcp?toolset=coding&schema_profile=plugin"
+    return endpoint + "&mode=" + mode if mode else endpoint
 
 
 def token_variable(order: int) -> str:
@@ -46,7 +52,7 @@ def agent_settings(protocol: dict, slot: dict) -> str:
     else:
         hostname = urlsplit(protocol["loom_url"]).hostname
         if not hostname:
-            raise ValueError("Native MCP requires an explicit Loom hostname")
+            raise ValueError("A Loom arm requires an explicit Loom hostname")
         settings += 'network_mode = "allowlist"\nallowed_hosts = ' + json.dumps([hostname]) + "\n"
     return settings
 
@@ -69,30 +75,41 @@ def plugin_env(protocol: dict, slot: dict) -> dict[str, str]:
     return env
 
 
-def mcp_settings(protocol: dict, slot: dict) -> str:
+def attempt_env(protocol: dict, slot: dict) -> dict[str, str]:
+    """A factory attempt's task env: the plugin's settings for a Loom arm, none for the
+    baseline. The token stays a reference that the solver resolves from the controller's
+    environment (`load_credentials`); the code-only arm has no memory namespace, and its
+    endpoint serves the code plane alone."""
+    if slot["mode"] == "baseline":
+        return {}
     binding = binding_for(protocol, slot)
-    if slot["mode"] == "baseline" or protocol.get("study") == "corrections":
-        return ""
-    headers = {
-        "Authorization": "Bearer ${" + token_variable(slot["order"]) + "}",
-        "X-Loom-Code-Scope": binding["org"] + "/" + binding["code_namespace"],
-        # The pinned egress proxy reuses closed upstream HTTP sockets after idle periods.
-        "Connection": "close",
+    endpoint = plugin_endpoint(protocol["loom_url"], plugin_mode(slot))
+    settings = {"pluginConfigs": {PLUGIN_NAME: {"options": {"server_url": endpoint}}}}
+    env = {
+        "LOOM_BASE_URL": protocol["loom_url"],
+        "LOOM_API_KEY": "${" + token_variable(slot["order"]) + "}",
+        "LOOM_ORG": binding["org"],
+        "LOOM_AUTO_SIGNUP": "off",
+        PLUGIN_SETTINGS: json.dumps(settings, separators=(",", ":")),
     }
-    return (
-        '\n[[environment.mcp_servers]]\nname = "loom"\ntransport = "streamable-http"\nurl = '
-        + json.dumps(
-            mcp_endpoint(protocol["loom_url"], protocol.get("loom_mcp", {}).get("schema_profile"))
-        )
-        + "\n[environment.mcp_servers.headers]\n"
-        + "".join(
-            json.dumps(name) + " = " + json.dumps(value) + "\n" for name, value in headers.items()
-        )
+    if binding.get("memory_namespace") is not None:
+        env["LOOM_NAMESPACE"] = binding["memory_namespace"]
+    return env
+
+
+def env_settings(protocol: dict, slot: dict) -> str:
+    """The task.toml table for `attempt_env`: none for the baseline."""
+    env = attempt_env(protocol, slot)
+    if not env:
+        return ""
+    return "[environment.env]\n" + "".join(
+        json.dumps(name) + " = " + json.dumps(value) + "\n" for name, value in env.items()
     )
 
 
 def load_credentials(protocol: dict) -> None:
-    """Harbor resolves each server's header references and injects only those values."""
+    """Put each Loom attempt's token in the controller's environment, where the
+    `${LOOM_ATTEMPT_TOKEN_<order>}` reference in its task env resolves."""
     for slot in protocol["schedule"]:
         binding = binding_for(protocol, slot)
         if slot["mode"] == "baseline":

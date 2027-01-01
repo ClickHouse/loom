@@ -26,9 +26,10 @@ cutoff. Target discussions, fixing PRs, reference patches, hidden requirements a
 later information cannot supply memory. Freeze the corpus before inference and
 never revise it based on that run's results.
 
-The memory treatment adds 30 short historical notes, 14 linked to code. Baseline and code-only arms receive no historical memory. Every Loom arm sees
-the same native coding roster; only memory arms have a historical memory namespace
-and write permission. Their code tools may return linked lessons.
+The memory treatment adds 30 short historical notes, 14 linked to code. Baseline and code-only arms receive no historical memory. Every Loom arm runs
+the Loom plugin: code-only arms on its code plane, memory arms on both planes with a
+historical memory namespace and write permission. Their code tools may return linked
+lessons, and the plugin's hooks may add recalled notes to the session.
 The treatment therefore measures historical knowledge plus retrieval. A claim
 about linking alone requires another control with identical facts.
 

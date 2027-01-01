@@ -10,9 +10,10 @@ from examples.software_factory.factory.model import digest
 
 from .index import select_snapshot
 from .memory import validate_history_certificate
-from .native_environment import claude_code_options, mcp_settings
+from .native_environment import attempt_env, claude_code_options
+from .plugin_agent import FACTORY_AGENT
 from .project_guidance import agent_image, task_instruction
-from .runtime import read, verify, write
+from .runtime import read, tree_sha256, verify, write
 from .scopes import selected_scopes
 
 
@@ -24,6 +25,22 @@ def native_mcp_available(result, *, configured):
     if configured:
         return status == "connected" and tools > 0
     return status == "disabled" and tools == 0
+
+
+def plugin_treatment(result, tree, frozen, *, loaded):
+    """A Loom attempt ran the frozen plugin: loaded, both Loom skills listed and the
+    SessionStart primer delivered; a baseline attempt none of it. Both images were
+    built from the same context, whose plugin tree must be the frozen one."""
+    flags = (
+        "loom_plugin_loaded",
+        "loom_code_skill_loaded",
+        "loom_memory_skill_loaded",
+        "loom_primer_delivered",
+    )
+    return (
+        all(result.get(flag) is loaded for flag in flags)
+        and tree_sha256(tree) == frozen["tree_sha256"]
+    )
 
 
 def fairness_status(protocol):
@@ -91,7 +108,7 @@ def audit_fairness(protocol, entries, *, billing=None):
         trial = Path(result["harbor_trial"])
         raw = read(trial / "result.json")
         agent = raw["config"]["agent"]
-        servers = config["environment"].get("mcp_servers", [])
+        loom = slot["mode"] != "baseline"
         build = root / "builds" / slot["task_id"] / "agent"
         baseline_guidance = build / "workspace/CLAUDE.md"
         row = {
@@ -99,7 +116,7 @@ def audit_fairness(protocol, entries, *, billing=None):
             "unique_attempt": order not in seen,
             "public_prompt": (task / "instruction.md").read_bytes()
             == task_instruction(public["problem"]).encode("utf-8"),
-            "native_solver": agent.get("name") == "claude-code" and not agent.get("import_path"),
+            "frozen_solver": agent.get("import_path") == FACTORY_AGENT and not agent.get("name"),
             "same_model": agent.get("model_name") == protocol["model_id"],
             "same_solver_options": agent.get("kwargs")
             == claude_code_options(protocol["solver"], protocol["attempt_budget_usd"]),
@@ -111,13 +128,13 @@ def audit_fairness(protocol, entries, *, billing=None):
                 and hashlib.sha256((build / "loom-guidance/CLAUDE.md").read_bytes()).hexdigest()
                 == protocol["project_guidance"]["sha256"]
             ),
-            "native_mcp_available": native_mcp_available(
-                result, configured=slot["mode"] != "baseline"
+            "native_mcp_available": native_mcp_available(result, configured=loom),
+            # The plugin brings the one Loom MCP entry; the task declares none.
+            "plugin_env": "mcp_servers" not in config["environment"]
+            and config["environment"].get("env", {}) == attempt_env(protocol, slot),
+            "plugin_treatment": plugin_treatment(
+                result, build / "loom-plugin", protocol["loom_plugin"], loaded=loom
             ),
-            "mcp_treatment": servers
-            == tomllib.loads(mcp_settings(protocol, slot))
-            .get("environment", {})
-            .get("mcp_servers", []),
             "source_certificate": certificate,
             "index_immutable": all(
                 read(root / f"live-index-{when}-{order:02d}.json") == expected

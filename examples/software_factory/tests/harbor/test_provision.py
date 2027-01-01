@@ -570,19 +570,19 @@ class ProvisioningContracts(unittest.TestCase):
         import hashlib
 
         (self.provision.output / "prepare-started.json").write_text(
-            json.dumps({"inputs_sha256": digest([*inputs, "standard"])})
+            json.dumps({"inputs_sha256": digest(inputs)})
         )
         (self.provision.output / "setup.json").write_text(
             json.dumps(
                 {"files": {str(artifact): hashlib.sha256(artifact.read_bytes()).hexdigest()}}
             )
         )
-        self.provision.prepare(*inputs, loom_schema_profile="standard")
+        self.provision.prepare(*inputs)
         with self.assertRaisesRegex(PermissionError, "Setup inputs changed"):
-            self.provision.prepare(*inputs, loom_schema_profile="compact")
+            self.provision.prepare({}, [], {}, {"language": "python"})
         artifact.write_text("changed")
         with self.assertRaises(PermissionError):
-            self.provision.prepare(*inputs, loom_schema_profile="standard")
+            self.provision.prepare(*inputs)
         self.run.assert_not_called()
 
     def test_current_native_chunk_body_span_context_and_embedding_all_must_match(self):

@@ -34,6 +34,24 @@ def is_loom_tool(name: str) -> bool:
     return name.startswith(LOOM_TOOL_PREFIXES)
 
 
+def hook_context(row: dict) -> str:
+    """The context a `hook_response` row's hook added to the session, else ''. Claude
+    Code takes `additionalContext` from a hook's JSON output and adds plain output as
+    it is; the plugin prints JSON only when it also has a notice for the person."""
+    stdout = row.get("stdout")
+    if row.get("exit_code") != 0 or not isinstance(stdout, str):
+        return ""
+    try:
+        output = json.loads(stdout)
+    except ValueError:
+        return stdout.strip()
+    if not isinstance(output, dict):
+        return stdout.strip()
+    specific = output.get("hookSpecificOutput")
+    context = specific.get("additionalContext") if isinstance(specific, dict) else None
+    return context if isinstance(context, str) else ""
+
+
 def initialization(trial: Path) -> dict:
     result = dict.fromkeys(
         (
@@ -42,17 +60,26 @@ def initialization(trial: Path) -> dict:
             "loom_plugin_loaded",
             "loom_code_skill_loaded",
             "loom_memory_skill_loaded",
+            "loom_primer_delivered",
         )
     )
     path = trial / "agent/claude-code.txt"
     if not path.exists():
         return result
+    # Claude Code runs the SessionStart hooks before it writes `system/init`. Only the
+    # plugin brings one, so any context they add is the plugin's primer.
+    primer = False
     for line in path.read_text().splitlines():
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(row, dict) or row.get("type") != "system" or row.get("subtype") != "init":
+        if not isinstance(row, dict) or row.get("type") != "system":
+            continue
+        if row.get("subtype") == "hook_response" and row.get("hook_event") == "SessionStart":
+            primer = primer or bool(hook_context(row))
+            continue
+        if row.get("subtype") != "init":
             continue
         mcp_servers = row.get("mcp_servers")
         if not isinstance(mcp_servers, list):
@@ -92,6 +119,7 @@ def initialization(trial: Path) -> dict:
         result.update(
             loom_code_skill_loaded="loom-code" in names if names is not None else None,
             loom_memory_skill_loaded="loom-memory" in names if names is not None else None,
+            loom_primer_delivered=primer,
         )
         return result
     return result
