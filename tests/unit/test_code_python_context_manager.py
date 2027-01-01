@@ -206,3 +206,48 @@ def test_resolved_first_method_keeps_its_slot_with_visible_decorators() -> None:
     result = place_python_operations(st, rows, _QUERY, [])
     assert result[0] == rows[0]
     assert st.body_group == ("manager", "init")
+
+
+@pytest.mark.parametrize("width", [6000, 480])
+@pytest.mark.parametrize("replacement", ["", "    observe = Alternate.observe\n"])
+def test_only_the_owner_outline_exposes_a_replaced_method(width: int, replacement: str) -> None:
+    from server.code.domain.extract.lang_python import parse_python
+    from server.code.domain.extract.py_decorated_chunks import python_chunks
+
+    st, rows = _example()
+    source = (
+        "from contextlib import contextmanager\nfrom .adapter import Adapter\n\n"
+        'class Meter:\n    """Info.\n'
+        + "    One line of class documentation.\n" * 8
+        + '    """\n'
+        + _MANAGER
+        + replacement
+    )
+    chunks = python_chunks(parse_python("meter/core.py", source.encode()), max_chars=width)
+    # The assignment's independent chunk was not retrieved. Only the outline
+    # and any continuations discarded during deduplication carry that line.
+    units = [
+        CodeUnit(
+            unit_id=f"chunk{i}",
+            path=c.path,
+            symbol=c.scope,
+            kind=c.kind,
+            body=c.content,
+            start_line=c.start_line,
+            end_line=c.end_line,
+            via="both",
+        )
+        for i, c in enumerate(chunks)
+        if c.kind != "other"
+    ]
+    rows[0], *pieces = [u for u in units if u.kind == "class_skeleton"]
+    assert bool(pieces) == (width == 480)
+    rows[1] = next(u for u in units if u.kind == "function")
+    rows[-2] = next(u for u in units if u.kind == "file_header")
+    st.definition_rows[0]["chunk_id"] = rows[1].unit_id
+    result = place_python_operations(st, rows, _QUERY, pieces[::-1])
+    if replacement:
+        assert result is rows
+        assert not st.body_group
+    else:
+        assert st.body_group == (rows[1].unit_id, "init")

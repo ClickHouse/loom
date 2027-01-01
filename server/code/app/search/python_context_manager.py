@@ -14,10 +14,11 @@ from server.code.app.search.python_bindings import binding_counts, writes_attrib
 from server.code.app.search.python_callback import _known_prefix
 from server.code.app.search.python_operations import _names_owner
 from server.code.app.search.ranked_python import production_source, source_lines
-from server.code.app.search.receiver_methods import _conflicting_outline, _replaced
+from server.code.app.search.receiver_methods import _conflicting_outline, _outline_source, _replaced
 from server.code.app.search.state import _POOL, _POOL_KEEP
 from server.code.domain.anchor import unnumbered
-from server.code.domain.extract.py_member_reads import call_bindings
+from server.code.domain.extract.chunker import _ELIDE_DEFAULT, continuation_prefix
+from server.code.domain.extract.py_member_reads import _binding_nodes, call_bindings
 from server.code.domain.symbol_body import python_function
 from server.code.domain.units import CodeUnit
 
@@ -170,13 +171,58 @@ def _constructor(
     return i
 
 
+def _declares(manager: CodeUnit, pieces: list[CodeUnit]) -> bool:
+    """An outline can retain a class assignment even when its own chunk was dropped."""
+    if len(pieces) > 4 or any(
+        u.elided
+        or u.kind != "class_skeleton"
+        or u.symbol != unnumbered(u.symbol)
+        or not 0 < len(u.body) <= MAX_BODY_CHARS
+        for u in pieces
+    ):
+        return False
+    head, *rest = sorted(pieces, key=lambda u: u.start_line)
+    text, end = head.body, head.end_line
+    for part in rest:
+        if part.start_line != end + 1 or not part.body.startswith(continuation_prefix("#")):
+            return False
+        text += part.body.partition("\n")[2]
+        end = part.end_line
+    # A split outline can end at the method header rather than its last statement.
+    if not 0 < head.start_line < manager.start_line <= end:
+        return False
+    source = _outline_source(head.model_copy(update={"body": text}))
+    # Replace only elided headers. Full suites must keep their original scope.
+    source = re.sub(
+        r"(?m)^([ \t]+)(?:async[ \t]+)?def[ \t]+(\w+)[ \t]*[(\[].*\n" + re.escape(_ELIDE_DEFAULT),
+        r"\1def \2(): pass\n",
+        source,
+    )
+    try:
+        body = ast.parse(source).body
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    _, owner, method = manager.symbol.split("::")
+    if len(body) != 1 or not isinstance(cls := body[0], ast.ClassDef) or cls.name != owner:
+        return False
+    nodes = _binding_nodes(ast.Module(body=cls.body, type_ignores=[]))
+    return (
+        any(isinstance(stmt, ast.FunctionDef) and stmt.name == method for stmt in cls.body)
+        and binding_counts(nodes)[method] == 1
+        and not writes_attribute(nodes, {method})
+    )
+
+
 def _available(manager: CodeUnit, rows: list[CodeUnit]) -> bool:
     """Visible replacements invalidate even an otherwise resolved manager."""
     module, owner, method = manager.symbol.split("::")
+    outlines = []
     for u in rows:
         if u.path != manager.path:
             continue
         symbol = unnumbered(u.symbol)
+        if symbol == f"{module}::{owner}":
+            outlines.append(u)
         if u is not manager and symbol in (
             manager.symbol,
             f"{module}::contextmanager",
@@ -192,7 +238,7 @@ def _available(manager: CodeUnit, rows: list[CodeUnit]) -> bool:
             u.path, u.body
         ).imports.get("contextmanager") != ("contextlib", "contextmanager"):
             return False
-    return True
+    return not outlines or _declares(manager, outlines)
 
 
 def select_context_manager(
