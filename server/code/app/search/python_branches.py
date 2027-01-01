@@ -92,16 +92,19 @@ def _literal_branch(
     if last is None or not _function(ranked[last]):
         return ()
     # Intermediate assignments and early returns can use other helpers.
-    # Keep any alternative already ahead of this one on a short page.
+    # Moving the dispatcher ahead of a visible helper can push a different
+    # callee off a short page, even if the selected helper did not move.
     visible = {
-        unnumbered(u.symbol)
-        for u in ranked[: min(last, _FIRST_PAGE)]
-        if u.path == caller.path and u is not caller and u is not ranked[middle]
+        bare_name(unnumbered(u.symbol))
+        for u in ranked[:_FIRST_PAGE]
+        if u is not caller and u is not ranked[middle] and u is not ranked[last]
     }
     if any(
         isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and f"{module}::{node.func.id}" in visible
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id in visible)
+            or (isinstance(node.func, ast.Attribute) and node.func.attr in visible)
+        )
         for node in ast.walk(dispatch)
     ):
         return ()

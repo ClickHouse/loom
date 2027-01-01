@@ -257,6 +257,8 @@ async def test_the_default_handler_stays_on_page_one_without_a_key_binding(chang
         "transform",
         "decorated",
         "duplicate",
+        "early",
+        "converted",
         "different_key",
         "fallback",
         "_clean(config)",
@@ -285,8 +287,19 @@ async def test_a_merged_input_needs_a_visible_lookup_using_the_same_key(change: 
         "    return _raw(parts)\n"
     )
     lookup = "def _lookup(data, key):\n    return data[key]\n"
+    query = _OPTION
     if change == "unrelated":
         source = source.replace("_normalize(config)", "_normalize({})")
+    elif change == "early":
+        dispatcher = dispatcher.replace(
+            "name = parts.key",
+            "if options.get('format') == 'text':\n        return parts.as_text()\n    name = parts.key",
+        )
+    elif change == "converted":
+        source = source.replace("config['format'].strip()", "sorted(config['format'])")
+        dispatcher = dispatcher.replace("== 'format':", "== 'format' and isinstance(value, set):")
+        rows[5] = _unit("_normalize", "def _normalize(cfg): return cfg\n", 60)
+        query = query.replace("'text'", "{'a', 'b'}")
     elif change == "different_key":
         source = source.replace("config = {}", "config = {'size': 'large'}")
         dispatcher = dispatcher.replace("name = parts.key", "name = 'size'")
@@ -317,7 +330,15 @@ async def test_a_merged_input_needs_a_visible_lookup_using_the_same_key(change: 
         rows[4] = _unit("_normalize", "def _normalize(cfg): return cfg\n", 60)
         rows[5] = _unit("_normalize#2", "def _normalize(cfg): return {}\n", 62)
     hidden = [rows[6].model_copy(update={"unit_id": "dup"})] if change == "hidden" else []
-    result = await place_related(st, rows, _OPTION, hidden)
+    if change in {"early", "converted"}:
+        # The guarded branch can be unreachable even if no alternative was retrieved.
+        assert await place_related(st, rows, query, []) is rows
+        if change == "early":
+            rows[4] = _unit("Parts::as_text", "def as_text(self): return str(self)\n", 50)
+        else:
+            rows[3] = _unit("_raw", "def _raw(parts): return parts\n", 48)
+            rows[2], rows[4], rows[-1] = rows[-1], rows[2], rows[4]
+    result = await place_related(st, rows, query, hidden)
     if change == "none":
         assert result[3].unit_id == "_format"
         # When the lookup is already visible, keep its higher rank.

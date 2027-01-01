@@ -172,11 +172,23 @@ def _lookup_tests(fn: ast.FunctionDef) -> dict[ast.expr, tuple[str, ast.If]]:
     # Only the next statement in the same block sees the lookup with
     # no intervening reassignment or earlier branch that can exit.
     tests = {}
+    first_exit = min(
+        (
+            stmt.lineno
+            for stmt in ast.walk(fn)
+            if isinstance(
+                stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue, ast.Yield, ast.YieldFrom)
+            )
+        ),
+        default=float("inf"),
+    )
     for node in ast.walk(fn):
         for field, block in ast.iter_fields(node):
             if field not in {"body", "orelse"} or not isinstance(block, list):
                 continue
             for first, second in zip(block, block[1:], strict=False):
+                if first.lineno >= first_exit:
+                    break
                 if isinstance(first, ast.Assign) and isinstance(second, ast.If):
                     if len(first.targets) == 1 and isinstance(first.targets[0], ast.Name):
                         tests[first.value] = (first.targets[0].id, second)
@@ -235,8 +247,8 @@ def _comparisons(
     return keys
 
 
-def _matches(test: ast.expr, subject: str, value: str, key: str, item: ast.expr) -> bool:
-    # Only a literal can resolve a value-type guard without executing code.
+def _matches(test: ast.expr, subject: str, value: str, key: str, item: ast.expr | None) -> bool:
+    # Only an unchanged literal can resolve a value-type guard.
     if isinstance(test, ast.BoolOp):
         match test:
             case ast.BoolOp(
@@ -274,9 +286,11 @@ def mapping_helpers(
     if not arg or not (mapping := _argument(fn, call, dispatch, arg[0], arg[1], resolve)):
         return set()
     keys = _comparisons(dispatch, mapping, arg[1], resolve)
+    # Normalization can keep the key but change the value's type.
+    item = arg[2] if _uses(call, arg[0]) else None
     names: set[str] = set()
     for key, value, node in keys:
-        if not _matches(node.test, key, value, arg[1], arg[2]):
+        if not _matches(node.test, key, value, arg[1], item):
             continue
         # A nested branch can rule out the call for the given value.
         first = node.body[0]
