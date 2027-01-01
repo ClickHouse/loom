@@ -10,6 +10,7 @@ import pytest
 from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
+from server.code.domain.extract.lang_rust import parse_rust
 from server.code.domain.units import CodeUnit, budget_units, unit_from_chunk
 from tests.unit.test_code_ranked_calls import _order
 from tests.unit.test_code_related_methods import _state
@@ -38,7 +39,7 @@ _SOURCES = {
 
 def _case(lang: str = "py", caller: str = "") -> tuple[_Packets, _SearchState, list[CodeUnit]]:
     repo = _Packets()
-    path = f"lib/view.{lang}"
+    path = "src/view.rs" if lang == "rs" else f"lib/view.{lang}"
     root, helper = _SOURCES[lang]
     module = {"rs": "crate::view", "go": "/.view"}.get(lang, "lib.view")
     repo.defs = [
@@ -86,6 +87,35 @@ async def test_first_page_keeps_the_final_return_and_its_helper(lang: str) -> No
         assert (
             budget_units(order[:5], 0, bodies=mode)[1] <= budget_units(rows[:5], 0, bodies=mode)[1]
         )
+
+
+async def test_a_bare_import_is_not_an_associated_rust_method() -> None:
+    repo, st, rows = _case("rs")
+    path = rows[0].path
+    source = """use crate::layout::render;
+struct View;
+impl View {
+    fn openView(data: i32) -> i32 {
+        render(data)
+    }
+    fn render(&self) -> i32 { 42 }
+}
+"""
+    lines = source.splitlines(keepends=True)
+    symbols = [s for s in parse_rust(path, source.encode()).symbols if s.kind == "function"]
+    assert [s.name for s in symbols] == ["openView", "render"]
+    repo.defs = [
+        _row(s.qualified_name, s.start_line, "".join(lines[s.start_line - 1 : s.end_line]), path)
+        for s in symbols
+    ]
+    repo.calls = [(0, 1, 5)]
+    for i, row in zip((0, -1), repo.defs, strict=True):
+        rows[i] = unit_from_chunk(row, score=rows[i].score).model_copy(update={"via": "both"})
+    st.ranked_symbols = {u.unit_id: [u.symbol] for u in rows}
+    st.definition_rows = [repo.defs[0]]
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert order == rows
+    assert not st.body_group and not st.work.get("called_helpers_reads")
 
 
 async def test_direct_return_keeps_the_cursor_order_and_page_budget() -> None:

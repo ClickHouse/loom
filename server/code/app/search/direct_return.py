@@ -9,6 +9,7 @@ from server.code.app.search.called_helpers import _SCRIPT, _source, _target
 from server.code.app.search.connectivity import _leaf
 from server.code.app.search.priors import _noise_path
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
+from server.code.domain.extract.lang_rust import module_scope_rust
 from server.code.domain.flow import call_groups, inspect_body
 from server.code.domain.units import CodeUnit, budget_units
 
@@ -45,6 +46,8 @@ def returned_helper(
     if (
         not name.isidentifier()
         or owner != root.symbol.rpartition("::")[0]
+        # A bare Rust call cannot select an associated method on the caller's type.
+        or (root.path.endswith(".rs") and owner != module_scope_rust(root.path))
         or (not root.path.endswith(".rs") and "::" in owner)
         or helper.via != "both"
         or not _source(helper)
