@@ -229,15 +229,18 @@ VARIANTS = ("idle threads", "busy threads")
 NEIGHBOUR_COUNTS = (1, 2, 4, 8)  # neighbour orgs whose whole-org load a victim org meets
 ORG_SIZES_PB = (20.0, 50.0)  # the org sizes whose classes the model derives, recorded
 RESTORE_SERVING_S = 4 * 3600.0
-_RECOUNT = KnowledgeSettings.model_fields
 # The pooled shard the restore gate judges, restored as the runbook says: a full shard's
 # rows in namespaces of 10^5 chunks, at the recount's default settings, on the runbook's
 # writer replicas. Each namespace is one range, so its recount gains only from the restore's
 # namespaces at once.
 POOLED_RUN = {
     "namespaces": 10**4,
-    "range_postings": _RECOUNT["knowledge_content_recount_range_postings"].default,
-    "concurrency": _RECOUNT["knowledge_content_recount_now_concurrency"].default,
+    "range_postings": KnowledgeSettings.model_fields[
+        "knowledge_content_recount_range_postings"
+    ].default,
+    "concurrency": KnowledgeSettings.model_fields[
+        "knowledge_content_recount_now_concurrency"
+    ].default,
 }
 # The most word postings a namespace may hold: its recount reads them in ranges of
 # `range_postings` (`recount_steps`), so up to this many it is one range.
@@ -252,8 +255,9 @@ POOLED_RUNBOOK = (
 POOLED_AGAIN = "the pooled shard restored again as the runbook says"
 RESTORE_FITS = "content_shard_target_bytes falls until the restore fits"
 # What runs more of a restore's recount statements at once: the setting bounds them across
-# the namespaces it brings back, whose other steps take the same slots.
-RECOUNT_LEVER = "a higher knowledge_content_recount_now_concurrency on the same vCPU"
+# the namespaces it brings back, whose other steps take the same slots. Its default, since
+# `_pooled_run` holds the run to it.
+RECOUNT_LEVER = "a higher default knowledge_content_recount_now_concurrency, on the same vCPU"
 # A pooled shard's steps besides its recount: the copy, then each namespace's own.
 POOLED_STEPS = (
     "its copy, and each namespace's replay, holds, masking, bitmaps, settle, counts and term "
@@ -1952,7 +1956,8 @@ def restore(results: Results, model: Model) -> GateResult:
 
 POOLED_FIGURES = (
     "serving_s",
-    "recount_s",
+    "recount_range_s",
+    "concurrency",
     "recount_postings",
     "recount_vcpu",
     "recount_thread_postings_per_s",
@@ -1963,17 +1968,21 @@ POOLED_SETUP = ("chunks", "largest_namespace_postings", "recount_vcpu", *POOLED_
 def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
     """One full pooled shard the leg restores (`pooled`), run as the runbook says
     (`_pooled_run`), serving again within `RESTORE_SERVING_S` of its restore's start, and
-    its remedies. Its detail sets its recount's rate beside the rate its word postings need
-    in what its other steps, its `serving_s` less its `recount_s`, leave of the bound, and
-    the vCPU in all that rate takes at the measured rate a thread. A run set up otherwise is
-    to be run again. A late shard's remedy names the part that overran: more statements at
-    once when the vCPU the recount ran on give the needed rate, and otherwise the other
-    steps, which no recount on the runbook's compute makes up for."""
+    its remedies. Its recount's ranges share the restore's `concurrency` slots with its
+    namespaces' other steps, so the recount's share of the time is its ranges' summed
+    seconds (`recount_range_s`) over `concurrency`, and its other steps take `serving_s`
+    less that share. The detail sets the recount's rate in its share beside the rate its
+    word postings need in what the other steps leave of the bound, and the vCPU in all that
+    rate takes at the measured rate a thread. A run set up otherwise is to be run again. A
+    late shard's remedy names the part that overran: more statements at once when the vCPU
+    the recount ran on give the needed rate, and otherwise the other steps, which no recount
+    on the runbook's compute makes up for."""
     run = _pooled_run(pooled)
     name = "a full pooled shard serving again"
     if any(not pooled.get(k) for k in POOLED_FIGURES):
         return [run, _missing(name)], [POOLED_AGAIN] if run.verdict == "fail" else []
-    serving_s, recount_s = pooled["serving_s"], pooled["recount_s"]
+    serving_s = pooled["serving_s"]
+    recount_s = pooled["recount_range_s"] / pooled["concurrency"]
     postings, vcpu = pooled["recount_postings"], pooled["recount_vcpu"]
     per_thread = pooled["recount_thread_postings_per_s"]
     other_s = serving_s - recount_s

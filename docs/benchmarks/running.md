@@ -2872,17 +2872,20 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   postings, which would read more than one range, fewer than 64 vCPU, or other namespaces or
   settings fails the check that the shard was restored as the runbook says, and its remedy
   is the run done again as the runbook says. They record how it went: the shard's seconds
-  from its restore's start to its serving again (`serving_s`), its `term_df` recount's
-  seconds (`recount_s`), its word postings (`recount_postings`) and one range statement's
-  postings a second over the threads it ran on (`recount_thread_postings_per_s`). The pooled
-  shard must serve within the 4 hours. The check names its recount's rate beside the rate
-  its word postings need in what its other steps, `serving_s` less `recount_s`, leave of the
-  4 hours, and the vCPU in all the needed rate takes at that rate a thread. A late shard's
-  remedy names what overran. When the vCPU the recount ran on give the needed rate, it is
-  more statements at once: a higher `knowledge_content_recount_now_concurrency` on the same
-  vCPU, whose slots the namespaces' other steps share. Otherwise no recount on the recovery
-  compute makes up for the time, and the remedy names the shard's other steps: its copy and
-  each namespace's own.
+  from its restore's start to its serving again (`serving_s`), the seconds each of its
+  `term_df` recount's ranges ran, summed over them (`recount_range_s`), its word postings
+  (`recount_postings`) and one range statement's postings a second over the threads it ran
+  on (`recount_thread_postings_per_s`). The pooled shard must serve within the 4 hours. Its
+  recount's ranges share the restore's `concurrency` slots with its namespaces' other steps,
+  so the check takes the recount's share of the time as `recount_range_s` over
+  `concurrency`, and its other steps' as `serving_s` less that share. It names the recount's
+  rate in its share beside the rate its word postings need in what the other steps leave of
+  the 4 hours, and the vCPU in all the needed rate takes at that rate a thread. A late
+  shard's remedy names what overran. When the vCPU the recount ran on give the needed rate,
+  it is more statements at once on the same vCPU, through a higher default
+  `knowledge_content_recount_now_concurrency`, since the check holds the run to the default.
+  Otherwise no recount on the recovery compute makes up for the time, and the remedy names
+  the shard's other steps: its copy and each namespace's own.
 
 #### Rung H3
 
