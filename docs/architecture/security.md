@@ -6901,7 +6901,8 @@ the org's rows here: the worker skips it (`absorb_unlanded` on its Health → Wo
 `loom doctor --security` is refused with 409 `PRECONDITION_FAILED`, reason
 `canary_org_absorbing`, and Health warns `security_canary_stale` until a round after the
 absorb lands. A round already running when the absorb claims the org is not stopped: the
-absorb's next pass deletes what it made and stored
+absorb's checks refuse the org once the round has made its namespaces, and its next pass
+deletes what the round writes after the pass's second check
 ([absorbing an installation](deployment-moves.md#absorbing-an-installation)). A name that
 holds another principal's data or grants, a row without the tag or of another owner (anyone
 may tag a namespace), or a grant on a canary name to anyone but the principal, is never

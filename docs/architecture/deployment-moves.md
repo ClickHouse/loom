@@ -487,10 +487,9 @@ instead of replacing:
   otherwise not refused: an account it registers (`namespace.register`) and its writes under
   its namespace claims land, and the absorb's next pass deletes them, as it deletes what a
   call that names the org writes with auth off, so point the org's clients here once it
-  lands. Three cases are not covered: an import, or a first account of these kinds, that
-  checked before the absorb's claim and writes after the pass's second check, a security
-  canary round already running when the absorb claims the org, whose namespaces and rows the
-  next pass deletes, and N-1, serving beside N while a rollout runs a `--live` pass, whose
+  lands. Two cases are not covered: an import, a first account of these kinds or a security
+  canary round that checked or started before the absorb's claim and writes after the pass's
+  second check; and N-1, serving beside N while a rollout runs a `--live` pass, whose
   `org.create`, first accounts and import worker read no absorb's claim: no import, merge or
   org create names the orgs of an absorb under way, and no first account is made in one.
   Rows of orgs new here collide with none: ids are random, every content key starts with

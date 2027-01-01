@@ -2634,6 +2634,8 @@ def test_a_pass_of_a_landed_absorb_is_not_refused_while_auth_is_off(
     monkeypatch.setattr(
         ia, "_move_row", lambda client, db, k, role: {"state": "moved"} if k == key else None
     )
+    # A refusal reads the begun absorbs for its abandon hint.
+    monkeypatch.setattr(cc, "begun_absorbs", lambda client, db, prefix: {})
     lines: list[str] = []
     request = ia.Request(clickhouse="http://source:8123", orgs=["acme"], dry_run=True)
     assert ia.absorb(request, say=lines.append).orgs == ["acme"]
