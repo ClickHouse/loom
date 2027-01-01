@@ -129,8 +129,8 @@ class _Store:
     """loom.memory and loom.memory_code_links over `rows` and `links`, recording each
     statement. The link table answers the links of the ids a statement binds, or of the
     memory namespaces it names to its paths. A read of loom.memory answers the rows its
-    label condition admits: at the identities a heads read binds, at the names and ids a
-    linked read binds, or naming the file. Any other statement answers no row."""
+    label condition admits: at the identities a heads read or a linked read binds, or
+    naming the file. Any other statement answers no row."""
 
     def __init__(self, rows: list[dict[str, Any]], links: list[store.LinkRow]) -> None:
         self.rows, self.links = rows, links
@@ -158,8 +158,8 @@ class _Store:
                 if _identity(r) in wanted
             ]
         if "{linked:" in sql:
-            linked = {(ns, str(mid)) for ns, mid in params["linked"]}
-            found = [r for r in rows if (r["namespace"], r["memory_id"]) in linked]
+            linked = {tuple(str(v) for v in m) for m in params["linked"]}
+            found = [r for r in rows if _identity(r) in linked]
         elif (
             "SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.memory" in sql
         ):

@@ -120,12 +120,6 @@ async def older_build(ch: Any) -> float:
     return age_ms / 1000
 
 
-def older_build_margin_s() -> float:
-    """How long after its last beat an older build may still commit: a live window while
-    its beats fail, then the shutdown drains that run after its stop beat."""
-    return instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
-
-
 def shard(key: str) -> int:
     return zlib.crc32(key.encode("utf-8", "surrogatepass")) % USAGE_SHARDS
 

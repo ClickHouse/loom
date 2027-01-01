@@ -1897,7 +1897,15 @@ class _HeldKeys:
         self.delays: dict[int, float] = {}
         self.failing: set[int] = set()
         self.opened: list[tuple[int, DocumentKey]] = []
-        head = {"wrapped_key": "AB", "source_id": "s", "key_no": 1, "title": "t", "tags": []}
+        head = {
+            "wrapped_key": "AB",
+            "source_id": "s",
+            "key_no": 1,
+            "title": "t",
+            "tags": [],
+            "source_class": "",
+            "revision": 1,
+        }
         enc = base64.b64encode(b"sealed").decode()
         rows = [(0, 0, 4, 1, enc, False, "", 0)]
         self.page = [_fused(1), replace(_fused(2), shard=2, key=(NS + 1, _doc(2), 102, 0))]
@@ -1925,7 +1933,7 @@ class _HeldKeys:
 
         def opened(_rows: Any, key: DocumentKey, _org_id: int, ns_id: int, *_a: Any) -> list[Any]:
             self.opened.append((ns_id, key))
-            return []
+            return [app.segments.Segment(0, 1, 0, 4, "kept")]
 
         monkeypatch.setattr(pg, "connection", connection)
         monkeypatch.setattr(app.source_keys, "read_keys", read_keys)

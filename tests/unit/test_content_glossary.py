@@ -39,6 +39,7 @@ from server.knowledge.domain.content_postings import (
     TermStats,
 )
 from server.knowledge.domain.content_search import Fused
+from server.knowledge.domain.segments import Segment
 from server.knowledge.store import content_search as store
 from server.knowledge.store import source_keys
 from server.knowledge.store.content_search import HeadCheck, ShardAnswer
@@ -661,22 +662,28 @@ def _page_fakes(monkeypatch: pytest.MonkeyPatch, texts: dict[int, str], opened: 
 
     async def check(org_id: int, batch: Sequence[Fused], wanted: int, *a: Any) -> dict[Any, Any]:
         head = {"wrapped_key": "00", "source_id": "s", "key_no": 1, "source_uri": "u",
-                "title": "t", "tags": []}  # fmt: skip
+                "title": "t", "tags": [], "source_class": "", "revision": 1}  # fmt: skip
         return {f.key: app._Checked(1, head, [(_n(f), 0, 1, 1, "", 0, "", 0)]) for f in batch}
 
     async def read_keys(conn: Any, org: str, refs: Any) -> dict[Any, Any]:
         return {ref: "key" for ref in refs}
 
-    def window_text(rows: Any, i: int) -> str:
-        opened.append(rows[0]["chunk"])
-        return texts[rows[0]["chunk"]]
+    def segments_of(rows: Any, *a: Any) -> list[Segment]:
+        return [
+            Segment(r["chunk"], r["chunk_count"], r["window_start"], r["window_end"], "")
+            for r in rows
+        ]
+
+    def window_text(rows: Sequence[Segment], i: int) -> str:
+        opened.append(rows[0].chunk)
+        return texts[rows[0].chunk]
 
     monkeypatch.setattr(app, "_check", check)
     monkeypatch.setattr(pg, "connection", _no_connection)
     monkeypatch.setattr(source_keys, "read_keys", read_keys)
     monkeypatch.setattr(app.content_seal, "subkeys", lambda source: (source, source))
     monkeypatch.setattr(app.content_seal, "unwrap", lambda key, wrapped: b"k")
-    monkeypatch.setattr(app.segments, "opened", lambda rows, *a: rows)
+    monkeypatch.setattr(app.segments, "opened", segments_of)
     monkeypatch.setattr(app.segments, "window_text", window_text)
 
 
