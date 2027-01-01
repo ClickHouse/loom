@@ -136,10 +136,11 @@ async def test_both_named_implementations_fit_beside_the_pinned_outlines(
         assert st.result.units[i].body == order[i].body
 
 
-async def test_one_receiver_can_supply_two_calls() -> None:
+@pytest.mark.parametrize("article", ["the second", "this", "that"])
+async def test_one_receiver_can_supply_two_calls(article: str) -> None:
     rows = _rows()
     st = _state(1, 2)
-    question = "On TreeBranch I call measure() then weight(). What does the second call return?"
+    question = f"On TreeBranch I call measure() then weight(). What does {article} call return?"
     result = await place_related(st, rows, question, [])
     assert result[:3] == rows[:3]
     assert st.body_group == ("5", "6")
@@ -155,6 +156,18 @@ async def test_the_other_receiver_can_have_a_weaker_match(outline: str) -> None:
     if outline == "later":
         rows[7] = _unit(8, "TreeLeaf")
     question = "What does weight() on TreeBranch return compared with measure() on TreeLeaf?"
+    st = _state(1, 2)
+    assert await place_related(st, rows, question, []) is rows
+    assert not st.body_group
+
+
+async def test_a_second_setup_call_cannot_be_replaced_by_a_better_ranked_namesake() -> None:
+    rows = _rows()
+    rows[5] = _unit(6, "TreeLeaf", "measure").model_copy(update={"via": "vector"})
+    question = (
+        "I call weight() on TreeBranch then measure() on TreeLeaf. "
+        "What does the second call return?"
+    )
     st = _state(1, 2)
     assert await place_related(st, rows, question, []) is rows
     assert not st.body_group
@@ -199,6 +212,16 @@ async def test_a_library_in_the_introduction_is_not_an_extra_receiver() -> None:
     rows[-1] = _unit(8, "Forest")
     st = _state()
     await place_related(st, rows, "In Forest, " + _QUERY, [])
+    assert st.body_group == ("5", "7")
+
+
+@pytest.mark.parametrize("argument", ["Node", "Pair<Node, Value>", "pkg.Node"])
+async def test_a_generic_argument_is_not_another_receiver(argument: str) -> None:
+    rows = _rows()
+    rows[-1] = _unit(8, "Node")
+    st = _state()
+    query = f"Is weight() the same on TreeBranch<{argument}> and TreeLeaf<{argument}>?"
+    await place_related(st, rows, query, [])
     assert st.body_group == ("5", "7")
 
 

@@ -82,7 +82,7 @@ def _request(text: str) -> str:
     request = " ".join(questions) if questions else text
     # A caller can be the subject even if its object is only a pronoun.
     verbs = re.sub(
-        r"\b(?:(?:I|we) (?:call|use|invoke)|(?:first|second|last|next|the) call)\b",
+        r"\b(?:(?:I|we) (?:call|use|invoke)|(?:first|second|last|next|the|this|that) call)\b",
         " ",
         request,
         flags=re.I,
@@ -103,6 +103,12 @@ def select_java_members(
     # An introductory library name is context. Keep every type in the
     # example itself, even if only its outline matched.
     text = re.sub(r"^(?:In|Using) \w+,? (?=I |we )", "", text)
+    # Only the outer type receives the call. Strip type parameters from
+    # the inside out, without touching a second mention of the same name.
+    for _ in range(3):
+        text, removed = re.subn(r"\b([A-Z]\w*)<[\w.,?\[\] ]*>", r"\1", text)
+        if not removed:
+            break
     if (
         ranked[0].kind != "class_skeleton"
         or "(" not in text
@@ -155,7 +161,9 @@ def select_java_members(
     # A setup can mention both methods and ask about a third, even when
     # the third method did not enter the pool.
     actual = called_names(request)
-    if actual - {a, b}:
+    # A weaker result for a different setup call cannot be replaced by
+    # another implementation of the first call. Constructors can supply inputs.
+    if actual - {a, b} or calls.difference((a, b), owners):
         return ()
     # Require a question about the outcome if all calls appear in the setup.
     if not actual and not re.search(
