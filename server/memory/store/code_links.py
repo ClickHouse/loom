@@ -23,7 +23,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.schema import link_queue_view
 from server.core.tombstone_purge import purge_tombstones
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.memory.domain import code_change
+from server.memory.domain import code_change, sealed_memory
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, QueuePosition
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import pg_memory
@@ -483,7 +483,7 @@ async def _path_hint_heads_pg(
     if remaining <= 0:
         return []
     limit = settings.code_result_path_hint_rows
-    # a pooled connection keeps no session timeout, so the wait is cut here
+    # the pool's statement timeout is the deployment's, not the hint's: the wait is cut here
     async with asyncio.timeout(remaining):
         heads = await pg_memory.served_heads_holding(org, candidates, label=label, limit=limit + 1)
     if len(heads) > limit:
@@ -1233,7 +1233,10 @@ async def _served_as_read(
     authority still serves as read: under Postgres ClickHouse's copy can trail, so a row
     is kept only while the head of its key is served at that version under the report's
     label scope (`pg_memory.served_versions_at`, one statement for the rows), and a memory
-    rewritten or deleted since leaves the list. Under ClickHouse every row is kept."""
+    rewritten or deleted since leaves the list. A redaction keeps its head's version: a kept
+    row whose head is redacted reads each field a redaction clears as the redaction leaves
+    it (`sealed_memory.SCRUBBED`), whether or not ClickHouse has applied it. Under
+    ClickHouse every row is kept as read."""
     if not rows or not pg.enabled():
         return rows
     label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
@@ -1247,8 +1250,14 @@ async def _served_as_read(
             str(row["memory_key"]),
         )
 
-    versions = await pg_memory.served_versions_at(org, sorted({at(r) for r in rows}), label)
-    return [r for r in rows if versions.get(at(r)) == int(r["version"])]
+    served = await pg_memory.served_versions_at(org, sorted({at(r) for r in rows}), label)
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        version, redacted = served.get(at(row), (None, False))
+        if version == int(row["version"]):
+            cleared = sealed_memory.SCRUBBED if redacted else {}
+            kept.append(row | {f: v for f, v in cleared.items() if f in row})
+    return kept
 
 
 async def stale_of_served(
@@ -1271,8 +1280,9 @@ async def stale_of_served(
     `tag_namespaces` it is tagged. A report of the namespace's rows: the caller's own are
     read (`own`), and no version an open publication request lets in
     (`label_scope.without_requested`). Under Postgres a link is listed only while the
-    authority serves its memory at the version read (`_served_as_read`), and `total`
-    still counts one it leaves out."""
+    authority serves its memory at the version read (`_served_as_read`). `total` rides the
+    rows: it still counts a memory left out while another is listed, and a read whose rows
+    all left answers none."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
     params: dict[str, Any] = {
         "org": org,
@@ -1349,8 +1359,8 @@ async def linkable_of_namespace(
     the last written first: each one's identity, `mid`, value, tags, files, `sha` and
     version. A report of the namespace's rows: the caller's own are read (`own`), and no
     version an open publication request lets in (`label_scope.without_requested`). Under
-    Postgres a memory is listed only while the authority serves it at the version read
-    (`_served_as_read`)."""
+    Postgres a memory is listed only while the authority serves it at the version read,
+    with the value a redaction leaves once the authority holds one (`_served_as_read`)."""
     keys = "AND memory_key IN {mks:Array(String)} " if memory_keys is not None else ""
     params: dict[str, Any] = {"org": org, "mks": list(memory_keys or []), "lim": int(limit)}
     names = await label_scope.where(

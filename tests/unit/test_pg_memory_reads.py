@@ -297,20 +297,28 @@ async def test_served_heads_at_reads_the_served_heads_inside_the_read_scope(fake
 
 
 @pytest.mark.asyncio
-async def test_served_versions_at_reads_the_version_of_each_served_head(fake: _PG) -> None:
-    """The version of the head served at each exact identity, by the identity: the
-    statement of `served_ids_at` with the identity and the version alone, under no read
-    scope. An identity the authority serves no head at is absent."""
-    fake.rows = [_head(memory_key="k", version=7), _head(memory_key="k2", version=3)]
+async def test_served_versions_at_reads_the_version_and_redaction_of_each_served_head(
+    fake: _PG,
+) -> None:
+    """The version of the head served at each exact identity and whether it is redacted, by
+    the identity: the statement of `served_ids_at` with the identity, the version and the
+    redaction state alone, under no read scope. An identity the authority serves no head
+    at is absent."""
+    fake.rows = [
+        _head(memory_key="k", version=7, redacted=False),
+        _head(memory_key="k2", version=3, redacted=True),
+    ]
     fake.projects = True
     idents = [("n", "a", "u", "s", "k"), ("n", "a", "u", "s", "k2"), ("n", "a", "u", "s", "k3")]
     label = LabelScope(targets=("n",))
-    assert await pg_memory.served_versions_at("o", idents, label) == {idents[0]: 7, idents[1]: 3}
+    served = await pg_memory.served_versions_at("o", idents, label)
+    assert served == {idents[0]: (7, False), idents[1]: (3, True)}
     sql, args = fake.only()
     assert args[5:] == (["k", "k2", "k3"], ["active", "conflicted"], ["n"])
     assert sql == (
-        "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, c.version "
-        f"{pg_memory._EXACT_KEYS} WHERE (namespace = ANY($8::text[])) "
+        "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, c.version, "
+        f"c.row->>'redacted_at' IS NOT NULL AS redacted {pg_memory._EXACT_KEYS} "
+        "WHERE (namespace = ANY($8::text[])) "
         "AND row->>'tombstoned_at' IS NULL "
         "AND coalesce(row->>'status', 'active') = ANY($7::text[])"
     )

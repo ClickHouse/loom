@@ -10,6 +10,7 @@ the version read."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import datetime
 from pathlib import Path
@@ -24,9 +25,11 @@ from server.core.naming import shadow_of
 from server.core.seal import SEALED
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import code_links, code_plane_reads, pg_memory
 from server.settings import settings
 from tests.unit import clickhouse_local
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 from tests.unit.test_event_refs_store import _primary_keys
 from tests.unit.test_event_refs_store import _Recording as _Statements
@@ -469,6 +472,33 @@ async def test_under_postgres_the_path_hint_heads_are_the_authority_s(
     assert len(authority.sent) == 2 and ch.sql == []
 
 
+async def test_under_postgres_a_path_hint_heads_read_ends_at_the_hints_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the heads read of a path hint under the Postgres authority waits for the
+    authority past the hint's deadline: the pool's statement timeout is the deployment's,
+    not the hint's, and a pooled connection takes none for one statement, so the hint
+    would hold its code answer until that timeout, where ClickHouse cuts its read at the
+    hint's `max_execution_time`. The authority answers after an hour and the deadline is
+    30 s away, on a clock that moves only while every task waits."""
+    authority = _Authority(monkeypatch, [])
+    ch = _Sent()
+    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
+
+    async def answered_late(sql: str, *args: Any) -> list[dict[str, Any]]:
+        authority.sent.append((sql, args))
+        await asyncio.sleep(3600)
+        return []
+
+    monkeypatch.setattr(pg, "fetch", answered_late)
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(code_links.time, "monotonic", clock.monotonic)
+    with idle_time(asyncio.get_running_loop(), clock), pytest.raises(TimeoutError):
+        await code_links.path_hint_heads("o", [("n", ID["a"])], until=clock.monotonic() + 30)
+    assert len(authority.sent) == 1 and ch.sql == []
+    assert clock.monotonic() == 1030.0
+
+
 async def test_under_postgres_a_stored_hint_head_reads_as_the_clickhouse_row_of_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -514,9 +544,9 @@ def _read(key: str, mid: str, version: int, stored: str = "n") -> dict[str, Any]
     }  # fmt: skip
 
 
-# The heads the authority serves of the memories `_REPORT_READ` names: the first at the
-# version ClickHouse read, the second, a row of the derived shadow, at a newer one, and
-# none of the third (deleted there, or of a status no read serves).
+# The heads the authority serves of the memories `_REPORT_READ` names, none redacted: the
+# first at the version ClickHouse read, the second, a row of the derived shadow, at a newer
+# one, and none of the third (deleted there, or of a status no read serves).
 _REPORT_READ = [
     _read("k1", ID["a"], 5),
     _read("k2", ID["b"], 7, shadow_of("n")),
@@ -524,23 +554,35 @@ _REPORT_READ = [
 ]
 _REPORT_SERVED = [
     {c: r[c] for c in ("namespace", "agent", "user_id", "session_id", "memory_key")}
-    | {"version": version}
+    | {"version": version, "redacted": False}
     for r, version in ((_REPORT_READ[0], 5), (_REPORT_READ[1], 9))
 ]
 # One statement for the rows of a report: the version of the head served at each identity,
-# under the name its row is stored under.
+# under the name its row is stored under, and whether that head is redacted.
 _REPORT_CHECK = (
     ["o", "o", "o"], ["n", "n", shadow_of("n")], ["a", "a", "a"], ["-", "-", "-"],
     ["-", "-", "-"], ["k1", "k3", "k2"], ["active", "conflicted"], ["n"],
 )  # fmt: skip
 
 
+def _stale(read: dict[str, Any], *, total: int) -> dict[str, Any]:
+    """`read` as the stale links' ClickHouse statement answers its memory, with the number
+    of memories it counts."""
+    row = {k: v for k, v in read.items() if k not in ("namespace", "mid")}
+    return row | {"stored_namespace": read["namespace"], "memory_id": read["mid"], "total": total}
+
+
+# What a stale links read is asked besides its states.
+_STALE: dict[str, Any] = {"trunk": "c", "tag_namespaces": [], "readable": ["c"], "limit": 10}
+
+
 def _checked_once(authority: _Authority) -> None:
     ((sql, args),) = authority.sent
     assert args == _REPORT_CHECK
     assert sql.startswith(
-        "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, c.version "
-        f"{pg_memory._EXACT_KEYS} WHERE (namespace = ANY($8::text[])) "
+        "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, c.version, "
+        f"c.row->>'redacted_at' IS NOT NULL AS redacted {pg_memory._EXACT_KEYS} "
+        "WHERE (namespace = ANY($8::text[])) "
     )
 
 
@@ -552,20 +594,46 @@ async def test_under_postgres_a_stale_link_is_listed_while_the_authority_serves_
     memory rewritten, deleted or retired since its row was published), when the check is
     more than one statement for the rows or leaves the report's scope, or when the
     statement ClickHouse is sent differs by the authority."""
-    read = [
-        {k: v for k, v in r.items() if k not in ("namespace", "mid")}
-        | {"stored_namespace": r["namespace"], "memory_id": r["mid"], "total": 3}
-        for r in _REPORT_READ
-    ]
-    kw: dict[str, Any] = {"trunk": "c", "tag_namespaces": [], "readable": ["c"], "limit": 10}
+    read = [_stale(r, total=3) for r in _REPORT_READ]
     alone = _Sent(read)
-    assert await code_links.stale_of_served("o", "n", ["changed"], ch=alone, **kw) == read  # type: ignore[arg-type]
+    assert await code_links.stale_of_served("o", "n", ["changed"], ch=alone, **_STALE) == read  # type: ignore[arg-type]
     authority = _Authority(monkeypatch, _REPORT_SERVED)
     ch = _Sent(read)
-    listed = await code_links.stale_of_served("o", "n", ["changed"], ch=ch, **kw)  # type: ignore[arg-type]
+    listed = await code_links.stale_of_served("o", "n", ["changed"], ch=ch, **_STALE)  # type: ignore[arg-type]
     assert [(r["memory_key"], r["total"]) for r in listed] == [("k1", 3)]
     assert ch.sql == alone.sql
     _checked_once(authority)
+
+
+async def test_under_postgres_a_stale_read_whose_rows_all_left_answers_no_link_and_no_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse answers the newest checked stale link of the three memories it counts,
+    and the authority serves that memory at a newer version. Fails when the read lists the
+    link, or answers a row the authority does not serve as read to carry ClickHouse's
+    `total`: the count rides the rows, so a read whose rows all left answers none, as one
+    that found no stale link does."""
+    _Authority(monkeypatch, [_REPORT_SERVED[1]])
+    ch = _Sent([_stale(_REPORT_READ[1], total=3)])
+    assert await code_links.stale_of_served("o", "n", ["changed"], ch=ch, **_STALE) == []  # type: ignore[arg-type]
+
+
+async def test_under_postgres_a_redacted_head_is_read_as_its_redaction_leaves_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse answers a memory with its text at the version the authority serves, and
+    the authority holds that head redacted: a redaction keeps the version, and ClickHouse
+    is scrubbed after it. Fails when the read of the memories a link pass may link answers
+    the text ClickHouse still holds, which `namespace.validate` reads for names of code,
+    or changes a column a redaction keeps; or when the stale links, which read none of
+    the cleared fields, lose or change the memory's row."""
+    _Authority(monkeypatch, [_REPORT_SERVED[0] | {"redacted": True}])
+    held = _REPORT_READ[0] | {"value": '"see `pkg.mod.fn`"', "tags": ["repo:x"], "files": []}
+    (linkable,) = await code_links.linkable_of_namespace("o", "n", limit=10, ch=_Sent([held]))  # type: ignore[arg-type]
+    assert linkable == held | {"value": REDACTED_VALUE}
+    stale = [_stale(_REPORT_READ[0], total=1)]
+    ch = _Sent(stale)
+    assert await code_links.stale_of_served("o", "n", ["changed"], ch=ch, **_STALE) == stale  # type: ignore[arg-type]
 
 
 async def test_under_postgres_a_memory_is_linkable_while_the_authority_serves_it_as_read(

@@ -4041,7 +4041,7 @@ async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str
     return {identity_key(r): str(r["mid"]) for r in rows}
 
 
-async def _served_at(
+async def _heads_at(
     select: str,
     org: str,
     idents: Sequence[tuple[str, str, str, str, str]],
@@ -4050,14 +4050,14 @@ async def _served_at(
     *,
     holding: Sequence[str] | None = None,
 ) -> list[Any]:
-    """`select` of the heads `label` serves at these (namespace, agent, user_id, session_id,
-    memory_key) of `org` (`_EXACT_KEYS`), each namespace the name its head is stored under:
-    not deleted, of a served status (`SERVED_STATUSES`), expired ones included, inside
-    `label` (`label_scope.pg_namespaces`) and inside the read scope `scope`. With `holding`,
-    memory ids, it reads instead the heads inside `label` and `scope` that hold one of
-    them, deleted ones and every status included. No statement is sent where no head is
-    served: a name Postgres cannot store holds no head, and a scope that names no target
-    serves none here."""
+    """`select` of the heads at these (namespace, agent, user_id, session_id, memory_key) of
+    `org` (`_EXACT_KEYS`), each namespace the name its head is stored under, inside `label`
+    (`label_scope.pg_namespaces`) and inside the read scope `scope`: the heads `label`
+    serves, not deleted and of a served status (`SERVED_STATUSES`), expired ones included.
+    With `holding`, memory ids, it reads instead the heads inside `label` and `scope` that
+    hold one of them, deleted ones and every status included. No statement is sent where
+    no head can answer: a name Postgres cannot store holds no head, and a scope that names
+    no target admits none here."""
     keys = [key for key in ((org, *i) for i in idents) if not pg.unstorable(key)]
     storable = tuple(ns for ns in label.targets or () if not pg.unstorable(ns))
     if not keys or not storable:
@@ -4086,10 +4086,10 @@ async def served_ids_at(
     org: str, idents: Sequence[tuple[str, str, str, str, str]], label: LabelScope
 ) -> list[str]:
     """The memory ids of the heads `label` serves at these identities of `org`
-    (`_served_at`), whoever they are of: the ClickHouse read of the ids binds no read scope
+    (`_heads_at`), whoever they are of: the ClickHouse read of the ids binds no read scope
     either, and the heads read beside it does (`served_heads_at`)."""
     select = "DISTINCT c.memory_id::text AS mid"
-    rows = await _served_at(select, org, idents, label, WHOLE_NAMESPACE)
+    rows = await _heads_at(select, org, idents, label, WHOLE_NAMESPACE)
     return sorted(str(r["mid"]) for r in rows)
 
 
@@ -4100,26 +4100,31 @@ async def served_heads_at(
     label: LabelScope,
     scope: ReadFilters,
 ) -> list[dict[str, Any]]:
-    """The heads `label` serves at these identities of `org` (`_served_at`) that lie inside
+    """The heads `label` serves at these identities of `org` (`_heads_at`) that lie inside
     the read scope `scope`, decoded (`decode_row`) with their typed columns laid over them:
     each row without its ciphertext and with no content key, so it is not opened and none
     of a sealed row's content fields (`CONTENT_FIELDS`) holds content."""
     select = f"{_HEAD_TYPED}, c.row - '{SEALED}' AS row"
-    rows = await _served_at(select, org, idents, label, scope)
+    rows = await _heads_at(select, org, idents, label, scope)
     return [decode_row(typed_over(r["row"], r)) for r in rows]
 
 
 async def served_versions_at(
     org: str, idents: Sequence[tuple[str, str, str, str, str]], label: LabelScope
-) -> dict[tuple[str, str, str, str, str], int]:
+) -> dict[tuple[str, str, str, str, str], tuple[int, bool]]:
     """The version of the head `label` serves at each of these identities of `org`
-    (`_served_at`), whoever it is of; an identity it serves no head at is absent. What a
-    report that read ClickHouse compares its rows' versions with."""
-    select = "c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, c.version"
-    rows = await _served_at(select, org, idents, label, WHOLE_NAMESPACE)
+    (`_heads_at`), whoever it is of, and whether that head is redacted; an identity it
+    serves no head at is absent. What a report that read ClickHouse compares its rows
+    with: a redaction keeps a head's version, so the version alone does not show one."""
+    select = (
+        "c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, c.version, "
+        "c.row->>'redacted_at' IS NOT NULL AS redacted"
+    )
+    rows = await _heads_at(select, org, idents, label, WHOLE_NAMESPACE)
     return {
-        (r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"]): int(
-            r["version"]
+        (r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"]): (
+            int(r["version"]),
+            bool(r["redacted"]),
         )
         for r in rows
     }
@@ -4135,11 +4140,11 @@ async def heads_holding_at(
     """The heads of `org` at these (namespace, agent, user_id, session_id, memory_key,
     memory_id) that hold the id named with their identity, opened and decoded
     (`decode_head`): a deleted head and one of any status too, inside `label` and the read
-    scope `scope` (`_served_at`). The statement keeps the heads at the identities that
+    scope `scope` (`_heads_at`). The statement keeps the heads at the identities that
     hold any of the ids; a head that holds an id named with another identity is dropped
     here."""
     asked = {(*m[:5], str(UUID(m[5]))) for m in memories}
-    rows = await _served_at(
+    rows = await _heads_at(
         HEAD_COLUMNS,
         org,
         sorted({m[:5] for m in asked}),
@@ -4795,7 +4800,7 @@ async def served_heads_holding(
     namespace the name its head is stored under, and that `label` serves where a file
     listing shows them (`_FILE_LISTING_VISIBLE`, `SERVED_STATUSES`), decoded as
     `served_heads_at` decodes a head: without its ciphertext and with no content key, so
-    no sealed content is opened. As `_served_at`, it sends no statement for names
+    no sealed content is opened. As `_heads_at`, it sends no statement for names
     Postgres cannot store or under a scope that names no target."""
     args: list[Any] = _id_triples((org, ns, mid) for ns, mid in held)
     storable = tuple(ns for ns in label.targets or () if not pg.unstorable(ns))
