@@ -1024,6 +1024,11 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   differs: land its namespace as a created one, which keeps it. The reason recorded for
   an expiry is not carried. Admission may decline a memory (a pinned peer, or a
   restatement it folds into a row): the receipt counts it as `memories_not_admitted`.
+  The import runs in no request, so admission judges it in the
+  [label scope](../architecture/labels.md#reading-labelled-rows) of no principal: beside
+  only the rows every reader of the target reads. A row that carries a removal entry
+  whose rule lapsed neither declines a memory nor takes it in, so the receipt counts what
+  it would count without that row.
   A memory whose key a
   [required regression suite](../architecture/regression-suites.md#a-batch-write) of the
   target covers is not written until the suite holds passing results for its text: the
