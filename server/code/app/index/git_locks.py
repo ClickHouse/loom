@@ -168,7 +168,8 @@ def remove_stale(git_dir: Path, bound_s: float, *, who: str) -> None:
     `_TOP_LOCKS` at its top, every `*.lock` under its refs/, and the same in each submodule
     store under its modules/ (as `submodule_stores` finds them). Only regular files are
     removed, by name relative to a directory opened without following a link, so nothing
-    outside `git_dir` is read or removed.
+    outside `git_dir` is read or removed. One the unlink refuses is logged and stays, and
+    the git step fails on it as before.
 
     The caller holds the directory's host lock, which every Loom git there holds too, so
     no git Loom started can take a lock here meanwhile; `check_held()` before each
@@ -218,6 +219,9 @@ def _remove_if_stale(folder: int, name: str, where: str, bound_s: float, who: st
     try:
         os.unlink(name, dir_fd=folder)
     except FileNotFoundError:
+        return
+    except OSError as e:  # a read-only mount or no write access
+        logger.warning("%s: git lock %s not removed: %s", who, os.path.join(where, name), e)
         return
     logger.warning(
         "%s: removed git lock %s (%.0f s old, past the %.0f s bound of a git step); no git "
