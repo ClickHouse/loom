@@ -168,6 +168,24 @@ def _caught_by(ranked: list[CodeUnit], cls: CodeUnit) -> set[str]:
     return set()
 
 
+def _aliases(bindings: list[ast.AST], names: set[str]) -> set[str]:
+    found = set()
+    for node in bindings:
+        match node:
+            case ast.alias(name=name, asname=alias) if alias and name in names:
+                found.add(alias)
+                continue
+            case ast.Assign(targets=targets, value=value):
+                pass
+            case ast.AnnAssign(target=target, value=ast.expr() as value):
+                targets = [target]
+            case _:
+                continue
+        if isinstance(value, ast.Name | ast.Attribute | ast.Tuple) and _catches(value, names):
+            found.update(t.id for t in targets if isinstance(t, ast.Name))
+    return found - names
+
+
 def _caught_in(
     ranked: list[CodeUnit], path: str, fn: ast.FunctionDef, caught: set[str]
 ) -> set[str]:
@@ -180,31 +198,37 @@ def _caught_in(
         return caught
     bindings = list(nodes)
     remaining = _MAX_CANDIDATES
-    for row in ranked:
-        if row.path != path or row.kind not in {"other", "file_header"}:
-            continue
-        if "=" not in row.body and not re.search(r"\bas\b", row.body):
-            continue
-        name = next((n for n in sorted(caught) if n in row.body), None)
-        if not name:
-            continue
-        if not remaining or not (module := _module_chunk(row, name)):
+    pending = [
+        u
+        for u in ranked
+        if u.path == path
+        and u.kind in {"other", "file_header"}
+        and ("=" in u.body or re.search(r"\bas\b", u.body))
+    ]
+    # An import and a tuple naming the handler can be in different chunks.
+    # Follow newly discovered names regardless of the retrieval order.
+    names = caught.copy()
+    fresh = caught
+    for _ in range(_MAX_CANDIDATES):
+        pattern = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(fresh)))})\b")
+        skipped = []
+        for row in pending:
+            if not (match := pattern.search(row.body)):
+                skipped.append(row)
+                continue
+            if not remaining or not (module := _module_chunk(row, match[0])):
+                return set()
+            remaining -= 1
+            bindings.extend(_binding_nodes(module))
+        fresh = _aliases(bindings, names)
+        if not fresh:
+            break
+        names.update(fresh)
+        if len(names) > _MAX_NAMES:
             return set()
-        remaining -= 1
-        bindings.extend(_binding_nodes(module))
-    names = caught | {
-        n.asname for n in bindings if isinstance(n, ast.alias) and n.name in caught and n.asname
-    }
-    for n in bindings:
-        match n:
-            case (
-                ast.Assign(targets=[ast.Name(id=alias)], value=value)
-                | ast.AnnAssign(target=ast.Name(id=alias), value=ast.expr() as value)
-            ):
-                if isinstance(value, ast.Name | ast.Attribute | ast.Tuple) and _catches(
-                    value, names
-                ):
-                    names.add(alias)
+        pending = skipped
+    else:
+        return set()
     if any(_raises(n, alias, competing=True) for alias in names - caught for n in nodes):
         return set()
     return names

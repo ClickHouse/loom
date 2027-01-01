@@ -347,6 +347,35 @@ def test_a_caller_can_raise_or_suppress_a_failure_under_another_name(
     assert _helpers(rows, _QUESTION, []) == ()
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+def test_a_handler_can_use_a_tuple_from_a_separately_ranked_import(reverse: bool) -> None:
+    rows = _pool()
+    path = "parcel/api.py"
+    rows[0] = _unit(
+        "route",
+        20,
+        "def route(address):\n    try: return validate(address)\n    except Invalid: return None\n",
+        path=path,
+    )
+    header = _unit(
+        "",
+        1,
+        "from .rules import validate\nfrom .rules import PostalCodeError as P\n",
+        kind="file_header",
+        path=path,
+    )
+    aliases = _unit(
+        "", 6, "Invalid = (P, LookupError)\nIGNORED = (P, KeyError)\n", kind="other", path=path
+    )
+    snippets = [aliases, header] if reverse else [header, aliases]
+    assert _helpers([*rows, *snippets], _QUESTION, []) == ()
+    assert _helpers(rows, _QUESTION, snippets) == ()
+    aliases.body = "Invalid = (BadCode, LookupError)\nIGNORED = (P, KeyError)\n"
+    assert _helpers([*rows, *snippets], _QUESTION, []) == (4, 3, 2)
+    middle = _unit("", 4, "BadCode = P\n", kind="other", path=path)
+    assert _helpers([*rows, *snippets], _QUESTION, [middle]) == ()
+
+
 def test_a_caller_may_catch_an_ancestor_of_an_imported_exception() -> None:
     rows = _pool()
     rows[0] = _unit(
