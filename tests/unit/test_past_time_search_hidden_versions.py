@@ -1182,16 +1182,17 @@ _UNREAD = (3, ("group:harbor",))
 async def test_a_key_another_person_keeps_a_high_version_of_counts_as_without_it_under_a_people_tag(
     clickhouse: Any,
 ) -> None:
-    """Under a tag filter that names a people tag, about the record alone, a key held in
-    the shadow alone whose version at the time asked is hidden in a label set the reader
-    neither reads nor keeps, above the reader's own kept version, which carries the tag,
-    beside another person's kept version after that time that is `high`, with a head
-    today the history lacks. The statement that names the keys leaves the key out for its hidden deciding
+    """Under a tag filter that names a people tag, a key held in the shadow alone whose
+    version at the time asked is hidden in a label set the reader neither reads nor
+    keeps, above the reader's own kept version, which carries the tag, beside another
+    person's kept version after that time that is `high`, with a head today the history
+    lacks. The statement that names the keys leaves the key out for its hidden deciding
     version, and the list counts it once as `pending`, as in the namespace without the
-    kept version, with the same statements. Fails when the grouping of the keys that
-    statement leaves out for a hidden version (`heads_behind`) reads whether the key is
-    `high` under the shadow over every version there, the other person's kept version
-    too: it leaves the key out, and the page counts no gap."""
+    kept version, with the same statements. Only about the record alone: about a world
+    time the list sends no head filter, so no tag filter is judged. Fails when the
+    grouping of the keys that statement leaves out for a hidden version (`heads_behind`)
+    reads whether the key is `high` under the shadow over every version there, the other
+    person's kept version too: it leaves the key out, and the page counts no gap."""
     tags = ("decision:owner:k1",)
     mine = replace(_MINE, tags=tags)
     unread = _Version(SHADOW, "m", _UNREAD, _HIDDEN_TEXT, 0.05, at=_BETWEEN, tags=tags)
@@ -1206,6 +1207,37 @@ async def test_a_key_another_person_keeps_a_high_version_of_counts_as_without_it
     )
     assert key == key_without
     assert page_without["entries"] == []
+    assert _gap_count(page_without["coverage"], "pending") == 1
+    assert page == page_without
+    assert sent == sent_without
+
+
+async def test_a_kept_version_starting_after_the_world_time_counts_as_without_it(
+    clickhouse: Any,
+) -> None:
+    """About a world time, a key held in the shadow alone whose version at the time asked
+    is hidden in a label set the reader neither reads nor keeps and starts by the world
+    time, above the reader's own kept version, beside another person's live kept version
+    above it that starts after the world time, with a head today the history lacks. The
+    statement that names the keys leaves the key out for its hidden deciding version, and
+    the list counts it once as `pending`, as in the namespace without the kept version,
+    with the same statements. Fails when the grouping of the keys that statement leaves
+    out for a hidden version (`heads_behind`) reads the other person's kept version: as
+    the newest counted version it starts after the world time, so the grouping judges the
+    name by the live versions, admits the reader's, leaves the key out, and the page
+    counts no gap."""
+    unread = _Version(SHADOW, "m", _UNREAD, _HIDDEN_TEXT, 0.05, at=_BETWEEN)
+    theirs = _Version(
+        SHADOW, "m", THEIRS, _HIDDEN_TEXT, 0.05, at=_BETWEEN + timedelta(hours=1), valid_at=_LATER
+    )
+    heads = (_MINE_TODAY,)
+    asked = {"world_time": True, "reader": _KEEPER}
+    key = await _read_key(clickhouse, (_MINE, unread, theirs), heads, **asked)
+    key_without = await _read_key(clickhouse, (_MINE, unread), heads, **asked)
+    page, sent = await _listed(clickhouse, (_MINE, unread, theirs), heads, **asked)
+    page_without, sent_without = await _listed(clickhouse, (_MINE, unread), heads, **asked)
+    assert key == key_without
+    assert [e["memory_key"] for e in page_without["entries"]] == ["a", "z"]
     assert _gap_count(page_without["coverage"], "pending") == 1
     assert page == page_without
     assert sent == sent_without

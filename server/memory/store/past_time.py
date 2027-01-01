@@ -1667,7 +1667,7 @@ def _with_hidden_keys(
         unhidden = f", {_admitted(listed.world, params, _READABLE)} AS unhidden"
         tested = " AND unhidden"
     # Under a head tag filter that names a people tag no namespace names a key under a
-    # name with a `high` version, hidden or not, as the naming statement does not
+    # name with a `high` version, hidden or not, but for another person's kept version
     # (`ever_high`), which is also the key's `high` under that name.
     never_high = ""
     if query.head is not None and not keeps_high(query.head.tag_filter):
