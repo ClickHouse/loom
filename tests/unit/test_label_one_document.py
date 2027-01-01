@@ -62,6 +62,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app.anchoring import AnchorOutcome
+from server.knowledge.domain import mark_notes
 from server.knowledge.domain.legal_holds import Hold, HoldsUnreadable, Target, unreadable_message
 from server.knowledge.domain.review_rules import review_rules_of
 from server.knowledge.store import chunks as knowledge_repo
@@ -3438,3 +3439,41 @@ async def test_a_conflict_after_the_head_moved_names_no_head_the_caller_does_not
     assert out.conflict and out.current is not None
     assert (out.current.revision, out.current.content_sha256) == (0, "")
     assert out.note == ""
+
+
+@pytest.mark.parametrize("expected_revision", [None, 2])
+async def test_an_edit_refused_at_its_commit_reads_the_head_under_the_name_its_row_is_stored(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch, expected_revision: int | None
+) -> None:
+    """Fails when the reads that choose the refusal of an edit whose row the commit refused
+    (`head_refusal`) ask about the head under the target's name for a row stored in the
+    derived shadow: the shadow's head, which ClickHouse does not hold, is missed, so the
+    409 loses its reason and a guarded edit's `conflict` its note."""
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    head = 5  # the shadow's head: above its row, at a version ClickHouse does not hold
+    asked: list[tuple[str, str]] = []
+
+    async def refused(live: DocumentRow, row: dict[str, Any], *_: Any, **__: Any) -> None:
+        raise HeadMoved(URI)
+
+    async def head_versions(org: str, namespace: str, uris: Any) -> dict[str, int]:
+        asked.append(("version", namespace))
+        return {URI: head} if namespace == SHADOW else {}
+
+    async def head_columns(org: str, namespace: str, uris: Any, *_: Any, **__: Any) -> Any:
+        asked.append(("row", namespace))
+        return {URI: {"source_uri": URI, "version": 2, "superseded_at": None}}
+
+    monkeypatch.setattr(writes, "_store_edit", refused)
+    monkeypatch.setattr(documents_repo, "head_versions", head_versions)
+    monkeypatch.setattr(documents_repo, "head_columns", head_columns)
+    if expected_revision is None:
+        with pytest.raises(HeadUnpublished) as refusal:
+            await _edit(title="New")
+        assert refusal.value.to_detail()["reason"] == "head_unpublished"
+    else:
+        out = await _edit(title="New", expected_revision=expected_revision)
+        assert out.conflict
+        assert out.note == mark_notes.refusal_text("conflict_unpublished", uri=URI)
+    assert asked == [("version", SHADOW), ("row", SHADOW), ("version", SHADOW)]

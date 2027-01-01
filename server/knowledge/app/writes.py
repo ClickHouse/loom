@@ -7302,7 +7302,7 @@ async def _bulk_entry_alone(
         conflict=r.conflict,
         current=r.current,
         # Only the note an entry of the batch carries: an upsert's has others.
-        note=r.note if r.conflict and r.note == _unpublished_text(e.source_uri) else "",
+        note=r.note if r.note == _unpublished_text(e.source_uri) else "",
         draft_id=r.draft_id,
         content_sha256=r.content_sha256,
         anchor_warnings=r.anchor_warnings,

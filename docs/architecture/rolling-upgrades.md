@@ -36246,11 +36246,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       confirm read. The request counts each `head_versions` read and, under the target,
       the head read and the first ClickHouse read of `head_columns`, and runs the rest
       uncounted (`documents._newest`). So the ledger row's compute differs between the
-      builds; a `knowledge.bulk_add` sends the same statements on both. A `conflict` on
-      another revision, and one over a head another write moved since, carry no note on
-      either build. The edit or entry that answers that `conflict` stores and records
-      nothing on either build, and both read and write the same rows. A rollback needs no
-      step. `tests/unit/test_knowledge_write_unpublished_head.py` checks N's side; the
+      builds; a `knowledge.bulk_add` sends the same statements on both. A
+      `knowledge.delete` refused at its tombstone's commit sends these same reads on both
+      builds, in the counts above. A `conflict` on another revision, and one over a head
+      another write moved since, carry no note on either build. The edit or entry that
+      answers that `conflict` stores and records nothing on either build, and both read
+      and write the same rows. A rollback needs no step.
+      `tests/unit/test_knowledge_write_unpublished_head.py` checks N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them
