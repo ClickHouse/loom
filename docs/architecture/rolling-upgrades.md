@@ -39149,7 +39149,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       build's search ranks leaves such a key out at any depth. The change stores nothing,
       so a rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks
       N's side; the mixed-version gate does not check this rule.
-
 1452. **The decision purge deletes the conflict rows that name a record it deletes** (no
       migration, no setting, no stored form, no wire field; `decision_purge.delete_rows`).
       N's decision purge, of extractor decisions and of derived rows alike, sends one more
@@ -39213,6 +39212,97 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_link_heads_store_figures.py` and
       `tests/unit/test_for_file_store_figures.py` check N's side; the mixed-version gate
       does not check this rule.
+
+1454. **The audit row of a `decision.review` of a per-item decision names the decision's
+      key and carries the entry of the item it governs from, and N serves such a row
+      with no entry to nobody** (no migration, no setting, no wire field;
+      `decision_review._note_per_item_audit`, `review_audit_subject`,
+      `audit_label.PER_ITEM_REVIEW`). N's row, filed under the collection, holds
+      `memory_key` and, in `row_labels`, the item's entry by the keyed hash of its address
+      (`audit_label.item_entry`). The audit readers of either build judge that entry by
+      the key, as they judge the `memory.sensitive_read` row of a read of such a decision,
+      so they list N's row only to a caller the decision's own check admits through that
+      item. A review N-1 serves writes its row with neither, as every earlier build did;
+      such a row names the rule that let the caller review it (`review_rule`), which only
+      a per-item decision's review row sets. N's readers serve a row that names
+      `review_rule` and carries no item entry to no caller, since it cannot be judged
+      against the item's list: `audit.list`, the evidence pack's audit file,
+      `erasure.export`, a namespace snapshot's audit tail and the audit chain of
+      `memory.lineage` leave it out (`audit_label.served`), the counts that judge audit
+      rows by their labels count none (`audit_label.LABELS_SQL` reads them as `null`), and
+      the evidence pack's estimate leaves out every row whose subject names
+      `review_rule`. N-1's readers list such a row to every viewer of the collection while
+      they serve, a writer the item's list leaves out included. An earlier row of a
+      confirm by a person who took part only in an item a later version quotes names no
+      rule, so N lists it as before. A rollback needs no step: N-1 lists the rows without
+      an entry again.
+      `tests/unit/test_decision_review_op.py` and `tests/unit/test_audit_label.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1455. **The versions of a key a run's receipts are matched on count only those the caller
+      may read toward the 512 they list of a writer under a name** (no migration, no
+      setting, no wire field; `past_time.ladder`, `run_as_served`, `reliance.resolve`,
+      `domain.past_time.decide`). Under a label scope whose condition reads label columns,
+      N's ladder lists each identity's versions of a key under each name down to its 512th
+      readable one, with every hidden one above it (all of them for a list with fewer), up
+      to 1,026 rows a list, each hidden one with an empty content hash, and reports a list
+      whose newest version the caller may read as cut past 512 readable versions or at
+      1,026 rows. N-1 lists each list's newest 512 versions whatever their labels, with
+      their hashes; both leave another person's kept versions out first. Where a key holds
+      hidden versions, `run.reliance` with `include_content` answers differently on the two
+      builds. N serves a revision that N-1 answers `match: "none"` below a list that hidden
+      versions filled, and lists no `cut` gap under memory for it. N matches a receipt's
+      hash to a readable version where N-1 can take a newer hidden version with the same
+      hash and answer `none`. A revision a hidden version may stand for answers `none` on
+      both builds, and N never reads that version. N-1 shows no `now` for its item where
+      the hidden version is another identity's, which N-1 counts as a second identity that
+      holds the key, or lies under the name of the identity's readable versions, where N-1
+      judges `now` at it; where it lies under the other name both builds show the same
+      `now`. For an item no revision matched, N judges `now` at the one readable identity's
+      newest readable version, where N-1 counts hidden identities and versions too and can
+      show no `now`. Under every scope, a receipt of a version an identity holds under both
+      names answers `version` on N, with the readable row where the other is hidden and
+      either where both are readable, where N-1 answers `none`. Each build reads the shared
+      copies for the revisions it answers `none` or by the nearest version, so the
+      statements differ: N-1 for a revision below a list that hidden versions filled, and
+      N for one that names a hidden version exactly, which N-1 answers by `version`
+      without that read. On a read by key about a world time, a key whose only versions
+      counted at the record time are hidden ones the walk passes over for their start
+      answers on N as one with no version there, `pending` while a write may still land at
+      or below that time, `cut` or `not_retained`, where N-1 answers
+      `no_recorded_assertion`. N's ladder statement under such a scope counts the readable
+      versions above each version with a window function: it reads the same rows and
+      about the same bytes as N-1's, with a few percent more memory, and returns up to
+      1,026 rows of a list where N-1 returns 513 (measured in the change). Under a scope
+      with nothing to leave out both builds send the same statement. The change stores
+      nothing, so a rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py`
+      and `tests/unit/test_run_reliance.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1456. **An assistant answer over a cut read claims a lower bound only for a count the
+      cut can only lower** (no migration, no setting, no stored form; two wire fields
+      added, `insights.query`'s `counts` on each entry of `columns` and `tested` on each
+      entry of `doc_sets`, and two values added to `charts_dropped`'s `reason`,
+      `counts_misassigned` and `partial_values`; `receipts._insights`,
+      `receipts._knowledge`, `receipts._live_call`, `charts.check`). N marks a column
+      `counts: true` when a count is its outermost function or it is a comparison's count
+      (`Report.counted`), and a set `tested: true` when a `multiIf` tests it and it is not
+      the set after `FROM` (`Report.tested`). An answer reads the results of its own
+      process's calls. N's answer refuses a chart over a result with a cut tested set as
+      `counts_misassigned`, and as `partial_values` a chart whose `y` is no count over a
+      cut document set or an incomplete `knowledge.query`, a composite's query part
+      included, or any chart of a live call, or a composite's live part, that answered
+      `partial`, whose columns name no measure. Its instructions say that no count is a
+      bound when a cut set is tested, that any other value over a cut set covers only the
+      documents it kept, and that a live source whose call answered `partial` answered in
+      part, with none of its figures a bound. N-1 sends neither field, which a client
+      reads as false; its answer titles each such chart " (lower bound)" and tells the
+      model any count over a cut set is at least the one shown. While both serve, the same
+      question can get such a chart on N-1 and none on N. An N-1 dashboard or chat app
+      shows either new reason as a chart that could not be drawn, the words of a reason it
+      does not know. Nothing is stored in another shape, and a rollback needs no step.
+      `tests/unit/test_assistant_receipts.py` and `tests/unit/test_insights_doc_sets.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 1454. **What a shared source's turns, the mining worker, the catalogue's copy counts,
       spend and fields and a source's retirement records counted goes only to a caller

@@ -17485,6 +17485,10 @@ pub enum ChartDroppedReason {
     TooManyCharts,
     #[serde(rename = "rows_cut")]
     RowsCut,
+    #[serde(rename = "counts_misassigned")]
+    CountsMisassigned,
+    #[serde(rename = "partial_values")]
+    PartialValues,
     #[serde(rename = "screened")]
     Screened,
     #[serde(other)]
@@ -61564,6 +61568,8 @@ pub struct AnalysisColumn {
     pub name: String,
     #[serde(rename = "type")]
     pub r#type: String,
+    #[serde(default = "default_analysis_column_counts")]
+    pub counts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61604,6 +61610,8 @@ pub struct DocSetReport {
     pub truncated: bool,
     #[serde(default = "default_doc_set_report_cut")]
     pub cut: Option<DocSetCut>,
+    #[serde(default = "default_doc_set_report_tested")]
+    pub tested: bool,
     #[serde(default = "default_doc_set_report_resolve_ms")]
     pub resolve_ms: Integer,
 }

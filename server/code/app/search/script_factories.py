@@ -79,7 +79,10 @@ class _Function(NamedTuple):
         return value if value and value.type == "object" else None
 
 
-def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> _Function | None:
+def factory_declaration(
+    unit: CodeUnit, duplicates: list[CodeUnit]
+) -> tuple[Any, ScriptCalls, int] | None:
+    """Parse one bounded declaration, with physical line numbers across chunks."""
     parts = [unit, *(u for u in duplicates if u.path == unit.path and u.symbol == unit.symbol)]
     if len(parts) > 4 or sum(len(u.body) for u in parts) > 2 * _MAX_BODY:
         return None
@@ -104,18 +107,25 @@ def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> _Function | None:
         return None
     if node.type == "export_statement":
         node = node.child_by_field_name("declaration")
+    if not node:
+        return None
+    file = ParsedFile(path=unit.path, lang=_grammar_for(unit.path), tree=tree, source=source)
+    return node, ScriptCalls(file), parts[0].start_line
+
+
+def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> _Function | None:
+    if not (declaration := factory_declaration(unit, duplicates)):
+        return None
+    node, calls, first = declaration
     if (
-        not node
-        or node.type != "function_declaration"
+        node.type != "function_declaration"
         or not (name := node.child_by_field_name("name"))
         or name.text != bare_name(unit.symbol).encode()
     ):
         return None
-    file = ParsedFile(path=unit.path, lang=_grammar_for(unit.path), tree=tree, source=source)
-    calls = ScriptCalls(file)
     if calls._occurrences(name.text) != [name]:
         return None
-    return _Function(_children(node.child_by_field_name("body")), calls, parts[0].start_line)
+    return _Function(_children(node.child_by_field_name("body")), calls, first)
 
 
 def _populates(factory: _Function, name: str) -> bool:

@@ -398,7 +398,7 @@ export interface AssistantChart {
   receipt: string;
   /** The rows plotted, nulls included. */
   points: number;
-  /** True when a document set or dataset the result read was cut, or its live call answered partial: its counts are at least those shown. */
+  /** True when a document set or dataset the result read was cut, a composite's query part's included, and y counts rows or values: its counts are at least those… */
   lower_bound: boolean;
   /** A Vega-Lite v5 spec whose inline values are the result's rows, in order and unchanged; it names no URL, dataset or transform. */
   spec: Record<string, unknown>;
@@ -407,8 +407,8 @@ export interface AssistantChart {
 export interface ChartDropped {
   /** The title it was declared with. */
   title: string;
-  /** Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the outbound… */
-  reason: "unknown_receipt" | "missing_column" | "non_numeric" | "too_many_points" | "too_many_series" | "too_many_charts" | "rows_cut" | "screened";
+  /** Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts, rows_cut, counts_misassigned (a set the… */
+  reason: "unknown_receipt" | "missing_column" | "non_numeric" | "too_many_points" | "too_many_series" | "too_many_charts" | "rows_cut" | "counts_misassigned" | "partial_values" | "screened";
 }
 
 export interface Clarification {
@@ -9813,6 +9813,7 @@ export interface InsightsQueryInput {
 export interface AnalysisColumn {
   name: string;
   type: string;
+  counts?: boolean;
 }
 
 export interface DocSetReport {
@@ -9822,6 +9823,7 @@ export interface DocSetReport {
   form?: "external" | "parameter";
   truncated?: boolean;
   cut?: DocSetCut | null;
+  tested?: boolean;
   resolve_ms?: number;
 }
 

@@ -71,6 +71,8 @@ class CodeSearchResult:
     # budgeted). The continuation cursor stores its ids so the next page is
     # a point read, not a re-search (code/app/search_cursor.py).
     pool: list[CodeUnit] = dc_field(default_factory=list)
+    # A continuation's declaration is rebuilt from live chunks on a later page.
+    signature_parts: dict[str, tuple[str, ...]] = dc_field(default_factory=dict)
     # Constrained search: a pattern / path filter narrowed both legs' pools;
     # matched_files is the pre-count the cap was read on.
     constrained: bool = False
@@ -204,6 +206,8 @@ class _SearchState:
     java_methods: dict[str, tuple[str, str] | None] = dc_field(default_factory=dict)
     # Keep verified source together when it fits on the first page.
     body_group: tuple[str, ...] = ()
+    # Only retained through first-page serving, to verify a split factory.
+    script_parts: list[CodeUnit] | None = None
     # Only the subject check can ignore a verified example's input.
     group_question: str = ""
     # These hits explain the same call, but their bodies are optional.

@@ -2232,6 +2232,8 @@ jobs:
           tests/integration/test_okf_sync.py::test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run
           tests/integration/test_okf_sync.py::test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted
           tests/integration/test_okf_sync.py::test_an_export_of_a_source_that_holds_a_rejected_row_is_complete_and_drives_the_prune
+          tests/integration/test_okf_sync.py::test_without_a_token_a_server_without_sign_in_moves_the_memories_of_org_star
+          tests/integration/test_okf_sync.py::test_without_a_token_a_call_that_names_org_dash_acts_in_the_org_of_the_server
           tests/integration/test_served_status_fixture.py
       - name: pytest the Postgres mirror that sets the latch
         if: ${{ !cancelled() && matrix.profile == 'storage' && matrix.part == '1' }}

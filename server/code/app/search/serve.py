@@ -11,9 +11,10 @@ from server.code.app.search.java_documentation import fit_documentation
 from server.code.app.search.private_result import fit_private
 from server.code.app.search.resolved_method import fit_resolved_method
 from server.code.app.search.routes import _scoped_route
+from server.code.app.search.script_assignments import fit_assignments
 from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
-from server.code.app.search.state import _model_name, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, _model_name, _SearchState
 from server.code.app.search.track import _track
 from server.code.app.spans import code_span
 from server.code.domain.units import CodeUnit
@@ -203,7 +204,7 @@ async def _serve_page(
             if (
                 st.group_question
                 and ranked[0].path.endswith(".java")
-                and len(group) in (2, 3)
+                and len(group) in (2, 3, _FIRST_PAGE)
                 and (result.budget is None or result.budget.left_ms())
             ):
                 alternative = fit_documentation(ranked[:top_k], group, token_budget)
@@ -218,7 +219,9 @@ async def _serve_page(
             if alternative:
                 result.units, result.tokens_returned = alternative
         elif prefer and preferred is None and not group:
-            if alternative := fit_resolved_method(st, ranked, question, token_budget):
+            if alternative := fit_resolved_method(
+                st, ranked, question, token_budget
+            ) or await fit_assignments(st, ranked, question, token_budget):
                 result.units, result.tokens_returned = alternative
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
