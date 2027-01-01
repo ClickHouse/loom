@@ -1,0 +1,241 @@
+"""Trait adapters can pass a value to methods from other impl blocks."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import _POOL_KEEP
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.lang_rust import parse_rust
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens, unit_from_chunk
+from tests.unit.test_code_related_methods import _order, _state
+from tests.unit.test_code_rust_evidence import _other
+
+_PULSE = (
+    "pub trait Pulse {\n"
+    + "    /// A clock advances one step per tick.\n" * 20
+    + """    fn now(&self) -> u32;
+    /// use beacons::Pulse;
+    fn pair<U: Pulse>(self, other: U) -> Pair<Self, U>
+    where Self: Sized,
+    {
+        Pair::new(self, other)
+    }
+    fn dial(self) -> Dial<Self> where Self: Sized {
+        Dial::new(self)
+    }
+    /// use beacons::{Clock, Pulse};
+    fn delay(self, by: u32) -> Delay<Self> where Self: Sized {
+        Delay::new(self, by)
+    }
+    fn try_fire(&mut self, time: u32) -> bool {
+        time >= self.now()
+    }
+    fn signal(&self) -> u32 {
+        self.now()
+    }
+}
+"""
+)
+_CLOCKS = """pub struct Pair<A, B> { first: A, second: B }
+impl<A, B> Pulse for Pair<A, B>
+where A: Pulse, B: Pulse,
+{
+    fn now(&self) -> u32 { self.first.now() }
+}
+pub struct Dial<T> { clock: T }
+impl<T: Pulse + Sized> signals::Inspect for Dial<T> {
+    fn level(&self) -> u32 { self.clock.now() }
+}
+impl<T: Pulse + Sized> signals::Record for Dial<T> {
+    fn tick(&mut self) -> u32 { self.clock.now() + 1 }
+}
+pub struct Delay<T> { clock: T, by: u32 }
+impl<T> Delay<T> {
+    pub fn reset_delay(&mut self, by: u32) { self.by = by }
+}
+impl<T: Pulse> Pulse for Delay<T> {
+    fn now(&self) -> u32 { self.clock.now() + self.by }
+    fn signal(&self) -> u32 { self.clock.now() }
+}
+impl<T> Meter<T> {
+    pub fn reset_delay(&mut self, by: u32) { self.rate = by }
+}
+"""
+_DIAL = (
+    "I use beacons::Pulse::pair and call dial() on the pair. "
+    "What does Inspect::level show? How many ticks does Record::tick count?"
+)
+_DELAY = (
+    "I use beacons::Pulse::delay and call try_fire with a later time. "
+    "What happens? I call reset_delay(2) and then signal(). What value comes back?"
+)
+
+
+def _rows(dial: bool) -> list[CodeUnit]:
+    rows = []
+    parts = []
+    for module, source in (("pulse", _PULSE), ("clocks", _CLOCKS)):
+        for chunk in chunk_file(parse_rust(f"src/{module}.rs", source.encode()), max_chars=1000):
+            u = unit_from_chunk(asdict(chunk) | {"chunk_id": chunk.chunk_id("ns")})
+            u.via = "both"
+            if u.symbol == "crate::pulse::Pulse":
+                parts.append(u)
+            elif u.symbol:
+                rows.append(u)
+    assert len(parts) > 1
+    names = (
+        ["Pulse::dial", "Dial::level", "Pulse::pair", "Dial::impl Inspect", "Dial::tick"]
+        if dial
+        else ["Pulse::try_fire", "Pulse::signal", "Delay::reset_delay", "Dial", "Delay::signal"]
+    )
+    front = [parts.pop(0 if dial else -1)]
+    for name in names:
+        u = next(u for u in rows if u.symbol.endswith("::" + name))
+        rows.remove(u)
+        front.append(u)
+    hits = [*front, *rows, *parts]
+    for i, unit in enumerate(hits, 1):
+        unit.score = 1.0 / i
+        unit.vector_rank = unit.lexical_rank = i
+    return hits
+
+
+@pytest.mark.parametrize(("dial", "question"), [(True, _DIAL), (False, _DELAY)])
+async def test_return_type_binds_the_method_beside_the_other_calls(
+    dial: bool, question: str
+) -> None:
+    rows = _rows(dial)
+    visible = [u for u in rows if u.symbol != rows[0].symbol or u is rows[0]]
+    expected = [*visible[:4], visible[5], visible[4], *visible[6:]]
+    for size in (1, 3, 5, 10):
+        st = _state()
+        st.definition_rows = [{"chunk_id": rows[1].unit_id, "symbol_ids": ["method"]}]
+        st.work["named_definitions"] = 1
+        order = await _order(st, rows, question, k=size)
+        assert [u.unit_id for u in order] == [u.unit_id for u in expected]
+        assert [u.score for u in order] == [u.score for u in visible]
+        assert st.result.pool == order[:_POOL_KEEP]
+        assert st.body_group == tuple(u.unit_id for u in expected[1:5])
+    cards, _ = budget_units(order[:5], 0, bodies="none")
+    cap = max(
+        sum(map(estimate_unit_tokens, cards)),
+        sum(map(estimate_unit_tokens, [cards[0], *order[1:5]])),
+    )
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=question,
+    )
+    assert st.result.units == [cards[0], *order[1:5]]
+    assert st.result.tokens_returned <= cap
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _DIAL.replace("beacons", "elsewhere"),
+        _DIAL.replace("beacons", "crate::private"),
+        _DIAL.replace("Inspect::level", "other.level()"),
+        _DIAL.replace("Record::tick", "Display::tick"),
+        _DIAL.replace("dial()", "dial(other())"),
+        _DIAL.replace("dial()", "dial!()"),
+        _DIAL.replace("dial()", "dial::<Foo>()"),
+        _DIAL.replace("What does Inspect::level show?", "Who calls Inspect::level?"),
+        _DIAL.replace("What does Inspect::level show?", "Where is Inspect::level defined?"),
+        _DIAL.replace("What does Inspect::level show?", "Which tests cover Inspect::level?"),
+    ],
+)
+async def test_another_subject_does_not_select_an_adapter(query: str) -> None:
+    rows = _rows(True)
+    st = _state()
+    assert (await _order(st, rows, query))[:5] == rows[:5]
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("name", "before", "after"),
+    [
+        ("Pulse::pair", "Pair<Self, U>", "Pair<Other, U>"),
+        ("Pulse::pair", "use beacons::Pulse;", "use beacons::PulseRate;"),
+        ("Pulse::dial", "Dial<Self>", "Dial<Other>"),
+        ("Pair::impl Pulse", "Pulse for", "legacy::Pulse for"),
+        ("Pair::impl Pulse", "B: Pulse", "B: Clone"),
+        ("Dial::impl Record", "Record for", "Emit for"),
+        ("Dial::impl Record", "Dial<T>", "legacy::Dial<T>"),
+        ("Dial::impl Record", "Dial<T>", "Dial<u32>"),
+        (
+            "Dial::impl Record",
+            "impl<T: Pulse + Sized> signals::Record for Dial<T>",
+            "impl<T, U> signals::Record for Dial<T, U>",
+        ),
+        ("Dial::impl Record", "fn tick", "fn other"),
+        ("Dial::level", "level(&self) -> u32", "level(self) -> Other"),
+        ("Dial::tick", "tick(&mut self)", "tick()"),
+        ("Dial::tick", "+ 1 }", "+ 1"),
+    ],
+)
+async def test_adapter_methods_need_complete_and_compatible_declarations(
+    name: str, before: str, after: str
+) -> None:
+    rows = _rows(True)
+    unit = next(u for u in rows if u.symbol.endswith("::" + name))
+    assert before in unit.body
+    unit.body = unit.body.replace(before, after)
+    st = _state()
+    assert (await _order(st, rows, _DIAL))[:5] == rows[:5]
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "split",
+        "header",
+        "another_crate",
+        "name_conflict",
+        "outside",
+        "unranked",
+        "missing",
+        "weak",
+        "pinned",
+    ],
+)
+async def test_an_ambiguous_or_missing_method_keeps_the_original_page(case: str) -> None:
+    rows = _rows(False)
+    st = _state()
+    method = rows[5]
+    if case == "split":
+        rows[-1].body = rows[-1].body.replace("trait Pulse", "trait Other")
+    elif case == "header":
+        rows[0].body = rows[0].body.replace("pub trait Pulse", "trait Pulse")
+    elif case == "another_crate":
+        rows.append(rows[0].model_copy(update={"path": "other/src/pulse.rs", "unit_id": "other"}))
+    elif case == "name_conflict":
+        rows.append(method.model_copy(update={"unit_id": "alternate"}))
+    elif case == "outside":
+        method.start_line = method.end_line = 60
+    elif case == "unranked":
+        rows[5:5] = [_other(i) for i in range(10, 10 + _POOL_KEEP)]
+    elif case == "missing":
+        rows.remove(method)
+    elif case == "weak":
+        method.via = "vector"
+    else:
+        st.definition_rows = [{"chunk_id": rows[4].unit_id, "symbol_ids": ["a"]}]
+        st.work["named_definitions"] = 1
+    assert (await _order(st, rows, _DELAY))[:5] == rows[:5]
+    assert not st.body_group
