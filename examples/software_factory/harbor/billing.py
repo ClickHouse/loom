@@ -1,4 +1,5 @@
-"""Attribute native MCP provider usage by the attempt's authenticated subject."""
+"""Attribute an attempt's Loom usage by its authenticated subject: the model's MCP tool
+calls, the plugin's own calls and the extraction of its sessions."""
 
 from __future__ import annotations
 
@@ -163,10 +164,12 @@ def audit_provider_costs(protocol, entries, *, ledger_loader=None):
                     result.get("captured_batches") or 0
                 ):
                     raise ExtractionRowsMissing("extraction_rows_missing")
+                # The model's tool calls reach Loom over MCP; the plugin's hooks call it
+                # over HTTP, so their rows never stand in for a missing tool call.
                 operations = [
                     row
                     for row in rows
-                    if row.get("operation") != "mcp.initialize" and not extraction_row(row)
+                    if row.get("transport") == "mcp" and row.get("operation") != "mcp.initialize"
                 ]
                 if (
                     result.get("loom_tool_calls") is None

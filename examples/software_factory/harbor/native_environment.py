@@ -97,6 +97,8 @@ def attempt_env(protocol: dict, slot: dict) -> dict[str, str]:
     if slot["mode"] == "baseline":
         return {}
     endpoint = plugin_endpoint(protocol["loom_url"], plugin_mode(slot))
+    # Claude Code reads a path-loaded plugin's options under its name as under its
+    # inline id (`clickhouse-loom@inline`); both set the MCP endpoint and the hooks'.
     settings = {"pluginConfigs": {PLUGIN_NAME: {"options": {"server_url": endpoint}}}}
     return {
         **loom_env(protocol, slot),

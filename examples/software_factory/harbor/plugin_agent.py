@@ -9,9 +9,9 @@ known `name` such as `claude-code` before it reads `import_path`):
 
 Every attempt of a study runs this one agent with one set of options. What differs
 between arms is the task: its image, its network policy and its `[environment.env]`.
-A Loom attempt's task env holds the plugin's settings (base URL, token reference, org,
-memory namespace) and PLUGIN_SETTINGS, the `--settings` text that sets the plugin's
-endpoint; a baseline attempt's holds none, so its command is Harbor's own.
+A Loom attempt's task env holds the plugin's settings (`attempt_env`), PLUGIN_SETTINGS
+among them, the `--settings` text that sets the plugin's endpoint; a baseline attempt's
+holds none, so its command is Harbor's own.
 """
 
 from __future__ import annotations

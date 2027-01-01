@@ -17,7 +17,7 @@ unless a per-attempt budget cap ends the session first. The evaluator supplies t
 original issue, a shared submission note, and the environment, then grades the
 submitted implementation in a separate container. It adds no coding loop, custom
 source tools or completion review. The Loom arms run Loom's Claude Code plugin as a
-user installs it, hooks and skills included.
+user installs it, hooks and skills included, except that session memory is off.
 
 The comparison has five arms:
 

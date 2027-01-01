@@ -34,6 +34,7 @@ class NativeBilling(unittest.TestCase):
             "subject": "sa:attempt-1",
             "request_id": "request",
             "operation": "code.search",
+            "transport": "mcp",
             "success": False,
             "error_code": "FAILED",
             "upstream_cost_usd": "0.03",
@@ -77,10 +78,11 @@ class NativeBilling(unittest.TestCase):
         """The plugin's hooks and its MCP connection call as the attempt's token: a call
         that names no namespace is filed under "-" and billed; a row in a namespace
         outside the attempt's grants leaves the billing unknown."""
+        hook = {**self.row, "transport": "http"}
         rows = [
-            {**self.row, "request_id": "repos", "namespace": "-", "operation": "code.repos"},
+            {**hook, "request_id": "repos", "namespace": "-", "operation": "code.repos"},
             {**self.row, "request_id": "init", "namespace": "-", "operation": "mcp.initialize"},
-            {**self.row, "request_id": "recall", "namespace": "memory", "operation": "memory.get"},
+            {**hook, "request_id": "recall", "namespace": "memory", "operation": "memory.get"},
             {**self.row, "request_id": "tool", "operation": "code.search", "success": True},
         ]
         receipt = audit_provider_costs(
@@ -101,6 +103,23 @@ class NativeBilling(unittest.TestCase):
                     "memory_rows_written": 0,
                 },
             )
+        self.assertEqual(receipt["attempts"]["1"]["proof_status"], "unknown")
+        self.assertEqual(receipt["attempts"]["1"]["reason"], "ValueError")
+
+    def test_hook_rows_do_not_stand_in_for_a_missing_tool_call(self):
+        """The attempt made one Loom tool call, whose MCP row is missing; the plugin's
+        HTTP rows and the connection's initialize do not make up for it."""
+        hook = {**self.row, "transport": "http", "namespace": "-"}
+        rows = [
+            {**hook, "request_id": "repos", "operation": "code.repos"},
+            {**hook, "request_id": "begin", "operation": "run.begin"},
+            {**self.row, "request_id": "init", "namespace": "-", "operation": "mcp.initialize"},
+        ]
+        receipt = audit_provider_costs(
+            self.protocol,
+            self.entries,
+            ledger_loader=lambda *_: {"events": rows, "memory_rows_written": 0},
+        )
         self.assertEqual(receipt["attempts"]["1"]["proof_status"], "unknown")
         self.assertEqual(receipt["attempts"]["1"]["reason"], "ValueError")
 
