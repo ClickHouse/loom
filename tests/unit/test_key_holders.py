@@ -520,11 +520,11 @@ def _postgres_owes_another_set(
     monkeypatch: pytest.MonkeyPatch, owed: bool | Callable[[tuple[Any, ...]], bool]
 ) -> list[tuple[str, tuple[Any, ...]]]:
     """Under the Postgres authority, a reader of every live set of the shadow judging hits
-    that name no row at `k` or at the chunk s1:3, whose rows it reads, after a wait that
-    passed (`published_reads`): ClickHouse holds no row of another set, and Postgres
-    answers whether the shadow still owes one (`owed`, or what it answers for the values
-    bound to the statement) to the statement asking (`pg_memory.other_sets_unpublished`).
-    Returns the Postgres statements sent."""
+    that name no row at `k`, at the chunk s1:3 or at alice's entity summary, whose rows
+    it reads, after a wait that passed (`published_reads`): ClickHouse holds no row of
+    another set, and Postgres answers whether the shadow still owes one (`owed`, or what
+    it answers for the values bound to the statement) to the statement asking
+    (`pg_memory.other_sets_unpublished`). Returns the Postgres statements sent."""
     from server.auth import namespace_labels
     from server.core import pg
     from server.memory.store import ReadChunk, WriterKey
@@ -550,7 +550,7 @@ def _postgres_owes_another_set(
         return owed(args) if callable(owed) else owed
 
     chunk = ReadChunk("s1", 3, WriterKey("a", "-", ""), NS, True)
-    _judged_by_name(monkeypatch, {(NS, "k"): True}, [chunk])
+    _judged_by_name(monkeypatch, {(NS, "k"): True}, [chunk], {(NS, "alice"): True})
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "unstorable", lambda *_a: False)
@@ -601,6 +601,19 @@ def test_a_hit_that_names_no_row_is_not_served_while_a_direct_write_to_the_shado
     hits = {TraceHit(hit), TraceHit("k", NS, "id-1")}
     served = asyncio.run(key_holders.trace_hits_read(ORG, NS, hits))
     assert served == (hits if kept else {TraceHit("k", NS, "id-1")})
+
+
+def test_a_judgment_of_entity_summaries_alone_asks_postgres_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when hits judged by their names that are all entity summaries send a Postgres
+    statement, or are left out for what Postgres holds: an entity summary leaves no
+    delivery and no marker, so nothing Postgres holds bears on the shadow's summaries.
+    Postgres here answers that the shadow owes a row of another set to any statement."""
+    sent = _postgres_owes_another_set(monkeypatch, True)
+    hits = {TraceHit("entity_summary:alice"), TraceHit("k", NS, "id-1")}
+    served = asyncio.run(key_holders.trace_hits_read(ORG, NS, hits))
+    assert sent == [] and served == hits
 
 
 def _asked(monkeypatch: pytest.MonkeyPatch, owed: bool) -> tuple[list[str], list[Any]]:

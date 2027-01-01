@@ -2925,10 +2925,9 @@ on every replica, or whose delivery parked, holds no wait, answers no 503, names
 judges rows by every label set stored, a search trace's hits that name no row, asks
 Postgres for such a revision of a set no longer stored, or, when it judges a chunk hit, a
 chunk written to the shadow that no confirm has seen, and serves none of those hits while
-one is
-([reading a shadow](#reading-a-shadow)). A revision the caller reads still holds the
-read, and answers 503 past the wait. One that parks while the read waits for it refuses a
-review queue, and names `writes_parked` for a read that names parked writes (for
+one is ([reading a shadow](#reading-a-shadow)). A revision the caller reads still holds
+the read, and answers 503 past the wait. One that parks while the read waits for it
+refuses a review queue, and names `writes_parked` for a read that names parked writes (for
 `memory.search_trace`, only while it is its key's live head).
 
 A caller that waits for every revision of its names, whatever its caller reads, says why
@@ -5607,43 +5606,44 @@ and `memory.outcome_run` share:
   - a computed hit's key, figured from several rows: the scope reads every row stored at
     the key, if any.
 
-  With nothing hidden, these reads tell only whether a memory key's, a chunk's or an entity
-  summary's rows are still stored; a digest's and a computed hit's key need none. The scope
-  judges the shadow's sets by the copy this replica cached, which may predate a set another
-  replica stored since, whose rows the scope reads as hidden. So after those reads the
-  shadow's live sets are read again, past the copy and sequentially consistent
-  (`namespace_labels.live_set_ids`): a set is stored before its rows, so the sets read then
-  hold the set of every live set's row the reads found, and when the scope does not read
-  each of them, or the shadow holds more sets than one read lists, no such hit is served.
-  That read runs whenever a hit is judged by its name, which follows the hits the row lists
-  and the request's scope alone, never the rows stored. A row can also carry a set no
-  longer stored: a user erasure takes the sets that hold the user's person entry and leaves
-  the rows that carry them ([the request ledger](#the-request-ledger-of-labelled-rows)),
-  and no request reads such a row. So when the scope reads every live set, one more
-  statement asks whether the shadow holds a row of any other set, in the tables the hits
-  are judged by: `loom.memory` for a key, a digest, a computed hit or a chunk's parent,
-  `loom.memory_chunks` for a chunk, `loom.entity_summaries` for an entity summary
-  (`reads.shadow_holds_other_sets`). It reads every stored version, unmerged, in the
-  shadow's range of each table's sort key, and stops at the first such row; while one is
-  stored, no such hit is served. An admin's `memory.delete_unreadable` of each such row
-  does not reopen those hits, since its tombstone keeps the row's label: they are served
-  again once retention or an erasure has removed every version of each such row. Under the
-  Postgres authority such a row may not be in ClickHouse yet: the wait before these reads
-  leaves out the revisions the scope does not read
-  ([waiting for publication](#waiting-for-publication)), and the erasure deletes the sets
-  without waiting for the rows that carry them. So a statement before that one asks
-  Postgres whether the shadow holds a revision of any other set, or whose journal row is
-  not found, that still owes its memory row, is parked owing it, or has not shown that row
-  on every replica, or, when a chunk hit is judged, a marker of a chunk written to the
-  shadow that no confirm has seen on every replica, which names no revision and so no set
+  With nothing hidden, these reads tell only whether a memory key's, a chunk's or an
+  entity summary's rows are still stored; a digest's and a computed hit's key need none.
+  The scope judges the shadow's sets by the copy this replica cached, which may predate a
+  set another replica stored since, whose rows the scope reads as hidden. So after those
+  reads the shadow's live sets are read again, past the copy and sequentially consistent
+  (`namespace_labels.live_set_ids`): a set is stored before its rows, so the sets read
+  then hold the set of every live set's row the reads found, and when the scope does not
+  read each of them, or the shadow holds more sets than one read lists, no such hit is
+  served. That read runs whenever a hit is judged by its name, which follows the hits the
+  row lists and the request's scope alone, never the rows stored. A row can also carry a
+  set no longer stored: a user erasure takes the sets that hold the user's person entry
+  and leaves the rows that carry them ([the request
+  ledger](#the-request-ledger-of-labelled-rows)), and no request reads such a row. So when
+  the scope reads every live set, one more statement asks whether the shadow holds a row
+  of any other set, in the tables the hits are judged by: `loom.memory` for a key, a
+  digest, a computed hit or a chunk's parent, `loom.memory_chunks` for a chunk,
+  `loom.entity_summaries` for an entity summary (`reads.shadow_holds_other_sets`). It
+  reads every stored version, unmerged, in the shadow's range of each table's sort key,
+  and stops at the first such row; while one is stored, no such hit is served. An admin's
+  `memory.delete_unreadable` of each such row does not reopen those hits, since its
+  tombstone keeps the row's label: they are served again once retention or an erasure has
+  removed every version of each such row. Under the Postgres authority such a row may not
+  be in ClickHouse yet: the wait before these reads leaves out the revisions the scope
+  does not read ([waiting for publication](#waiting-for-publication)), and the erasure
+  deletes the sets without waiting for the rows that carry them. So, when `loom.memory` is
+  among those tables, a statement before that one asks Postgres whether the shadow holds a
+  revision of any other set, or whose journal row is not found, that still owes its memory
+  row, is parked owing it, or has not shown that row on every replica, or, when a chunk
+  hit is judged, a marker of a chunk written to the shadow that no confirm has seen on
+  every replica, which names no revision and so no set
   (`pg_memory.other_sets_unpublished`). It reads the owed deliveries and the markers no
-  further than 1,001 rows each, whatever they owe or name, and the parked deliveries as far
-  as 1,001 that owe a memory row and may send, past the rest; a kind holding more than
+  further than 1,001 rows each, whatever they owe or name, and the parked deliveries as
+  far as 1,001 that owe a memory row and may send, past the rest; a kind holding more than
   1,000 such rows answers that it holds one. While one is held, no such hit is served
-  either. This costs availability on a replicated ClickHouse: after a chunk is written to
-  the shadow, these hits, a chunk's among them, are refused until a confirm sees its rows
-  on every replica. Whether the statements run follows the hits, the scope and the
-  shadow's live sets, never the rows.
+  either. This costs availability on a replicated ClickHouse: a judgment with a chunk's
+  hit among its hits is refused after a chunk is written to the shadow, until a confirm
+  sees its rows on every replica. Whether the statements run follows the hits, the scope
+  and the shadow's live sets, never the rows.
 
 A key names no row on its own: one key holds a row for each writer and session, and a
 labelled version of it in the shadow, so the name alone cannot tell which of them a hit

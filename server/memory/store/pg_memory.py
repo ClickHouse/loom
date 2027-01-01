@@ -32,7 +32,7 @@ import logging
 import math
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -1116,36 +1116,41 @@ async def unpublished(
 
 
 async def other_sets_unpublished(
-    org: str, shadow: str, sets: Iterable[int], tables: Iterable[str]
+    org: str, shadow: str, sets: Iterable[int], tables: Collection[str]
 ) -> bool:
     """Whether `shadow` holds rows ClickHouse may not show yet, on every replica, that may
-    be of a label set other than `sets`: a revision of another set or whose journal row is
-    not found, whose delivery still owes its memory row, is parked owing it (but with
-    PAYLOAD_CLEARED, which never sends), or left a memory row's marker no confirm has seen
-    on every replica; and any unconfirmed marker of a direct write to one of `tables` (the
-    ClickHouse tables the read judges, values of `reads.SHADOW_ROW_TABLES`), which names no
-    revision and so no set. For a read that judges the shadow's rows in `tables` against
-    every set stored now (`key_holders.trace_hits_read`) after a wait that leaves out the
-    revisions its caller does not read and confirms no direct write's marker: a user's
-    erasure deletes sets without waiting for the rows that carry them, so such a row can
-    still be in flight. One statement whatever it finds, each kind one range of its index:
-    memory_deliveries_owed and the markers' primary key each read no further than
-    `UNPUBLISHED_MAX` + 1 rows, whatever target or table a row names;
-    memory_deliveries_parked, in no order, as far as `UNPUBLISHED_MAX` + 1 parked
-    deliveries owing the memory row and past those parked with PAYLOAD_CLEARED or owing no
-    memory row, which that index does not tell apart. Each row read is one probe of the
-    journal's. A kind holding more than `UNPUBLISHED_MAX` such rows answers True, since the
-    rows past the bound are not judged. It reads set ids alone, and its condition passes
-    over rows the caller does not read, so that caller runs it as private work."""
+    be of a label set other than `sets`: a revision of another set or whose journal row
+    is not found, whose delivery still owes its memory row, is parked owing it (but with
+    PAYLOAD_CLEARED, which never sends), or left a memory row's marker no confirm has
+    seen on every replica; and any unconfirmed marker of a direct write to one of
+    `tables` (the ClickHouse tables the read judges, values of
+    `reads.SHADOW_ROW_TABLES`), which names no revision and so no set. False, with no
+    statement, when `tables` leaves out loom.memory: a delivery publishes there alone,
+    entity summaries leave no marker, and a chunk is judged with its parent's memory
+    rows (`key_holders._judged_tables`). For a read that judges the shadow's rows in
+    `tables` against every set stored now (`key_holders.trace_hits_read`) after a wait
+    that leaves out the revisions its caller does not read and confirms no direct
+    write's marker: a user's erasure deletes sets without waiting for the rows that
+    carry them, so such a row can still be in flight. One statement whatever it finds,
+    each kind one range of its index: memory_deliveries_owed and the markers' primary
+    key each read no further than `UNPUBLISHED_MAX` + 1 rows, whatever target or table a
+    row names; memory_deliveries_parked, in no order, as far as `UNPUBLISHED_MAX` + 1
+    parked deliveries owing the memory row and past those parked with PAYLOAD_CLEARED or
+    owing no memory row, which that index does not tell apart. Each row read is one
+    probe of the journal's. A kind holding more than `UNPUBLISHED_MAX` such rows answers
+    True, since the rows past the bound are not judged. It reads set ids alone, and its
+    condition passes over rows the caller does not read, so that caller runs it as
+    private work."""
     if pg.unstorable(org) or pg.unstorable(shadow):
         return False  # Postgres holds no such scope, so nothing of it is owed
+    if "loom.memory" not in tables:
+        return False  # nothing Postgres holds bears on the rows judged
     args: list[Any] = [org, shadow, MEMORY_ROW]
     bind = label_scope.binder(args)
     most, scanned = bind(UNPUBLISHED_MAX), bind(UNPUBLISHED_MAX + 1)
     known = bind(sorted(sets))
-    # A marker names its table without the schema: loom.memory's always, as a delivery's
-    # rows are judged whatever the hits; entity summaries leave none.
-    named = {"memory", *(t.removeprefix("loom.") for t in tables)}
+    # A marker names its table without the schema; entity summaries leave none.
+    named = {t.removeprefix("loom.") for t in tables}
     marked = bind(sorted(named & set(unconfirmed.TABLES)))
     outside = (
         "j.seq IS NULL OR NOT coalesce((j.payload->'row'->>'label_set_id')::numeric "
@@ -1154,8 +1159,9 @@ async def other_sets_unpublished(
 
     def judged(table: str, alias: str, where: str, counts: str, order: str = "") -> str:
         # The first rows of the kind in its index, numbered, so a row past the bound
-        # answers; of those, each `counts` keeps is pointed at its journal row as the
-        # wait's read points it (`unpublished`), a direct write's marker at none.
+        # answers; each pointed at its journal row as the wait's read points it
+        # (`unpublished`), a direct write's marker at none; only those `counts` keeps are
+        # judged.
         ordered = f"ORDER BY {alias}.{order}" if order else ""
         rows = (
             f"SELECT {alias}.org, {alias}.namespace, {alias}.seq, {alias}.committed_at, "

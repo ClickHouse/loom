@@ -433,19 +433,20 @@ async def test_a_shadow_row_of_another_set_that_clickhouse_may_lack_is_found(
     sent: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`pg_memory.other_sets_unpublished`. Shadows owing their memory rows: "x"'s
-    revision 1 of set 7 and 2 of set 9; "y"'s of set 9, parked with its payload cleared,
-    which never sends; "z"'s of set 9, parked; "w"'s of set 9 sent, its delivery marker
-    unconfirmed; "v"'s pointing at no journal row; and another org's "x" shadow owes one of
-    set 11. "t" owes only audit rows of set 9, one delivery owed and one parked. "d" holds
-    one unconfirmed marker of a direct write of a chunk, which names no revision. Fails
-    when Postgres refuses the statement, when it answers for a revision of a live set,
-    another org's, one parked with its payload cleared or one that owes no memory row,
-    misses an owed, parked or unconfirmed one of another set or one with no journal row,
-    misses the chunk's marker when a chunk hit is judged or counts it when none is, or
-    answers for it once it is confirmed and gone, answers a shadow past the bound as
-    holding none, or reads a kind other than through its index; rolled back, so the other
-    tests see the seeded rows."""
+    """`pg_memory.other_sets_unpublished`. Shadows owing their memory rows: "x"'s revision
+    1 of set 7 and 2 of set 9; "y"'s of set 9, parked with its payload cleared, which
+    never sends; "z"'s of set 9, parked; "w"'s of set 9 sent, its delivery marker
+    unconfirmed; "v"'s pointing at no journal row; and another org's "x" shadow owes one
+    of set 11. "t" owes only audit rows of set 9, one delivery owed and one parked. "d"
+    holds one unconfirmed marker of a direct write of a chunk, which names no revision.
+    Fails when Postgres refuses the statement, when it answers for a revision of a live
+    set, another org's, one parked with its payload cleared or one that owes no memory
+    row, misses an owed, parked or unconfirmed one of another set or one with no journal
+    row, misses the chunk's marker when a chunk hit is judged or counts it when none is,
+    or answers for it once it is confirmed and gone, sends a statement for hits judged
+    by entity summaries alone, answers a shadow past the bound as holding none, or reads
+    a kind other than through its index; rolled back, so the other tests see the seeded
+    rows."""
     conn, _ = seeded
     row, audit = pg_memory.MEMORY_ROW, pg_memory.AUDIT_ROW
     leased, parked, settled = "now() + interval '30 seconds'", "'infinity'", "now()"
@@ -522,7 +523,10 @@ async def test_a_shadow_row_of_another_set_that_clickhouse_may_lack_is_found(
         assert not await found(ORG, "y", {7})
         assert await found(ORG, "z", {7})
         assert not await found(ORG, "z", {9})
-        assert await found(ORG, "w", {7}) and await found(ORG, "w", {7}, entity)
+        assert await found(ORG, "w", {7})
+        # Entity summaries leave no delivery and no marker: nothing is asked of Postgres.
+        asked = len(sent)
+        assert not await found(ORG, "w", {7}, entity) and len(sent) == asked
         assert not await found(ORG, "w", {9})
         assert await found(ORG, "v", {7, 9})
         assert not await found(ORG, "t", {7}, chunk)

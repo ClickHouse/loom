@@ -198,16 +198,17 @@ async def trace_hits_read(
       hits are judged by (`reads.shadow_holds_other_sets`): a user's erasure takes the
       label sets that hold the user's person entry and leaves the rows that carry them,
       which no request reads, so such a row leaves every such hit unserved too. Under the
-      Postgres authority a statement before it asks whether the shadow holds a revision of
-      any other set, or whose journal row is not found, that ClickHouse may not show yet
-      (owed, parked or unconfirmed), or an unconfirmed direct write to one of those
-      tables, which names no set (`pg_memory.other_sets_unpublished`). The wait leaves out
-      the revisions the request does not read and confirms no direct write, and an erasure
-      deletes sets without waiting for their rows, so either leaves every such hit
-      unserved as well: on a replicated ClickHouse such hits, a chunk's among them, are
-      refused after a chunk is written to the shadow until its markers are confirmed.
-      Whether either statement runs follows the hits listed, the scope and the shadow's
-      live sets, never the rows.
+      Postgres authority, when loom.memory is among those tables, a statement before it
+      asks whether the shadow holds a revision of any other set, or whose journal row is
+      not found, that ClickHouse may not show yet (owed, parked or unconfirmed), or an
+      unconfirmed direct write to one of those tables, which names no set
+      (`pg_memory.other_sets_unpublished`). The wait leaves out the revisions the request
+      does not read and confirms no direct write, and an erasure deletes sets without
+      waiting for their rows, so either leaves every such hit unserved as well: on a
+      replicated ClickHouse a judgment with a chunk's hit among its hits is refused after
+      a chunk is written to the shadow, until its markers are confirmed. Whether either
+      statement runs follows the hits listed, the scope and the shadow's live sets, never
+      the rows.
 
     A hit whose key is also among `live_only` is served only while the namespace holds a
     live row at the key that the request reads, too (`keys_held`), as a per-item

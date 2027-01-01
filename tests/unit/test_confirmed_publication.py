@@ -713,7 +713,6 @@ _STATEMENTS: list[Any] = [
         for name, tables in (
             ("key", {"loom.memory"}),
             ("chunk", {"loom.memory", "loom.memory_chunks"}),
-            ("entity", {"loom.entity_summaries"}),
         )
     ),
 ]
