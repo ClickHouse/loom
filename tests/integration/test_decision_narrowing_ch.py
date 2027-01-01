@@ -58,6 +58,7 @@ from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, utc_now
+from server.core.naming import shadow_of
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, stored_uri
@@ -71,6 +72,7 @@ from server.memory.app import (
     decision_moves,
     decision_narrowing,
     decision_review,
+    labels,
     reinforcement,
 )
 from server.memory.app.decision import handle_decision_precedents
@@ -78,6 +80,7 @@ from server.memory.app.provenance import acting_as
 from server.memory.domain import decision_rederive as rd
 from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_scope import under_origin
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.lineage import EXTRACTOR_AGENT, extractor_key
 from server.memory.domain.protection import RefusedChange
 from server.memory.store import change_requests, decision_proposals, decision_sources
@@ -569,11 +572,17 @@ _NAMED = (
 _DROPPED = ("memory_reinforcement",)
 
 
+# The label of what the asker of `_named_rows` read: a namespace the decision's readers
+# may not read.
+_ASKED_LABEL = LabelSet(("finance#0",), (), "bot", "agent")
+
+
 async def _named_rows(org: str, key: str, memory_id: str) -> None:
     """The row `memory.suggest_change` files for a writer on the decision `key` of
-    COLLECTION, and a code link, an event and an instruction reference, a belief source,
-    the folded row the usage fold writes and the reinforcement row an older build writes
-    for the decision, each under `memory_id`."""
+    COLLECTION, with `_ASKED_LABEL` recorded first as that op records it, and a code link,
+    an event and an instruction reference, a belief source, the folded row the usage fold
+    writes and the reinforcement row an older build writes for the decision, each under
+    `memory_id`."""
     asked = "human:ana@example.com"
     change = RefusedChange(
         org=org,
@@ -584,6 +593,7 @@ async def _named_rows(org: str, key: str, memory_id: str) -> None:
         action="text",
         value="We retry twice.",
     )
+    await labels.record_write(org, dm.COLLECTION, _ASKED_LABEL, actor=asked)
     await change_requests.put(
         [
             change_requests.ask_row(
@@ -597,6 +607,7 @@ async def _named_rows(org: str, key: str, memory_id: str) -> None:
                 asked_agent="",
                 asked_session="",
                 now=naive_utc_now(),
+                label=_ASKED_LABEL,
             )
         ]
     )
@@ -661,6 +672,9 @@ async def test_a_decision_that_moves_whole_keeps_its_rows_and_the_links_to_it(or
     assert set(await lineage.rows(org, dm.STORE)) == {at}
     assert await _named_at(org, dm.STORE, memory_id) == {t: [at] for t in _NAMED}
     assert await _named_at(org, dm.COLLECTION, memory_id) == {}
+    # The ask's label set is held under the store's shadow, where an erasure finds it.
+    carried = await labels.items_of_set(org, shadow_of(dm.STORE), _ASKED_LABEL.label_set_id)
+    assert carried == (0, ())
     restates = (await v.links_of(org, dm.COLLECTION, holder)).get("restates", [])
     owner = decision_address(dm.COLLECTION, holder)
     assert (owner, decision_address(dm.STORE, at)) in restates

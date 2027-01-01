@@ -490,6 +490,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:set_candidates",
             "server.knowledge.store.vector_index:filter_matches",
             "server.memory.app.deep_evidence:_links_sql",
+            "server.memory.app.evidence_reads:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
             "server.memory.app.for_file:_naming_file",
             "server.memory.app.for_file:_own_sql",

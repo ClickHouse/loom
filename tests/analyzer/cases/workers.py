@@ -880,7 +880,8 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The decision purge's statements: the ids, records and shared keys read first, every
     delete, the graph rows only the purged keys link, the reads of unfinished mutations
-    and of what each mutation table still holds, each mutation, and the residue; and the
+    and of what each mutation table still holds, each mutation, and the residue; the
+    versions under a key's other name that state a text a version plan purges; and the
     derived purge's: the identities at its keys, a writer's records of any schema and its
     deletes with a row kept at a key, the tables only a derived row fills, the key tables
     and suggestions of the keys it takes whole, and the shared identity's residue."""
@@ -902,6 +903,7 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     rows = {(*D.EXTRACTOR, "decision:a"): {_PURGED_ID}, (*_PERSON, "note:b"): {_OTHER_ID}}
     await D.send_mutations(ORG, NS, rows, ch=ch)
     await D.residue(ORG, NS, keys, ids, ch=ch)
+    await D.versions_stating(ORG, (NS, *D.EXTRACTOR, "decision:a"), ["ab" * 32], ch=ch)
     kept = [("bot", "u1", "s2", "note:b")]
     await D.identities_at(ORG, NS, ["note:b"], ch=ch)
     await D.record_ids(ORG, NS, ["note:b"], identity=_PERSON, derived=True, ch=ch)

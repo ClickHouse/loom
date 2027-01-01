@@ -627,20 +627,31 @@ purge takes the namespace's name alone, as the expiry's does
 ([re-derivation](#re-derivation)), the key's records there with it, so `memory.history`
 lists no decision version for the row kept in the shadow. That purge also writes every
 edge of the key `deleted`, so the row kept in the shadow leaves the cascade for good: no
-later removal of a document it cites reaches it. With no one behind the row beside, a
-delete tombstones both rows and its purge takes both names
+later removal of a document it cites reaches it. With no one behind the row beside, or
+under a provider's terms, a delete tombstones both rows and its purge takes both names
 ([the decision purge](#the-decision-purge)), and a version plan that takes the version
 that row states (purged, or stripped for its remaining sources to state again; the row's
 content hash is that of the version's statement) tombstones the row before the plan's
-settle. A privacy plan that purges or strips a version then purges the key under the
-shadow's name alone before its own purge, on every pass until the residue check there
-reads clean, whether or not a row there was read (`decision_cascade_acts._take_beside`,
-`decision_purge.purge_other_name`): that purge deletes the row at once, but the delete of
-its history can wait for a later call (while entity rows remain, or while a writer's
-mutation runs), and the next pass reads no row there. Until the residue check reads clean,
-the plan's purge and edges wait, so the key is selected again, as the whole decision's
-purge holds a key whose history is left. A shadow with nothing of the key reads clean at
-once. A row beside stating a version the plan keeps stays served, and no purge runs there.
+settle. A served row beside that states a version the plan keeps stays served, and nothing
+under the shadow's name is purged. Otherwise a privacy plan that purges or strips a
+version then purges the key under the shadow's name alone before its own purge, on every
+pass until the residue check there reads clean, whether or not a row there was read
+(`decision_cascade_acts._take_beside`, `decision_purge.purge_other_name`): that purge
+deletes the row at once, but the delete of its history can wait for a later call (while
+entity rows remain, or while a writer's mutation runs), and the next pass reads no row
+there. Until the residue check reads clean, the plan's purge and edges wait, so the key is
+selected again, as the whole decision's purge holds a key whose history is left. A shadow
+with nothing of the key reads clean at once.
+
+Where the shadow's newest row of the key is neither the head nor beside it, the tombstone
+a move back to the namespace's name left or another hand's (a person's `memory.delete` of
+the copy they kept there), no verdict judged it, and its history holds the versions of the
+time the decision lived there, a person's edits among them (`Batch.unjudged_there`). A
+privacy plan that purges or strips a version then redacts there only the memory versions
+whose text is that of a version that goes and of none that stays, as its own purge redacts
+them under the namespace's name (`decision_purge.redact_other_name`), and the row and the
+rest of its history stay. Until a read of that history finds no such version unredacted,
+the plan's purge and edges wait.
 
 The candidates statement reads the head under the namespace's name, which for a decision
 kept by its row in the shadow is a tombstone, the move's or another hand's. A key whose
@@ -764,35 +775,36 @@ The derived rows are read and purged as follows.
   from it.
 - **Which rows.** Every identity holding a row at a followed `from_key`, found in
   `loom.memory` and `loom.memory_versions` (a tombstone, an older version and a row whose
-  heads an earlier pass already removed included), the namespace's promoted row at the
-  key with its history, and under Postgres the authority's memory and shared heads. The
-  memory rows and heads are read under the namespace's name and its derived shadow's: a
-  labelled write stores its row in the shadow, while the edge naming its key stays under
-  the namespace's name. The extractor's row at a key the same call purges is that
-  decision's own and is left to it. Each live row first leaves every read: a memory head
-  by the cascade's tombstone; a promoted row by a demote under the cascade's actor. The
-  tombstone leaves the key's procedure runs to the purge. `decision_purge.purge_derived`
-  then removes them ([the decision purge](#the-decision-purge)), one call for the rows
-  under each name. Every other row found at the keys, under either name, is kept: one not
-  derived, one past the pass's budget, one that did not leave reads. An identity whose
-  head under a name is the tombstone a move left (the history a labelled write left under
-  the namespace's name when it stored the row in the shadow) serves nothing there and is
-  not kept, and it is not purged either unless it was written since the decision's head.
-  A write records a row's procedure runs, learning candidates, suggestions and
-  corrections, and an ask its cached answers and precedents, under the namespace's name
-  whichever name holds the row: the cached answers and precedents citing the keys, the
-  learning candidates, the runs of a key taken whole and the suggestions go first, once
-  for the rows of both names (`decision_purge.purge_key_derived`), and each call takes
-  the row's other runs and its corrections there; a row kept under either name keeps what
-  it shares. The copies of a
+  heads an earlier pass already removed included), the namespace's promoted row at the key
+  with its history, and under Postgres the authority's memory and shared heads. The memory
+  rows and heads are read under the namespace's name and its derived shadow's: a labelled
+  write stores its row in the shadow, while the edge naming its key stays under the
+  namespace's name. The extractor's row at a key the same call purges is that decision's
+  own and is left to it; where that decision's purge leaves its row in the shadow, which a
+  person or a process stands behind, that row is kept at the key. Each live row first
+  leaves every read: a memory head by the cascade's tombstone; a promoted row by a demote
+  under the cascade's actor. The tombstone leaves the key's procedure runs to the purge.
+  `decision_purge.purge_derived` then removes them ([the decision
+  purge](#the-decision-purge)), one call for the rows under each name. Every other row
+  found at the keys, under either name, is kept: one not derived, one past the pass's
+  budget, one that did not leave reads. An identity whose head under a name is the
+  tombstone a move left (the history a labelled write left under the namespace's name when
+  it stored the row in the shadow) serves nothing there and is not kept, and it is not
+  purged either unless it was written since the decision's head. A write records a row's
+  procedure runs, learning candidates, suggestions and corrections, and an ask its cached
+  answers and precedents, under the namespace's name whichever name holds the row: the
+  cached answers and precedents citing the keys, the learning candidates, the runs of a
+  key taken whole and the suggestions go first, once for the rows of both names
+  (`decision_purge.purge_key_derived`), and each call takes the row's other runs and its
+  corrections there; a row kept under either name keeps what it shares. The copies of a
   row, its transcript chunk links among them (a labelled capture stores its chunks and
-  their links in the shadow), go under the name that holds it, beside the rows kept
-  there. A purged procedure's runs go by its agent and session, unless a kept row at the
-  key has both, and its corrections and suggestions by its identity, unless a kept row
-  has the same. A key where no row is kept under either name is taken whole, and only
-  such a key loses every procedure run, its learning candidates and the suggestions
-  naming it. The key links and graph rows go at a key no other row holds live, and the
-  cached answers and precedents citing a key go whatever is kept there.
+  their links in the shadow), go under the name that holds it, beside the rows kept there.
+  A purged procedure's runs go by its agent and session, unless a kept row at the key has
+  both, and its corrections and suggestions by its identity, unless a kept row has the
+  same. A key where no row is kept under either name is taken whole, and only such a key
+  loses every procedure run, its learning candidates and the suggestions naming it. The
+  key links and graph rows go at a key no other row holds live, and the cached answers and
+  precedents citing a key go whatever is kept there.
 - **Another terms decision.** An extractor decision found as a derived row whose own
   edges carry a terms mark that no delete has acted on yet is left to its own cascade,
   which purges what was derived from it first; the decision derived from it waits for
@@ -1337,9 +1349,11 @@ confirmed leaves no copy of the decision's text in the shadow. A decision move's
 the purge of the proven-query records a user erasure finds take the namespace's name
 alone: a move copies the rows under that name only, and the erasure's census finds each
 record under the name that holds it. The purge of what a privacy removal's version plan
-takes under the other name (`decision_purge.purge_other_name`: the row beside the head and
-the history of any row there) takes that name alone, with no lineage: the key's rows,
-records, edges and links under the namespace's name stay the decision's. A speaker
+takes under the other name (`decision_purge.purge_other_name`: the row beside the head, or
+the history the cascade's own purge left there) takes that name alone, with no lineage:
+the key's rows, records, edges and links under the namespace's name stay the decision's.
+Where that name holds a row no verdict judged, the plan redacts there only the memory
+versions that state a text it purges (`decision_purge.redact_other_name`). A speaker
 erasure's census of the decisions it purged counts their rows and heads under both names.
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
@@ -1886,35 +1900,42 @@ of each new row is kept in the record-time history at the version its record was
 written at, so the record keeps the stamp by which a redaction pairs it with a memory
 version, and the records' other rows below the new version in the three record tables and
 the conflict rows naming them are then deleted, one lightweight `DELETE` per table for the
-call, and an emptied required field is written `absent`. A change that would leave the key
-two active records is refused, and a call that sets a status lands whole or leaves every
-record: its insert lands only while every record still stands at the version read, judged
-in that one statement, so a swap of the active record never lands half over a write that
-landed before it. ClickHouse holds no lock of the key and the rewrite takes none, so
-another write of the key can still land inside the statement unless the caller holds that
-write's lock; a caller that sets a status serialises its writes of the key. Under the
-Postgres memory authority the key's held head and the pending `record.publish` rows of the
-records are rewritten first, under the key's record lock, and a record the authority holds
-at another version than the one read, or one made active while the head is a record the
-call leaves, is left for its caller to read again; a record made active on a key that
-holds no head becomes its head. In either form a value a change brings is judged as a
-write's, and one the stored record already holds that its field refuses is carried, not
-refused: a field row that holds it is written again as stored, and with no field row the
-value is written `absent` and null in the record's JSON, so one such value never leaves a
-key's records unwritten. A field the record stores `unknown` or `rejected` is written
-again in that state, with its evidence id, while its value is empty or the stored one; a
-value the change brings to it is written as a value. A field the record stores `absent` is
-written `absent` again, with its evidence id, while its value is empty. Beside a value in
-the written JSON it is written as that value, with no evidence id: a rewrite whose record
-row is written and whose field rows are not leaves an `absent` row beside the value it
-brought, and the next rewrite repairs it. The same failure over a field stored `unknown`
-or `rejected` is not repaired: the next rewrite finds the value in the stored record and
-keeps the field's state. The JSON a record write or a rewrite stores holds an infinity or
-a NaN as its text, which keeps it text ClickHouse's JSON functions read.
+call, and an emptied required field is written `absent`. Without `scrub`, a change that
+empties a required field beside a `value` row of the field is refused, with nothing of the
+call written, while the record's stored JSON holds a value of it or reads as no object
+with a member, and in the second case the row is the value's only copy. A change that
+would leave the key two active records is refused, and a call that sets a status lands
+whole or leaves every record: its insert lands only while every record still stands at the
+version read, judged in that one statement, so a swap of the active record never lands
+half over a write that landed before it. ClickHouse holds no lock of the key and the
+rewrite takes none, so another write of the key can still land inside the statement unless
+the caller holds that write's lock; a caller that sets a status serialises its writes of
+the key. Under the Postgres memory authority the key's held head and the pending
+`record.publish` rows of the records are rewritten first, under the key's record lock, and
+a record the authority holds at another version than the one read, or one made active
+while the head is a record the call leaves, is left for its caller to read again; a record
+made active on a key that holds no head becomes its head. In either form a value a change
+brings is judged as a write's, and one the stored record already holds that its field
+refuses is carried, not refused: a field row that holds it is written again as stored, and
+with no field row the value is written `absent` and null in the record's JSON, so one such
+value never leaves a key's records unwritten. A field the record stores `unknown` or
+`rejected` is written again in that state, with its evidence id, while its value is empty
+or the stored one; a value the change brings to it is written as a value. A field the
+record stores `absent` is written `absent` again, with its evidence id, while its value is
+empty. Beside a value in the written JSON it is written as that value, with no evidence
+id: a rewrite whose record row is written and whose field rows are not leaves an `absent`
+row beside the value it brought, and the next rewrite repairs it. The same failure over a
+field stored `unknown` or `rejected` is not repaired: the next rewrite finds the value in
+the stored record and keeps the field's state. The same failure of a rewrite that empties
+a field leaves a `value` row beside no value in the record's JSON, and the next rewrite
+that brings it no value writes the field `absent`, a required one included. A record write
+that sends an empty text as a value stores the same, and a rewrite writes that field
+`absent` the same way. The JSON a record write or a rewrite stores holds an infinity or a
+NaN as its text, which keeps it text ClickHouse's JSON functions read.
 `decision_sources.stamp_versions` empties the quotes that support only some versions (a
-quote naming no version supports its edge's versions, or the key's active record on an edge
-that names none) and, on an edge left with no quote or supporting no other version, the
-speaker and its person keys; an edge the stamp would not change is not rewritten.
+quote naming no version supports its edge's versions, or the key's active record on an
+edge that names none) and, on an edge left with no quote or supporting no other version,
+the speaker and its person keys; an edge the stamp would not change is not rewritten.
 
 A writer settles a key's pending proposal with `decision.review`
 (`server/memory/app/decision_review.py`), under the decision's review lease, and only
@@ -3360,11 +3381,13 @@ the plan makes another version active while an own edge names no version (one wr
 with no version named and never pinned, which supports whichever version is active),
 that edge is first pinned to the active version, as a placement pins it, and the key is
 planned again at the next pass: a replay after the settle would read it as a source of
-the new one. A row served beside the head under the key's other name that states a
-version the plan takes, with no one behind it, goes first, tombstoned; a privacy plan
-that purges or strips a version then purges that name alone on every pass until nothing
-of the key is left there, its own purge and edges waiting meanwhile
-([deciding](#deciding)).
+the new one. Under the key's other name, unless a person or a process stands behind the
+row served beside the head there and no provider's terms took a source, or that row states
+a version the plan keeps: the row beside, when it states a version the plan takes, goes
+first, tombstoned, and a privacy plan that purges or strips a version then purges that
+name alone on every pass until nothing of the key is left there, or, where that name holds
+a row no verdict judged, redacts there only the memory versions that state a text it
+purges; its own purge and edges wait meanwhile ([deciding](#deciding)).
 Then:
 
 1. The records of the versions that stay and change are restamped
