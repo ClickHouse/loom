@@ -1263,7 +1263,11 @@ call's audit row names the memory, the version and `redacted_by` as sent and kee
 length of the `reason`; where the deployment keeps a governance journal, the call's record
 in it names the token's actor, the memory and the version; and under the Postgres memory
 authority the `loom.memory_redactions` row of the version the call names holds both for
-the journal's horizon after the call. `memory.history` and `run.reliance` answer an
+the journal's horizon after the call. After a restore of the Postgres memory authority,
+`loom reconcile` runs that redaction again where ClickHouse records it after the restore
+point, with no reason and no actor ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)), and the row then
+holds the time of the replay and neither. `memory.history` and `run.reliance` answer an
 earlier version the expiry's version redacts with the `redacted_at` of the key's newest
 version whose reason starts with the marker, so with the call's time once that version is
 scrubbed; `memory.get`, `memory.bulk_get` and `memory.list` at another time answer each
