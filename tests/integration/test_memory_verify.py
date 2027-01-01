@@ -300,8 +300,8 @@ async def test_a_token_scoped_to_one_namespace_attests_by_key_and_by_id(
 @pytest.mark.asyncio
 async def test_a_row_past_its_expiry_takes_no_attestation(control_plane_url) -> None:
     """Once `memory.get` no longer finds a row whose expiry passed, `memory.verify`
-    answers `found=false` by key and by id, for an attestation and a revoke, and the row
-    keeps the version the set wrote."""
+    answers `found=false` by key and by id, for an attestation and a revoke, each changing
+    nothing, and a read by id answers the row as missing too."""
     from loom import Agent
 
     ns = f"vf-{uuid.uuid4().hex[:6]}"
@@ -324,7 +324,4 @@ async def test_a_row_past_its_expiry_takes_no_attestation(control_plane_url) -> 
                 assert answer["found"] is False and answer["changed"] is False
                 assert answer["verified_by"] == "" and answer["memory_id"] == ""
 
-        served = await a.memory.get_by_id(w["memory_id"])
-        if served is not None:  # a read by id may still serve the row
-            assert served["verified_by"] == "" and served["verification"] == "none"
-            assert served["version"] == w["version"]
+        assert await a.memory.get_by_id(w["memory_id"]) is None

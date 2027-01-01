@@ -1130,9 +1130,11 @@ async def test_live_versions_by_ids_reads_the_scoped_live_heads(fake: _PG) -> No
         {"memory_id": uuid.UUID(b), "version": 4, "lapsed": True},
     ]
     found = await pg_memory.live_versions_by_ids("o", "n", [a, b], scope=OWN_SESSION)
-    # A lapsed `high` head is absent, as a read by id serves it to nobody.
+    # A head past its expiry is absent, as a read by id serves it to nobody.
     assert found == {a: 7}
     sql, args = fake.only()
+    # The expiry alone decides, whatever the head's level.
+    assert f"memory_id, version, {pg_memory._EXPIRED} AS lapsed FROM" in sql
     assert args == ([uuid.UUID(a), uuid.UUID(b)], "o", ["n"], "u", "s")
     assert "SELECT DISTINCT ON (memory_id) memory_id, version," in sql
     assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND (namespace = ANY($3::text[]))" in sql

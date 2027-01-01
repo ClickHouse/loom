@@ -1,6 +1,6 @@
 """The revision a correction compares a memory reference with, read from the Postgres
 authority's heads (`pg_memory.live_versions_by_ids`): for every id and read scope it is
-the version of the row a read by id serves (`head_by_id`, less a lapsed `high` head), or
+the version of the row a read by id serves (`head_by_id`, less a head past its expiry), or
 absent exactly where that read finds none."""
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ async def _head(
 def _lapsed(head: dict[str, Any]) -> bool:
     expires_at = head["expires_at"]
     now = datetime.now(UTC).replace(tzinfo=None)
-    return head["sensitivity"] == "high" and expires_at is not None and expires_at <= now
+    return expires_at is not None and expires_at <= now
 
 
 async def test_each_version_is_the_one_a_read_by_id_serves(conn: Any) -> None:
@@ -78,8 +78,10 @@ async def test_each_version_is_the_one_a_read_by_id_serves(conn: Any) -> None:
     gone = await _head(conn, "gone", 3, tombstoned_at="2026-01-01T00:00:00")
     lapsed = await _head(conn, "lapsed", 2, sensitivity="high", expires_at=PAST)
     kept = await _head(conn, "kept", 5, sensitivity="high", expires_at=AHEAD)
-    # past its expiry with no stored sensitivity: not `high`, so not lapsed
+    # past its expiry with no stored sensitivity, and as `medium`: lapsed as a `high` one
     expired = await _head(conn, "expired", 10, expires_at=PAST)
+    medium = await _head(conn, "medium", 10, sensitivity="medium", expires_at=PAST)
+    ahead = await _head(conn, "ahead", 11, expires_at=AHEAD)
     theirs = await _head(conn, "theirs", 4, user="u2")
     elsewhere = await _head(conn, "elsewhere", 6, ns="m")
     # one id restored under a second key: the newest head answers
@@ -92,7 +94,8 @@ async def test_each_version_is_the_one_a_read_by_id_serves(conn: Any) -> None:
     await _head(conn, "shadow-new", 9, memory_id=shadowed, sensitivity="high", expires_at=PAST)
 
     await seal_as_boot(conn)
-    ids = [live, gone, lapsed, kept, expired, theirs, elsewhere, str(back), str(shadowed)]
+    ids = [live, gone, lapsed, kept, expired, medium, ahead, theirs, elsewhere]
+    ids += [str(back), str(shadowed)]
     for scope in (WHOLE_NAMESPACE, OWN_USER, OWN_SESSION):
         expected = {}
         for mid in ids:
@@ -102,9 +105,9 @@ async def test_each_version_is_the_one_a_read_by_id_serves(conn: Any) -> None:
         found = await pg_memory.live_versions_by_ids("o", "n", ids, scope=scope)
         assert found == expected, scope
     whole = await pg_memory.live_versions_by_ids("o", "n", ids, scope=WHOLE_NAMESPACE)
-    assert whole == {live: 7, kept: 5, expired: 10, theirs: 4, str(back): 8}
+    assert whole == {live: 7, kept: 5, ahead: 11, theirs: 4, str(back): 8}
     own = await pg_memory.live_versions_by_ids("o", "n", ids, scope=OWN_USER)
-    assert own == {live: 7, kept: 5, expired: 10, str(back): 8}
+    assert own == {live: 7, kept: 5, ahead: 11, str(back): 8}
 
 
 async def test_a_version_tie_between_the_two_names_goes_to_the_namespaces_own_head(

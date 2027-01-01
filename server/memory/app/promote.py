@@ -67,15 +67,9 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 
-async def handle_memory_promote(
-    input: MemoryPromoteInput, *, reviewed_candidate_id: str | None = None
-) -> MemoryPromoteOutput:
-    # Lazy imports break the import cycle with memory/app/handlers.py.
+async def _promotion_source(input: MemoryPromoteInput) -> MemoryRow:
     import server.memory.store as memory_repo
-    from server.memory.domain.excerpt import build_excerpt
 
-    # Before the source is read: both writes of a shared row are behind it.
-    await refuse_non_person(input.org, input.namespace)
     src = await memory_repo.get_by_key(
         memory_repo.Identity(
             org=input.org,
@@ -86,6 +80,7 @@ async def handle_memory_promote(
         ),
         input.memory_key,
         fresh=True,  # promote follows set; a replica-lag miss is not 'not found'
+        include_expired=False,  # a row past its expiry reads as gone, as memory.get reads it
         scope=request_scope(),
     )
     if src is None:
@@ -96,6 +91,17 @@ async def handle_memory_promote(
                 "message": f"source memory not found: {input.memory_key!r}",
             },
         )
+    return src
+
+
+async def handle_memory_promote(
+    input: MemoryPromoteInput, *, reviewed_candidate_id: str | None = None
+) -> MemoryPromoteOutput:
+    from server.memory.domain.excerpt import build_excerpt
+
+    # Before the source is read: both writes of a shared row are behind it.
+    await refuse_non_person(input.org, input.namespace)
+    src = await _promotion_source(input)
 
     _refuse_unshareable(src)
     target_key = input.target_key or input.memory_key
@@ -349,8 +355,9 @@ async def _approved_definition_names(
 
 def _refuse_unshareable(src: MemoryRow) -> None:
     """Refuse a row the shared layer cannot carry: a labelled row (stored in a derived
-    shadow, or carrying a label or a removal), a block row or a 'high' one. The source was
-    read under the caller's label scope, so the refusal names nothing it cannot read."""
+    shadow, or carrying a label or a removal), an unreviewed proposal, a redacted row, a
+    block row or a 'high' one. The source was read under the caller's label scope, so the
+    refusal names nothing it cannot read."""
     from server.memory.domain.proposal_review import pending_review
 
     # loom.shared has no label column: refused before the shared layer is read or anything
@@ -358,6 +365,10 @@ def _refuse_unshareable(src: MemoryRow) -> None:
     refuse_labelled_copy(src, "memory.promote", into=None)
     if pending_review(src):
         raise AuthInsufficientError("An unreviewed proposal cannot be promoted")
+    # A redaction, and the shell an `anonymize` expiry leaves, hold a marker in place of
+    # the row's text: a copy would share the marker as the namespace's knowledge.
+    if src.redacted_at is not None:
+        raise ValidationError("a redacted memory holds no text to promote")
     # Block rows are per-agent working memory; loom.shared has no char_limit,
     # so promoting one would silently drop its overflow cap. Refuse.
     if src.memory_type == "profile":
@@ -395,9 +406,10 @@ def _refuse_unshareable(src: MemoryRow) -> None:
 
 def _refuse_anonymize_expiry(src: MemoryRow) -> None:
     """Refuse a row that carries an expiry whose action is `anonymize`: loom.shared has no
-    expiry column, so a copy could not carry it. Asked after the refusals that read
-    nothing of the shared layer, a definition's among them, and before the shared layer
-    is read or anything is embedded."""
+    expiry column, so a copy could not carry it. The expiry is ahead: the source read
+    finds no row past its own. Asked after the refusals that read nothing of the shared
+    layer, a definition's among them, and before the shared layer is read or anything is
+    embedded."""
     from server.memory.app.expiry import effective_action
 
     if src.expires_at is not None and effective_action(src) == "anonymize":
