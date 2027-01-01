@@ -59,6 +59,7 @@ class Store:
         self.texts: dict[Any, str] = {}
         self.ladder_reads = 0
         self.delay = 0.0
+        self.ladder_delay = 0.0
 
     async def counted_edges(self, org: str, namespace: str, keys: list[str], **_: Any):
         await asyncio.sleep(self.delay)
@@ -66,6 +67,7 @@ class Store:
 
     async def ladder_versions(self, org: str, namespace: str, keys: list[str], **_: Any):
         self.ladder_reads += 1
+        await asyncio.sleep(self.ladder_delay)
         found = {k: [v for v in self.versions if v.memory_key == k] for k in keys}
         return upstream_reads.Ladder(found, set(), {})
 
@@ -265,6 +267,72 @@ async def test_what_a_write_settles_is_read_past_the_slice(
     [note] = found[DEP].notes
     assert note.edge.to_key == "assumption/pg" and [c.kind for c in note.changes] == ["revised"]
     assert degraded == []
+
+
+def _kept_heads(
+    monkeypatch: pytest.MonkeyPatch, *, delay: float = 0.0, fail: Exception | None = None
+) -> list[str]:
+    """Under the Postgres authority, the read of the shadow's kept heads before the ladder
+    (`upstream_reads.pg_kept_heads`) takes `delay` seconds, then raises `fail` or finds no
+    kept head; the namespaces it is sent for. The slice is `SLICE_S` alone."""
+    from server.core import label_scope
+
+    sent: list[str] = []
+
+    async def kept_heads(org: str, namespace: str, *_: Any, **__: Any) -> dict:
+        sent.append(namespace)
+        await asyncio.sleep(delay)
+        if fail is not None:
+            raise fail
+        return {}
+
+    async def scope(*_: Any, **__: Any) -> Any:
+        return SimpleNamespace()
+
+    monkeypatch.setattr(upstream.settings, "latency_budget_multiplier", 1.0)
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(upstream_reads, "pg_kept_heads", kept_heads)
+    return sent
+
+
+async def test_the_kept_heads_read_runs_outside_the_slice(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of the shadow's kept heads runs inside the notes' slice: its
+    statement plans every journal partition, and a read that takes past the slice answers
+    the row unknown where it changed."""
+    sent = _kept_heads(monkeypatch, delay=upstream.SLICE_S * 3)
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "changed" and degraded == []
+    assert sent == [NS] and store.ladder_reads == 1
+
+
+async def test_the_slice_bounds_the_reads_after_the_kept_heads(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the slice's clock does not start again once the kept heads are read: a
+    ladder that then takes past what the slice had left answers the row unknown."""
+    sent = _kept_heads(monkeypatch, delay=upstream.SLICE_S * 3)
+    store.ladder_delay = upstream.SLICE_S * 2
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "unknown" and sent == [NS]
+    assert degraded == [("memory.search", "upstream_unavailable", "TimeoutError")]
+
+
+async def test_a_failed_kept_heads_read_answers_unknown(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of the kept heads that fails, or outruns the Postgres statement timeout, which
+    reaches the notes as the same error, answers the row unknown and names the failure, as
+    a failed read inside the slice does; the ladder is not read."""
+    from server.core import pg
+
+    timed_out = pg.PostgresUnavailableError("canceling statement due to statement timeout")
+    sent = _kept_heads(monkeypatch, fail=timed_out)
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "unknown" and sent == [NS] and store.ladder_reads == 0
+    assert degraded == [("memory.search", "upstream_unavailable", "PostgresUnavailableError")]
 
 
 def _publication(monkeypatch: pytest.MonkeyPatch, published: Any) -> list[tuple]:

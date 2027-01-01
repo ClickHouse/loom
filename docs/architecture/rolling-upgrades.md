@@ -38970,23 +38970,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       page's keys are then judged against the heads above, so a change of the key is listed
       and counted, and a list counts its gap, where a read by key serves it. N's upstream
       ladder reads those heads and revisions in one more Postgres statement for each 512
-      asked keys before the ladder, and the other heads beside it. A kept head is no head:
-      the newer of the newest revision of its row key that the history lacks and the
-      history's newest version of it, each one the request does not leave out, stands in its
-      place under the shadow, which reports the identity as lagging where the history lacks
-      it and leaves the identity's list under the shadow missing where the request may not
-      read it, and a kept head the first statement did not see cuts the identity. N-1 reads
-      the authority's head under the whole condition, finds none under the shadow, and drops
-      the key there at every bound, and its change statement and a list's heads read
-      ClickHouse's stored head under the whole condition too, so it lists and counts no
-      change or gap of the key; its ladder answers the identity's list under the shadow as
-      missing. While both serve, one request can get either answer: N serves the shared
-      version or its delete where N-1 answers the key as missing under the shadow, N lists
-      and counts a change or a gap of the key where N-1 has none, and N's ladder lists the
-      shared versions under the shadow, or reports the identity as lagging or cut, where
-      N-1's lists none of them. Neither build serves a version the reader does not read, and
-      nothing is stored, so a rollback restores N-1's answers and needs no step. N's two
-      kinds of Postgres statement read the revisions of at most 512 asked keys each by the
+      asked keys before the ladder, and the other heads beside it. On a read's upstream
+      notes that statement runs outside their 50 ms slice, under the Postgres statement
+      timeout. A kept head is no head: the newer of the newest revision of its row key
+      that the history lacks and the history's newest version of it, each one the request
+      does not leave out, stands in its place under the shadow, which reports the identity
+      as lagging where the history lacks it and leaves the identity's list under the
+      shadow missing where the request may not read it, and a kept head the first
+      statement did not see cuts the identity. N-1 reads the authority's head under the
+      whole condition, finds none under the shadow, and drops the key there at every
+      bound, and its change statement and a list's heads read ClickHouse's stored head
+      under the whole condition too, so it lists and counts no change or gap of the key;
+      its ladder answers the identity's list under the shadow as missing. While both
+      serve, one request can get either answer: N serves the shared version or its delete
+      where N-1 answers the key as missing under the shadow, N lists and counts a change
+      or a gap of the key where N-1 has none, and N's ladder lists the shared versions
+      under the shadow, or reports the identity as lagging or cut, where N-1's lists none
+      of them. Neither build serves a version the reader does not read, and nothing is
+      stored, so a rollback restores N-1's answers and needs no step. N's two kinds of
+      Postgres statement read the revisions of at most 512 asked keys each by the
       journal's row key index that migration 218 builds online, each partition's first and
       then the table's, in the partitions whose hour starts before an hour past the
       statement's start, and each one's delivery by its primary key; N-1 reads no such
