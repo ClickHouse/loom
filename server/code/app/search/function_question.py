@@ -376,7 +376,8 @@ def group_subject(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> boo
     # A setup statement may identify the user's inputs. Keep other functions
     # named in the actual request ahead of the group.
     requests = [s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?")]
-    mentioned = set(_LEAF.findall(" ".join(requests) if requests else query))
+    request = " ".join(requests) if requests else query
+    mentioned = set(_LEAF.findall(request))
     for unit in page:
         if unit.kind != "function":
             continue
@@ -390,7 +391,11 @@ def group_subject(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> boo
             if (
                 unit.path.endswith(".java")
                 and unnumbered(unit.symbol).rpartition("::")[2] == f"{name}.{name}"
-                and not re.search(rf"\b{re.escape(name)}\s*[(<]|\bconstructors?\b", query, re.I)
+                and not re.search(
+                    rf"\b{re.escape(name)}\s*(?:<[^();?]*>\s*)?\(|\bconstructors?\b",
+                    request,
+                    re.I,
+                )
             ):
                 continue
             return False

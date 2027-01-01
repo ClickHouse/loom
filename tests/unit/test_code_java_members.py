@@ -146,9 +146,14 @@ async def test_one_receiver_can_supply_two_calls() -> None:
     assert {u.unit_id for u in result} == {u.unit_id for u in rows}
 
 
-async def test_the_other_receiver_can_have_a_weaker_match() -> None:
+@pytest.mark.parametrize("outline", ["first_page", "later", "absent"])
+async def test_the_other_receiver_can_have_a_weaker_match(outline: str) -> None:
     rows = _rows()
     rows[6] = _unit(7, "TreeLeaf", "measure").model_copy(update={"via": "vector"})
+    if outline != "first_page":
+        rows[2] = _unit(3, "Root")
+    if outline == "later":
+        rows[7] = _unit(8, "TreeLeaf")
     question = "What does weight() on TreeBranch return compared with measure() on TreeLeaf?"
     st = _state(1, 2)
     assert await place_related(st, rows, question, []) is rows
@@ -160,6 +165,9 @@ async def test_the_other_receiver_can_have_a_weaker_match() -> None:
     [
         "Is weight() on TreeBranch and TreeLeaf called by Root?",
         "I call weight() on TreeBranch and TreeLeaf. Does Root call them?",
+        "I call weight() on TreeBranch and TreeLeaf. Does Root call one of them?",
+        "I call weight() on TreeBranch and TreeLeaf. Does Root call the same method?",
+        "I call weight() on TreeBranch and TreeLeaf. Can Root invoke one?",
         "Is weight() on TreeBranch and TreeLeaf ever invoked inside Root?",
     ],
 )
@@ -180,10 +188,18 @@ async def test_both_qualified_calls_keep_their_owners() -> None:
     assert st.body_group == ("5", "7")
 
 
-async def test_a_type_in_the_question_still_names_the_receiver() -> None:
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Is weight() the same on TreeBranch and TreeLeaf?",
+        "Is weight() the same on TreeBranch<Node> and TreeLeaf<Node>?",
+        "I use new TreeBranch(). Is weight() the same on TreeBranch and TreeLeaf?",
+        "I use new TreeBranch<Node>(). Is weight() the same on TreeBranch and TreeLeaf?",
+    ],
+)
+async def test_a_type_in_the_question_still_names_the_receiver(question: str) -> None:
     rows = _rows()
     st = _state(1, 2)
-    question = "Is weight() the same on TreeBranch and TreeLeaf?"
     order = await place_related(st, rows, question, [])
     assert st.body_group == ("5", "7")
     cards, _ = budget_units(order[:5], 0, bodies="none")
@@ -244,6 +260,8 @@ async def test_a_middle_chunk_can_contain_a_call_inside_a_complete_block() -> No
         "What happens after TreeBranch.measure() and TreeLeaf.weight()?",
         "I call weight() on TreeBranch and TreeLeaf. What does root.report() return?",
         "I call weight() on TreeBranch and TreeLeaf. What does new TreeBranch() do?",
+        "I call weight() on TreeBranch and TreeLeaf. What does new TreeBranch<Node>() do?",
+        "I call weight() on TreeBranch and TreeLeaf. What does new TreeBranch<>() do?",
         "I call measure() then weight() on TreeBranch. What does the constructor initialize?",
         "I call weight() on TreeBranch and TreeLeaf. What does TreeBranch.measure return?",
         "What does other.TreeBranch.weight() return compared with other.TreeLeaf.weight()?",

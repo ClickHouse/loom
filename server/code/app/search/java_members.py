@@ -20,8 +20,7 @@ _LITERAL = re.compile(r'"(?:\\.|[^"\\])*"' + "|" + r"'(?:\\.|[^'\\])*'")
 _INERT = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/|" + _LITERAL.pattern)
 _POLAR = re.compile(r"(?:^|[.?!,]\s+)(?:is|are|will|does|do|can|would)\s+[^?]+\?", re.I)
 _CALLER = re.compile(
-    r"\b(?:called|used|invoked|referenced|calls|invokes|uses|references)\b|"
-    r"\b(?:call|use|invoke|reference)\s+(?:them|it|both|that|these|those|either)\b",
+    r"\b(?:call(?:s|ed|ing)?|(?:us|invok|referenc)(?:e[ds]?|ing))\b",
     re.I,
 )
 
@@ -87,7 +86,6 @@ def select_java_members(
     if (
         ranked[0].kind != "class_skeleton"
         or "(" not in text
-        or _CALLER.search(text)
         or not (asks_about_behavior(text) or _POLAR.search(text))
         or not asks_for_implementation(text)
     ):
@@ -99,6 +97,8 @@ def select_java_members(
 
     hits: dict[tuple[str, str], int] = {}
     seen: Counter[tuple[str, str]] = Counter()
+    other_types = set(re.findall(r"\b[A-Z]\w*\b", text)).difference(owners)
+    competing = False
     for i, u in enumerate(chain(ranked, duplicates)):
         if not u.path.endswith(".java"):
             continue
@@ -106,6 +106,8 @@ def select_java_members(
         if scope in owners and owners[scope].path != u.path:
             return ()
         owner, _, name = scope.partition(".")
+        if owner in other_types and (not name or name in calls):
+            competing = True
         if owner not in owners or name not in calls or name == owner:
             continue
         key = (owner, name)
@@ -127,6 +129,15 @@ def select_java_members(
     # the third method did not enter the pool.
     requests = [s for s in re.split(r"(?<=[.?!])\s+", text) if s.endswith("?")]
     request = " ".join(requests) if requests else text
+    # A caller can be the subject even if its object is only a pronoun.
+    verbs = re.sub(
+        r"\b(?:(?:I|we) (?:call|use|invoke)|(?:first|second|last|next|the) call)\b",
+        " ",
+        request,
+        flags=re.I,
+    )
+    if _CALLER.search(verbs):
+        return ()
     if re.search(r"\bconstructors?\b", request, re.I) or called_names(request) - {a, b}:
         return ()
     # Keep the full qualifier. A package can contain another type with the
@@ -143,7 +154,7 @@ def select_java_members(
         return ()
     # A weaker hit on the second receiver can leave just two strong hits
     # on the first. Unqualified calls do not settle that comparison.
-    if not qualified and set(owners) != {left, right}:
+    if not qualified and (set(owners) != {left, right} or (left == right and competing)):
         return ()
     selected = tuple(hits.values())
     ids = tuple(ranked[i].unit_id for i in selected)
