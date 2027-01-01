@@ -628,7 +628,7 @@ function RetentionStep({
       return (
         <div className="space-y-2">
           <p id={stepId} tabIndex={-1} className="text-sm">
-            {quietSentence(kind, scope, days)}
+            {quietSentence(kind, scope, days, step.would !== null)}
           </p>
           {step.would &&
             previewSentences(step.would, kind, scope, days).map((line) => (

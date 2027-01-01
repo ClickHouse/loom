@@ -42,7 +42,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.core import label_scope, pg, request_work
+from server.core import audit_label, label_scope, pg, request_work
 from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
@@ -530,6 +530,7 @@ def peer_row(r: Mapping[str, Any]) -> dict[str, Any]:
         "valid_at": r.get("valid_at"),
         "source_class": str(r.get("source_class") or ""),
         "undecided": memory_stage.row_stage(r) == "undecided",
+        "reach_removed": list(r.get("reach_removed") or ()),
         **({} if tags is None else {"scope_tags": fact_scope.scope_tag_subset(tags)}),
     }
 
@@ -783,6 +784,7 @@ async def check_on_commit(
     label_set_id: int = 0,
     inserted: tuple[int, int] | None = None,
     per_item: Rows | None = None,
+    unlabelled_verdict: bool = False,
 ) -> ConflictResult:
     """Run the 4-step algorithm. A caller that waits raises 409 on verdict=='rejected' and
     applies merge/conflict flags on insert; one judging after its answer flags the row
@@ -843,7 +845,12 @@ async def check_on_commit(
     pinned row is weighed whenever it was written.
 
     The result's `read_ids` hold the memory id of every row of the write's scope the
-    verdict was reached on."""
+    verdict was reached on. `unlabelled_verdict` (a batch's check, whose audit row names
+    what it reads): when one of those rows carries a removal entry
+    (`audit_label.label_of`), `unlabelled` holds the verdict the rows read that carry
+    none reach alone, under the same policy, allowlist and duplicate threshold, each read
+    once for both; a duplicate threshold that read cannot read is read where each verdict
+    needs it, so the verdict returned is the one the check reaches without `unlabelled`."""
     # Non-searchable types (episodic) carry no embedding → skip cleanly.
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
@@ -879,8 +886,33 @@ async def check_on_commit(
             )
         rows = await without_erased(org, namespace, rows)
         rows = fact_scope.peers_for(rows, write_scope)
-        result = await _verdict_on(
-            rows,
+        plain = [r for r in rows if audit_label.label_of(r) is None]
+        carries_removal = unlabelled_verdict and len(plain) < len(rows)
+        if carries_removal:
+            # Both verdicts below judge under the same policy, allowlist and duplicate
+            # threshold, each read once here. A policy the gate could not read is read
+            # again as `_substitution_verdict` would; one still unreadable keeps the
+            # cosine path in both. A duplicate threshold this read cannot read is left
+            # unread, and each verdict reads it only where its duplicate step needs it,
+            # as the check of a point write does.
+            if resolved_policy is None:
+                try:
+                    resolved_policy = await namespace_conflict_policy(
+                        org, namespace, ch=get_client()
+                    )
+                except Exception:  # noqa: BLE001 — unknown policy keeps the cosine path
+                    resolved_policy = ""
+            if allowlisted_keys is None:
+                allowlisted_keys = await _allowlisted_keys(org, namespace, memory_key)
+            if resolved_duplicate_threshold is None:
+                try:
+                    resolved_duplicate_threshold = await _resolve_duplicate_threshold(
+                        org, namespace
+                    )
+                except Exception:  # noqa: BLE001 — each verdict reads it where it needs it
+                    resolved_duplicate_threshold = None
+        verdict_on = functools.partial(
+            _verdict_on,
             org=org,
             namespace=namespace,
             memory_type=memory_type,
@@ -896,7 +928,12 @@ async def check_on_commit(
             write_tags=write_tags,
             undecided=undecided,
         )
-        return dataclasses.replace(result, read_ids=frozenset(str(r["memory_id"]) for r in rows))
+        result = await verdict_on(rows)
+        return dataclasses.replace(
+            result,
+            read_ids=frozenset(str(r["memory_id"]) for r in rows),
+            unlabelled=await verdict_on(plain) if carries_removal else None,
+        )
 
 
 async def _verdict_on(
