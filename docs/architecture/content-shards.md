@@ -460,8 +460,8 @@ opens without the segments before it.
 
 A document's shard is the one its writer bucket names: `content_directory.doc_bucket`, from
 the first 8 bytes of its `doc_key`, big-endian, for its writer and its readers alike.
-`shard_segments.text_at` (`server/knowledge/store/shard_segments.py`) reads the versions it
-is asked for in one statement on each shard that holds them, the shards concurrently: the
+`shard_segments.versions_at` (`server/knowledge/store/shard_segments.py`) reads the versions
+it is asked for in one statement on each shard that holds them, the shards concurrently: the
 segments of each version, each row once, since every copy of a row holds the same bytes
 ([content writers](content-writers.md#the-batch), step 4), joined with the version's newest
 head row and with the number of distinct chunks of the version the shard holds, all read by
@@ -469,14 +469,23 @@ their keys, the number from the key columns alone. It then reads the source keys
 name in one Postgres statement. Versions whose keys pass what one form field carries take as
 many statements as their keys need (`ch_params.chunks`). A read of the preview alone takes
 chunk 0 and the segments that start within the first `PREVIEW_BYTES` characters: a character
-takes at least one byte, so they hold the preview's bytes. A version the shard does not
-hold, whose newest head holds no wrapped key, whose source key was deleted and which neither
-a legal hold's kept source key nor a document hold's `held_keys` row opens, or whose rows
-are not each of its chunks once from 0 is left out, and its caller answers it as missing, so
-one version a write left short does not fail the rest of a page. A preview read leaves such
-a version out too: the number covers the rows it does not open. A wrapped key or a segment
-that does not open is an internal error. `text_at` answers the text and its preview only; a
-content namespace's description, hidden-text columns and change note are not read here.
+takes at least one byte, so they hold the preview's bytes. A read that asks for no segment
+text takes chunk 0 alone, which carries the head's sealed metadata. A version the shard does
+not hold, whose newest head holds no wrapped key, whose source key was deleted and which
+neither a legal hold's kept source key nor a document hold's `held_keys` row opens, or whose
+rows are not each of its chunks once from 0 is left out, and its caller answers it as
+missing, so one version a write left short does not fail the rest of a page. A preview read
+leaves such a version out too: the number covers the rows it does not open. A wrapped key or
+a segment that does not open is an internal error.
+
+`document_text.shard_text_at` (`server/knowledge/store/document_text.py`) answers
+`text_at`'s columns from that read, in `text_at`'s shape: the text is the segments joined
+and the preview its first `PREVIEW_BYTES` bytes; the description and change note are in the
+head's sealed metadata; `hidden_json` lists the hidden passages the segments carry, as a
+write stores them (`hidden_text.spans_json`); and `hidden_visible` and `hidden_reviewed`
+name the head's passages by hash, read from the head's 64-bit passage ids through those
+passages, so a passage the text no longer holds is left out. On request it also answers the
+rest of main's row that the sealed metadata holds (`content_cutover.sealed_fields`).
 
 ## Postings and term counts
 
@@ -1466,6 +1475,10 @@ readable namespaces only and never a shard; after a cut the entry's `lexical` is
 whichever holds first. A namespace a follow-up's `placement` row no longer serves is left
 out and named, as the search reads the directory no more.
 
+The memory stack's knowledge read of a content namespace is a search's page ranked by the
+vector leg alone, the lexical leg taking no weight, each passage a chunk hit of its
+document's version (`stack_knowledge.content_ranked`).
+
 ### Hedging
 
 A process keeps the recent answer times of each shard and statement kind (candidate,
@@ -1574,6 +1587,15 @@ which is refused before any read otherwise, and a hidden slide or sheet is kept 
 A mirrored copy is served only when the mirror leg's plan admits the stored list of its
 newest head's group as a read by address.
 
+An outline reads the current version as a get does, its head check included, and answers
+each chunk's window rebuilt from its segments (`segments.window_text`), with its heading
+path and start. A chunk the original hid is left out and counted, unless the newest head
+shows its passage, as a search's head check serves it, or a person's call over HTTP sets
+`include_hidden`, which is refused before any read otherwise. A plane outside knowledge asks
+which of its own documents have a live head with `shard_reads.live`, judged for no caller:
+the learnings' check of an assistant rule reads the rule's `learning://` documents from
+Postgres and then their heads (`assistant_learnings.shard_rule_promoted`).
+
 A list is one statement a shard holding the namespace, over heads alone: it reads
 `knowledge_content_list_scan_heads` documents' newest heads in key order from its cursor,
 passes the live ones (deleted ones too, on request) that pass the head check, an address
@@ -1615,18 +1637,31 @@ for content namespaces.
 
 ## Heads by address
 
-`server/knowledge/store/shard_heads.py` answers `heads`, `head_lists`, `head_revisions` and
-`head_hashes` with the signatures and answers of their `pg_documents` twins over the shard's
-`heads` rows, for the content tier's cutover to point their readers at. Each sends one
-statement to each shard holding one of the sources asked, the shard its writer bucket names,
-which reads their head rows by key beside the namespace's `placement` row. A restoring
-namespace refuses with 503 rather than answer without its heads, and a namespace an erasure
-is dropping with ERASURE_RUNNING (409), as its writer refuses them. A head is the document's
-newest row that is not `withdrawn`, deleted ones included. An erased document has none, as
-an erasure deletes its twin's head, nor has a taken-back one. No head is owed, since a
-batch's rows are in place once its head insert is acknowledged. A shard keeps no plain
-measure of a version's text, so `head_revisions` answers `text_bytes` 0, and `head_lists`
-reads each live head's group's stored list in the same statement.
+`server/knowledge/store/shard_heads.py` answers `heads`, `head_lists`, `head_revisions`,
+`head_hashes`, `head_page` and `serving` with the signatures and answers of their
+`pg_documents` twins over the shard's `heads` rows, for the content tier's cutover to point
+their readers at. A read by address sends one statement to each shard holding one of the
+sources asked, the shard its writer bucket names, which reads their head rows by key beside
+the namespace's `placement` row. A read of a whole namespace sends one to each shard it
+spans, each keeping the documents the shard owns. A restoring namespace refuses with 503
+rather than answer without its heads, and a namespace an erasure is dropping with
+ERASURE_RUNNING (409), as its writer refuses them. A head is the document's newest row that
+is not `withdrawn`, deleted ones included. An erased document has none, as an erasure
+deletes its twin's head, nor has a taken-back one. No head is owed, since a batch's rows are
+in place once its head insert is acknowledged. A shard keeps no plain measure of a version's
+text, so `head_revisions` answers `text_bytes` 0, and `head_lists` reads each live head's
+group's stored list in the same statement. A head serves its own version's segments, so
+`serving` answers the head's revision and version as its chunks'. `head_page` pages every
+content namespace's heads in the directory's `(org, namespace)` order and then by document
+key, a hash of the address, so its `after` is the last head of the page before, and a
+`committed_after` keeps the heads whose newest row was written since. `head_counts` counts a
+namespace's live and deleted heads, as export and inspect ask before they read it.
+
+`server/knowledge/store/source_documents.py` answers its title projection, list projection,
+text read, ordinary families and mirrored-copy listing for content namespaces with its
+`shard_` reads, in the shapes its Postgres reads answer: each reads the head and, for text,
+`shard_text_at`, and the listing pages the bound mirrors' live copies in the Postgres
+listing's order (`shard_heads.mirror_copies`).
 
 ## Sync state
 

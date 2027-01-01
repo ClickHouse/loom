@@ -11,11 +11,11 @@ tombstone the retired purge emptied and a head stored without a hash verify with
 hash, and live heads whose chunks do not hold their text are left out with their earlier
 versions and named in one refusal, which counts the names past the bound on listed names; a
 mirrored copy in its namespace's mirror and an inactive source's document are sealed under
-their own sources; the shard heads answer as their Postgres twins; the sync consumer's
-members read the same, a head with no source id left out; a copy verified is not run again,
-one stopped before it verified copies again from the start, one refused under one served
-model copies under the next, and one that built fewer rows than main holds or a shard that
-holds other rows does not verify."""
+their own sources; the shard heads, the text and the source document reads answer as their
+Postgres twins; the sync consumer's members read the same, a head with no source id left
+out; a copy verified is not run again, one stopped before it verified copies again from the
+start, one refused under one served model copies under the next, and one that built fewer
+rows than main holds or a shard that holds other rows does not verify."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ from server.knowledge.domain.access_groups import list_group, principals
 from server.knowledge.domain.access_list import AccessList, from_json, to_json
 from server.knowledge.domain.content_postings import doc_key8
 from server.knowledge.domain.content_seal import DIRECT, doc_address
-from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256
+from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256, spans_json
 from server.knowledge.domain.sources import (
     SYNC_STATE_CONSUMER,
     mirror_uri,
@@ -50,7 +50,14 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.domain.vector_copy import copy_rows
 from server.knowledge.store import content_cutover as store
-from server.knowledge.store import pg_documents, shard_heads, shard_sync, source_keys
+from server.knowledge.store import (
+    document_text,
+    pg_documents,
+    shard_heads,
+    shard_sync,
+    source_documents,
+    source_keys,
+)
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
 from tests.integration._resources import unique_org
@@ -60,6 +67,7 @@ pytestmark = pytest.mark.asyncio
 NS = "docs"
 WIKI, CRAWL, DRIVE = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
 HIDDEN = "the vault code is 1234"
+HIDDEN_SHA = passage_sha256(HIDDEN)
 ACCESS = to_json(AccessList(emails=("ana@example.com",), checked_at="2026-01-02T03:04:05+00:00"))
 
 
@@ -122,7 +130,7 @@ async def _main_version(
     if hidden and hidden in text:
         start = text.index(hidden)
         spans = [HiddenSpan(passage_sha256(hidden), "secret", "", start, start + len(hidden))]
-    hidden_json = json.dumps([s.to_dict() for s in spans])
+    hidden_json = spans_json(spans, checked=False)
     await _document(org, ns, uri, version, text, hidden_json=hidden_json, revision=revision)
     await _main_chunks(org, uri, version, text, revision=revision, hidden=hidden, ns=ns, who=who)
 
@@ -212,6 +220,13 @@ async def _main_head(
         "reach_removed": [],
         "content_sha256": sha256_document_text(f"{title}\n{text}"),
         "metadata": "{}",
+        "doc_id": str(uuid.uuid4()),
+        "ingested_at": _now(),
+        # The empty values a write's head row holds of the columns a shard keeps plain.
+        "actor": "",
+        "source_class": "",
+        "hidden_checked": 0,
+        "hidden_visible_by": "",
         **row,
     }
     if deleted:
@@ -724,15 +739,18 @@ async def test_a_shard_holding_other_rows_does_not_verify(shards: Shards) -> Non
 
 async def test_the_shard_heads_answer_as_their_postgres_twins(shards: Shards) -> None:
     """The twin-shape table: one fixture written to main's tables and copied to the shard,
-    each `shard_heads` function's answer against its `pg_documents` twin's."""
+    each `shard_heads` function's answer against its `pg_documents` twin's, the mirrored
+    copy's permission list and every head's page among them."""
     org = unique_org("cutover-twins")
+    before = datetime.now(UTC)
     f = await _populate(org)
-    await content_cutover.cutover_namespace(org, NS)
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
     uris = ["doc://crawled", "doc://edited", "doc://gone", "doc://hidden", "doc://renamed"]
     uris.append("doc://never")
     held = {u: 0 for u in uris} | {"doc://edited": f.v + 10, "doc://renamed": f.v + 45}
     # `source_link` is a column main materializes, which its head rows never hold.
     plain = ("title", "tags", "user_id", "agent", "session_id", "revision", "reach_removed")
+    pairs = [(NS, u) for u in uris] + [(f.mirror, f.copy)]
     cases: list[tuple[str, Any, Any]] = [
         (
             "heads by columns",
@@ -741,6 +759,7 @@ async def test_the_shard_heads_answer_as_their_postgres_twins(shards: Shards) ->
         ),
         ("heads by version", lambda m: m.heads(org, NS, uris, columns=("version",)), None),
         ("head_lists", lambda m: m.head_lists(org, NS, uris), None),
+        ("a mirrored copy's head_lists", lambda m: m.head_lists(org, f.mirror, [f.copy]), None),
         # A shard keeps no plain measure of a version's text.
         (
             "head_revisions",
@@ -748,12 +767,130 @@ async def test_the_shard_heads_answer_as_their_postgres_twins(shards: Shards) ->
             lambda found: {u: r._replace(text_bytes=0) for u, r in found.items()},
         ),
         ("head_hashes", lambda m: m.head_hashes(org, NS, held), None),
+        # A shard's head serves its own version's segments: a metadata edit's and a
+        # tombstone's chunks are copied under its version, where main serves the chunks of
+        # the commit that inserted them.
+        (
+            "serving",
+            lambda m: m.serving(org, pairs),
+            lambda found: {k: s._replace(chunks_version=_version(f, k)) for k, s in found.items()},
+        ),
+        # Every head of the org, in each store's key order.
+        ("head_page", lambda m: _every_head(m, org, None), sorted),
+        ("head_page since", lambda m: _every_head(m, org, before), sorted),
+        ("head_page after", lambda m: _every_head(m, org, datetime.now(UTC)), None),
     ]
     for name, call, shaped in cases:
         twin = await call(pg_documents)
         if shaped is not None:
             twin = shaped(twin)
-        assert await call(shard_heads) == twin, name
+        found = await call(shard_heads)
+        assert (sorted(found) if name.startswith("head_page") else found) == twin, name
+    assert len(await _every_head(shard_heads, org, None)) == 6  # five and the mirrored copy
+    assert (await shard_heads.head_lists(org, f.mirror, [f.copy]))[f.copy] != ""
+
+
+def _version(f: Fixture, key: tuple[str, str]) -> int:
+    """The version a fixture's head serves its chunks at on a shard: its own."""
+    versions = {"doc://edited": 10, "doc://gone": 25, "doc://renamed": 45, "doc://hidden": 30}
+    return f.v + versions.get(key[1], 50 if key[0] == NS else 60)
+
+
+async def _every_head(
+    store: Any, org: str, since: datetime | None
+) -> list[tuple[str, str, str, int]]:
+    """Every head of `org` `store.head_page` answers, in pages of two from the org's first
+    key, each page past the last head of the one before."""
+    out: list[tuple[str, str, str, int]] = []
+    after = (org, "", "")
+    while page := await store.head_page(after, 2, committed_after=since):
+        heads = [(h["org"], h["namespace"], h["source_uri"], int(h["version"])) for h in page]
+        out += [h for h in heads if h[0] == org]
+        if heads[-1][0] != org:
+            break
+        after = heads[-1][:3]
+    return out
+
+
+async def test_the_shard_text_answers_as_its_postgres_twin(shards: Shards) -> None:
+    """`document_text.shard_text_at` reads every text column of each head's version from its
+    segments and its head as `text_at` reads it from main: the text and its preview, the
+    description and change note, and the hidden passages, checked, shown and reviewed."""
+    org = unique_org("cutover-text")
+    f = await _populate(org)
+    shown = f"shown intro\n{HIDDEN}\n"
+    start = shown.index(HIDDEN)
+    span = HiddenSpan(HIDDEN_SHA, "secret", "", start, start + len(HIDDEN))
+    await _main_chunks(org, "doc://shown", f.v + 70, shown, revision=1, hidden=HIDDEN)
+    await _document(
+        org,
+        NS,
+        "doc://shown",
+        f.v + 70,
+        shown,
+        revision=1,
+        hidden_json=spans_json([span], checked=True),
+        hidden_visible=[HIDDEN_SHA],
+        hidden_reviewed=[HIDDEN_SHA],
+    )
+    await _main_head(
+        org, "doc://shown", f.v + 70, shown, revision=1, chunks=f.v + 70, hidden_checked=True
+    )
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    at = {
+        "doc://edited": (f.v + 10, False),
+        "doc://gone": (f.v + 25, False),
+        "doc://renamed": (f.v + 45, False),
+        "doc://hidden": (f.v + 30, False),
+        "doc://shown": (f.v + 70, False),
+        "doc://never": (f.v, False),
+    }
+    main = await document_text.text_at(org, NS, at)
+    found = await document_text.shard_text_at(org, NS, at)
+    assert found == main and found.keys() == at.keys() - {"doc://never"}
+    assert found["doc://renamed"]["change_note"] == "renamed"
+    assert found["doc://shown"]["hidden_visible"] == [HIDDEN_SHA]
+    assert found["doc://shown"]["hidden_reviewed"] == [HIDDEN_SHA]
+    for columns in (("content_preview",), ("description", "change_note"), ("hidden_json",)):
+        assert await document_text.shard_text_at(org, NS, at, columns=columns) == {
+            u: {c: row[c] for c in columns} for u, row in main.items()
+        }, columns
+
+
+async def test_the_source_document_reads_answer_as_their_postgres_twins(shards: Shards) -> None:
+    """The `shard_` reads of `source_documents` answer as their Postgres twins for the same
+    documents: the title projection, the list projection, the text read, the ordinary
+    families and the mirrored copies' listing."""
+    org = unique_org("cutover-sources")
+    f = await _populate(org)
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    for uri, version, revision in (
+        ("doc://edited", f.v + 10, 2),
+        ("doc://renamed", f.v + 45, 1),
+        ("doc://hidden", f.v + 30, 1),
+        ("doc://edited", f.v, 1),  # not the head's version
+        ("doc://gone", f.v + 25, 1),  # deleted
+    ):
+        for name in ("title_projection", "list_projection", "contents"):
+            main = await getattr(source_documents, name)(org, NS, uri, version, revision)
+            found = await getattr(source_documents, f"shard_{name}")(
+                org, NS, uri, version, revision
+            )
+            assert found == main, (name, uri, version)
+    pairs = [(NS, "doc://edited"), (NS, "doc://gone"), (NS, "doc://never")]
+    for superseded in (False, True):
+        main_families = await source_documents.ordinary_families(
+            org, pairs, include_superseded=superseded
+        )
+        assert main_families == await source_documents.shard_ordinary_families(
+            org, pairs, include_superseded=superseded
+        )
+    sources = {(f.mirror, str(DRIVE)): NS}
+    async with source_documents.list_candidates(org, sources, None) as rows:
+        main_rows = [row async for row in rows]
+    async with source_documents.shard_list_candidates(org, sources) as rows:
+        assert [row async for row in rows] == main_rows
+    assert main_rows and main_rows[0]["public_uri"] == "gdrive://file/1"
 
 
 async def test_a_slice_above_the_exhaustive_threshold_is_trained_before_it_is_coded(

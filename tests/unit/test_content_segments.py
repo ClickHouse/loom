@@ -434,15 +434,17 @@ def _naming(pattern: re.Pattern[str]) -> set[str]:
     }
 
 
-def test_only_the_content_writer_imports_the_segments_and_nothing_their_reads() -> None:
-    """ClickHouse-only and Loom Lite send no new statement: no server module imports the
-    segment reads (`shard_segments`). They, the content writer and the shard reads use
-    `domain.segments`, all under the Postgres authority alone: the writer seals a write's
-    segments and joins their text for its index and embeddings, its batch takes only the
-    `Segment` type, a search's page, get and grep open the segments they read, the
-    embedding drain opens the segments of the versions it embeds, and the cutover copy
-    cuts and seals the segments of the documents it copies from main."""
-    assert _naming(_READS) == set()
+def test_only_the_content_writer_imports_the_segments_and_the_text_read_their_reads() -> None:
+    """ClickHouse-only and Loom Lite send no new statement: the one server module that
+    imports the segment reads (`shard_segments`) is the Postgres-mode text read, whose
+    `shard_text_at` answers a content namespace's text. They, the content writer and the
+    shard reads use `domain.segments`, all under the Postgres authority alone: the writer
+    seals a write's segments and joins their text for its index and embeddings, its batch
+    takes only the `Segment` type, a search's page, get, outline and grep open the segments
+    they read, the text read joins them, the embedding drain opens the segments of the
+    versions it embeds, and the cutover copy cuts and seals the segments of the documents
+    it copies from main."""
+    assert _naming(_READS) == {"server/knowledge/store/document_text.py"}
     assert _naming(_SEGMENTS) == {
         "server/knowledge/app/content_cutover.py",
         "server/knowledge/app/content_search.py",
@@ -452,5 +454,6 @@ def test_only_the_content_writer_imports_the_segments_and_nothing_their_reads() 
         "server/knowledge/domain/content_batch.py",
         "server/knowledge/domain/content_cutover.py",
         "server/knowledge/domain/shard_reads.py",
+        "server/knowledge/store/document_text.py",
         "server/knowledge/store/shard_segments.py",
     }

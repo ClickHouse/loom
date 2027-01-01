@@ -7,9 +7,17 @@ from dataclasses import dataclass, field, replace
 
 from server import embedding
 from server.core.field_classes import Cut
+from server.core.label_scope import LabelScope
 from server.embedding.bound import fit_search_query
 from server.embedding.embedder import Embedder
-from server.knowledge.app import field_masking, hit_documents, pg_serving, search, source_search
+from server.knowledge.app import (
+    content_search,
+    field_masking,
+    hit_documents,
+    pg_serving,
+    search,
+    source_search,
+)
 from server.knowledge.app.knowledge_search import not_noise
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.app.search_legs import LegPools, Serving, read_fusion
@@ -102,6 +110,46 @@ async def _seed_vector(
     reads = Reads.unnamed(org) if plan.marked else Reads.of(org, (namespace,))
     with embedding_route.reading(reads):
         return await embedder.embed(await fit_search_query(embedder, seed))
+
+
+def content_chunk_hits(answer: content_search.ContentAnswer) -> list[ChunkHit]:
+    """A content search's page as the stack's knowledge hits, in its order: each passage a
+    chunk hit of its document's version, scored by the fused score. A content search keeps
+    no vector distance, so each distance is 1, as a hit no leg measured reads."""
+    return [
+        ChunkHit(
+            namespace=h.namespace,
+            source_uri=h.source_uri,
+            chunk_idx=h.chunk,
+            content=h.text,
+            tags=list(h.tags),
+            distance=1.0,
+            doc_version=h.content_version,
+            score=h.score,
+        )
+        for h in answer.hits
+    ]
+
+
+async def content_ranked(
+    org: str,
+    namespace: str,
+    seed: str,
+    width: int,
+    principals: frozenset[bytes],
+    *,
+    labels: LabelScope | None = None,
+) -> list[ChunkHit]:
+    """The stack's ordinary knowledge read of a content namespace: a page of `width`
+    passages of `content_search.search` for `seed`, as a caller of `principals` reads them.
+    The stack's read is semantic alone, so the lexical leg takes no weight. The search
+    checks each passage's head, so what it answers is served (`pg_serving.served_search`
+    reads the heads of main's chunks). No path calls it until the content tier's cutover
+    routes the stack's read here."""
+    answer = await content_search.search(
+        org, [namespace], seed, principals, limit=width, lexical_weight=0.0, labels=labels
+    )
+    return content_chunk_hits(answer)
 
 
 async def collect(

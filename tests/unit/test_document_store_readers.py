@@ -171,7 +171,7 @@ READS: dict[str, frozenset[str]] = {
             "unpublished",
         }
     ),
-    "knowledge.store.document_text": frozenset({"text_at"}),
+    "knowledge.store.document_text": frozenset({"shard_text_at", "text_at"}),
     "knowledge.store.chunks": frozenset(
         {
             "count_active_by_uri",
