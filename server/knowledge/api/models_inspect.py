@@ -868,8 +868,8 @@ class KnowledgeInspectOutput(AudienceEcho):
     # heads excepted).
     chunks: ChunkTotals
     # The state of the namespace's postings and the counts behind it; null when the read
-    # failed or was not made, as for a caller whose labels may leave rows of the namespace
-    # out (`skipped` says which).
+    # failed or was not made, as for a caller whose labels may hide a row of the namespace
+    # or of its derived shadow (`skipped` says which).
     postings: PostingsState | None = None
     # Decision rows citing a document of the namespace, by stage.
     decisions: DecisionTotals

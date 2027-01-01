@@ -42,10 +42,10 @@ HIDDEN_DOCS = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+def _loads(monkeypatch: pytest.MonkeyPatch, **removals: Any) -> None:
     """The request's scope, as the real loader builds it: a target's readable shadow set,
-    and its removal the caller does not hold; a shadow named as a target is read plain."""
+    and `removals`' fields for what it read of the target's removals; a scope that does
+    not name NS is read plain."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         names = tuple(targets or ())
@@ -54,11 +54,17 @@ def scoped(monkeypatch: pytest.MonkeyPatch) -> None:
         return LabelScope(
             targets=names,
             shadows={SHADOW: (READ,)},
-            unheld={NS: (REMOVAL,)},
             loaded={SHADOW: frozenset({READ, HIDDEN})},
+            **removals,
         )
 
     monkeypatch.setattr(label_scope, "_loader", load)
+
+
+@pytest.fixture(autouse=True)
+def scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A removal of the target the caller does not hold."""
+    _loads(monkeypatch, unheld={NS: (REMOVAL,)})
 
 
 def _document(
@@ -146,6 +152,25 @@ async def test_inspects_counts_take_only_the_marks_and_events_the_scope_serves(d
     assert await _counts(LocalCH(*_world(docs))) == ANSWER
 
 
+@pytest.mark.parametrize("docs", WORLDS.values(), ids=WORLDS.keys())
+async def test_removals_that_could_not_be_read_hide_every_document_that_carries_one(
+    monkeypatch: pytest.MonkeyPatch, docs: Any
+) -> None:
+    """Where the loader could not read the removals, every row that carries one is hidden.
+    Fails when a count then takes a mark or an event of such a document, or a candidate
+    whose marks and events are all of hidden documents is kept."""
+    _loads(monkeypatch, summary_unread=True)
+    assert await _counts(LocalCH(*_world(docs))) == ANSWER
+    hidden = LocalCH(*_world(HIDDEN_DOCS))
+    assert await document_marks.served_mark_namespaces(ORG, [NS], REPO, ch=hidden) == []
+    assert (
+        await document_marks.served_event_namespaces(
+            ORG, [NS], REPO, first=OPENED, last=CLOSED, ch=hidden
+        )
+        == []
+    )
+
+
 @pytest.mark.parametrize(
     ("withheld", "answer"),
     [
@@ -171,6 +196,32 @@ async def test_a_shadow_documents_marks_count_only_with_a_served_episode(
     served shadow document's withheld episode counts its mark or event, or a served one
     does not."""
     assert await _counts(LocalCH(*_world(SERVED, withheld=withheld))) == answer
+
+
+@pytest.mark.parametrize(
+    "docs",
+    [SERVED, [*SERVED, HIDDEN_DOCS[0]]],
+    ids=["served documents alone", "with a hidden document in the shadow"],
+)
+async def test_a_target_the_scope_keeps_whole_passes_by_its_name(
+    monkeypatch: pytest.MonkeyPatch, docs: Any
+) -> None:
+    """A caller that holds every removal of the target and reads one of its shadow's sets:
+    the target passes by its name and the documents are read for the shadow's marks and
+    events alone. Fails when a hidden shadow document's marks or events count, when a
+    served one's do not, or when a statement does not pass the target by its name."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=tuple(targets or ()),
+            shadows={SHADOW: (READ,)},
+            loaded={SHADOW: frozenset({READ, HIDDEN})},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = RecordedCH(*_world(docs))
+    assert await _counts(ch) == ANSWER
+    assert all(params.get("sw_n") == [NS] for _, params, _ in ch.answers)
 
 
 async def test_the_statements_are_the_same_with_and_without_a_hidden_document() -> None:
