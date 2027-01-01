@@ -31,6 +31,10 @@ _WRAPPED = re.compile(
     r"['`\"]?(?:\w+(?:\.|::|->))*(\w+)\b",
     re.I,
 )
+_INPUT_SUBJECT = re.compile(
+    r"\b(?:i|we|you|it)\s+(?:(?:\w+ly|can|could|should|would|may|must|will|just|then)\s+){0,3}$",
+    re.I,
+)
 _LOOKUP = re.compile(
     r"\b(?:where|files?|paths?|locate|find|(?:define|declare|export)[ds]?|"
     r"callers?|references?|signatures?)\b",
@@ -98,6 +102,10 @@ def asks_for_wrapper(text: str, name: str) -> bool:
     requests = [part for part in parts if part.endswith("?")]
     for part in requests or parts:
         for match in _WRAPPED.finditer(part):
+            # "What happens if I pass None to f?" describes the input.
+            # In "Does it wrap it?" the first pronoun names the subject.
+            if _INPUT_SUBJECT.search(part, 0, match.start()):
+                continue
             if match[1].casefold() == name.casefold():
                 return True
             # In "Does f(x) wrap it?" the pronoun can name the input.
