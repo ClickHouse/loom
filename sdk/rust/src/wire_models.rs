@@ -54033,6 +54033,8 @@ pub struct ErasureListRow {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_list_row_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_list_row_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_list_row_reference")]
     pub reference: String,
     #[serde(default = "default_erasure_list_row_documents_rewritten")]
@@ -54292,6 +54294,8 @@ pub struct ErasureRequestOutput {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_request_output_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_request_output_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_request_output_purge")]
     pub purge: bool,
     #[serde(default = "default_erasure_request_output_failure_reason")]
@@ -55412,6 +55416,8 @@ pub struct ErasureStatusOutput {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_status_output_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_status_output_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_status_output_reference")]
     pub reference: String,
     #[serde(default = "default_erasure_status_output_documents_rewritten")]

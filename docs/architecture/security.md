@@ -3795,7 +3795,10 @@ processes reaches the check at most the limit's number of times (10 per identifi
 address, per 15 minutes). A good password that starts a session is counted too, whatever
 becomes of the session, before a token, a code or a signed-in device grant is handed out: a
 dashboard sign-in, a sign-up once its account is written, the OAuth authorize form before
-its consent page or code, and the device page before its approval page. At most 20 an hour
+its consent page or code, and the device page before its approval page. It is counted once
+the provisioning read answered: a read that fails admits nothing (503) and spends none, and
+a person the policy refuses is counted as well, since a good password releases its sign-in
+attempt and this count is what bounds the audit rows of their refusals. At most 20 an hour
 per account (org and subject) and 100 an hour per address (`oauth.admit_password_session`),
 since each session holds a sign-in state key for 30 days ([sign-in
 state](../operations/sso.md#sign-in-state)). Past either, a sign-in answers 429 with

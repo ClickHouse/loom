@@ -213,7 +213,8 @@ async def test_a_draft_publish_not_yet_published_is_recorded(
     refusal = PublicationPending()
     refusal.answer = kh.CommitResult(3, 10, "d", [], AnchorOutcome())
     refusal.unapplied = errors.BackendUnavailableError("links down") if down else None
-    monkeypatch.setattr(drafts, "_claimed_reads", AsyncMock(return_value=(draft, prior, [draft])))
+    claimed = (draft, prior, [draft], None)
+    monkeypatch.setattr(drafts, "_claimed_reads", AsyncMock(return_value=claimed))
     monkeypatch.setattr(drafts, "_prepared", AsyncMock(return_value=(SimpleNamespace(), None)))
     monkeypatch.setattr(drafts, "_record", AsyncMock())
     monkeypatch.setattr(drafts.store, "insert", stored := AsyncMock())

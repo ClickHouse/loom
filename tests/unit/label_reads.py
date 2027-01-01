@@ -6,18 +6,34 @@ A function reads a table when one of its strings names it after `FROM` or `JOIN`
 (`loom.documents`), through a constant assigned the name (`TABLE = "loom.documents"`, this
 module's or one it imports), or through a module-level string it uses that does, or a
 module-level tuple, list or dict of such strings' names (`STATEMENTS = (_ONE, _TWO)`, a
-dict by its values). A string imported from another module counts for the tables it names
-itself, never for those of the names it holds, so an imported tuple of statement names
-reads nothing. A module-level constant built of calls that each name a table
-(`table="loom.documents"`) reads each one, as the statements its functions build from it
-do. A function reads a field of a parameter annotated with a bare class name of its module
-(`copy: Copy`, `copy.dead_keys`), its own or that of a function it is nested in, as the
-strings each module-level instance (`FACTS = Copy(dead_keys=...)`) gives that field by
-keyword; a field given by a name or by position, or a parameter annotated otherwise
-(`Copy | None`, `mod.Copy`, `"Copy"`), is not followed. A function also reads the tables
-of each statement builder it calls (a function `analyse` is told builds a statement around
-the condition its caller hands it), so a caller that hands a builder the plain namespace
-term is a read without the condition. A function is guarded when it calls a `label_scope`
+dict by its values). A module-level string built by a `replace` of a string literal, on a
+module string assigned before, a literal or an f-string (`ONE = _ALL.replace("<of>", "")`),
+alone, in a concatenation or as an element of a tuple, list or dict, is that text with the
+module strings it and the replacement are built of (a name, a side of `+`, an f-string's
+field that is a name) written out and the replacement made across all of it, as Python
+makes it, and reads what that text reads, and what each name it could not write out
+(`{X.strip()}`) reads. One built any other way (`_ALL.format(p="")`,
+`textwrap.dedent(_ALL)`, `_sql(_ALL)`, `_ALL.replace(...).strip()`, a `replace` in an
+f-string's field, or in a tuple, dict or `+` beside a call) reads what each name its value
+uses reads, but a dict's keys, which a lookup does not read. A name assigned a value built
+of itself (`_ALL = _ALL.strip()`) reads what it read before. A call adds the strings and
+names handed to it, never the statement the called function builds
+(`_EVIDENCE = _recorded(...)`), which the census judges by that function's own reads.
+Whether a constant names a table (`TABLE = "loom.documents"`) is read from its own text,
+before the names its value uses; one assigned a value with no text of its own built of
+itself (`TABLE = _qualified(TABLE)`) keeps the table it named. A string imported from
+another module counts for the tables it names itself, never for those of the names it
+holds, so an imported tuple of statement names reads nothing. A module-level constant
+built of calls that each name a table (`table="loom.documents"`) reads each one, as the
+statements its functions build from it do. A function reads a field of a parameter
+annotated with a bare class name of its module (`copy: Copy`, `copy.dead_keys`), its own
+or that of a function it is nested in, as the strings each module-level instance
+(`FACTS = Copy(dead_keys=...)`) gives that field by keyword; a field given by a name or by
+position, or a parameter annotated otherwise (`Copy | None`, `mod.Copy`, `"Copy"`), is
+not followed. A function also reads the tables of each statement builder it calls (a
+function `analyse` is told builds a statement around the condition its caller hands it),
+so a caller that hands a builder the plain namespace term is a read without the
+condition. A function is guarded when it calls a `label_scope`
 condition (`where`, `where_stored`, `where_pg`, `terms`, `fill`, `filled`,
 `namespaces_sql`, `pg_namespaces`, `pg_namespaces_with_key`, `admits`, `admits_row`,
 `kept_rows`), asks for a labelled org scope (`resolve_org_scope` or
@@ -35,7 +51,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -117,6 +133,8 @@ class Module:
     path: str
     tree: ast.Module
     constants: dict[str, str] = field(default_factory=dict)  # name -> its text
+    # a constant whose own text, before the names its value uses, is a table's name -> it
+    table_names: dict[str, str] = field(default_factory=dict)
     # (class, field) -> the text each module-level instance of the class gives the field
     fields: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     imported: dict[str, tuple[str, str]] = field(default_factory=dict)  # alias -> (module, name)
@@ -130,7 +148,9 @@ def module_name(path: Path, root: Path) -> str:
     return ".".join(path.relative_to(root).with_suffix("").parts)
 
 
-def _text(node: ast.AST) -> str | None:
+def _text(node: ast.AST, constants: Mapping[str, str] | None = None) -> str | None:
+    """A string, an f-string or a concatenation as one text; given the texts the module
+    assigned so far (`constants`), a `replace` too (`_replaced`)."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
@@ -141,27 +161,133 @@ def _text(node: ast.AST) -> str | None:
             for part in node.values
         )
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = _part(node.left), _part(node.right)
+        left, right = _part(node.left, constants), _part(node.right, constants)
         return None if left is None or right is None else left + right
-    return None
+    return None if constants is None else _replaced(node, constants)
 
 
-def _part(node: ast.AST) -> str | None:
+def _part(node: ast.AST, constants: Mapping[str, str] | None = None) -> str | None:
     """`_text` of one side of a concatenation, a name standing for what it names."""
-    return "{" + node.id + "}" if isinstance(node, ast.Name) else _text(node)
+    return "{" + node.id + "}" if isinstance(node, ast.Name) else _text(node, constants)
 
 
-def _listed(node: ast.AST) -> str | None:
+def _replaced(node: ast.AST, constants: Mapping[str, str]) -> str | None:
+    """`X.replace(old, new)` of a string `old`, on a text or on a name of `constants`, as
+    that text with its fields of `constants` expanded (`_expanded`) and `old` replaced by
+    the text of `new`, its fields expanded too, across all of it, as Python replaces it
+    in the whole string; None for any other node. A field `old` spells (`{T}`) is left
+    for the replacement, even where a module string shares its name."""
+    if not (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "replace"
+        and len(node.args) == 2
+        and not node.keywords
+    ):
+        return None
+    receiver, (old, new) = node.func.value, node.args
+    if not (isinstance(old, ast.Constant) and isinstance(old.value, str)):
+        return None
+    if isinstance(receiver, ast.Name):
+        held = constants.get(receiver.id)
+    else:
+        held = _text(receiver, constants)
+    given = _part(new, constants)
+    if held is None or given is None:
+        return None
+    literal = frozenset(_FIELD.findall(old.value))
+    return _expanded(held, constants, literal).replace(old.value, _expanded(given, constants))
+
+
+def _expanded(text: str, constants: Mapping[str, str], seen: frozenset[str] = frozenset()) -> str:
+    """`text` with each `{name}` field of a name of `constants` replaced by that name's
+    text, expanded in turn."""
+
+    def expand(field: re.Match[str]) -> str:
+        name = field[1]
+        if name in seen or name not in constants:
+            return field[0]
+        return _expanded(constants[name], constants, seen | {name})
+
+    return _FIELD.sub(expand, text)
+
+
+def _with_names(text: str | None, used: Iterable[str]) -> str | None:
+    """`text`, the text of a module-level value, with the `{name}` field of each name the
+    value uses (`_names`) that `text` does not hold as one, so a value built of a module
+    string by a call or a method (`_sql(X)`, `X.format(p="")`, `f"{X.strip()}"`) reads
+    what that string reads."""
+    held = set(_FIELD.findall(text or ""))
+    fields = ["{" + name + "}" for name in dict.fromkeys(used) if name not in held]
+    return " ".join([text, *fields]) if text is not None else " ".join(fields) or None
+
+
+def _names(node: ast.AST, constants: Mapping[str, str], folded: bool) -> Iterator[ast.Name]:
+    """Each name under `node`, but those of a dict's keys, which a read through the dict
+    never reads, and those a `replace` writes out (`_written`) where the value's text
+    holds its result (`folded`: `node` stands in that text as `_text` or `_listed` made
+    it, through `+`, a tuple, list or dict), since their text stands in their place."""
+    if isinstance(node, ast.Name):
+        yield node
+    inner: Iterable[ast.AST] = ast.iter_child_nodes(node)
+    kept = False
+    written: Collection[int] = ()
+    if isinstance(node, ast.Dict):
+        inner, kept = node.values, folded
+    elif isinstance(node, ast.Tuple | ast.List):
+        inner, kept = node.elts, folded
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        kept = folded
+    elif folded and isinstance(node, ast.Call) and _replaced(node, constants) is not None:
+        written = {id(name) for name in _written(node, constants)}
+    for child in inner:
+        yield from (name for name in _names(child, constants, kept) if id(name) not in written)
+
+
+def _written(node: ast.AST, constants: Mapping[str, str]) -> Iterator[ast.Name]:
+    """The names of `constants` whose text `_replaced` writes out where `node` stands in a
+    `replace` it makes: `node` as a name, each side of a concatenation, an f-string's
+    field that is a name, and a `replace`'s receiver and replacement. A name in a field
+    of another expression (`{X.strip()}`) is not written out."""
+    if isinstance(node, ast.Name):
+        if node.id in constants:
+            yield node
+    elif isinstance(node, ast.JoinedStr):
+        for part in node.values:
+            if isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Name):
+                yield from _written(part.value, constants)
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        yield from _written(node.left, constants)
+        yield from _written(node.right, constants)
+    elif (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and _replaced(node, constants) is not None
+    ):
+        yield from _written(node.func.value, constants)
+        yield from _written(node.args[1], constants)
+
+
+def _in_place(text: str | None, name: str, constants: Mapping[str, str]) -> str | None:
+    """`text` with the text `name` held before in place of its `{name}` field: a value
+    built of the name it is assigned to (`X = X.strip()`, `X = X + "..."`) reads what
+    that name read."""
+    earlier = constants.get(name)
+    return text if text is None or earlier is None else text.replace("{" + name + "}", earlier)
+
+
+def _listed(node: ast.AST, constants: Mapping[str, str] | None = None) -> str | None:
     """A tuple or list of strings and names, or a dict's values, as one text, each name as
     the `{name}` field it stands for, so a read through the tuple or dict reads what each
-    name's string reads; None for any other node, or one holding something else."""
+    name's string reads, and each `replace` given `constants` made (`_replaced`); None for
+    any other node, or one holding something else."""
     if isinstance(node, ast.Dict):
         elements = node.values
     elif isinstance(node, ast.Tuple | ast.List):
         elements = node.elts
     else:
         return None
-    parts = [_part(element) for element in elements]
+    parts = [_part(element, constants) for element in elements]
     if not parts or None in parts:
         return None
     return " ".join(part for part in parts if part is not None)
@@ -208,17 +334,39 @@ def parse(name: str, path: str, source: str) -> Module:
             for alias in stmt.names:
                 module.modules[alias.asname or alias.name] = alias.name
         elif isinstance(stmt, ast.Assign | ast.AnnAssign):
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             value = stmt.value
-            text = _text(value) if value is not None else None
-            if text is None and value is not None:
-                text = _listed(value) or " ".join([*_strings(value), *_named_tables(value)]) or None
-            for target in targets:
-                if isinstance(target, ast.Name) and text is not None:
-                    module.constants[target.id] = text
+            if value is None:
+                continue
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            text = _text(value, module.constants)
+            if text is None:
+                text = _listed(value, module.constants)
+            folded = text is not None
+            if text is None:
+                text = " ".join([*_strings(value), *_named_tables(value)]) or None
+            used = [found.id for found in _names(value, module.constants, folded)]
+            built = _with_names(text, used)
+            for target in (t.id for t in targets if isinstance(t, ast.Name)):
+                whole = _in_place(built, target, module.constants)
+                if whole is None:
+                    continue
+                # Whether it names a table is read from its own text, before the names its
+                # value uses; a value with no text of its own built of the name keeps it.
+                own = _in_place(text, target, module.constants)
+                module.constants[target] = whole
+                if own is None and target in used:
+                    continue
+                if hit := _NAMED.match(own or ""):
+                    module.table_names[target] = hit[1]
+                else:
+                    module.table_names.pop(target, None)
             if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
                 for k in value.keywords:
-                    given = _text(k.value) or _listed(k.value) or " ".join(_strings(k.value))
+                    given = (
+                        _text(k.value, module.constants)
+                        or _listed(k.value, module.constants)
+                        or " ".join(_strings(k.value))
+                    )
                     if k.arg is not None and given:
                         module.fields.setdefault((value.func.id, k.arg), []).append(given)
 
@@ -336,12 +484,10 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
     for m in index.values():
         named: dict[str, str] = {}
         for alias, (source, original) in m.imported.items():
-            text = index[source].constants.get(original) if source in index else None
-            if text is not None and (hit := _NAMED.match(text)):
-                named[alias] = hit[1]
-        for name, text in m.constants.items():
-            if hit := _NAMED.match(text):
-                named[name] = hit[1]
+            table = index[source].table_names.get(original) if source in index else None
+            if table is not None:
+                named[alias] = table
+        named |= m.table_names
         m.named = named
         # A module-level string names what it says and what the strings it uses say.
         reads = {name: _tables_of(text, named) for name, text in m.constants.items()}
