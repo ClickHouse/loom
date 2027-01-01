@@ -516,9 +516,11 @@ inside the promotion's `reversible_for_days` window, default 7, up to 90). A sea
 promotion. `memory.promote` and `memory.demote` need `admin`. A row written from reads of
 other namespaces, which is served only to a reader of all of them, or one that carries a
 removal ([labels](../architecture/labels.md)), is not promoted (422
-`LABELLED_COPY_REFUSED`): the shared layer carries no label. `memory.cross_promote` copies a
-row into another namespace, with provenance and a label computed from the row, for a caller
-who is admin on both.
+`LABELLED_COPY_REFUSED`): the shared layer carries no label. A row that carries an
+`expires_at` whose `on_expire` is `anonymize` is not promoted either (422
+`ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry.
+`memory.cross_promote` copies a row into another namespace, with provenance and a label
+computed from the row, for a caller who is admin on both.
 
 A `definition` is promoted only:
 
@@ -536,6 +538,8 @@ A `definition` is promoted only:
 - Not labelled `medium` and not reading as `medium` or `high` (422
   `SENSITIVE_DEFINITION_REFUSED`; a `high` label answers
   `HIGH_SENSITIVITY_PROMOTION_REFUSED` first, as for any row).
+- With no `expires_at` whose `on_expire` is `anonymize` (422
+  `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`), asked after the refusals above.
 - Within `memory_shared_definitions_max`: a new key at the ceiling, or any promotion
   while the namespace is past it, is refused (409 `DEFINITION_CEILING`).
 - Under a name no other live shared definition holds as its term or an alias (409

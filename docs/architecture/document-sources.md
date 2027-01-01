@@ -3536,6 +3536,58 @@ offers, and reads the item names, labelled rows and decisions only once its hash
   and listed `label_item_gone`. Last, the decisions mined from its copies in its namespace
   (`decision_lineage.source_decisions`): a mirror's documents are never mined.
 
+The counts, and the outcomes and refusals they decide, go only to a caller served every
+copy of each namespace counted (`served_counts.copies_served`): the survivor's, each
+retiring registration's, and those of the tenant's other registrations kept without a
+reason, whose copies the survivor's readiness counts. A source keeps its copies in their
+home namespace, never in a derived shadow, so a copy carries no label set and is hidden
+only by a removal entry whose rule lapsed. A namespace is judged by its removals alone:
+the caller's label scope read them and holds every lapsed entry of it
+(`LabelScope.leaves_out`), whatever label sets its shadow holds. This is decided before
+any count is read: in the dry run once the registrations are read, in the confirm under
+the lease. A request with no caller is answered every count. Any other caller's dry run
+reads no copy and answers `counts_withheld: true`:
+
+- each retiring registration's `items`, `shared`, `only_here`,
+  `only_here_named_truncated`, `labelled_rows` and `labelled_rows_truncated` are null and
+  `only_here_named` is empty;
+- its `outcome` is null where `extend` or `keep_reason` is sent, since `only_here` decides
+  it, and who loses reach counts such a registration as one the confirm may retire;
+- nothing the copies decide refuses it (`not_extendable`, `labels_not_repointable`, the
+  readiness's `copies_per_item`), and no `preview_sha256` is answered.
+
+The decisions are counted for every caller, each judged by its own row. Such a caller's
+confirm answers `VALIDATION_FAILED` (422, `reason: labels_leave_rows_out`) before any count
+is read. Where the removals cannot be judged, no caller is served the counts, and
+`copies_served` reads the scope's flags in the order `namespace_labels.short_scope`
+does. Removals that went unread, or a gate check that holds a lapsed entry that could
+not verify (`removals_unverified`), or a scope that could not be read at all, withhold
+the dry run's counts with `knowledge.source.consolidate: label_scope_unread` in
+`degraded`, and refuse the confirm with `BACKEND_UNAVAILABLE` (503,
+`reason: label_state_unavailable`, retryable); the dashboard says to reopen the dialog to
+retry. Removals read but more than `label_removals_max` (`summary_unread`) hide those
+rows from every caller: the dry run notes `label_removals_past_bound`, the dashboard names
+the setting, and the confirm is refused as `short_scope` refuses it, 503
+`label_state_unavailable` with a text that names `LOOM_LABEL_REMOVALS_MAX`, until the org
+holds fewer entries or an operator raises it. The
+labelled rows a per-item retirement leaves served to nobody sit in any namespace's shadow,
+under labels each item's list decides, which no label state vouches a caller reads:
+`labelled_rows` is counted for a request with no caller and in an org that may hold no
+labelled row (`label_scope.may_hold_labelled_rows`), and is null for a registration read
+per item elsewhere. The dashboard then warns, while the registration holds an item only it
+holds, that rows labelled with one may be served to nobody and listed for deletion. An
+offered grant counts the items of a source it opens only where the caller is served every
+copy of that source's namespace, and answers them null otherwise. Each namespace is
+judged apart (`served_counts.copies_served_apart`): a gate check that could not verify
+nulls that namespace's sources alone, and removals unread or past `label_removals_max`
+null them all, noted only by the counts. A label scope that cannot be read nulls them all
+and notes `knowledge.source.consolidate: opens_label_scope_unread`, so `label_scope_unread`
+and `label_removals_past_bound` come only from the decision on the counts. In an org that may hold
+a labelled row the request's store figures are held back (`served_counts.held_back`). The
+`labels_not_repointable` check below still reads whether any labelled row of the org
+carries a per-item copy a collection-wide survivor holds, for a caller answered the
+counts: it keeps a retirement from serving that row to nobody.
+
 A label entry names a per-item copy by its mirror, whose list the item check reads, and a
 collection-wide copy has no list to name. So a per-item retiring copy whose survivor is
 read collection-wide refuses `labels_not_repointable` (409) while a labelled or kept row
