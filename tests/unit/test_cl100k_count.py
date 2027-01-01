@@ -4,6 +4,7 @@ them refuses to start and `loom doctor` fails, naming the variable."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import re
@@ -46,10 +47,19 @@ TEXTS = {
 }
 
 
-# Loaded here, so the pinned file is in tiktoken's cache directory, fetched there on a
-# fresh one, before a test points TIKTOKEN_CACHE_DIR elsewhere.
-_provider.count_tokens("")
+# Where tiktoken keeps the pinned file, read before a test points TIKTOKEN_CACHE_DIR
+# elsewhere. The unit tests reach no network (conftest), so the file is there only once
+# fetched first, as `make test-unit` and CI do with this command.
 CACHED = _provider.cl100k_path()
+FETCH = "python -c \"import tiktoken; tiktoken.get_encoding('cl100k_base')\""
+
+
+@pytest.fixture
+def cl100k() -> None:
+    """The pinned file loaded from tiktoken's cache, or a failure naming the command that
+    puts it there: the tests that need no file run without it."""
+    if (refused := _provider.encoder_refusal()) is not None:
+        pytest.fail(f"{refused}. Fetch it first: {FETCH}", pytrace=False)
 
 
 @pytest.fixture
@@ -72,6 +82,7 @@ def fresh_load(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[list
     _provider._token_chars.cache_clear()
 
 
+@pytest.mark.usefixtures("cl100k")
 @pytest.mark.parametrize(("text", "tokens"), TEXTS.values(), ids=TEXTS.keys())
 def test_the_count_is_cl100ks(monkeypatch: pytest.MonkeyPatch, text: str, tokens: int) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
@@ -79,6 +90,7 @@ def test_the_count_is_cl100ks(monkeypatch: pytest.MonkeyPatch, text: str, tokens
     assert OpenAIEmbedder(model="text-embedding-3-small", dim=3).count_tokens(text) == tokens
 
 
+@pytest.mark.usefixtures("cl100k")
 @pytest.mark.parametrize("text", [t for t, _ in TEXTS.values()], ids=TEXTS.keys())
 def test_token_ends_are_the_character_offsets_of_the_counted_tokens(text: str) -> None:
     """One offset a token, ending at the text's end. A character split over two tokens
@@ -93,6 +105,7 @@ def test_token_ends_are_the_character_offsets_of_the_counted_tokens(text: str) -
         assert [text[a:b] for a, b in pairwise([0, *ends])] == tokens
 
 
+@pytest.mark.usefixtures("cl100k")
 def test_a_surrogate_pair_in_two_code_points_gives_no_token_ends() -> None:
     """The encoding reads the pair as one character, so no offset in the text matches the
     tokens: a chunker counts its windows instead."""
@@ -101,7 +114,7 @@ def test_a_surrogate_pair_in_two_code_points_gives_no_token_ends() -> None:
 
 @pytest.mark.parametrize("mode", ["off", "enforce"])
 def test_the_pinned_file_in_the_cache_directory_loads_with_no_network(
-    fresh_load: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
+    cl100k: None, fresh_load: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
 ) -> None:
     """The image's case: the file is in TIKTOKEN_CACHE_DIR, and nothing is fetched, in any
     outbound host mode."""
@@ -184,6 +197,27 @@ def test_the_doctor_fails_naming_the_variable(fresh_load: list[str]) -> None:
 
 
 @pytest.mark.usefixtures("openai_served")
+def test_background_work_holds_on_an_encoding_that_does_not_load(
+    fresh_load: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An embedder that cannot count sends nothing, and answers its probe as a provider that
+    does not answer: a knowledge pass finds the embedder down and holds, and the memory
+    embedding drain holds its rows rather than split the batch and spend each row's
+    attempt. Fails with the refusal read as the provider's answer."""
+    from server.embedding.outage import Outage
+    from server.knowledge.app import dependency_checks
+    from server.memory.workers import embedding as drain
+
+    emb = OpenAIEmbedder(model="text-embedding-3-small", dim=3)
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: emb)
+    assert asyncio.run(dependency_checks.down("embedder"))
+    out: list[tuple[list[float] | None, str]] = []
+    with pytest.raises(TokenEncoderUnavailable, match="TIKTOKEN_CACHE_DIR"):
+        asyncio.run(drain._embed_batch(emb, ["a", "b"], out, outage := Outage()))
+    assert out == [] and outage.down
+
+
+@pytest.mark.usefixtures("cl100k", "openai_served")
 def test_the_doctor_passes_a_loaded_encoding() -> None:
     assert doctor._doctor_token_encoder_check(ch_ok=False) == (
         "token_encoder",
@@ -235,6 +269,7 @@ def test_the_fake_embedder_counts_four_characters_a_token_and_reads_no_file(
     assert fresh_load == []
 
 
+@pytest.mark.usefixtures("cl100k")
 def test_the_size_check_refuses_one_token_past_the_limit() -> None:
     """Each " word" is one cl100k token."""
     text = " word" * 100
@@ -243,6 +278,7 @@ def test_the_size_check_refuses_one_token_past_the_limit() -> None:
         _provider.check_size(text + " word", 100, "m")
 
 
+@pytest.mark.usefixtures("cl100k")
 def test_the_image_carries_the_pinned_file_where_the_server_reads_it() -> None:
     """The Dockerfile's pin is tiktoken's and the server's, the file it checks is the one
     tiktoken looks up, and the runtime reads the directory the file is copied to."""

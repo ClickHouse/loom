@@ -581,33 +581,52 @@ def cl100k_unloaded(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(_provider, "_loaded", None)
     monkeypatch.setattr(_provider, "_failed", None)
     monkeypatch.setattr(_provider, "_load", load)
+    monkeypatch.setattr(_provider, "cl100k_cached", lambda: False)
     return tried
+
+
+_LOCAL = {"provider": "local", "model": "local:bge-base"}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("embedding", "refused"),
+    ("environment", "embedding", "refused"),
     [
-        (None, True),
-        (_OPENAI, True),
-        (_COMPATIBLE, True),
-        ({"provider": "local", "model": "local:bge-base"}, False),
+        ("text-embedding-3-large", None, True),
+        ("text-embedding-3-large", _OPENAI, True),
+        ("text-embedding-3-large", _COMPATIBLE, True),
+        ("text-embedding-3-large", _LOCAL, False),
+        ("fake-ngram-3072", _OPENAI, True),
+        ("fake-ngram-3072", _COMPATIBLE, True),
+        ("fake-ngram-3072", None, False),
     ],
-    ids=["nothing-saved", "saved-openai", "saved-compatible", "saved-local"],
+    ids=[
+        "openai-nothing-saved",
+        "openai-saved-openai",
+        "openai-saved-compatible",
+        "openai-saved-local",
+        "fake-saved-openai",
+        "fake-saved-compatible",
+        "fake-nothing-saved",
+    ],
 )
 async def test_a_cl100k_embedder_whose_encoding_does_not_load_refuses_before_enrolling(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     fastembed_installed: Callable[[bool], None],
     cl100k_unloaded: list[str],
+    environment: str,
     embedding: dict[str, Any] | None,
     refused: bool,
 ) -> None:
-    """The environment's OpenAI embedder holds its key, but cl100k does not load: the boot
-    refuses before it enrolls, as `require_embedder` would after, unless the committed
-    saved configuration serves an embedder that does not count with cl100k. Fails with the
-    refusal left to the check after enrolling, which leaves a participant behind."""
-    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    """cl100k does not load and its file is not cached: the boot refuses before it enrolls,
+    as `require_embedder` would after, where the served embedder counts with it. That is
+    the environment's OpenAI embedder, which holds its key, unless the committed saved
+    configuration serves one that does not count with cl100k, and a saved cl100k embedder
+    beside the environment's fake one: its configuration carries its key, not the file.
+    Fails with the refusal left to the check after enrolling, which leaves a participant
+    behind."""
+    monkeypatch.setattr(settings, "embedding_model", environment)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
     fastembed_installed(True)
     rows = [_sealed(_SAVED_KEY, embedding=embedding)] if embedding else []
@@ -628,21 +647,26 @@ async def test_a_cl100k_embedder_whose_encoding_does_not_load_refuses_before_enr
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [True, False], ids=["file-cached", "no-file"])
 @pytest.mark.parametrize("model", ["fake-ngram-1024", "local"])
 async def test_an_embedder_that_does_not_count_with_cl100k_never_loads_it(
     monkeypatch: pytest.MonkeyPatch,
     fastembed_installed: Callable[[bool], None],
     cl100k_unloaded: list[str],
     model: str,
+    cached: bool,
 ) -> None:
-    """The ClickHouse-only defaults start with no cl100k file and read no saved
-    configuration for it."""
+    """The ClickHouse-only defaults start whether or not the cl100k file is here, and load
+    it for nothing. They read the saved configurations for it only where the file is not
+    cached, as a saved embedder may count with it."""
     monkeypatch.setattr(settings, "embedding_model", model)
+    monkeypatch.setattr(_provider, "cl100k_cached", lambda: cached)
     fastembed_installed(True)
     reads = _saved(monkeypatch, [])
     await boot.require_embedder_before_enrolling(object())
     boot.require_embedder()
-    assert (cl100k_unloaded, reads) == ([], [])
+    assert cl100k_unloaded == []
+    assert len(reads) == (0 if cached else 1)
 
 
 @pytest.mark.asyncio

@@ -68,9 +68,11 @@ WINDOW_MARGIN: Final = 0.1  # not a setting: a bound on tokenizer drift
 HEADER_MAX_SHARE: Final = 0.5  # not a setting: a context holds at most half a window
 SNAP_SHARE: Final = 0.15  # not a setting: how far back a window's end looks for a boundary
 MAX_CHARS_PER_TOKEN: Final = 128  # not a setting: bounds one window's search, never its fit
-# Not a setting: an encoding of a segment reaches this many windows' searches past the
-# window it is taken for, so the windows after it are placed by it too.
-_LOOKAHEAD: Final = 2
+# Not a setting: an encoding of a segment covers this many windows' searches from the
+# window it is taken for, so the windows after it are placed by it too. The next is taken
+# once a window's search passes its end: a third of a long segment is encoded twice, and at
+# most four searches are held encoded (about 205K characters at 400 tokens).
+_LOOKAHEAD: Final = 4
 MIN_WINDOW_TOKENS: Final = 32  # not a setting: the window settings' lower bound
 MAX_HEADER_SPEAKERS: Final = 8  # not a setting: a context names at most 8, then "and N more"
 _FIRST_CHARS_PER_TOKEN: Final = 4.0  # the first window's guess; later ones use the last's

@@ -17,7 +17,7 @@ from server.knowledge.app import extractors
 from server.knowledge.domain import failures
 
 # Every module that declares a `failure_dependency`.
-_DECLARING: tuple[ModuleType, ...] = (errors, pg, embedder, _provider, extractors, _vendor, linear)
+_DECLARING: tuple[ModuleType, ...] = (errors, pg, embedder, extractors, _vendor, linear)
 
 
 def _classes() -> dict[str, type[BaseException]]:
@@ -98,6 +98,7 @@ def test_every_named_dependency_is_one_of_the_four() -> None:
         # so the pass holds as through an outage rather than give each item up.
         (embedder.EmbedderKeyMissing("m", "openai", "no key"), "embedder"),
         (embedder.EmbedderExtraMissing("local", "no fastembed"), "embedder"),
+        # The cl100k file did not load: nothing is sent, as with an outage.
         (_provider.TokenEncoderUnavailable("the cl100k encoding did not load"), "embedder"),
         (errors.OverloadedError("claimed", reason="source_busy"), None),
         (_vendor.VendorError("bad gateway", status=502), "upstream"),

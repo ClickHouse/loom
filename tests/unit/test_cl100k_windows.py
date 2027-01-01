@@ -1,7 +1,7 @@
-"""Document windows under a cl100k embedder: the chunker encodes a segment once and places
-each window's end by token offsets, then counts the window as embedded, so every window
-holds at most its budget of exact tokens, the same windows a count of each candidate end
-finds, at a fraction of the CPU."""
+"""Document windows under a cl100k embedder: the chunker encodes a segment a stretch at a
+time and places each window's end by token offsets into it, then counts the window as
+embedded, so every window holds at most its budget of exact tokens, the same windows a
+count of each candidate end finds, at a fraction of the CPU."""
 
 from __future__ import annotations
 
@@ -101,9 +101,9 @@ def test_placing_windows_takes_a_few_milliseconds_a_document() -> None:
 
 
 def test_a_long_segment_is_encoded_a_stretch_at_a_time() -> None:
-    """The encoding a window is placed by reaches two windows' searches past it, so a long
-    text with no heading is never held encoded whole, and the chunk cap stops the encoding
-    with the windows."""
+    """The encoding a window is placed by covers `_LOOKAHEAD` windows' searches from it, so
+    a long text with no heading is never held encoded whole, and the chunk cap stops the
+    encoding with the windows."""
     encoded: list[int] = []
 
     class Recording(_Placed):

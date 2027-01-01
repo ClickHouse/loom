@@ -48,7 +48,7 @@ it with no gap:
   half the budget is cut, with the truncation mark, to half, so every window has room for
   text; the cut context is the one stored and embedded.
 - **The end.** Under a cl100k embedder (OpenAI, compatible, Gemini, Bedrock) the text is
-  encoded from the window's start through two windows' longest reach, and the end is
+  encoded from the window's start through four windows' longest reach, and the end is
   placed at the last token of that encoding the window has room for, its context, the
   blank line and its first word counted on their own. The windows after it are placed by
   the same encoding until one reaches past it, so a long text is never held encoded whole.

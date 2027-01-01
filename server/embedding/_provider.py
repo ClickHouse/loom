@@ -60,12 +60,12 @@ def retrying(upstream: str) -> AsyncRetrying:
     return _retry.retrying(total_s=settings.embedding_retry_total_s, upstream=upstream)
 
 
-class TokenEncoderUnavailable(RuntimeError):
+class TokenEncoderUnavailable(ProviderUnavailableError):
     """The cl100k encoding did not load: its BPE file is not where TIKTOKEN_CACHE_DIR
-    points and could not be fetched. No other count stands in for it. A knowledge pass
-    holds its items on it, as on an embedder without its key, so the fix embeds them."""
-
-    failure_dependency = "embedder"  # a background pass holds on it, charging no item
+    points and could not be fetched. No other count stands in for it, and nothing is sent.
+    It is answered as an embedder that does not answer: an op gets PROVIDER_UNAVAILABLE,
+    a probe (`Outage.probe`) goes unanswered, so background work holds its items with no
+    attempt spent, and a count after `RELOAD_AFTER_S` tries the file again."""
 
 
 # Where tiktoken fetches the cl100k BPE file from, and the file's SHA-256, tiktoken's pin
@@ -93,7 +93,7 @@ def cl100k_path() -> Path | None:
     return Path(where or Path(tempfile.gettempdir(), "data-gym-cache"), CL100K_FILE)
 
 
-def _cached_cl100k() -> bool:
+def cl100k_cached() -> bool:
     """Whether the cl100k file is where tiktoken looks for it and matches its pin: tiktoken
     then loads it with no fetch."""
     path = cl100k_path()
@@ -115,7 +115,7 @@ def _load() -> tiktoken.Encoding:
         f"put the file {CL100K_URL} in the directory TIKTOKEN_CACHE_DIR names, as "
         f"{CL100K_FILE}, or let this process fetch it once"
     )
-    if not _cached_cl100k() and (refused := hosts.egress_check(url_host(CL100K_URL))):
+    if not cl100k_cached() and (refused := hosts.egress_check(url_host(CL100K_URL))):
         raise TokenEncoderUnavailable(f"the cl100k encoding did not load ({refused}): {fix}")
     try:
         return tiktoken.get_encoding("cl100k_base")

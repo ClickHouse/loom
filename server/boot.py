@@ -2392,23 +2392,25 @@ def _refuse_embedder(
 
 async def require_embedder_before_enrolling(ch: Any) -> None:
     """Raise, before this process enrolls as a provider participant, what the boot's step
-    after enrolling (`load_model_configuration`) raises, where the environment's embedder
-    cannot embed or count (`served_refusal`, `_encoder_refusal`: it counts with cl100k and
-    that encoding does not load) and the configurations (`held_configuration_rows`) tell
-    that the served one cannot either: the environment's serves (nothing saved in Settings
-    → Models & keys is committed, a reset to the environment's is, or there is no table or
-    database yet), or the committed saved configuration's embedder cannot embed with the
-    keys it holds and the environment's, or cannot count (`_saved_refusal`). A committed
-    row the load refuses to start on raises its RuntimeError first
-    (`provider_runtime.committed_setup`): an envelope that does not open, or a reset whose
-    embedding settings differ from the environment's. The committed envelope may be
-    sealed under a sealing root, which the key manager is asked to unwrap first
-    (`sealing.unwrap_once`), a failure left uncounted so the boot's sealing refresh after
-    enrolling asks again at once, unless the key manager did not answer within the bound,
-    which counts. Return otherwise; rows that cannot be read,
-    and an envelope sealed under a root this process does not hold, leave the refusal to
-    `require_embedder`, which stays the authority: a configuration committed after this
-    read decides there.
+    after enrolling (`load_model_configuration`) raises, where the configurations
+    (`held_configuration_rows`) tell that the served embedder cannot embed or count: the
+    environment's serves (nothing saved in Settings → Models & keys is committed, a reset
+    to the environment's is, or there is no table or database yet) and cannot
+    (`served_refusal`, `_encoder_refusal`: it counts with cl100k and that encoding does not
+    load), or the committed saved configuration's embedder cannot embed with the keys it
+    holds and the environment's, or cannot count (`_saved_refusal`). They are read where
+    the environment's embedder cannot embed or count, and where it does not count with
+    cl100k while that encoding's file is not cached here (`_provider.cl100k_cached`): a
+    saved configuration's embedder may count with it, and the file is this replica's, not
+    the configuration's. A committed row the load refuses to start on raises its
+    RuntimeError first (`provider_runtime.committed_setup`): an envelope that does not
+    open, or a reset whose embedding settings differ from the environment's. The committed
+    envelope may be sealed under a sealing root, which the key manager is asked to unwrap
+    first (`sealing.unwrap_once`), a failure left uncounted so the boot's sealing refresh
+    after enrolling asks again at once, unless the key manager did not answer within the
+    bound, which counts. Return otherwise; rows that cannot be read, and an envelope sealed
+    under a root this process does not hold, leave the refusal to `require_embedder`,
+    which stays the authority: a configuration committed after this read decides there.
     Under the Postgres authority it reads Postgres before `require_storage_authority`, so
     it first refuses a Postgres that is not the deployment ClickHouse records, as
     `start_postgres` does: another deployment's configurations would decide the refusal.
@@ -2419,12 +2421,14 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     from server.core import pg, pg_profile
     from server.core.error_summary import error_summary
     from server.core.secrets_at_rest import SealingUnavailable
-    from server.embedding.embedder import served_provider, served_refusal
+    from server.embedding._provider import cl100k_cached
+    from server.embedding.embedder import CL100K_PROVIDERS, served_provider, served_refusal
     from server.insights.app.provider_runtime import committed_setup
     from server.insights.domain.provider_setup import committed_configuration
 
-    refused = served_refusal() or _encoder_refusal(served_provider())
-    if refused is None:
+    provider = served_provider()
+    refused = served_refusal() or _encoder_refusal(provider)
+    if refused is None and (provider in CL100K_PROVIDERS or cl100k_cached()):
         return
     await pg_profile.check_recorded_deployment(ch)
     try:

@@ -85,7 +85,8 @@ without `fastembed` the same way (`local_embedder_extra_missing` in `/v1/health`
 not replace a key it saves empty.
 
 Where the environment's embedder cannot embed, or counts with cl100k where that encoding
-does not load ([input limits](#input-limits)), the server reads the configurations before
+does not load ([input limits](#input-limits)), or does not count with cl100k while the
+encoding's file is not cached on this replica, the server reads the configurations before
 it enrolls as a provider participant and refuses there with what
 `boot.load_model_configuration` would raise once they load
 (`boot.require_embedder_before_enrolling`): a boot refused once enrolled cannot certify
@@ -105,25 +106,29 @@ sealing root this process does not hold leaves the decision to the load, and a
 configuration the gateway check refuses goes on, as its load lets the process start.
 `boot.require_embedder` stays the authority: rows the check cannot read, and a
 configuration committed after its read, are decided once the configuration loads. The
-check reads nothing where the environment's embedder can embed, so a saved configuration
-whose embedder cannot embed beside an environment embedder that can is refused only once
-it loads, after the process enrolled. The check reads the configurations where the
-migration fence does, and `loom doctor` does the same (`boot.held_configurations`): under
-the Postgres authority, ClickHouse's rows until the upgrade's one-time copy into Postgres
-has passed. Before that read the boot checks that `LOOM_PG_DSN` names the deployment
-ClickHouse records (`pg_profile.check_recorded_deployment`), so another deployment's
-configurations never decide the refusal; under the ClickHouse authority a ClickHouse that
-records another authority refuses first (`pg_profile.recorded_authority`), since its rows
-are then a copy no server reads, and the doctor reports them unread. Where a saved
-configuration is committed, the doctor opens its envelope with its own roots and grades
-its embedder the same way, whatever the environment's embedder is; the rows record no key
-outside the envelope. `boot.require_embedder` is skipped while the gateway check refuses
-the saved configuration (`model_configuration_refused`): its keys are not installed and
-model work is held, so nothing embeds, and the process starts for the dashboard that saves
-a replacement. It is skipped too while the committed configuration is sealed under a
-sealing root the process does not hold, as the key manager has not unwrapped it or the
-root it answered is refused (`provider_runtime.sealed_configuration_held`): its load holds
-model work, and the configuration refresh applies it once the root opens, with no embedder
+check reads nothing where the environment's embedder can embed and either counts with
+cl100k or the cl100k file is cached, so a saved configuration whose embedder cannot embed
+beside an environment embedder that can is refused only once it loads, after the process
+enrolled. A saved embedder's key travels in its envelope, but the cl100k file is the
+replica's: where a saved one may count with it and the file is not here, the check reads
+the configurations, so the default fake or local embedder costs that read only on a
+replica without the file. The check reads the configurations where the migration fence
+does, and `loom doctor` does the same (`boot.held_configurations`): under the Postgres
+authority, ClickHouse's rows until the upgrade's one-time copy into Postgres has passed.
+Before that read the boot checks that `LOOM_PG_DSN` names the deployment ClickHouse
+records (`pg_profile.check_recorded_deployment`), so another deployment's configurations
+never decide the refusal; under the ClickHouse authority a ClickHouse that records another
+authority refuses first (`pg_profile.recorded_authority`), since its rows are then a copy
+no server reads, and the doctor reports them unread. Where a saved configuration is
+committed, the doctor opens its envelope with its own roots and grades its embedder the
+same way, whatever the environment's embedder is; the rows record no key outside the
+envelope. `boot.require_embedder` is skipped while the gateway check refuses the saved
+configuration (`model_configuration_refused`): its keys are not installed and model work
+is held, so nothing embeds, and the process starts for the dashboard that saves a
+replacement. It is skipped too while the committed configuration is sealed under a sealing
+root the process does not hold, as the key manager has not unwrapped it or the root it
+answered is refused (`provider_runtime.sealed_configuration_held`): its load holds model
+work, and the configuration refresh applies it once the root opens, with no embedder
 check: model work resumes, and an embedder of it without its key answers each call
 `PROVIDER_REFUSED` until a restart's check refuses it. Where the root that answers opens
 no envelope (`provider_runtime.held_configuration_unopened`), model work stays held:
@@ -332,16 +337,19 @@ cl100k reads one BPE file, which tiktoken keeps in the directory `TIKTOKEN_CACHE
 names: the server image carries it in `/app/tiktoken`, checked against the sha256 the
 Dockerfile pins, and a source install fetches it at its first use. A process whose served
 embedder counts with cl100k loads it as it starts and refuses to start when it cannot,
-before it enrolls where the environment's embedder is such a one
-([selection](#selection)), as `loom doctor`'s `token_encoder` line fails then, grading a
-saved configuration's embedder by that configuration's provider: no other count stands in
-for it. Where a count runs without that load, as under a configuration saved later, a
-failed load is answered from memory for a minute before the next one tries
-(`_provider.RELOAD_AFTER_S`), and a knowledge pass holds its items on it as on a missing
-key. A save of such an embedder in Settings → Models & keys where the file does not load
-answers `unsupported_provider`, naming `TIKTOKEN_CACHE_DIR`. The fake embedder reads no
-file. A batch's counts are taken on a worker thread, and a span estimates a cache hit's
-tokens at four characters a token.
+before it enrolls where the environment's embedder or the committed saved configuration's
+is such a one ([selection](#selection)), as `loom doctor`'s `token_encoder` line fails
+then, grading a saved configuration's embedder by that configuration's provider: no other
+count stands in for it. Where a count runs without that load, as under a configuration
+saved later, a failed load is answered from memory for a minute before the next one tries
+(`_provider.RELOAD_AFTER_S`). It is answered as an embedder that does not answer
+(`TokenEncoderUnavailable` is a `ProviderUnavailableError`): an op gets
+`PROVIDER_UNAVAILABLE`, nothing is sent, and the embedding workers' probe goes unanswered,
+so a knowledge pass, an ingest job and the memory embedding drain hold their items with no
+attempt spent. A save of such an embedder in Settings → Models & keys where the file does
+not load answers `unsupported_provider`, naming `TIKTOKEN_CACHE_DIR`. The fake embedder
+reads no file. A batch's counts are taken on a worker thread, and a span estimates a cache
+hit's tokens at four characters a token.
 
 - **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
   before any call, never cutting it. A provider's answer to a request of one input whose
