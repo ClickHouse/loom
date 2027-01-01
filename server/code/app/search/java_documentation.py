@@ -567,7 +567,8 @@ def _return_contract(pool: list[CodeUnit], unit: CodeUnit, owner: str, method: s
     opening = re.compile(rf"\b{method}\s*\(")
     returns = re.compile(rf"\b{owner}\s+{method}\s*\(")
     subclasses = _subclasses(pool, owner)
-    override = re.compile(rf"\bpublic\b[^;{{}}()=]*\b{method}\s*\(\s*\)")
+    override = re.compile(rf"\bpublic\b[^;{{}}]*\b{method}\s*\(\s*\)")
+    annotation = re.compile(r"@[\w.]+\s*\([^()]*\)")
     for u in pool:
         if (
             u.kind == "function"
@@ -591,6 +592,8 @@ def _return_contract(pool: list[CodeUnit], unit: CodeUnit, owner: str, method: s
             return False
         code = _INERT.sub(" ", u.body.removeprefix(continuation_prefix("//")))
         if u.path != unit.path:
+            # A return-type annotation can contain arguments, including an array.
+            code = annotation.sub(" ", code)
             if returns.search(code) or (
                 (u.path == pool[0].path or unnumbered(u.symbol).rpartition("::")[2] in subclasses)
                 and override.search(code)

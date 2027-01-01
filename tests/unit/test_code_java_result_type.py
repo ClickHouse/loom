@@ -74,9 +74,20 @@ async def test_the_return_contract_gets_the_body_without_changing_the_cursor(
         continuation_prefix("//") + "public class Leaf extends pkg.Task",
     ],
 )
-async def test_a_covariant_override_keeps_the_subclass_contract(header: str) -> None:
+@pytest.mark.parametrize(
+    "modifier",
+    [
+        "",
+        '@Contract("-> this") ',
+        '@NotNull(message="must return this leaf") ',
+        '@api.Check({"leaf", "task"}) ',
+    ],
+)
+async def test_a_covariant_override_keeps_the_subclass_contract(header: str, modifier: str) -> None:
     rows, st = _page(), _state()
-    override = "    /** @return this leaf */\n    public Leaf detach() { return this; }\n"
+    override = (
+        f"    /** @return this leaf */\n    public {modifier}Leaf detach() {{ return this; }}\n"
+    )
     rows[0].body = header + " {\n" + override + rows[0].body.partition("\n")[2]
     rows[5].body = rows[5].body.replace("class Job", "class Job extends Task")
     rows[2].body = rows[2].body.replace("the first waiting task", "a task or null")
