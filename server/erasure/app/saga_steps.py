@@ -110,6 +110,7 @@ from server.erasure.store.mutations import (
     recorded_at,
     step_scope,
     step_tag,
+    wait_for_saga_done,
     wait_for_saga_mutations,
 )
 from server.erasure.store.predicates import CONSENT_NS, CONSENT_PERSON
@@ -144,7 +145,7 @@ from server.memory.app import (
     run_feedback,
 )
 from server.memory.app.code_links import queue_lease
-from server.memory.domain.lineage import ERASURE_CAUSE
+from server.memory.domain.lineage import ERASURE_CAUSE, MemoryKey
 from server.memory.domain.run_reads import ERASED_KIND
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import budget
@@ -223,9 +224,12 @@ async def _step_verify_residue(
     (`label_reach.residue`), and leaves what the bucket does with an erased original
     (`holder["bucket"]`) and how many mirrors it reached (`holder["mirrors"]`, the ones
     `erased_scope` added) for the receipt. A namespace scope without its `row` raises
-    before any count: a census that left those rows out could pass over them."""
+    before any count: a census that left those rows out could pass over them. The count
+    waits until every replica has finished each mutation the saga sent
+    (`wait_for_saga_done`): it reads one replica."""
     if scope_type == "namespace" and row is None:
         raise ValueError("a namespace census needs its request row")
+    await wait_for_saga_done()
     spellings = await census_spellings(org, scope_type, scope_value)
     per_table = await erasure_census.residue_census(
         org,
@@ -880,27 +884,36 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     history and in the Postgres authority, as the census counts them
     (`steps_proven.proven_records`), purged with every version, copy and search row
     (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
-    version at, in either store, stays. A key a purge leaves unconfirmed is purged again
-    once the mutations on the purge tables finish (`_mutations_waited`): the purge's own,
-    which carry the step's tag, or with none of those pending, any other writer's, behind
-    which it sends none of its own. Once every key is confirmed, the step waits for its
-    mutations to finish on every replica (`_own_mutations_done`). A run waits for them up
-    to `erasure_mutation_wait_s` in all. An own mutation that keeps failing fails the run
-    with `MutationFailed` (`wait_for_mutation`), one still running when the wait runs out with
-    `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
-    with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
-    writer's that keeps failing, or other writers' that never leave the tables idle, end
-    the saga abandoned for a person to see. With none of them left, the step purges
-    `_PURGE_ROUNDS` times more, counted again from each purge that confirmed a key, then
-    fails counting the records left, as a Loom error, whose text the ledger keeps, and the
-    saga runs it again, which finds the key by its history."""
+    version at, in either store, stays. The step then waits for the saga's mutations on
+    the purge tables to finish on every replica (`_own_mutations_done`), also when it
+    finds no record: the purge confirms a key, and a run again after a wait that stopped
+    finds none, by a count on one replica. A run waits up to `erasure_mutation_wait_s` in
+    all (`_purge_confirmed`)."""
     own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
-    if not every:
-        return 0
+    deadline = time.monotonic() + settings.erasure_mutation_wait_s
+    if every:
+        await _purge_confirmed(org, every, deadline)
+    await _own_mutations_done(deadline)
+    return len(every)
+
+
+async def _purge_confirmed(org: str, every: list[MemoryKey], deadline: float) -> None:
+    """Purge the records `every` names until a count confirms each gone. A key a purge
+    leaves unconfirmed is purged again once the mutations on the purge tables finish
+    (`_mutations_waited`): the purge's own, which carry the step's tag, or with none of
+    those pending, any other writer's, behind which it sends none of its own. An own
+    mutation that keeps failing fails the run with `MutationFailed` (`wait_for_mutation`),
+    one still running at `deadline` with `MutationStillRunning`, and a key the purge after
+    the wait still leaves unconfirmed with `MutationsAhead`. Each counts the attempt: a
+    mutation of the step's own or another writer's that keeps failing, or other writers'
+    that never leave the tables idle, end the saga abandoned for a person to see. With
+    none of them left, the step purges `_PURGE_ROUNDS` times more, counted again from each
+    purge that confirmed a key, then fails counting the records left, as a Loom error,
+    whose text the ledger keeps, and the saga runs it again, which finds the key by its
+    history."""
     saga, _ = current_saga()
     tag = step_tag()
-    deadline = time.monotonic() + settings.erasure_mutation_wait_s
     left, idle = every, 0
     while True:
         done = await decision_purge.purge_keys(
@@ -916,8 +929,7 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
         )
         left = sorted(set(left) - set(done))
         if not left:
-            await _own_mutations_done(tag, deadline)
-            return len(every)
+            return
         if done:
             idle = 0
         unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
@@ -931,12 +943,12 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
             idle += 1
 
 
-async def _own_mutations_done(tag: str, deadline: float) -> None:
+async def _own_mutations_done(deadline: float) -> None:
     """Wait until every replica has finished the running saga's mutations on the purge's
-    mutation tables, until `deadline` (`MutationStillRunning` past it). The residue check
-    that confirmed the keys read one replica, which can have finished a mutation another
-    has not. Outside a saga a mutation carries no tag, so none is waited for."""
-    for table in decision_purge.MUTATION_TABLES if tag else ():
+    mutation tables, until `deadline` (`MutationStillRunning` past it): the count that
+    confirms a key reads one replica, which can have finished a mutation another has not.
+    Nothing outside a saga (`wait_for_saga_mutations`)."""
+    for table in decision_purge.MUTATION_TABLES:
         await wait_for_saga_mutations(table, wait_s=max(0.0, deadline - time.monotonic()))
 
 
@@ -2744,7 +2756,11 @@ async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     once the drop is done. The caller leaves an index the build has still to drop to
     the build (`vector_index.drop_to_come`): a search may still read that one. Every
     graph table of the index: the write put its rows in the one the namespace's state
-    named."""
+    named. The rows are erased content, so the drop is an erasure's, on every replica
+    (`steps_index_vectors.EVERY_REPLICA`). A knowledge write an erasure refused runs it
+    before it answers (`chunk_writes.reset_after_erasure`): with a replica inactive, each
+    drop it sends holds that answer until ClickHouse's wait for inactive replicas (120 s
+    by default) ends it with an error, which the write logs."""
     return await index_vector_steps.drop_graph_partitions(org, namespace)
 
 

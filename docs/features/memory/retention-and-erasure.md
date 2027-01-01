@@ -914,12 +914,19 @@ flowchart TD
   a Replicated database is named after, else `LOOM_CH_CLUSTER` where it lists more than
   one server. The mutation is done once each of them lists it done, and a failure any of
   them reports counts. A server that does not answer fails the step, and the recovery
-  worker runs it again. On ClickHouse Cloud every replica lists the one shared mutation.
-  A statement a step sends with `mutations_sync = 2` or `lightweight_deletes_sync = 2`
-  is waited on by ClickHouse on every replica. A step's partition drop answers once every
-  replica has dropped the partition (`alter_sync = 2`). The shared proven-query purge
-  confirms a record by a count on one replica, so it then waits for its mutations on
-  every replica. A saga still running a minute before its call's [write
+  worker runs it again. On ClickHouse Cloud every replica lists the one shared mutation,
+  and the step asks each replica too, so one that does not answer fails the step there as
+  well. A statement a step sends with `mutations_sync = 2` or `lightweight_deletes_sync =
+2` is waited on by ClickHouse on every replica. A step's partition drop answers once
+  every replica has dropped the partition (`alter_sync = 2`), and the step picks the
+  partitions to drop from every replica's listing. The shared proven-query purge confirms
+  a record by a count on one replica, so it then waits for its mutations on every
+  replica. A step run again counts on one replica and can find nothing left to delete
+  while another replica still applies its first run's delete, so before the census the
+  saga waits, within `LOOM_ERASURE_MUTATION_WAIT_S`, until every replica lists each
+  delete the saga sent done; a replica that does not answer, or the wait running out,
+  fails the census step, which the recovery worker runs again. A saga still running a
+  minute before its call's [write
   deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
   the call answers `in_progress` and the worker resumes it. So does a saga whose steps
   all ran when the governance outbox refuses its receipt

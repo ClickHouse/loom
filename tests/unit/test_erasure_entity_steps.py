@@ -721,6 +721,8 @@ async def test_a_user_saga_pins_its_keys_so_its_census_counts_a_record_left_afte
     monkeypatch.setattr(saga_steps, "erase_entity_person", erase)
     monkeypatch.setattr(saga_steps, "folded_spellings", folded)
     monkeypatch.setattr(census, "residue_census", residue)
+    # Every replica has applied the saga's deletes before its census.
+    monkeypatch.setattr(saga_steps, "wait_for_saga_done", nothing)
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     monkeypatch.setattr(saga, "record_held_waits", nothing)
     monkeypatch.setattr(saga.audit, "emit", nothing)

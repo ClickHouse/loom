@@ -1082,6 +1082,39 @@ async def _entry_list(ch: RecordingCH, c: dict[str, Any]) -> None:
     await saga_steps.naming_spellings(ORG, "u1", ["u1", "u1@example.com"])
 
 
+def _replica_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The org's namespaces counted, so the count's rows read as the job reads them."""
+    if "FROM loom.namespaces WHERE org IN" in sql:
+        return [{"org": ORG, "n": 1}]
+    return _ROWS(sql, params)
+
+
+async def _replica_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of what each replica holds that an erasure decides on, on the connected
+    server and on every server of a cluster: a step's pending mutation, a worker's newest
+    one, the wait before a saga's census, the org deletion's running delete and its count
+    of `loom.namespaces`, and the index table's partitions before their drop."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import org_scope, steps_index_vectors
+
+    async def cluster(_: Any) -> str:
+        return str(c["cluster"])
+
+    real = erasure_mutations.replica_cluster
+    erasure_mutations.replica_cluster = cluster  # type: ignore[assignment]
+    try:
+        await erasure_mutations.find_pending_mutation("loom.memory", "erasure:e:", ch=ch)
+        since = datetime(2026, 1, 1)
+        await erasure_mutations.latest_mutation("loom.memory", "t", since=since, ch=ch)
+        with erasure_mutations.saga_scope("erasure-corpus"):
+            await erasure_mutations.wait_for_saga_done(ch=ch)
+        await org_scope.delete_running("loom.chunks", ch=ch)
+        await org_scope.count_orgs(org_scope.NAMESPACES, [ORG], ch=ch)
+        await steps_index_vectors.drop_partitions_by_namespace(ORG, "n", ch=ch)
+    finally:
+        erasure_mutations.replica_cluster = real
+
+
 def cases() -> list[Case]:
     steps: list[Case] = []
     for module in STEP_MODULES:
@@ -1247,5 +1280,12 @@ def cases() -> list[Case]:
             _entry_list,
             {},
             rows=_entry_list_rows,
+        ),
+        Case(
+            "erasure.replica_reads",
+            "server.erasure.store.mutations",
+            _replica_reads,
+            {"cluster": ("", "default")},
+            rows=_replica_rows,
         ),
     ]

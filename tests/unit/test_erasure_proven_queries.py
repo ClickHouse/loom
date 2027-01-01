@@ -628,6 +628,9 @@ def test_outside_a_saga_no_mutation_is_the_step_s(purge: _Purge) -> None:
 
 
 def test_a_user_who_wrote_no_record_purges_nothing(purge: _Purge) -> None:
+    """Fails when a run that finds no record is recorded before the saga's mutations on
+    each mutation table are done on every replica: a first run's purge may have deleted
+    every record on the replica the run reads while another still serves them."""
     purge.records = ProvenRecords({"loom.memory": {}, "loom.memory_versions": {}}, frozenset())
     assert _run() == 0
-    assert purge.calls == []
+    assert purge.calls == [] and purge.waited == list(_MUTATION_TABLES)

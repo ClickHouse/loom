@@ -36,6 +36,7 @@ from server.core.ch import decision_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index.classes import CLASS_INDEXES, index_graphs
 from server.core.vectors.index.staging import checked_ids
+from server.erasure.store import mutations
 from server.erasure.store.mutations import ns_list_predicate
 from server.erasure.store.predicates import ORG_NS, ORG_UID, SESSION_TURN_COPIES
 
@@ -249,6 +250,16 @@ _PARTITIONS = (
     "SELECT _partition_id AS partition_id, count() AS n FROM {table} "
     "WHERE {where} GROUP BY _partition_id ORDER BY _partition_id"
 )
+# The same listing of every replica of the cluster bound as `c`, in one statement: a
+# partition any of them holds, with the rows the one that holds the most counts. Each
+# replica answers inside `view()`, one that holds none with no row, and one that does not
+# answer fails the statement.
+_PARTITIONS_ON_REPLICAS = (
+    "SELECT partition_id, max(held) AS n FROM clusterAllReplicas({{c:String}}, view("
+    "SELECT _partition_id AS partition_id, count() AS held FROM {table} WHERE {where} "
+    "GROUP BY _partition_id)) GROUP BY partition_id ORDER BY partition_id "
+    "SETTINGS skip_unavailable_shards = 0"
+)
 # An erasure's drop answers once every replica has dropped the partition, not the one it
 # reached alone (`alter_sync` 1, ClickHouse's default), so no replica serves the rows once
 # the step is recorded and the census counts. The index build's drops go without it: they
@@ -268,12 +279,18 @@ async def _drop_partitions(
     """Drop every partition of `table` that holds a row under `where`, but those whose
     id `keep` names; the rows they held. The listing decides what is dropped, so a
     decision read. With no row in scope it issues no `ALTER`, so a step that runs again
-    costs one read. `every_replica`: each drop answers once every replica has dropped
-    its partition (`EVERY_REPLICA`)."""
+    costs one read. `every_replica`: the listing reads every replica (`replica_cluster`),
+    so a run again after a drop that did not end drops again a partition another replica
+    still holds, and each drop answers once every replica has dropped it
+    (`EVERY_REPLICA`)."""
     drop = _DROPS[table] + (EVERY_REPLICA if every_replica else "")
     ch = ch or _default_client()
+    cluster = await mutations.replica_cluster(ch) if every_replica else ""
+    listing = _PARTITIONS_ON_REPLICAS if cluster else _PARTITIONS
     rows = await ch.query_all(
-        _PARTITIONS.format(table=table, where=where), params=params, settings=decision_settings()
+        listing.format(table=table, where=where),
+        params={**params, "c": cluster} if cluster else params,
+        settings=decision_settings(),
     )
     partitions = [
         (str(row["partition_id"]), int(row["n"]))
