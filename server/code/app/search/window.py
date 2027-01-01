@@ -238,8 +238,8 @@ async def _focus_window(
             ranked,
             query,
             duplicates,
-            verify_factory=lambda owner, unit, helper, method: binds_factory(
-                repo, org, ns, st, owner, unit, helper, method
+            verify_factory=lambda owner, unit, helper, method, support: binds_factory(
+                repo, org, ns, st, owner, unit, helper, method, support
             ),
         )
         if related is ranked:

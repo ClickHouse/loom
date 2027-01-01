@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from server.code.app.search.factory_export import _declares_receiver
+from server.code.app.search.factory_export import _verified_method
 from server.code.domain.units import CodeUnit
 
 _FACTORY = "def option():\n    return Setting()\n"
@@ -34,11 +34,15 @@ def _declared(source: str) -> bool:
             kind="function",
         )
 
-    return _declares_receiver(
-        source,
-        unit("option", 1, _FACTORY),
-        unit("Setting::check", 4, _METHOD),
-        {"option", "Setting", "check"},
+    return (
+        _verified_method(
+            source,
+            unit("option", 1, _FACTORY),
+            unit("Setting::check", 4, _METHOD),
+            {"option", "Setting", "check"},
+            (),
+        )
+        is not None
     )
 
 

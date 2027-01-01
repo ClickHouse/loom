@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 
-from server.code.app.search import public_import
+from server.code.app.search import callable_factory, public_import
 from server.code.app.search.python_bindings import (
     binding_counts,
     namespace_access,
@@ -92,11 +92,14 @@ def _targets_class(node: ast.AST, owner: str) -> bool:
     return False
 
 
-def _declares_receiver(text: str, factory: CodeUnit, method: CodeUnit, names: set[str]) -> bool:
+def _verified_method(
+    text: str, factory: CodeUnit, method: CodeUnit, names: set[str], support: tuple[CodeUnit, ...]
+) -> str | None:
+    """Check the direct method and its optional helpers against one parse of the module."""
     if not public_import._matches_lines([factory, method], text, text.count("\n") + 1):
-        return False
+        return None
     if not (parsed := public_import._module(text, factory.path)):
-        return False
+        return None
     tree, module, statements = parsed
     children = py_member_reads._child_scopes(module)
     definitions = py_member_reads._definitions(statements, module, children)
@@ -112,14 +115,14 @@ def _declares_receiver(text: str, factory: CodeUnit, method: CodeUnit, names: se
         or writes_attribute(public_import._import_scope(statements), _DISPATCH)
         or writes_attribute((n for n in ast.walk(tree) if _targets_class(n, owner)), _DISPATCH)
     ):
-        return False
+        return None
     cls = classes[0]
     if owner not in definitions and (
         binding_counts(statements)[owner] != 2
         or owner in py_member_reads._global_rebindings(children)
         or not _wraps_class(tree, cls, definitions, member)
     ):
-        return False
+        return None
     scope = py_member_reads._binding_nodes(ast.Module(body=cls.body, type_ignores=[]))
     counts = binding_counts(n for n in scope if not isinstance(n, ast.arg))
     constructors = [
@@ -127,14 +130,43 @@ def _declares_receiver(text: str, factory: CodeUnit, method: CodeUnit, names: se
         for n in cls.body
         if isinstance(n, ast.FunctionDef) and n.name == "__init__" and not n.decorator_list
     ]
+    if (
+        cls.decorator_list
+        or cls.bases
+        or cls.keywords
+        or any(isinstance(n, (ast.Global, ast.Return)) for n in scope)
+        or counts[member] != 1
+        or not _declares(cls.body, method)
+        or any(counts[name] for name in _DISPATCH - {"__init__"})
+        or counts["__init__"] != len(constructors)
+        or len(constructors) > 1
+        or any(public_import._changes_receiver(n) for n in ast.walk(cls))
+    ):
+        return None
+    if support and _declares_composite(text, factory.path, support, tree, statements, definitions):
+        return support[-1].symbol
+    return method.symbol
+
+
+def _declares_composite(
+    text: str,
+    path: str,
+    support: tuple[CodeUnit, ...],
+    tree: ast.Module,
+    statements: list[ast.AST],
+    definitions: frozenset[str],
+) -> bool:
+    """Check both ends of the optional composition before returning the call method."""
+    if len(support) != 2 or any(u.path != path or u.namespace for u in support):
+        return False
+    name, owner = (u.symbol.split("::")[1] for u in support)
     return (
-        not (cls.decorator_list or cls.bases or cls.keywords)
-        and not any(isinstance(n, (ast.Global, ast.Return)) for n in scope)
-        and counts[member] == 1
-        and _declares(cls.body, method)
-        and not any(counts[name] for name in _DISPATCH - {"__init__"})
-        and counts["__init__"] == len(constructors) <= 1
-        and not any(public_import._changes_receiver(n) for n in ast.walk(cls))
+        {name, owner} <= definitions
+        and not public_import._changes_export(
+            tree, {name, owner}, bindings=statements, related=True
+        )
+        and not callable_factory._replaces_call(tree, {owner})
+        and all(callable_factory._declares({path: tree}, u, text) for u in support)
     )
 
 
@@ -147,8 +179,9 @@ async def binds_factory(
     unit: CodeUnit,
     helper: CodeUnit | None,
     method: CodeUnit,
-) -> bool:
-    """Follow the public export and any forwarding import in one bounded lookup."""
+    support: tuple[CodeUnit, ...],
+) -> str | None:
+    """Return the last verified method in the chain from one bounded lookup."""
     factory = helper or unit
     related = public_import._Related(unit.symbol, "", (helper,)) if helper else None
     plan = public_import._plan((owner, bare_name(unit.symbol)), [unit], related=related)
@@ -161,10 +194,10 @@ async def binds_factory(
         or not public_import._MODULE.fullmatch(factory.path)
         or factory.path.endswith("/__init__.py")
     ):
-        return False
+        return None
     modules = {unit.path, factory.path}
     if (plan.shadows & modules) - {unit.path}:
-        return False
+        return None
     names = {plan.name, bare_name(factory.symbol), *method.symbol.split("::")[1:]}
 
     def match(texts: dict[str, str]) -> str | None:
@@ -185,9 +218,7 @@ async def binds_factory(
             )
             if not spec or first_present_candidate(unit.path, spec, set(texts)) != factory.path:
                 return None
-        if not _declares_receiver(texts[factory.path], factory, method, names):
-            return None
-        return unit.symbol
+        return _verified_method(texts[factory.path], factory, method, names, support)
 
     sources = public_import.RankedSources(plan.packages, modules, plan.shadows, match)
-    return await public_import._ranked_export(repo, org, ns, st, sources) == unit.symbol
+    return await public_import._ranked_export(repo, org, ns, st, sources)

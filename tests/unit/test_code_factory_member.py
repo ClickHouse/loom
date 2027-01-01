@@ -150,7 +150,20 @@ async def test_a_later_import_cannot_prove_the_owner_of_a_split_export(header: s
 
 @pytest.mark.parametrize(
     "case",
-    ["match", "different", "changed", "missing", "other_module", "replaced", "changed_helper"],
+    [
+        "match",
+        "different",
+        "changed",
+        "missing",
+        "other_module",
+        "replaced",
+        "changed_helper",
+        "support_stale_factory",
+        "support_stale_call",
+        "support_replaced_factory",
+        "support_replaced_class",
+        "support_replaced_call",
+    ],
 )
 async def test_a_sibling_package_needs_the_export_and_factory_at_one_revision(
     monkeypatch: pytest.MonkeyPatch, case: str
@@ -190,6 +203,16 @@ async def test_a_sibling_package_needs_the_export_and_factory_at_one_revision(
         files[rows[2].path] = files[rows[2].path].replace(b"return Setting(", b"return Other(")
     if case == "replaced":
         files[rows[2].path] += b"Setting.check = replacement\n"
+    if case == "support_stale_factory":
+        rows[6].body = rows[6].body.replace("Check(fns)", "Check([])")
+    if case == "support_stale_call":
+        rows[7].body = rows[7].body.replace("fn(value)", "raise TypeError")
+    if case == "support_replaced_factory":
+        files[rows[2].path] += b"compose = other\n"
+    if case == "support_replaced_class":
+        files[rows[2].path] += b"Check = other\n"
+    if case == "support_replaced_call":
+        files[rows[2].path] += b"Check.__call__ = other\n"
     head = "c" * 40
     index: Any = SimpleNamespace(
         get_state=AsyncMock(return_value=head),
@@ -231,7 +254,10 @@ async def test_a_sibling_package_needs_the_export_and_factory_at_one_revision(
         allow_forwarded=True,
     )
     index.file_rows_for_paths.assert_awaited_once()
-    assert ranked == ([rows[0], *rows[5:], *rows[1:5]] if case == "match" else rows)
+    if case.startswith("support_"):
+        assert ranked == [rows[0], rows[5], *rows[1:5], *rows[6:]]
+    else:
+        assert ranked == ([rows[0], *rows[5:], *rows[1:5]] if case == "match" else rows)
 
 
 @pytest.mark.parametrize(
@@ -267,7 +293,12 @@ async def test_a_split_initializer_is_checked_once_in_source_order(
 
 @pytest.mark.parametrize(
     "statement,replaced",
-    [("Setting.flag = True", False), ("Setting.check = other", True), ("Setting = other", True)],
+    [
+        ("Setting.flag = True", False),
+        ("Setting.check = other", True),
+        ("Setting = other", True),
+        ("option = other", True),
+    ],
 )
 async def test_a_module_write_can_replace_a_factory_method(statement: str, replaced: bool) -> None:
     path = "src/forms/api.py"
@@ -300,6 +331,23 @@ async def test_a_module_write_can_replace_a_factory_method(statement: str, repla
     assert (placed is rows) == replaced
     if not replaced:
         assert placed[1].symbol.endswith("::Setting::check")
+
+
+@pytest.mark.parametrize("name", ["option", "build", "compose", "Check", "Check.__call__"])
+@pytest.mark.parametrize("discarded", [False, True])
+async def test_only_the_part_of_a_factory_chain_that_survives_a_module_write_can_move(
+    name: str, discarded: bool
+) -> None:
+    rows, hidden = _rows()
+    module = "api" if name == "option" else "model"
+    change = _row("", 63, f"{name} = replacement", module=module)
+    change.symbol, change.kind = "", "other"
+    (hidden if discarded else rows).append(change)
+    result = await _place(rows, hidden)
+    if name in {"option", "build"}:
+        assert result is rows
+    else:
+        assert result == [rows[0], rows[5], *rows[1:5], *rows[6:]]
 
 
 async def test_nested_arguments_can_belong_to_a_direct_factory_call() -> None:
@@ -379,6 +427,7 @@ async def test_only_the_assigned_object_can_supply_a_decorator(query: str) -> No
         "test",
         "method_owner",
         "overloaded",
+        "replaced_in_factory",
     ],
 )
 async def test_a_partial_or_ambiguous_return_path_keeps_the_original_order(case: str) -> None:
@@ -419,4 +468,8 @@ async def test_a_partial_or_ambiguous_return_path_keeps_the_original_order(case:
         rows[5].symbol = "src.forms.model::Unrelated::check"
     if case == "overloaded":
         rows.append(_row("Setting::check#2", 60, rows[5].body))
+    if case == "replaced_in_factory":
+        rows[2] = _row(
+            "build", 10, "def build(check):\n    Setting.check = other\n    return Setting(check)"
+        )
     assert await _place(rows, hidden) is rows

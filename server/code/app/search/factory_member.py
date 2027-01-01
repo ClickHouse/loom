@@ -24,7 +24,9 @@ from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.symbol_body import python_function, retained_source_lines
 from server.code.domain.units import CodeUnit
 
-VerifyFactory = Callable[[str, CodeUnit, CodeUnit | None, CodeUnit], Awaitable[bool]]
+VerifyFactory = Callable[
+    [str, CodeUnit, CodeUnit | None, CodeUnit, tuple[CodeUnit, ...]], Awaitable[str | None]
+]
 
 _DECORATOR = re.compile(r"(?<![\w.])@(\w+)\.(\w+)\b(?!\s*(?:\(|\.\w))")
 _CALL = re.compile(r"\s*(\w+)\.(\w+)\s*\(")
@@ -173,7 +175,7 @@ def _function(unit: CodeUnit, hidden: list[CodeUnit]) -> ast.FunctionDef | None:
     return _parse(joined) if (joined := _joined(unit, hidden)) else None
 
 
-def _creates(fn: ast.FunctionDef) -> str:
+def _creates(fn: ast.FunctionDef, member: str) -> str:
     last = fn.body[-1]
     if (
         isinstance(last, ast.Return)
@@ -181,6 +183,9 @@ def _creates(fn: ast.FunctionDef) -> str:
         and isinstance(last.value.func, ast.Name)
         and sum(isinstance(x, ast.Return) for x in ast.walk(fn)) == 1
         and not binding_counts(ast.walk(fn))[last.value.func.id]
+        and not writes_attribute(
+            ast.walk(fn), {member, "__new__", "__init__", "__getattribute__", "__setattr__"}
+        )
     ):
         return last.value.func.id
     return ""
@@ -292,6 +297,45 @@ def _available(
     return True
 
 
+def _rebound(unit: CodeUnit, evidence: list[CodeUnit]) -> bool:
+    name = bare_name(unit.symbol)
+    return any(u.path == unit.path and _replaced(u, {name: {}}, {name}) for u in evidence)
+
+
+def _composition(
+    ranked: list[CodeUnit],
+    hidden: list[CodeUnit],
+    index: int,
+    calls: set[str],
+    helper: int | None,
+) -> tuple[int, ...] | None:
+    """A cycle contradicts the receiver. Missing support still leaves the decorator."""
+    if len(calls) != 1:
+        return ()
+    path = ranked[index].path
+    folder = path.rpartition("/")[0]
+    compose = _one(ranked, folder, next(iter(calls)))
+    if compose is None or ranked[compose].path != path:
+        return ()
+    if compose in (0, helper):
+        return None
+    fn = _function(ranked[compose], hidden)
+    if not fn or not (cls := _creates(fn, "__call__")):
+        return ()
+    call = _one(ranked, folder, f"{cls}::__call__")
+    if call == index:
+        return None
+    if (
+        call is None
+        or ranked[call].path != path
+        or not _function(ranked[call], hidden)
+        or _rebound(ranked[compose], [*ranked, *hidden])
+        or not _available(ranked[call], ranked, hidden, check_module=True)
+    ):
+        return ()
+    return compose, call
+
+
 async def select_decorator(
     ranked: list[CodeUnit],
     query: str,
@@ -309,13 +353,15 @@ async def select_decorator(
         or _one(ranked, folder, factory) != 0
         or not (definition := _joined(root, hidden))
         or not (fn := _parse(definition))
-        or not (made := _creates(fn))
+        or not (made := _creates(fn, member))
     ):
         return ()
     parent, sep, owner = folder.rpartition("/")
     entry = f"{parent}{sep}{package}/__init__.py"
     evidence = [*ranked, *hidden]
-    if package == owner and not _imports(evidence, entry, root.path, factory):
+    if package == owner and (
+        not _imports(evidence, entry, root.path, factory) or _rebound(root, evidence)
+    ):
         return ()
     source = root
     forwarded = None
@@ -326,9 +372,10 @@ async def select_decorator(
         if not helper or not _imports(evidence, root.path, source.path, made):
             return ()
         if (
-            not (forwarded := _joined(source, hidden))
+            (package == owner and _rebound(source, evidence))
+            or not (forwarded := _joined(source, hidden))
             or not (fn := _parse(forwarded))
-            or not (made := _creates(fn))
+            or not (made := _creates(fn, member))
         ):
             return ()
     # Apply the filename prior to the proposed source. A wrapper that
@@ -347,29 +394,19 @@ async def select_decorator(
     calls = _storage(fn)
     if calls is None:
         return ()
+    support = _composition(ranked, hidden, index, calls, helper)
+    if support is None:
+        return ()
     # A split import can omit the package name. Only the indexed export
     # chain can establish that a different package binds this factory.
-    if package != owner and (
-        not verify or not await verify(package, definition, forwarded, method)
-    ):
-        return ()
-    if len(calls) == 1:
-        compose = _one(ranked, folder, calls.pop())
-        if compose is not None and compose in {0, helper}:
+    if package != owner:
+        if not verify:
             return ()
-        if (
-            compose is not None
-            and ranked[compose].path == source.path
-            and (fn := _function(ranked[compose], hidden))
-        ):
-            cls = _creates(fn)
-            call = _one(ranked, folder, f"{cls}::__call__") if cls else None
-            if call == index:
-                return ()
-            if (
-                call is not None
-                and ranked[call].path == source.path
-                and _function(ranked[call], hidden)
-            ):
-                return index, compose, call
-    return (index,)
+        last = await verify(
+            package, definition, forwarded, method, tuple(ranked[i] for i in support)
+        )
+        if not last:
+            return ()
+        if last == method.symbol:
+            return (index,)
+    return index, *support
