@@ -408,10 +408,12 @@ class CuratorPassedOver(BaseModel):
     memory_id: str
     # The proposal's key; "" for `not_pending`.
     memory_key: str = ""
-    # The first that holds: `not_pending` (no pending proposal of this namespace has the
-    # id), `sensitive` (marked `high`, or its text reads as sensitive), `scoped` (filed
-    # under a user or a session), `no_text` (its value is empty), `has_opinion` (an
-    # opinion on this text at the guide's revision is stored).
+    # The first that holds: `not_pending` (no pending proposal of this namespace that the
+    # caller reads has the id), `labelled` (the proposal is stored under a label, in the
+    # derived shadow, which the curator's worker never reads), `sensitive` (marked `high`,
+    # or its text reads as sensitive), `scoped` (filed under a user or a session),
+    # `no_text` (its value is empty), `has_opinion` (an opinion on this text at the
+    # guide's revision is stored).
     code: str
     # The words for `code`, the same on every surface.
     title: str

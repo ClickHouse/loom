@@ -19,6 +19,7 @@ from fastapi import HTTPException
 
 from server.auth import machines
 from server.auth.context import caller_in, current_auth
+from server.auth.fail_closed import private_answer
 from server.code.app.member_writes import assert_own_row
 from server.core import (
     audit_label,
@@ -41,7 +42,7 @@ from server.core.ch import (
     query_step_tag,
 )
 from server.core.datetimes import naive_utc_now
-from server.core.diagnostics import log_apart, private_work
+from server.core.diagnostics import log_apart
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -3547,7 +3548,8 @@ async def _memory_get_by_id_at(
         return missing()
     # A per-item decision's key is read as private work until its item's list admits the
     # caller, so a refused one answers as an id nobody holds, its `Server-Timing` included.
-    with private_work() if collection else nullcontext():
+    # A label condition that could not verify still marks the request's ledger row.
+    with private_answer(bool(collection)):
         key = await past_time.key_of_id(input.org, namespace, memory_id, live=live)
     if key is None:
         return missing()
@@ -3705,7 +3707,8 @@ async def handle_memory_get_by_id(
         return _not_served() if in_namespace is None else MemoryGetByIdOutput(found=False)
     # A per-item decision's row is read as private work until its item's list admits the
     # caller, so a refused one answers as an id nobody holds, its `Server-Timing` included.
-    with private_work() if collection else nullcontext():
+    # A label condition that could not verify still marks the request's ledger row.
+    with private_answer(bool(collection)):
         row = await memory_repo.get_by_id(
             input.memory_id,
             org=input.org,

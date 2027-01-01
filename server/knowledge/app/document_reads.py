@@ -40,7 +40,6 @@ from server.core.cursors import (
     encode_cursor,
 )
 from server.core.datetimes import parse_iso_aware, to_naive_utc_second
-from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     CursorOrderChangedError,
@@ -608,13 +607,13 @@ class CheckedList:
 
     async def ordinary(self) -> KnowledgeListOutput:
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with fail_closed.private_answer(self.marked):
                 return self._fallback()
 
     async def current(self) -> KnowledgeListOutput:
         """Return the renewed page or one complete ordinary page with its own cursor."""
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with fail_closed.private_answer(self.marked):
                 if self._failed:
                     raise LostCorpus()
                 if self.proofs is not None:
@@ -707,7 +706,7 @@ async def run_checked_list(
         selection = replace(selection, drafts=partial(request.drafts.term, input.org))
     if request.rules is not None:
         selection = replace(selection, protected=request.protected_term)
-    with private_work() if plan.marked else nullcontext():
+    with fail_closed.private_answer(plan.marked):
         with own_write_reads():  # a document added a call ago
             ordinary, stale_cursor = await _ordinary_rows(request, selection, withheld)
             facts = await list_facts(
@@ -1126,20 +1125,25 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     chunks whose text the original hid are left out unless a person asked for them. The
     document is the one `knowledge.get` serves at the address, under the namespace or its
     derived shadow (`source_claims.served_document`), and its sections are those of its
-    chunks under the name it is stored under. The outline notes no row on the run's
-    record, so its record takes every set its label scopes admit (`run_reads`), those of
-    the document's marks included."""
+    chunks under the name it is stored under. Whether the namespace withholds the address
+    is judged by the document the request's label scope serves, with the request's store
+    figures held back first (`documents.judged_scope`): a withheld address answers before
+    the document read. The outline notes no row on the run's record, so its record takes
+    every set its label scopes admit (`run_reads`), those of the document's marks
+    included."""
     # served: hidden_text.served
     from server.knowledge.app import source_access, source_claims, source_documents
     from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
 
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
+    scope = await documents_repo.judged_scope(input.org, input.namespace)
     plan = await source_access.prepare(input.org, [input.namespace])
     doc = None
     # A withheld document is not read: the outline goes on as for an address that holds
     # nothing.
-    if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
+    if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri, scope=scope):
         doc = await source_claims.served_document(input.org, input.namespace, input.source_uri)
     if doc is not None:
         listed, anchors, marks = await asyncio.gather(
@@ -1347,12 +1351,13 @@ async def _current_answer(
     back by the target's scope and the org before any of them starts
     (`documents.judged_scope`). Until the row at the address is the one served, the marks
     read keeps its unverified checks, its `degraded` entries, its platform grants'
-    admissions, its audience cuts and its mark of a read of a mirror off the request, and
-    asks no source live (`_marks_apart`)."""
+    admissions, its audience cuts, its mark of a read of a mirror and what it notes for
+    the run's record of the reply's reads off the request, and asks no source live
+    (`_marks_apart`)."""
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
-    await documents_repo.judged_scope(input.org, input.namespace)
+    scope = await documents_repo.judged_scope(input.org, input.namespace)
     key = (input.namespace, input.source_uri)
     persons = keep is None or "discussion" in keep  # a discussion left out looks up no person
     # Beside the row's read: the namespace's own document is the usual answer.
@@ -1367,6 +1372,7 @@ async def _current_answer(
             input.source_uri,
             mine=input.draft == "mine",
             draft_id=input.draft_id,
+            scope=scope,
         )
     )
     # The plan is awaited first even when the own document is found: it may mark the call
@@ -2046,14 +2052,17 @@ class _MarksApart:
     cuts: dict[str, WithheldReason]  # the namespaces the request's audience cut
     mirrored: bool  # it read a mirror
     rechecks_due: bool  # a check left a copy unasked that it would have asked its source about
+    rows: request_work.RowsNoted  # what it noted for the run's record of the reply's reads
 
     def note(self) -> None:
         """Give the request what the read kept off it: its `degraded` entries, the mark of
         a check that could not verify (`fail_closed.note_answered_unverified`), the platform
         grants' admissions for the `namespace.platform_access` audit rows
         (`request_work.note_platform_access`), the audience's cuts, which decide the
-        request's `loom.read.audience` tick (`reach.note_withheld`), and the mark of a read
-        of a mirror (`request_work.mark_mirrored`)."""
+        request's `loom.read.audience` tick (`reach.note_withheld`), the mark of a read
+        of a mirror (`request_work.mark_mirrored`), and what it noted for the run's record
+        of the reply's reads (`request_work.note_rows`): the shadows its label scopes let
+        in, which the reply's names follow, and the rows it served beside the reply's."""
         degradations.restore(self.notes)
         if self.unverified:
             fail_closed.note_answered_unverified()
@@ -2063,6 +2072,7 @@ class _MarksApart:
             reach.note_withheld(name, reason)
         if self.mirrored:
             request_work.mark_mirrored()
+        request_work.note_rows(self.rows)
 
 
 async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
@@ -2074,8 +2084,11 @@ async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
     and an answer that serves another row, or none, drops it: a check that could not verify
     (`fail_closed.noting_unverified` apart), a `degraded` entry, `marks_unread` included
     (`degradations.scoped`), a platform grant's admission
-    (`request_work.platform_access_held`), an audience cut (`reach.withheld_held`) and the
-    mark of a read of a mirror its item checks make (`request_work.mirror_marks_held`). It
+    (`request_work.platform_access_held`), an audience cut (`reach.withheld_held`), the
+    mark of a read of a mirror its item checks make (`request_work.mirror_marks_held`), and
+    what it notes for the run's record of the reply's reads (`request_work.rows_apart`):
+    the shadows its label scopes let in (`request_work.note_admitted`) and the rows it
+    serves beside the reply's. It
     builds its label scopes, gate checks and item loads in memos of its own
     (`context.request_memos_apart`): a build notes an unverified check only when it runs,
     and one inside the read keeps its audience cuts off the scope, so a later read of the
@@ -2095,9 +2108,12 @@ async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
         reach.withheld_held() as cuts,
         request_work.mirror_marks_held() as mirrors,
         permission_recheck.deferring() as rechecks,
+        request_work.rows_apart() as rows,
     ):
         page, unverified = await fail_closed.noting_unverified(_read_marks(org, stored), apart=True)
-    return _MarksApart(page, unverified, notes, admissions, cuts, mirrors.marked, rechecks.due)
+    return _MarksApart(
+        page, unverified, notes, admissions, cuts, mirrors.marked, rechecks.due, rows
+    )
 
 
 async def _page_marks(
@@ -2337,11 +2353,15 @@ async def stored_apart(input: KnowledgeGetInput) -> bool:
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound or a
-    document of a native source withheld past its deletion bound, which is not read."""
+    document of a native source withheld past its deletion bound, which is not read. The
+    withhold is judged by the document the request's label scope serves, with the
+    request's store figures held back first (`documents.judged_scope`)."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
+    from server.knowledge.store import documents as documents_repo
 
-    if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
+    scope = await documents_repo.judged_scope(input.org, input.namespace)
+    if await copy_freshness.hidden(input.org, input.namespace, input.source_uri, scope=scope):
         return None
     # A get right after an add must see it. The keyed reads are the ones writes share, so
     # the label condition is applied to the rows they return: the newest the request
@@ -2368,22 +2388,23 @@ async def readable_heads(
     read each time, without their text, uncounted in the request, as a request's every
     read of a shadow through `documents._newest` is. Of the sets that carry items, the scope
     checks those the shadow's heads carry alone, and reads by id those of them the
-    shadow's loaded copy lacks (`namespace_labels.citing`). Raises `StampsUnread` when
-    what the namespace withholds could not be read (`copy_freshness.served` with
-    `strict`), `LabelStateUnavailable` when that scope could not be read whole or a
-    mirror's check could not be read, so a document the caller may read is never answered
-    as missing, and `LabelSetsPastBound` when the sets of heads the writer's entries admit
-    are past a bound of that scope. The target's heads are read counted, whatever label
-    columns they carry, and judged by a scope built from what the read found, so in an
-    org that may hold a labelled row the request holds its store figures back before the
-    read (`request_work.withhold_store_parts_in`)."""
+    shadow's loaded copy lacks (`namespace_labels.citing`). What the namespace withholds
+    is judged as `knowledge.get` judges it (`_served_as_get`). Raises `StampsUnread` when
+    what the namespace withholds could not be read (`copy_freshness.kept` with `strict`),
+    `LabelStateUnavailable` when that scope could not be read whole or a mirror's check
+    could not be read, so a document the caller may read is never answered as missing, and
+    `LabelSetsPastBound` when the sets of heads the writer's entries admit are past a bound
+    of that scope. The target's heads are read counted, whatever label columns they
+    carry, and judged by a scope built from what the read found, so in an org that may
+    hold a labelled row the request holds its store figures back before the read
+    (`request_work.withhold_store_parts_in`)."""
     # not served: the label reads the rows' namespace and label columns
     from server.auth import namespace_labels
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
     await request_work.withhold_store_parts_in(org)
-    served = await copy_freshness.served(org, namespace, source_uris, strict=True)
+    served = await _served_as_get(org, namespace, source_uris)
     shadow = None if naming.is_reserved_name(namespace) else naming.shadow_of(namespace)
     read = await asyncio.gather(
         documents_repo.head_reach(org, namespace, served),
@@ -2403,6 +2424,23 @@ async def readable_heads(
         if plan.marked:
             found.update(await _admitted_copy_heads(plan, namespace, missing))
     return list(found.values())
+
+
+async def _served_as_get(org: str, namespace: str, source_uris: Sequence[str]) -> list[str]:
+    """`source_uris` less those a read of `namespace` withholds, as `copy_freshness.served`
+    with `strict` leaves them out and judged as `knowledge.get` judges them: the request's
+    label scope of the target is built only where a native withhold reads the tags, so a
+    write that cites a document of a namespace with none builds no scope beside its own."""
+    from server.knowledge.store import documents as documents_repo
+
+    uris = list(source_uris)
+    if not uris:
+        return []
+    held = await copy_freshness.withheld_for(org, [(namespace, uri) for uri in uris])
+    scope = None
+    if held.needs_tags(namespace):
+        scope = await documents_repo.judged_scope(org, namespace)
+    return await copy_freshness.kept(held, org, namespace, uris, strict=True, scope=scope)
 
 
 async def _admitted_copy_heads(
@@ -2900,12 +2938,15 @@ async def served_chunks(
     a hidden-text reason is led by its label for the model. Empty for a document chunked
     under another model, until `loom rechunk`, and for a copy of an assigned source nobody
     verified within the bound or a document of a native source withheld past its deletion
-    bound."""
+    bound, judged by the document the request's label scope serves, with the request's
+    store figures held back first (`documents.judged_scope`)."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
 
-    if await copy_freshness.hidden(org, namespace, source_uri):
+    scope = await documents_repo.judged_scope(org, namespace)
+    if await copy_freshness.hidden(org, namespace, source_uri, scope=scope):
         return [], 0
 
     served, listed = await gather_pair_or_cancel(

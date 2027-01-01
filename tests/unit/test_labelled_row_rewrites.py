@@ -139,7 +139,9 @@ ORG, NS, SHADOW = "acme", "c", "c~derived"
 OLD, NEW, UP = "deploy/old", "deploy/new", "assumption/freeze"
 # A person, by the login handle a row kept for them is stored under.
 X = "x"
-DECLASSIFIED = ("hr#3:declassified",)
+# A removal entry at the incarnation the store answers for `hr` (none read: 0), so the
+# write's fence finds it current (`labels._fenced`).
+DECLASSIFIED = ("hr#0:declassified",)
 LABELLED = LabelSet(("r1#0",), DECLASSIFIED, "bot", "agent")
 HIDDEN = LabelSet(("r2#0",), (), "bot", "agent")
 # Labels of removals alone and of a run alone: a row of either is stored in the target.

@@ -46,7 +46,15 @@ from server.core.errors import (
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text, sha256_text
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.naming import is_mirror_name, is_shadow, key_names, target_of, target_sql
+from server.core.listed_names import quoted_names
+from server.core.naming import (
+    is_mirror_name,
+    is_shadow,
+    key_names,
+    shadow_name_sql,
+    target_of,
+    target_sql,
+)
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -613,7 +621,8 @@ async def tags_of(
     that holds addresses alone leaves out what a statement leaves out. An address with no
     row is absent. One statement for each list of addresses a parameter carries, which
     takes every row whatever label columns it carries: its caller holds the request's store
-    figures back first (`copy_freshness.kept`)."""
+    figures back first (`copy_freshness.kept`). A reader that serves an address only a head
+    its label scope admits reads `served_tags`."""
     client = ch or _default_client()
     out: dict[str, list[str]] = {}
     for part in ch_params.chunks(sorted(set(source_uris))):
@@ -625,6 +634,120 @@ async def tags_of(
         )
         out.update((str(r["source_uri"]), list(r["tags"] or ())) for r in rows)
     return out
+
+
+async def served_tags(
+    org: str,
+    scope: label_scope.LabelScope,
+    source_uris: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """{address: tags} of `source_uris` under `scope`, a request's label scope of one
+    target (any other raises `ValueError`): every tag of the versions, a deleted one
+    included, of the names at each address that decide whether a read under that scope
+    withholds the document it serves. The first is the name whose head the read serves,
+    as `source_claims.served_document` picks it: of the target and the derived shadows
+    the scope reads, the name whose head (`FINAL`) the condition admits, a live head
+    before a deleted one, then the newest, then the target's. The second is the target,
+    whenever the condition admits its head, a deleted one included: a document a labelled
+    revision moved into the shadow is still the target's document. A name whose head the
+    scope hides gives none of its versions a say. The target's tags are every version's,
+    an older one the scope hides included, as `tags_of` takes them; a shadow's are those
+    of the versions the condition admits: a version there it hides, of a label set the
+    caller does not read or carrying a removal they do not hold, is never served to them.
+    The heads judged are those ClickHouse holds, as the statements that leave held
+    addresses out read them, and under the Postgres authority the authority's heads as
+    well (`_said_by_authority`): a name either gives a say has one, and each head the
+    authority's judgement picks adds its own tags. So a revision committed but not
+    published yet withholds what its own tags and the versions ClickHouse holds of the
+    names it gives a say withhold, and what the head it replaces withholds. An address
+    with no head the scope admits is absent. One statement for each list of addresses a
+    parameter carries; it reads every row of the scope's names in its range twice, hidden
+    ones included, and under the Postgres authority each name's heads are read before it."""
+    if scope.targets is None or len(scope.targets) != 1:
+        shown = "every name" if scope.targets is None else quoted_names(scope.targets)
+        raise ValueError(f"served_tags reads one target's names, not {shown or 'other names'}")
+    from server.core import pg
+
+    client = ch or _default_client()
+    uris = sorted(set(source_uris))
+    target_name = scope.targets[0]
+    said: dict[str, set[str]] = {}
+    out: dict[str, list[str]] = {}
+    if pg.enabled():
+        said, out = await _said_by_authority(org, scope, target_name, uris, ch)
+    target = f"NOT {shadow_name_sql()}"
+    for part in ch_params.chunks(uris):
+        params: dict[str, Any] = {"org": org, "uris": part, "limit": len(part)}
+        names = label_scope.namespaces_sql(scope, params)
+        # The scope's names alone, whatever label columns a row carries: every version of
+        # the target counts, hidden ones included.
+        keys = label_scope.key_sql(scope, params)
+        params["pairs"] = len(part) * len(params[label_scope.names_param()])
+        # Each name's head is judged after FINAL resolves it: the name served (the
+        # target's on a tie, as `served_document` picks), and the target when admitted.
+        # The outer read takes every version of the target there and the versions of a
+        # shadow the condition admits, by name, marking those of the names judged here;
+        # the loop below keeps those and the names the authority's heads judge.
+        rows = await client.query_all(
+            "SELECT source_uri, namespace, groupUniqArrayArray(tags) AS tags,"
+            " (namespace, source_uri) IN (SELECT"
+            " arrayJoin(judged) AS judged_name, source_uri FROM (SELECT source_uri,"
+            " arrayDistinct(arrayPushFront(groupArrayIf(namespace, "
+            f"{target}), argMax(namespace, (superseded_at IS NULL, version, {target}))))"
+            " AS judged FROM loom.documents FINAL WHERE org = {org:String}"
+            f" AND {names} AND source_uri IN {{uris:Array(String)}}"
+            " GROUP BY source_uri LIMIT {limit:UInt32})) AS has_say FROM loom.documents"
+            f" WHERE org = {{org:String}} AND {keys} AND source_uri IN {{uris:Array(String)}}"
+            f" AND ({target} OR {names}) GROUP BY source_uri, namespace LIMIT {{pairs:UInt32}}",
+            params=params,
+        )
+        for r in rows:
+            uri = str(r["source_uri"])
+            if r["has_say"] or uri in said.get(str(r["namespace"]), ()):
+                out[uri] = list(dict.fromkeys([*out.get(uri, ()), *(r["tags"] or ())]))
+    return out
+
+
+async def _said_by_authority(
+    org: str,
+    scope: label_scope.LabelScope,
+    target: str,
+    source_uris: list[str],
+    ch: _CHClient | None,
+) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
+    """Under the Postgres authority, {name: addresses}: at each of `source_uris`, the name
+    whose head a read under `scope`, the request's scope of `target`, serves, and the
+    target whenever the scope admits its head, judged by the heads the authority answers
+    (`head_columns`, a deleted one included) as `served_tags` judges ClickHouse's; and
+    {address: tags} of the heads so picked. A head committed but not published yet is
+    one of them, so it can give its name a say that ClickHouse's head does not, and its
+    tags are in no ClickHouse row yet. The shadow's read runs uncounted in the request
+    (`_newest`); the target's is counted, after its caller held the request's store
+    figures back."""
+    names = (target, *label_scope.reads_shadows(scope, [target]))
+    columns = (*_HEAD_REACH, "tags")
+    found = await asyncio.gather(
+        *(head_columns(org, name, source_uris, columns, deleted=True, ch=ch) for name in names)
+    )
+    said: dict[str, set[str]] = {}
+    tags: dict[str, list[str]] = {}
+    for uri in source_uris:
+        admitted = {
+            name: heads[uri]
+            for name, heads in zip(names, found, strict=True)
+            if uri in heads and label_scope.admits(heads[uri], scope)
+        }
+        ranked = sorted(
+            admitted.items(),
+            key=lambda h: (h[1].get("superseded_at") is None, int(h[1]["version"]), h[0] == target),
+        )
+        if ranked:
+            for name in {ranked[-1][0], target} & admitted.keys():
+                said.setdefault(name, set()).add(uri)
+                tags.setdefault(uri, []).extend(admitted[name].get("tags") or ())
+    return said, {uri: list(dict.fromkeys(t)) for uri, t in tags.items()}
 
 
 def held_addresses_sql(
