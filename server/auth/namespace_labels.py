@@ -1026,13 +1026,12 @@ async def principal_scope(
 
 
 def principal_loader(principals: Sequence[AuthorizationClaims]) -> label_scope.Loader:
-    """`principal_scope` over any targets, as `label_scope.judged_as` binds it for a write
-    that runs in no request: the targets' own rows less each one that carries an entry
-    whose rule lapsed and whose namespace the gate admits none of `principals` to when the
-    scope loads, every row that carries one while the org's removals are unread or past
-    their bound, and no shadow row. With no principal it holds no lapsed entry: it reads
-    the rows every reader of the targets reads. Each scope loads once a loader, as a
-    request's memo keeps it."""
+    """`principal_scope` over any targets: the targets' own rows less each one that carries
+    an entry whose rule lapsed and whose namespace the gate admits none of `principals` to
+    when the scope loads, every row that carries one while the org's removals are unread
+    or past their bound, and no shadow row. With no principal it holds no lapsed entry: it
+    reads the rows every reader of the targets reads (`unattended_loader`). Each scope
+    loads once a loader, as a request's memo keeps it."""
     memo: dict[tuple[str, tuple[str, ...] | None], LabelScope] = {}
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -1053,6 +1052,19 @@ def principal_loader(principals: Sequence[AuthorizationClaims]) -> label_scope.L
         return found
 
     return load
+
+
+def unattended_loader() -> label_scope.Loader | None:
+    """The loader a write that runs in no request binds (`label_scope.judged_as`): the
+    queue's replay of a deferred `memory.set_from_messages` and the observe worker's
+    extraction. It is the scope of no principal (`principal_loader`), whoever asked for
+    the write: the rows every reader of the namespace reads, so such a write is judged
+    beside, and supersedes, no row whose removal lapsed, and while the removals are unread
+    no row that carries one. No stored identity decides it, so none can widen it. None
+    with auth off, where every caller reads every row."""
+    if not settings.auth_actually_required():
+        return None
+    return principal_loader(())
 
 
 def _gate(auth: AuthInfo, org: str) -> Callable[[str], Awaitable[bool | None]]:

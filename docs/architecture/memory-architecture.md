@@ -1053,12 +1053,11 @@ as missing: the write neither retires it nor flags it beside its own row, owes n
 against it, and no `memory.auto_supersede` or `memory.auto_supersede_refused` record names
 it. So the write's status, a batch's `conflicted` keys and the request's store figures are
 those of a key that never held it, and the row stays live for the readers who hold its
-removal ([labels](labels.md#reading-labelled-rows)). A write such as the extraction queue's
-replay of a deferred `memory.set_from_messages` or the observe worker's extraction runs
-with no caller bound, so it judges same-key supersession over every row of the key, as its
-conflict check does. A deferred extraction can therefore still retire or flag a row its
-enqueuer's labels hide, and the enqueuer then reads its own row as `conflicted`: the replay
-does not carry the enqueuer's label holdings.
+removal ([labels](labels.md#reading-labelled-rows)). The extraction queue's replay of a
+deferred `memory.set_from_messages` and the observe worker's extraction run in no request
+and read in the scope of no principal ([deferred and ambient
+extraction](#deferred-and-ambient-extraction)): their same-key supersession leaves out
+every row whose removal lapsed, whoever asked for the write, a holder of the entry too.
 
 ### Standing of a retiring row
 
@@ -1894,28 +1893,21 @@ Sent to the queue while an earlier window its caller queued for the session stil
 there, it answers 503 `OVERLOADED` (`windows_queued`) before anything is stored, so its
 facts land after that window's ([drawn from restricted items](../features/memory/extraction.md#drawn-from-restricted-items)).
 
-The queue's replay and `observe_extract` run in no request. Every read of the handler that
-takes the request's label scope, the conflict check's, the batch's read of its keys'
-versions (`labels.key_pairs`) and same-key supersession's among them, takes the scope the
-replay binds (`label_scope.judged_as`, `server/auth/deferred_reader.py`), also in the
-workers process, which installs no label loader. The queue's replay is judged in the
-[label scope](labels.md#reading-labelled-rows) of the token that queued the request, as a
-write in a request is judged in its caller's. A queued request keeps that token's claims,
-all but the verifier's identity (signing authority), in the request (`enqueuer_claims`),
-so under the Postgres authority a done job's cleared request takes them with its
-transcript. `memory.extraction_retry_mine` stores the claims of the token that retries in
-their place. The replay reads the org's removal entries and asks the gate with those
-claims when it runs, while the token would still be admitted: not expired or revoked, its
-person still provisioned and its consent still held (`jwt.refusal_now`,
-`jwt.check_admitted`). So a grant or removal revoked after the enqueue applies at the
-replay. A request that kept no claims (one an older build queued, one an end user's token
-made, which is judged only at its request, or one whose audience narrowed what it read,
-which the replay does not bind), a token refused or unjudgeable when the replay runs, and
-every `observe_extract` replay, whose observations name their writer but keep no token,
-are judged as no principal: only the rows every reader of the namespace reads, and while
-the removals are unread no row that carries one. So a replay retires, flags and names no
-row its asker's labels hide. With auth off every caller reads every row, and so does the
-replay.
+The queue's replay and `observe_extract` run in no request and are judged in the
+[label scope](labels.md#reading-labelled-rows) of no principal, whoever asked for the
+write (`label_scope.judged_as`, `namespace_labels.unattended_loader`), also in the workers
+process, which installs no label loader. Every read of the handler that takes the
+request's label scope, the conflict check's, the existing memories the extractor is shown,
+the batch's read of its keys' versions (`labels.key_pairs`) and same-key supersession's
+among them, reads only the rows every reader of the namespace reads, and while the
+removals are unread no row that carries one. So a replay retires, flags, supersedes and
+names no row whose removal lapsed. An enqueuer that holds such an entry gets no more from
+its queued write: the write is judged beside, and supersedes, only the rows every reader
+reads, and a fact over a key whose live version carries the entry is written alone under
+its label scope, where the holder's own request could send it with the batch. The queue
+stores no identity for the replay to read by: none can widen it, and a token expired,
+revoked or signed by a key the operator has since removed cannot matter. With auth off
+every caller reads every row, and so does the replay.
 
 An `observe.record` that requests `demote_after_capture` schedules one confidence
 change after `capture_demote_days` from receipt. The observation can arrive after

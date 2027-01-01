@@ -139,12 +139,6 @@ CAPTURE_ORIGIN_KEY = "capture_origin"
 # Whom the request's raw turns belong to (`session_owner()` at enqueue), so the replay
 # stamps the evidence rows as the inline call would; N-1's replay ignores the key.
 SESSION_OWNER_KEY = "session_owner"
-# The claims of the token that queued the request, or last retried it
-# (`deferred_reader.kept`), so the replay is judged in the label scope they read when it
-# runs; a request N-1 queued holds none, and its replay is judged as no principal. N-1's
-# replay ignores the key. Not among `_STAMPS`: a job keeps them in its request, so they
-# are cleared with the transcript when the job is done.
-ENQUEUER_CLAIMS_KEY = "enqueuer_claims"
 # The server's stamps on a stored request. Under the Postgres authority a job keeps them
 # beside the request, which alone is the caller's content and is cleared when the job
 # is done.
@@ -161,12 +155,9 @@ def payload_for(
     """Serialize a MemorySetFromMessagesInput for storage: the request minus
     `defer` (the replay must run inline), plus the enqueuing principal
     (`enqueued_by`, else the current request's `writer_actor()`), whom its raw
-    turns belong to (`session_owner()`), the request's resolved read `scope`,
-    the agent a filed rule is for (`rule_agent`, '' files nothing) and the claims
-    of the request's token (`deferred_reader.kept`), which its replay is judged by.
+    turns belong to (`session_owner()`), the request's resolved read `scope`
+    and the agent a filed rule is for (`rule_agent`, '' files nothing).
     Returns (json, messages, chars)."""
-    from server.auth import deferred_reader
-    from server.auth.context import current_auth
     from server.memory.app.provenance import capture_origin, session_owner, writer_actor
 
     data = input.model_dump(mode="json", exclude={"defer"})
@@ -181,8 +172,6 @@ def payload_for(
         data[SESSION_OWNER_KEY] = owner
     data[RULE_AGENT_KEY] = rule_agent
     data[READ_SCOPE_KEY] = stored_read_scope(scope)
-    if (claims := deferred_reader.kept(current_auth())) is not None:
-        data[ENQUEUER_CLAIMS_KEY] = claims
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")), len(msgs), chars
 
 
@@ -1264,16 +1253,6 @@ class Requeued(NamedTuple):
 
 # Names the retry's mutation in system.mutations, so a repeated retry finds it.
 _RETRY_TAG = "extraction_retry"
-# A retried payload with the retrying token's claims (`{claims:String}`, the object
-# `{"enqueuer_claims": ...}`, null for none) in place of those it kept. The key is set to
-# null first: a JSON merge patch merges an object into the one it replaces, which would keep
-# a claim the new set lacks. A payload that is not JSON stays as it is: the mutation would
-# fail on it, and so would its replay.
-RESTAMP_CLAIMS = (
-    "if(isValidJSON(payload), jsonMergePatch(payload, {unclaimed:String}, {claims:String}),"
-    " payload)"
-)
-_UNCLAIMED = json.dumps({ENQUEUER_CLAIMS_KEY: None}, separators=(",", ":"))
 
 
 async def requeue_own_failed(
@@ -1289,17 +1268,12 @@ async def requeue_own_failed(
     """Submit an in-place retry with one attempt left; status changes asynchronously.
     A batch whose earlier retry is still unapplied is answered `requeued` again, with
     no second mutation. Under the Postgres authority the retry is one statement, and the
-    batch is ready again when it returns. The retry stores the claims of the token that
-    asks for it (`deferred_reader.kept`, none for a narrowed audience) in place of those
-    the request kept, so its replay is judged by that token."""
-    from server.auth import deferred_reader
-    from server.auth.context import current_auth
+    batch is ready again when it returns."""
     from server.core.ch import get_client
 
-    claims = deferred_reader.kept(current_auth())
     if pg.enabled():
         return await _requeue_own_jobs(
-            org, namespace, queue_ids, enqueued_by, scope, max(0, int(max_attempts) - 1), claims
+            org, namespace, queue_ids, enqueued_by, scope, max(0, int(max_attempts) - 1)
         )
     ch = ch or get_client()
     rows = await _own_rows(
@@ -1328,7 +1302,7 @@ async def requeue_own_failed(
     off = fresh if fresh and await customer.switched_off(org) else []
     if fresh and not off:
         to_submit = [states[q] for q in fresh]
-        await _submit_retry(ch, to_submit, org, namespace, enqueued_by, scope, max_attempts, claims)
+        await _submit_retry(ch, to_submit, org, namespace, enqueued_by, scope, max_attempts)
     return Requeued(
         requeued=[q for q in retryable if q not in off],
         not_failed=waiting_or_done,
@@ -1357,11 +1331,10 @@ async def _requeue_own_jobs(
     enqueued_by: str,
     scope: ReadFilters,
     spent: int,
-    claims: dict[str, Any] | None,
 ) -> Requeued:
     """`requeue_own_failed` under the Postgres authority: the failed jobs ready again with
-    `spent` attempts counted and `claims` in their requests, unless their org's model calls
-    are switched off or they were queued over `_LAST_DAY` days ago."""
+    `spent` attempts counted, unless their org's model calls are switched off or they were
+    queued over `_LAST_DAY` days ago."""
     states = {
         r["id"].hex: r for r in await _own_jobs(org, namespace, queue_ids, enqueued_by, scope)
     }
@@ -1372,9 +1345,7 @@ async def _requeue_own_jobs(
     requeued: set[str] = set()
     if retryable and not off:
         ids = [uuid.UUID(qid) for qid in retryable]
-        made = await pg_jobs.retry_own(
-            org, namespace, ids, enqueued_by=enqueued_by, spent=spent, claims=claims
-        )
+        made = await pg_jobs.retry_own(org, namespace, ids, enqueued_by=enqueued_by, spent=spent)
         requeued = {i.hex for i in made}
     # One the retry did not take had left `failed` since the read (another retry took it).
     moved = set(retryable) - set(off) - requeued
@@ -1394,10 +1365,8 @@ async def _submit_retry(
     enqueued_by: str,
     scope: ReadFilters,
     max_attempts: int,
-    claims: dict[str, Any] | None,
 ) -> None:
-    """The in-place update of `rows`' exact failed versions, not waited for, `claims` in
-    place of the claims their payloads kept (`RESTAMP_CLAIMS`)."""
+    """The in-place update of `rows`' exact failed versions, not waited for."""
     batches = [
         (r["agent"], r["user_id"], r["session_id"], r["queue_id"], int(r["version"])) for r in rows
     ]
@@ -1410,8 +1379,6 @@ async def _submit_retry(
         "tag": _RETRY_TAG,
         # Bound, not now64(): a replicated table refuses a non-deterministic mutation.
         "updated_ms": (_now() - UNIX_EPOCH) // timedelta(milliseconds=1),
-        "unclaimed": _UNCLAIMED,
-        "claims": json.dumps({ENQUEUER_CLAIMS_KEY: claims}, separators=(",", ":")),
     }
     in_scope = scope_and(scope, params)
     # Updating stored rows cannot restore a payload deleted while the request was in flight.
@@ -1420,8 +1387,7 @@ async def _submit_retry(
         ALTER TABLE loom.memory_extraction_queue
         UPDATE status = 'pending', attempts = {{attempts:UInt32}},
                lease_until = toDateTime64(0, 3, 'UTC'),
-               updated_at = fromUnixTimestamp64Milli({{updated_ms:Int64}}, 'UTC'),
-               payload = {RESTAMP_CLAIMS}
+               updated_at = fromUnixTimestamp64Milli({{updated_ms:Int64}}, 'UTC')
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND ({{tag:String}} = {{tag:String}})
           AND (agent, user_id, session_id, queue_id, version)
@@ -1598,7 +1564,6 @@ def rebuild_input(row: dict[str, Any]) -> Any:
     data.pop(RULE_AGENT_KEY, None)
     data.pop(CAPTURE_ORIGIN_KEY, None)
     data.pop(SESSION_OWNER_KEY, None)
-    data.pop(ENQUEUER_CLAIMS_KEY, None)
     return MemorySetFromMessagesInput.model_validate(data)
 
 
@@ -1619,10 +1584,11 @@ def queued_rule_agent(row: dict[str, Any]) -> str:
 
 async def replay_row(row: dict[str, Any]) -> int:
     """Run one queued request through the inline handler under the enqueuer's
-    principal, read scope and label scope; returns memories written, those committed but
-    not yet published among them (`handler.replay_extraction`). Rows it writes under a run
-    that was closed with `demote` or `expire` before the replay began take that mode."""
-    from server.auth import deferred_reader
+    principal and read scope, in the label scope of no principal; returns memories
+    written, those committed but not yet published among them
+    (`handler.replay_extraction`). Rows it writes under a run that was closed with
+    `demote` or `expire` before the replay began take that mode."""
+    from server.auth import namespace_labels
     from server.core import label_scope
     from server.identity.domain.read_scope import read_filters_bound
     from server.memory.app.extract.handler import replay_extraction
@@ -1638,18 +1604,15 @@ async def replay_row(row: dict[str, Any]) -> int:
     # The owner stored at enqueue, else the enqueuer: a payload N-1 queued names only its
     # token's own actor. With neither, the replay stamps `process:extraction-worker`.
     owner = str(payload.get(SESSION_OWNER_KEY) or "") or enqueued_actor(row)
-    # The label scope the enqueuer's token reads now, that of no principal when the
-    # request kept no claims or the token would be refused: every read of the handler
-    # that takes the request's scope (`label_scope.scope`), its conflict check's and its
-    # same-key supersession's among them, takes no row the enqueuer may not read.
-    org = str(row.get("org") or "")
-    judged = await deferred_reader.loader(org, payload.get(ENQUEUER_CLAIMS_KEY))
+    # No token is bound: every read of the handler that takes the request's label scope
+    # (`label_scope.scope`), its conflict check's, its batch's and its same-key
+    # supersession's among them, reads only the rows every reader of the namespace reads.
     with (
         _prov.pipeline_actor(replay_actor(row), capture_origin=origin, session_owner=owner),
         read_filters_bound(None, scope),
-        label_scope.judged_as(judged),
+        label_scope.judged_as(namespace_labels.unattended_loader()),
         customer.for_org(
-            org,
+            str(row.get("org") or ""),
             namespace=str(row.get("namespace") or ""),
             subject=subject_of(enqueued_actor(row)),
             user_id=str(row.get("user_id") or ""),

@@ -38,16 +38,12 @@ made in a request, same-key supersession never retires or flags a row a
 [label removal](../../architecture/labels.md#reading-labelled-rows) hides from the caller,
 and its records never name one: such a row stays live beside the write. The replay of a
 queued `memory.set_from_messages` (`defer`, or an agent on the operator's
-`extraction_defer_agents` list) runs after its request and is judged, its conflict check
-and same-key supersession alike, in the label scope of the token that queued it, as a
-write in a request is judged in its caller's. The queue keeps that token's claims and the
-replay reads the grants and label removals when it runs, so a grant revoked since
-applies; `memory.extraction_retry_mine` stores the claims of the token that retries. A
-request an older build queued, a token that would be refused when the replay runs
-(expired, revoked, its person deprovisioned or their consent withdrawn), an end user's
-token, a request whose audience narrowed what it read, and the observe worker's
-extraction, which keeps no token, are judged as a reader that holds no lapsed removal:
-beside the rows every reader of the namespace reads.
+`extraction_defer_agents` list) and the observe worker's extraction run in no request and
+are judged, their conflict check and same-key supersession alike, as a reader that holds
+no lapsed removal: beside the rows every reader of the namespace reads, whoever asked for
+the write. An enqueuer that holds a lapsed entry gets
+no more from a queued write than any other reader: the write is judged beside, and
+supersedes, only the rows every reader reads.
 
 A write is compared only with rows of its own scope ([scoped
 memories](../../architecture/memory-architecture.md#scoped-memories)): a write kept for

@@ -54,14 +54,10 @@ _RUN_HOLDS = "j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'"
 
 # The caller's failed jobs among the ids, ready again at once with one attempt left
 # ($5 spent): the token raised, and an erasure still waits out what their last run sent.
-# The retrying token's claims ($6, null for none) replace those the request kept: the
-# request is `users[user_id]` (`extraction_queue._job_payload`), and a failed job keeps it.
 _RETRY = """
 UPDATE loom.jobs j SET state = 'ready', token = j.token + 1,
     fenced_until = LEAST(j.lease_until, clock_timestamp()), lease_until = clock_timestamp(),
     finished_at = NULL, summary = jsonb_set(j.summary, '{spent}', to_jsonb($5::integer)),
-    payload = jsonb_set(j.payload, ARRAY['users', j.user_id, 'enqueuer_claims'],
-        coalesce($6::jsonb, 'null'::jsonb)),
     updated_at = clock_timestamp()
 WHERE j.org = $1 AND j.kind = 'extraction' AND j.id = ANY($2::uuid[]) AND j.namespace = $3
   AND j.state = 'failed' AND j.summary->>'enqueued_by' = $4
@@ -230,18 +226,11 @@ async def own_status(
 
 
 async def retry_own(
-    org: str,
-    namespace: str,
-    ids: Sequence[UUID],
-    *,
-    enqueued_by: str,
-    spent: int,
-    claims: dict[str, Any] | None,
+    org: str, namespace: str, ids: Sequence[UUID], *, enqueued_by: str, spent: int
 ) -> list[UUID]:
-    """The caller's failed jobs among `ids` ready again at once, `spent` attempts counted
-    and `claims` (`deferred_reader.kept` of the retrying token) in their requests; returns
-    those it made ready."""
-    rows = await pg.fetch(_RETRY, org, list(ids), namespace, enqueued_by, int(spent), claims)
+    """The caller's failed jobs among `ids` ready again at once, `spent` attempts counted;
+    returns those it made ready."""
+    rows = await pg.fetch(_RETRY, org, list(ids), namespace, enqueued_by, int(spent))
     return [r["id"] for r in rows]
 
 

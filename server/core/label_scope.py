@@ -2619,11 +2619,10 @@ def scoped() -> bool:
 @contextmanager
 def judged_as(loader: Loader | None) -> Iterator[None]:
     """Every `scope` of the block answers through `loader`, ahead of the installed loader
-    and in a process with none (the workers child), for a write that runs in no request
-    (`deferred_reader.loader`): a queued extraction's replay is judged in the label scope
-    of the token that queued it while that token holds, and the observe worker's in the
-    scope of no principal, which reads only the rows every reader of the namespace reads.
-    None binds nothing, so the block reads as any other."""
+    and in a process with none (the workers child), for a write that runs in no request: a
+    queued extraction's replay and the observe worker's are judged in the scope of no
+    principal (`namespace_labels.unattended_loader`), which reads only the rows every
+    reader of the namespace reads. None binds nothing, so the block reads as any other."""
     if loader is None:
         yield
         return
