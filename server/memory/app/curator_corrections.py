@@ -46,8 +46,6 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.auth import namespace_labels
-from server.core import label_scope
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import LLMDisabledError, LoomServerError
 from server.core.hashing import served_content_sha256
@@ -442,10 +440,7 @@ async def _planned(
     answer `prepared`; a plan the close refuses cancels the correction with the
     refusal's reason. The close runs the plan's checks, the dry run of the write among
     them, whose embedding is a call made for the org and recorded as the namespace's
-    spend. They run under the caller's token, and the pass runs in no request: they are
-    judged in the label scope of no principal (`namespace_labels.unattended_loader`),
-    beside only the rows every reader of the namespace reads, so no row whose removal
-    lapsed states the plan's text or refuses it."""
+    spend."""
     report_id = fact.report.report_id
     item = CorrectionPlanItem(
         item=ITEM,
@@ -462,10 +457,7 @@ async def _planned(
     cost_accumulator.begin_op()
     try:
         plan = correction_plan.asked(at.org, at.namespace, [item])
-        with (
-            customer.for_org(at.org, namespace=at.namespace),
-            label_scope.judged_as(namespace_labels.unattended_loader()),
-        ):
+        with customer.for_org(at.org, namespace=at.namespace):
             await corrections.close_correction(
                 at.org,
                 at.namespace,

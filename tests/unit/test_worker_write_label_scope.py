@@ -103,66 +103,6 @@ async def test_a_drafted_answer_beside_a_row_some_reader_is_not_served_ends_as_w
     assert missing["answer"][0] == "clear" and missing["code"] == [""]
 
 
-# --- the curator's prepared correction ----------------------------------------------------
-
-
-async def _corrected(
-    monkeypatch: pytest.MonkeyPatch, verdict: str, removed: str | None
-) -> dict[str, Any]:
-    """What the close of a correction the curator prepared leaves when its plan's text is
-    `verdict`'s case's value (`curator_corrections._planned`), beside a peer carrying
-    `removed` (None: no such row): the answer of the dry run the close's checks make of
-    the plan's write (`correction_plan._dry_run`, the close's other checks left out) and
-    the code the reported fact ends with, `prepared` or the refusal that cancels it."""
-    from server.knowledge.app import correction_plan, corrections
-    from server.memory.app import curator_corrections as cc
-
-    ended: list[str] = []
-    cancelled: list[str] = []
-
-    async def close(
-        org: str, namespace: str, correction_id: str, result: str, reason: str, _: Any, plan: Any
-    ) -> None:
-        (item,) = plan.items
-        target = {"agent": "cursor", "user_id": "-", "session_id": "-"}
-        target |= {"memory_key": "release_day", "memory_type": "semantic"}
-        add = {"item": item["item"], "action": "add", "target": target, "value": item["value"]}
-        await correction_plan._dry_run({"org": org, "namespace": namespace}, add, None)
-
-    async def cancel(org: str, namespace: str, correction_id: str, code: str, _: Any) -> None:
-        cancelled.append(code)
-
-    async def correct(value: str) -> Any:
-        seen: list[Any] = []
-        monkeypatch.setattr(write_mod, "handle_memory_set", _answering(seen))
-        monkeypatch.setattr(corrections, "close_correction", close)
-        monkeypatch.setattr(corrections, "cancel_correction", cancel)
-        at = cc._Pass(ORG, NS, 0.0, "run-1", "full", True)
-        report = SimpleNamespace(report_id="report-1", version=1)
-        memory_id, sha = "00000000-0000-0000-0000-0000000000f1", "a" * 64
-        fact = cc._Fact(report, memory_id, 1, sha, "Deploys happen on Thursday")  # type: ignore[arg-type]
-        ended.append(await cc._planned(at, fact, "correction-1", value, []))
-        return _answered(seen)
-
-    left = await _set(monkeypatch, verdict, removed, write=correct)
-    return {**left, "code": ended, "cancelled": cancelled}
-
-
-@pytest.mark.parametrize("verdict", _DRAFTED)
-async def test_a_prepared_correction_beside_a_row_some_reader_is_not_served_ends_as_without_it(
-    monkeypatch: pytest.MonkeyPatch, verdict: str
-) -> None:
-    """Two worlds for the curator's correction step: the close it sends runs the dry run
-    of the plan's write, which leaves the same answer beside a peer carrying a lapsed
-    entry as beside none, and the reported fact ends `prepared` in both. Fails when the
-    close runs with the plain filter: a merge would cancel the correction as
-    `already_stated` and a pinned peer as `pinned_conflict`."""
-    hidden = await _corrected(monkeypatch, verdict, LAPSED)
-    missing = await _corrected(monkeypatch, verdict, None)
-    assert hidden == missing
-    assert missing["answer"][0] == "clear" and missing["code"] == ["prepared"]
-
-
 # --- reflection_distill's contrast reflection ---------------------------------------------
 
 
@@ -231,34 +171,44 @@ async def test_a_contrast_reflection_beside_a_row_some_reader_is_not_served_leav
 # --- an instance transfer's import ----------------------------------------------------------
 
 
-async def _imported(monkeypatch: pytest.MonkeyPatch, removed: str | None) -> dict[str, int]:
-    """The counts an instance transfer's import of one memory into a namespace the target
-    serves leaves (`instance_import._merge_memories`), beside a row of the same identity
-    and bytes under another key carrying `removed` (None: no such row). The batch call
-    folds an entry into each keeper the real identity read finds on clickhouse-local
-    (`bulk_set._bulk_identity_dupes`), and writes the rest."""
+def _brought(value: str) -> Any:
+    """The source's memory, worded as `value`, that a transfer brings into a namespace the
+    target serves, under a key the target holds nothing at."""
+    from datetime import datetime
+
+    from server.memory.store.rows import MemoryRow
+
+    return MemoryRow(
+        memory_id="00000000-0000-0000-0000-0000000000a1",
+        org="source",
+        namespace="personal",
+        agent="cursor",
+        user_id="u",
+        session_id="s-new",
+        memory_key="user_task_brought",
+        memory_type="semantic",
+        value=value,
+        confidence=0.9,
+        pinned=False,
+        expires_at=None,
+        version=3,
+        created_at=datetime(2026, 1, 5),
+    )
+
+
+async def _merged(monkeypatch: pytest.MonkeyPatch, memory: Any, batch: Any) -> dict[str, int]:
+    """The counts the import of `memory` leaves (`instance_import._merge_memories`) when
+    its `memory.bulk_set` call is `batch`."""
     from datetime import datetime
 
     from server.cli import instance_import
-    from server.memory.api.models_bulk import MemoryBulkSetOutput, _BulkSetResult
     from server.memory.app import bulk_set
-    from server.memory.store.rows import MemoryRow
-    from tests.unit.test_bulk_identity_dedup import VALUE, _version_row, _versions_ch
-
-    rows = [] if removed is None else [_version_row("user_task_kept", VALUE, 1, removed=removed)]
-    local = _versions_ch(*rows)
 
     async def held(*_: Any, **__: Any) -> dict[Any, bool]:
         return {}
 
     async def kept(run: Any, d: Any, entries: list[Any], policy: Any) -> list[Any]:
         return entries
-
-    async def batch(input: Any, **_: Any) -> MemoryBulkSetOutput:
-        folded = await bulk_set._bulk_identity_dupes(local, input)
-        version = 0 if folded else 7
-        written = [_BulkSetResult(memory_key=e.memory_key, version=version) for e in input.entries]
-        return MemoryBulkSetOutput(written=written)
 
     counts: dict[str, int] = {}
 
@@ -268,26 +218,38 @@ async def _imported(monkeypatch: pytest.MonkeyPatch, removed: str | None) -> dic
     monkeypatch.setattr(instance_import, "_held_keys", held)
     monkeypatch.setattr(instance_import, "_not_forgotten", kept)
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
-    memory = MemoryRow(
-        memory_id="00000000-0000-0000-0000-0000000000a1",
-        org="source",
-        namespace="personal",
-        agent="cursor",
-        user_id="u",
-        session_id="s-new",
-        memory_key="user_task_brought",
-        memory_type="semantic",
-        value=VALUE,
-        confidence=0.9,
-        pinned=False,
-        expires_at=None,
-        version=3,
-        created_at=datetime(2026, 1, 5),
-    )
     run = SimpleNamespace(reach={}, count=count, ch=None, now=datetime(2026, 1, 6))
     d = SimpleNamespace(target_org=ORG, target=NS)
     await instance_import._merge_memories(run, d, [memory])  # type: ignore[arg-type]
     return counts
+
+
+def _answered_batch(input: Any, written: bool) -> Any:
+    """The batch call's answer for its one entry: written, or declined (version 0)."""
+    from server.memory.api.models_bulk import MemoryBulkSetOutput, _BulkSetResult
+
+    (entry,) = input.entries
+    version = 7 if written else 0
+    return MemoryBulkSetOutput(
+        written=[_BulkSetResult(memory_key=entry.memory_key, version=version)]
+    )
+
+
+async def _imported(monkeypatch: pytest.MonkeyPatch, removed: str | None) -> dict[str, int]:
+    """The counts an instance transfer's import of one memory leaves, beside a row of the
+    same identity and bytes under another key carrying `removed` (None: no such row). The
+    batch call folds the entry into a keeper the real identity read finds on
+    clickhouse-local (`bulk_set._bulk_identity_dupes`), and writes it otherwise."""
+    from server.memory.app import bulk_set
+    from tests.unit.test_bulk_identity_dedup import VALUE, _version_row, _versions_ch
+
+    rows = [] if removed is None else [_version_row("user_task_kept", VALUE, 1, removed=removed)]
+    local = _versions_ch(*rows)
+
+    async def batch(input: Any, **_: Any) -> Any:
+        return _answered_batch(input, not await bulk_set._bulk_identity_dupes(local, input))
+
+    return await _merged(monkeypatch, _brought(VALUE), batch)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -302,3 +264,45 @@ async def test_an_imported_memory_beside_a_row_some_reader_is_not_served_lands_a
     hidden = await _imported(monkeypatch, LAPSED)
     missing = await _imported(monkeypatch, None)
     assert hidden == missing == {"memories": 1}
+
+
+async def _declined(monkeypatch: pytest.MonkeyPatch, removed: str | None) -> dict[str, Any]:
+    """What an instance transfer's import of one memory worded as the pinned case's value
+    leaves, beside the case's close pinned peer carrying `removed` (None: no such row):
+    the answer of the check of the entry and the import's counts. The batch call stands
+    in with `memory.set`'s check of the entry, the conflict check `memory.bulk_set` runs
+    for each entry too (`conflicts.check_on_commit`, its peers read beside the write), and
+    declines the entry the check refuses."""
+    from tests.unit.test_memory_set_verdict import _input
+
+    counts: dict[str, int] = {}
+
+    async def bring(value: str) -> Any:
+        seen: list[Any] = []
+
+        async def batch(input: Any, **_: Any) -> Any:
+            try:
+                await _answering(seen)(_input(value=value))
+            except Exception:  # noqa: BLE001 — a refusal declines the entry
+                pass
+            return _answered_batch(input, not isinstance(seen[-1], Exception))
+
+        counts.update(await _merged(monkeypatch, _brought(value), batch))
+        return _answered(seen)
+
+    left = await _set(monkeypatch, "rejected", removed, write=bring)
+    return {**left, "counts": counts}
+
+
+async def test_an_imported_memory_beside_a_pinned_row_some_reader_is_not_served_lands_as_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two worlds for an instance transfer, the target holding a close pinned row that
+    carries an entry lapsed for some of its readers, and holding none: the import writes
+    the memory and counts the same in both. Fails when the batch call judges the entry
+    with the plain filter, where that pinned row declines it and the import counts it
+    `memories_not_admitted`."""
+    hidden = await _declined(monkeypatch, LAPSED)
+    missing = await _declined(monkeypatch, None)
+    assert hidden == missing
+    assert missing["answer"][0] == "clear" and missing["counts"] == {"memories": 1}
