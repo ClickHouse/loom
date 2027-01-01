@@ -2337,6 +2337,7 @@
 3b8eae09f48d	SELECT count() AS n FROM loom.code_context_packs WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 3b8ecc56b62c	SELECT inbox, toString(task_id) AS tid, updated_at FROM loom.tasks FINAL PREWHERE org = {org:String} AND (inbox, task_id) IN {pairs:Array(Tuple(String, UUID))} WHERE status = ? AND blocked_on = ? AND
 3b8ee4fed9c5	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?
+3b9831ca5886	/* content:org_delete_dropping */ SELECT sum(running) AS running, sum(queued) AS queued FROM clusterAllReplicas({cluster:String}, view(SELECT (SELECT count() FROM system.processes WHERE query_id = {qu
 3ba235828531	ALTER TABLE loom.documents UPDATE superseded_at = {now:DateTime} WHERE (org = {org:String} AND user_id != {uid:String} AND superseded_at IS NULL AND cityHash64(namespace, source_uri) IN {docs:Array(UI
 3ba4d1543e67	SELECT count() AS n FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String} AND e.namespace = {counted_ns:String} AND e.scope = {scope:String} WHERE tombstoned_at IS NULL AND status IN (?
 3bab804a504b	DELETE FROM loom.decision_sources WHERE (org = {org:String} AND namespace IN {ns:Array(String)} AND version < {cut:UInt64}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) AND ({lo
@@ -8901,6 +8902,7 @@ e2cfc13c30a3	SELECT source_uri, arrayFilter(x -> startsWith(x, ?), argMax(tags, 
 e2d098ffa418	SELECT DISTINCT version_id FROM loom.chunk_terms WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} AND term = ? AND (namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom.
 e2d20492d7ae	INSERT INTO loom.code_pr_reviews SELECT * REPLACE (? AS body, greatest(version + ?, toUInt64(toUnixTimestamp64Nano(now64(?)))) AS version) FROM (SELECT * FROM loom.code_pr_reviews FINAL WHERE org = {o
 e2d6458239f7	SELECT number, is_pr, state, state_reason, author, title, opened_at, closed_at, merged_at, updated_at FROM loom.code_gh_items FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_
+e2e438ec2e82	/* content:org_delete_dropping */ SELECT sum(running) AS running, sum(queued) AS queued FROM (SELECT (SELECT count() FROM system.processes WHERE query_id = {query_id:String}) AS running, (SELECT count
 e2e50dc4b912	WITH ( SELECT groupArray((src, dst, relation, direction, pair_co_occur, provenance, valid_from, valid_to, facet_only)) FROM ( SELECT * FROM ( SELECT src, dst, relation, direction, toUInt32(sum(co_occu
 e2ebf7ebbdb3	SELECT DISTINCT namespace, source_uri, kind, edge_id FROM loom.document_links WHERE org = {org:String} AND has(arrayMap(u -> lowerUTF8(u), {uids:Array(String)}), lowerUTF8(user_id)) AND (cityHash64(na
 e2f355f36e76	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi

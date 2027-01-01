@@ -2520,19 +2520,24 @@ and Loom Lite have no content shard:
    (`DROP DATABASE … SYNC`) under a query id of its own and with no time limit on the
    server. A limit would end only the statement: ClickHouse would go on removing the tables
    where no system table shows it, and a second drop returns at once, since the database has
-   left the catalog. So while the drop still runs on a replica (`system.processes`), the
-   step waits and sends no second drop; the client still stops waiting at its DDL deadline.
-   Then, where Loom backs the shard up rather than a ClickHouse Cloud service, its backups
-   are deleted once no backup of it runs and no backup look holds the shard's lease. The
-   caches are dropped again and must read back empty. At any call of this step
-   (`org_delete_content._reaching`), a shard, a service or the lease store that cannot
+   left the catalog. So while the drop still runs on a replica (`system.processes`), or a
+   table it queued for removal is still listed (`system.dropped_tables`), as a table a
+   reader holds stays once the drop ended, the step waits and sends no second drop. A
+   migration's `DROP TABLE` queues its table due only after the server's delay, so the read
+   counts only the tables that are due. The step reads again after a drop returns: the
+   client's resend on a fresh connection can reach a replica that answers at once. This
+   wait has no bound and warns with the drop's query id; the client still stops waiting at
+   its DDL deadline. Then, where Loom backs the shard up rather than a ClickHouse Cloud
+   service, its backups are deleted once no backup of it runs and no backup look holds the
+   shard's lease. The caches are dropped again and must read back empty. At any call of this
+   step (`org_delete_content._reaching`), a shard, a service or the lease store that cannot
    answer now is a wait: it does not answer, or answers with a state of its own that clears
    by itself (`ch_errors.store_wide`: Keeper lost, too many queries, a busy pool); a lease
    lost while the backups are deleted is one too. The next pass repeats the step: ids kept
    already are not written again, and the drop is `IF EXISTS`. Any other failure, at the
    connect or after it, fails the step and counts a round: a login or a grant a service
-   refuses, a cluster name it does not define, a database drop that failed and that
-   ClickHouse no longer runs, or any failure of the bucket the backups are in, which the
+   refuses, a cluster name it does not define, a failed database drop when ClickHouse no
+   longer drops the database, or any failure of the bucket the backups are in, which the
    step never waits for, a timeout or a connection it cannot open among them. The deletion
    records the dedicated warehouses, `dropped_at`, and `backups_expire_at`, by when every
    backup that held the org's rows has expired: the longest of two

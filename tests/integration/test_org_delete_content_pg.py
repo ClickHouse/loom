@@ -5,10 +5,11 @@ own. The content key step deletes the org's keys after stopping its namespaces; 
 pass drops its namespace on a pooled shard; the shard step drops its dedicated database,
 keeps the ids, and deletes its directory rows; a deletion stopped after that drop resumes
 from its key step; a dedicated database drop ClickHouse still runs past the client's cut is
-a wait, with no second drop, until its tables are removed; a cluster name no service knows
-fails the step before that drop; a cache drop with a replica of the cluster down fails once
-within the time given; a key step cut short goes on after the namespace its record keeps;
-the key step takes its leases with no take wait. Skips without LOOM_CH_HOST."""
+a wait, with no second drop, until its tables are removed, and so is a table it left queued
+once killed; a cluster name no service knows fails the step before that drop; a cache drop
+with a replica of the cluster down fails once within the time given; a key step cut short
+goes on after the namespace its record keeps; the key step takes its leases with no take
+wait. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -203,7 +204,8 @@ async def test_a_dedicated_database_drop_clickhouse_still_runs_is_a_wait_until_i
     database's removal does. Fails when the client's cut at its DDL deadline counts a round
     while ClickHouse still runs the drop, or when a later pass sends a second drop, which
     returns at once, and records the database dropped while its tables are still being
-    removed."""
+    removed. The drop is then killed: the table the reader holds stays queued for removal,
+    and the step still waits."""
     org = shards.dedicated_org
     await _place(org, "team", shards.pooled[0])
     await _place(org, "ops", shards.dedicated)
@@ -263,6 +265,16 @@ async def test_a_dedicated_database_drop_clickhouse_still_runs_is_a_wait_until_i
         # The next pass sends no second drop while it still runs.
         assert await org_delete_content.shard_step(record, _ample) is False
         assert drops == [database]
+        # A drop that ended while a table is still held leaves that table queued.
+        drop_id = org_content.drop_query_id(database)
+        async with asyncio.timeout(10):
+            await service.execute(f"KILL QUERY WHERE query_id = '{drop_id}' SYNC")
+        assert not await service.query_all(
+            "SELECT 1 FROM system.processes WHERE query_id = {id:String}", {"id": drop_id}
+        )
+        assert await org_content.dropping(service, database)
+        assert await org_delete_content.shard_step(record, _ample) is False
+        assert drops == [database] and record.dropped_at is None
 
         await reader
         async with asyncio.timeout(30):
@@ -273,7 +285,9 @@ async def test_a_dedicated_database_drop_clickhouse_still_runs_is_a_wait_until_i
     finally:
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)
+    # The killed drop is sent again, and returns at once: the database is gone.
     assert await org_delete_content.shard_step(record, _ample) is True
+    assert drops == [database, database]
     assert await content_directory.org_places(org) == (None, {})
     assert record.dropped_at is not None
 

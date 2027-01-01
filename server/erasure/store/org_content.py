@@ -22,15 +22,19 @@ _CACHED: Final = (
     "FROM {replicas}"
 )
 _EVERY_REPLICA: Final = {"skip_unavailable_shards": 0}
-# On each replica, the database's drop still running. `system.dropped_tables` tells nothing
-# of it: it lists each table dropped from the database earlier, as a shard's migrations drop
-# some, until the server's delay before removal passes (480 s by default), before the drop
-# and after it.
+# On each replica: the database's drop still running, and its tables queued for removal
+# that are due. The drop queues its tables due at once, and a table something still holds
+# stays queued after the drop ended, killed or past a limit. A plain DROP TABLE, as a
+# shard's migrations send, queues its table due only after the server's delay (480 s by
+# default), so those are left out. A table whose removal has started is listed in neither.
 _DROPPING_EACH: Final = (
-    "SELECT count() AS running FROM system.processes WHERE query_id = {query_id:String}"
+    "SELECT (SELECT count() FROM system.processes WHERE query_id = {query_id:String}) "
+    "AS running, (SELECT count() FROM system.dropped_tables "
+    "WHERE database = {database:String} AND table_dropped_time <= now()) AS queued"
 )
 _DROPPING: Final = (
-    "/* content:org_delete_dropping */ SELECT sum(running) AS running FROM {replicas}"
+    "/* content:org_delete_dropping */ SELECT sum(running) AS running, "
+    "sum(queued) AS queued FROM {replicas}"
 )
 
 
@@ -56,17 +60,19 @@ async def drop_database(c: ch.ContentShardClient, database: str) -> None:
 
 
 async def dropping(c: ch.ContentShardClient, database: str) -> bool:
-    """Whether ClickHouse still runs the drop of `database` (`drop_query_id`) on the service
-    behind `c`, on any replica of `ch_cluster` (`warm.every_replica`), or on the connected
-    server alone with none set. A replica that does not answer, or a cluster the service
-    does not know, fails the read."""
+    """Whether ClickHouse still drops `database` on the service behind `c`, on any replica
+    of `ch_cluster` (`warm.every_replica`), or on the connected server alone with none set:
+    its drop still runs (`drop_query_id`), or a table of it is queued for removal and due.
+    A replica that does not answer, or a cluster the service does not know, fails the
+    read."""
     source, params = warm.every_replica(_DROPPING_EACH)
     rows = await c.query_all(
         _DROPPING.replace("{replicas}", source),
-        {**params, "query_id": drop_query_id(database)},
+        {**params, "query_id": drop_query_id(database), "database": database},
         settings=_EVERY_REPLICA,
     )
-    return bool(rows and rows[0].get("running"))
+    row = rows[0] if rows else {}
+    return bool(row.get("running") or row.get("queued"))
 
 
 async def drop_cache(c: ch.ContentShardClient, wait_s: float) -> None:
