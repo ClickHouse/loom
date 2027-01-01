@@ -69,9 +69,9 @@ the same value unlabelled. `tags` holds no people tag on any version of such a k
 NULL too, with `value_withheld` `redacted`, for every version of a key at or below the
 newest version an `anonymize` expiry wrote, as
 [`memory.history`](../features/memory/history-and-provenance.md#versions-memoryhistory)
-lists such a version. A version written after the expiry is served as any other. A key
-whose current version is stored in its namespace's derived shadow, with no live version
-left in the namespace, shows none of its versions
+lists such a version. A version written after the expiry is served as any other. A key whose
+current version is stored in its namespace's derived shadow, with no live version left in
+the namespace, shows none of its versions
 ([rows drawn from documents with their own access lists](#rows-drawn-from-documents-with-their-own-access-lists)).
 
 ### `sql_v1_conversations`
@@ -172,7 +172,8 @@ turn as `conversation.get` does, above. None of them shows:
   in every version of its key in the history; its other tags are shown;
 - a redacted version's value and its hash;
 - in the history, the value and the hash of every version of a key at or below the newest
-  version an `anonymize` expiry wrote, each with `value_withheld` `redacted`;
+  version an `anonymize` expiry wrote in the namespace, each with `value_withheld`
+  `redacted`;
 - a rejected memory, a deleted or erased memory, and a deleted conversation turn;
 - any row of a namespace classified `restricted` in `loom.namespaces` or `loom.code_repos`,
   whatever the grant, from the moment it is classified: Loom audits each read of a
@@ -237,10 +238,10 @@ user, so the surface shows nothing of such a row:
   holds as the projections of the committed revisions. It also leaves out the earlier
   versions of a key whose current version went to the shadow for a label of namespaces
   alone.
-- An `anonymize` expiry whose version is stored in the shadow withholds no value of the
-  key's versions in the namespace, where the history shows them: `memory.history` counts
-  such an expiry only for a caller who may read the key's current version in the shadow,
-  which a view cannot check.
+- The history judges a key's versions in the namespace by the versions stored in the
+  namespace. An `anonymize` expiry's version stored in the shadow is outside the view, as
+  every row of the shadow is; `memory.history` counts it only for a caller who may read
+  the key's current version in the shadow.
 - `sql_v1_agent_events` shows the request that wrote or was served such a row with an
   empty `memory_key`, as it shows every request that touched a labelled row
   ([the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
