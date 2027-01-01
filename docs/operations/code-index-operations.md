@@ -259,15 +259,16 @@ of these: its text is read as `host/owner/name`, so the entry has the id of
 absolute path. The id of the name is the id a checkout of `host/owner/name` names, and
 for `owner/name` (letters, digits, `_` and `-`, and `.` in the name) the id of that
 repository on github.com. A `repo` that is neither has no id: one part, a host and one
-part such as `git.example/api`, or a `repo` that is itself written as a path on the
-machine. A first part that holds a `.` is read as a host, so `acme.team/api` is a host
-and one part and has no id. An
-entry with no id keeps no Markdown files as documents, the documents of a synced source
-on its trunk code namespace carry no `repo:<id>` tag of the entry, no memory and no run
-is joined to it, and `code.why`, `code.catch_up` and `code.draft_doc` answer it as a
-repository Loom does not index: name it `owner/name` or `host/owner/name`
-([rolling upgrades](../architecture/rolling-upgrades.md) says what an upgrade does with
-such an entry).
+part such as `git.example/api`, a first part that holds a square bracket and is not one
+IPv6 address in brackets, with a port after them or none, of a `repo` that is no URL
+and no `login@host:path`, or a `repo` that is itself written as a path on the machine.
+A first part that holds a `.` is read as a host, so `acme.team/api` is a host and one
+part and has no id. An entry with no id keeps no Markdown files as documents, the
+documents of a synced source on its trunk code namespace carry no `repo:<id>` tag of
+the entry, no memory and no run is joined to it, and `code.why`, `code.catch_up` and
+`code.draft_doc` answer it as a repository Loom does not index: name it `owner/name` or
+`host/owner/name` ([rolling upgrades](../architecture/rolling-upgrades.md) says what an
+upgrade does with such an entry).
 
 `public` is read when `loom code init` first registers the namespace; editing it later
 does not change the join policy, which a maintainer changes with `code.repo.set_access`.
@@ -2887,23 +2888,28 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 `--contract-facets` is repair mode over every file at the commit that can state a
 contract fact (TypeScript, JavaScript, Vue, Svelte, Astro, Angular template, Python, Go,
 Java, protobuf, Thrift and GraphQL files, `package.json`, `pyproject.toml` and `go.mod`). It
-then retires the contract facts of the files the index no longer holds, and prints how
-many. Those are rows left at a path that no longer exists by a build that does not
-maintain the table, which deletes or renames a file without them. The step skips a path
-whose newest row is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`: a file the
-worker is ingesting meanwhile writes its contract facts before its file row. A read or
-write of this step that fails is printed on stderr and counted among the run's errors,
-and the run still records its pass; run it again to retire the rest. The run
+then retires the test facets and contract facts of the files the index no longer holds, and
+prints how many. Those are rows left at a path that no longer exists by a build that does
+not maintain them, which deletes or renames a file without them. The worker's retirement
+scan retires them too, within `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`
+([reconciliation](../architecture/code-index-architecture.md#reconciliation)). The step
+skips a path whose newest row is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`. The
+run holds the namespace's refresh lease, as every ingest does, so the age is only a margin,
+for a write that a pass sent before its lease lapsed: an ingest writes these rows before the
+file row. A read or write of this step that fails is printed on stderr and counted among the
+run's errors, and the run still records its pass; run it again to retire the rest. The run
 leaves the watermark and the cursor alone, and refuses `--paths-file`, `--limit` and
-`--languages` (exit 2). After a rollback, run it again once the newer build serves.
+`--languages` (exit 2). After a rollback, run it again once the newer build serves: the
+previous build leaves the contract facts of the files it re-indexes as they were.
 
 **Registration facts.** The [registration facts](../architecture/code-index-architecture.md#registration-facts)
 of C, C++, JavaScript, TypeScript and Python files, which say where a function is put in a
 table or handles an event and where code calls through one, need no command. Each file gets
 them when it is indexed, and `code_ingest` reads those of the files indexed before, at most
 2,000 a pass, with the budget its reconciliation and re-extraction leave. The pass reports
-the files read as `registration_files` and the rows written, tombstones included, as
-`registration_rows`.
+the files read as `registration_files` and the rows written for them, the tombstones of
+facts a file no longer states included, as `registration_rows`. Once no file is left to
+read, it tombstones the facts of paths the index no longer holds and logs how many paths.
 `LOOM_CODE_REGISTRATION_FACTS=false` stops the writes and the reads and keeps the rows as
 they are; turned on again, the pass reads what changed meanwhile within a day. A file
 whose parse or extraction fails has none until a repair or a later look, at most one a day,

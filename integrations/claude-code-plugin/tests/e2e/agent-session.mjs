@@ -315,6 +315,8 @@ export async function startFake(
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ token: TOKEN, namespace: "local", org: "e2e", subject: "you", claim_code: "" }));
       } else if (url.startsWith("/mcp") && mcp) {
+        // The first search after recording resumes can land as the idle socket expires.
+        res.setHeader("Connection", "close");
         // A notification gets no answer; a GET for the server's own stream is not served.
         if (req.method !== "POST" || body.id === undefined) res.writeHead(req.method === "POST" ? 202 : 405);
         else res.writeHead(200, { "content-type": "application/json" });

@@ -86,9 +86,10 @@ GATES: Mapping[str, int] = {
 }
 # The config keys this build reads.
 KEYS = frozenset({"provider", "ids", *GATES})
-# The config keys that name people: an audit row keeps each as a count and a digest, and
-# list and inspect answer them only to an administrator of the source's namespace. A group
-# is any well-formed email, so a person's address may stand where a group's should.
+# The config keys that name people: an audit row keeps each as a count and a digest, list
+# and inspect answer them only to an administrator of the source's namespace, and an update
+# narrowed to an audience answers them only as the call sent them. A group is any
+# well-formed email, so a person's address may stand where a group's should.
 PEOPLE_KEYS = frozenset({"users", "exclude_users", "audience_groups"})
 # The sync-state keys a walk by scope keeps (`recording_discovery`), which a source that
 # lists meeting ids holds none of.
@@ -573,6 +574,12 @@ def audit_config(config: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def without_people(config: Mapping[str, Any]) -> dict[str, Any]:
+    """`config` without `PEOPLE_KEYS`, as an answer holds it for a caller who is not shown
+    the people a source names."""
+    return {k: v for k, v in config.items() if k not in PEOPLE_KEYS}
+
+
 def config_sha256(rs: RecordingScope) -> str:
     """The digest of the config a row keeps: a phase started from another starts again."""
     return hashlib.sha256(json.dumps(stored(rs), sort_keys=True).encode()).hexdigest()
@@ -681,4 +688,5 @@ __all__ = [
     "widens",
     "window_days",
     "window_shown",
+    "without_people",
 ]

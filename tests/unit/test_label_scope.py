@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 from dataclasses import replace
 from itertools import pairwise
@@ -23,6 +22,7 @@ from server.core import label_scope, naming
 from server.core.collection_tree import MAX_DEPTH
 from server.core.label_scope import GrantFacts, LabelScope, Removal
 from server.core.set_ids import pg_int64
+from tests._inner_run import run_inner
 from tests.unit import clickhouse_local
 
 _FACTS = GrantFacts(
@@ -126,6 +126,61 @@ def test_an_unread_summary_hides_every_row_that_carries_an_entry() -> None:
     sql = label_scope.namespaces_sql(held, params)
     assert "arrayAll(e -> has({ls_a:Array(String)}" in sql
     assert params["ls_a"] == ["r#0"]
+
+
+@pytest.mark.parametrize(
+    ("request_holds", "owner_holds", "unverified", "admitted"),
+    [
+        ({"r#0"}, None, (True, False), {"r"}),
+        ({"r#0", "s#0"}, {"r#0"}, (True, True), {"r"}),
+        (None, {"s#0"}, (False, True), {"s"}),
+        (None, None, (False, False), {"r", "s"}),
+    ],
+    ids=["request_unread", "both_unread", "owner_unread", "both_read"],
+)
+def test_a_scope_narrowed_by_anothers_removals_keeps_only_what_both_hold(
+    request_holds: set[str] | None,
+    owner_holds: set[str] | None,
+    unverified: tuple[bool, bool],
+    admitted: set[str],
+) -> None:
+    """`with_removals_of`: a run with nobody present reads its source in the request's
+    label scope narrowed by the owner's. Where a scope's removals are unread it keeps only
+    the entries it holds (`allowed`), so the narrowed scope keeps an entry every unread one
+    holds, and is unverified where either is. Fails when the narrowed scope keeps an entry
+    one of them leaves out, or drops the request's `allowed` when only it is unread."""
+
+    def scope(holds: set[str] | None, unread_removals: bool) -> LabelScope:
+        if holds is None:
+            return LabelScope(targets=("t",))
+        return LabelScope(
+            targets=("t",),
+            summary_unread=True,
+            allowed=frozenset(holds),
+            removals_unverified=unread_removals,
+        )
+
+    merged = label_scope.with_removals_of(
+        scope(request_holds, unverified[0]), scope(owner_holds, unverified[1])
+    )
+    rows = {h: {"namespace": "t", "reach_removed": [f"{h}#0:default_label"]} for h in "rs"}
+    assert {h for h, row in rows.items() if label_scope.admits(row, merged)} == admitted
+    assert label_scope.admits({"namespace": "t", "reach_removed": []}, merged)
+    assert merged.summary_unread is (request_holds is not None or owner_holds is not None)
+    assert merged.removals_unverified is any(unverified)
+
+
+def test_a_scope_narrowed_by_anothers_removals_leaves_out_what_either_leaves_out() -> None:
+    """An entry either scope leaves out is left out, per target. Fails when the narrowed
+    scope keeps a row the owner's scope leaves out."""
+    request = LabelScope(targets=("t",), unheld={"t": ("r#0:default_label",)})
+    owner = LabelScope(targets=("t",), unheld={"t": ("s#0:default_label",)})
+    merged = label_scope.with_removals_of(request, owner)
+    assert dict(merged.unheld) == {"t": ("r#0:default_label", "s#0:default_label")}
+    for h in "rs":
+        assert not label_scope.admits(
+            {"namespace": "t", "reach_removed": [f"{h}#0:default_label"]}, merged
+        )
 
 
 def test_an_org_wide_read_leaves_out_the_reserved_names_and_never_serves_a_shadow() -> None:
@@ -295,14 +350,10 @@ def test_a_scope_has_one_digest_in_every_process() -> None:
     root = Path(__file__).resolve().parents[2]
     digests = set()
     for seed in ("1", "2", "3"):
-        result = subprocess.run(
+        result = run_inner(
             [sys.executable, "-c", _PRINT_DIGEST],
             env={**os.environ, "PYTHONHASHSEED": seed, "LOOM_ENV_FILE": ""},
             cwd=root,
-            text=True,
-            capture_output=True,
-            timeout=60,
-            check=False,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         digests.add(result.stdout.strip())
@@ -493,6 +544,35 @@ def test_only_the_plain_filter_lets_one_readers_rows_serve_another() -> None:
     assert not LabelScope(("a",), unheld={"a": ("r#0:public",)}).plain
     assert not LabelScope(("a",), summary_unread=True).plain
     assert not LabelScope(("a",), shadows={"a~derived": (5,)}).plain
+
+
+_REQUESTED = label_scope.RequestedRow("m", 5, "0" * 64, "a")
+
+
+@pytest.mark.parametrize(
+    ("narrowing", "plain"),
+    [
+        ({}, {"a", "b"}),
+        ({"unheld": {"a": ("r#0:public",)}}, {"b"}),
+        ({"shadows": {"a~derived": (5,)}}, {"b"}),
+        ({"capped": frozenset({"a~derived"})}, {"b"}),
+        ({"own_only": {"a~derived": frozenset({5})}}, {"b"}),
+        ({"requested": {"a~derived": (_REQUESTED,)}}, {"b"}),
+        ({"summary_unread": True}, set()),
+        ({"shadows_only": True}, set()),
+    ],
+)
+def test_a_target_reads_plain_where_no_term_of_its_own_narrows_it(
+    narrowing: dict[str, Any], plain: set[str]
+) -> None:
+    """Fails when `reads_plain` answers a target its scope narrows, by the target's own
+    terms, its shadow's or the whole scope's, as read by the plain filter, answers so of
+    no other target of the scope, or disagrees with `LabelScope.plain` on the scope: a
+    figure summed by the target's name alone would count a row its reader cannot read, or
+    leave out an erased row's reads a plain read of the target counts."""
+    scope = LabelScope(("a", "b"), **narrowing)
+    assert {t for t in ("a", "b") if label_scope.reads_plain(scope, t)} == plain
+    assert scope.plain is (plain == {"a", "b"})
 
 
 def test_every_row_is_the_plain_filter_of_its_namespaces() -> None:

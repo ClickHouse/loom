@@ -694,14 +694,12 @@ async def _load_bot_spend(key: _Key) -> _BotSpend:
     backs the bot off. Every call of the bot shares the read, and the read behind a stale
     entry runs in a task of its own: charged to the org and counted under its key in the
     pools' tenant reserve."""
-    from server.auth.context import org_quota_key
-    from server.core import tenant_pool
-    from server.core.ch import get_client, set_query_tag, set_quota_key
+    from server.auth.context import set_org_keys
+    from server.core.ch import get_client, set_query_tag
 
     set_query_tag("budget.bot_spend")
     org, bot = key
-    set_quota_key(org_quota_key(org))
-    tenant_pool.set_key(org)
+    set_org_keys(org)
     generation = _bot_spends.generation
     started = time.monotonic()
     try:

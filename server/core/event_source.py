@@ -52,9 +52,11 @@ EVENT_COLUMNS = (
 )
 
 
-def event_source(db: str = "loom") -> str:
-    """Both physical streams; `db` is a quoted internal database, never caller SQL."""
-    selected = ", ".join(EVENT_COLUMNS)
+def event_source(db: str = "loom", *, extra: tuple[str, ...] = ()) -> str:
+    """Both physical streams; `db` is a quoted internal database, never caller SQL. `extra`
+    names columns past `EVENT_COLUMNS` a reader that classified them selects too, such as
+    the `call_tag` `cost.summary`'s compute joins by."""
+    selected = ", ".join((*EVENT_COLUMNS, *extra))
     return (
         f"(SELECT {selected} FROM {db}.agent_events UNION ALL "
         f"SELECT {selected} FROM {db}.agent_events_private)"

@@ -1,5 +1,4 @@
-// The one `task.counts` read of a person's task surfaces: the header bell, the Tasks page's
-// rail and its questions tile. Shell code, beside the bell.
+// The header bell, the Tasks rail and the questions tile share one task.counts read.
 import { useCallback, useRef, useState } from "react";
 import { sharedTaskCounts, type TaskCounts } from "../api/taskCounts";
 import type { InboxCount, QuestionCountRow } from "../api/tasks";

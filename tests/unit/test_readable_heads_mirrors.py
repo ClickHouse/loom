@@ -90,8 +90,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     )
     state["plan"] = plan
 
-    async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
-        return list(uris)
+    async def withheld_for(org: str, pairs: Any, **_: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld()
 
     async def head_reach(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
         state["head_reads"].append((namespace, sorted(uris)))
@@ -125,7 +125,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def no_get(*_: Any, **__: Any) -> Any:
         raise AssertionError("a copy's text was read")
 
-    monkeypatch.setattr(copy_freshness, "served", served)
+    monkeypatch.setattr(copy_freshness, "withheld_for", withheld_for)
     monkeypatch.setattr(documents_repo, "head_reach", head_reach)
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)

@@ -147,6 +147,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.code.api.models_repo_groups:CrossRepoBlock.causes": "enum",
     "server.code.api.models_repo_groups:CrossRepoBlock.note": "server_text",
     "server.code.api.models_repo_groups:CrossRepoBlock.per_member": "own_name",
+    "server.code.api.models_repo_groups:CrossRepoBlock.unread_members": "id",
     "server.code.api.models_repo_groups:RepoGroup.members": "id",
     "server.code.api.models_repo_groups:RepoGroup.repo_group": "own_name",
     "server.code.api.models_repo_groups:RepoGroup.unreadable": "id",

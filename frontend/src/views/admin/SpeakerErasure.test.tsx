@@ -107,8 +107,11 @@ function answer(...blocks: SpeakerPreviewNamespace[]): SpeakerPreview {
   };
 }
 
-function signIn(roles: string[]) {
-  const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles };
+function signIn(roles: string[], ownToken = true) {
+  // An org admin's own token holds the org-wide view (`org_reach`); a third-party client's
+  // session does not.
+  const org_reach = ownToken && roles.includes("org_admin");
+  const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles, org_reach };
   useStore.setState({
     identity: { org: "dev", namespace: "eng", agent: "loom-ui" },
     whoami,
@@ -233,6 +236,17 @@ describe("SpeakerErasure", () => {
     await userEvent.click(screen.getByRole("radio", { name: "All namespaces" }));
     await preview();
     expect(vi.mocked(speakerPreview).mock.calls[0][1].namespaces).toEqual(["*"]);
+  });
+
+  it("offers an org admin's third-party session its own namespace alone, as the server refuses more", async () => {
+    // The session keeps org_admin, but not the org-wide view that erasing across
+    // namespaces takes.
+    signIn(["org_admin"], false);
+    render(<SpeakerErasure onBack={() => undefined} />);
+    expect(screen.queryByRole("radio", { name: "All namespaces" })).toBeNull();
+    vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block()));
+    await preview();
+    expect(vi.mocked(speakerPreview).mock.calls[0][1].namespaces).toEqual(["eng"]);
   });
 
   it("says the wait while it searches, and Cancel keeps every entry with no message", async () => {

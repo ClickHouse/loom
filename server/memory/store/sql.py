@@ -1,7 +1,8 @@
 """Statement fragments and the read-your-writes switch shared by the reads
 and writes of the package: the served-value expression, the full-row projection
 over loom.memory FINAL, the reads of heads in one step or by sort key, the
-sequential-consistency suffix, the shared-version term, and the identity-key tuple type.
+sequential-consistency suffix, the shared-version term, the terms that leave out the users
+and the decision extractor an erasure fences, and the identity-key tuple type.
 """
 
 from __future__ import annotations
@@ -11,9 +12,11 @@ import unicodedata
 from typing import Any, Final
 
 from server.core import label_scope
+from server.core.ch_params import spelled
 from server.core.label_scope import LabelScope, kept_entry
 from server.core.naming import shadow_of, target_of
 from server.core.per_item_scope import OwnKept
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 
 # The value memory.get serves. An object is the stored text parsed as the JSON column parses
 # it, with every string kept as written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row
@@ -61,6 +64,8 @@ def _procedure_field(path: str, oversized: str) -> str:
 _PROCEDURE_TEMPLATE = _procedure_field(
     "'template'", "if(toFloat64OrNull({raw}) = 0, 'false', 'true')"
 )
+
+
 _PROCEDURE_TOTAL = _procedure_field(
     "'run_stats', 'total'",
     f"""if(isNotNull(toFloat64OrNull({{raw}})),
@@ -72,6 +77,9 @@ _PROCEDURE_TOTAL = _procedure_field(
             if(NOT startsWith(digits, '-') AND match(digits, '[1-9]'), '1', '0'),
             '"invalid"'), [{{string}}])[1])""",
 )
+# Any valid bounded 64-bit count fits well within PROCEDURE_FIELD_MAX_BYTES;
+# wider values (strings, bigints, objects) are never counted by `_run_counts`.
+_PROCEDURE_OK = _procedure_field("'run_stats', 'ok'", "'null'")
 _PROCEDURE_TAGS = _procedure_field("'tags'", "'true'")
 
 PROCEDURE_GUIDANCE_FIELDS = f"""
@@ -82,7 +90,7 @@ PROCEDURE_GUIDANCE_FIELDS = f"""
             ',"template":', {_PROCEDURE_TEMPLATE},
             ',"run_stats":',
                 if(JSONType({SERVED_VALUE}, 'run_stats') = 'Object',
-                   concat('{{"total":', {_PROCEDURE_TOTAL}, '}}'),
+                   concat('{{"total":', {_PROCEDURE_TOTAL}, ',"ok":', {_PROCEDURE_OK}, '}}'),
                    {_procedure_field("'run_stats'", "'true'")}),
             ',"tags":',
                 if(JSONType({SERVED_VALUE}, 'tags') IN ('Array', 'Object', 'String'),
@@ -173,6 +181,28 @@ SHARED_ROW_SQL: Final = (
 )
 
 
+def unfenced_user_sql(param: str) -> str:
+    """The term that leaves out a row whose `user_id` is one of the names bound as `param`,
+    an `Array(String)` of the users an erasure's fence holds, which the fence lowercases in
+    Python (`app.past_time.Fence`). The term folds both the names and the stored id with
+    `lowerUTF8`, so they fold alike even for a capital Python keeps and `lowerUTF8` lowers
+    (U+A7DC); a character Python lowers and `lowerUTF8` keeps stays apart (`ch_params.spelled`)."""
+    return f"NOT {spelled('user_id', param)}"
+
+
+def unfenced_extractor_sql(agent_column: str, params: dict[str, Any]) -> str:
+    """The term that leaves out a row the decision extractor wrote, under its agent with no
+    user and no session (`lineage.EXTRACTOR_WRITER`), which a speaker erasure's fence
+    drops (`app.past_time.Fence.drops_writer`): `agent_column` names the writer's agent,
+    `agent` on memory rows and `identity_agent` on records. The agent is bound in
+    `params`."""
+    params["fenced_agent"] = EXTRACTOR_WRITER[0]
+    return (
+        f"NOT ({agent_column} = {{fenced_agent:String}}"
+        f" AND user_id = '{EXTRACTOR_WRITER[1]}' AND session_id = '{EXTRACTOR_WRITER[2]}')"
+    )
+
+
 def own_kept_sql(namespace: str, own_kept: OwnKept, params: dict[str, Any]) -> str:
     """The caller's own kept rows of a read of `namespace`, whatever user they are filed
     under (`per_item_scope.OwnKept`): rows of the namespace's derived shadow its writer
@@ -260,6 +290,14 @@ _INDEX_SET_MAX_KEYS = 10_000
 # pinned version, those a change window touches, those of the rows that name a file): past
 # the cap the keys filter it unpruned.
 INDEX_SET_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
+# The keys a subquery may hand the primary index where each key's rows are read under
+# FINAL, as `_INDEX_SET_MAX_KEYS` caps a key set, but lower. Each key's rows in `loom.memory`
+# (granularity 128) are then a range of their own: over 10,000,000 rows of a namespace, 1,000
+# keys pruned read faster than all the rows, 2,000 took more CPU and 5,000 five times the
+# CPU; over 200,000, 10,000 keys pruned took 150 ms and 47 MB where every row took 41 ms and
+# 11 MB. A set past the cap still filters, over the rows unpruned.
+# not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
+FINAL_INDEX_MAX_KEYS = 1_000
 
 
 def read_your_writes_enabled() -> bool:

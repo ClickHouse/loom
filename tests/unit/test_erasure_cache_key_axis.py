@@ -22,7 +22,7 @@ from clickhouse_connect.driver.binding import format_bind_value
 
 import server.erasure.app.saga as h
 import server.memory.store as memory_repo
-from server.core.ch_params import FIELD_BYTES
+from server.core.ch_params import FIELD_BYTES, folded_names, spelled
 from server.core.naming import shadow_of
 from server.erasure.app import owner_notices
 from server.erasure.app.saga_steps import (
@@ -423,7 +423,19 @@ def test_redact_by_key_statements_are_org_scoped_has_lookups() -> None:
 _MEMORY = "11111111-1111-1111-1111-111111111111"
 
 
-async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("target_sha", "head_sha"),
+    [("c" * 64, "d" * 64), ("c" * 64, "c" * 64), ("0", "0")],
+    ids=["other-text", "same-text", "no-hashes"],
+)
+async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
+    monkeypatch, target_sha: str, head_sha: str
+) -> None:
+    """The live head holds other text, or (after a pin or a touch) the text of the version
+    redacted, or both were stored without a content hash and hold the same placeholder
+    for one. Fails when the operands, the suggestions or the drafts go while the head
+    still serves their text, or stay because two placeholders compare equal: those name
+    no text."""
     from server.memory.app import curation as cur
 
     target = {
@@ -434,7 +446,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         "memory_key": "user_employer",
         "version": 7,
         "tombstoned_at": None,
-        "content_sha256": "c" * 64,
+        "content_sha256": target_sha,
     }
 
     async def _find(org, mid, _version):
@@ -456,7 +468,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
             locked_until=None,
             lock_mode="",
             redacted_at=None,
-            content_sha256="d" * 64,
+            content_sha256=head_sha,
         )
 
     async def _heads(identity, key, *, scope, strong):
@@ -479,6 +491,12 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
 
     deleted: list[tuple[str, str, str]] = []
     counted_in: list[str] = []  # the namespace whose rows each delete counts
+    facts: list[tuple[Any, ...]] = []
+
+    async def _facts(key, sha, *, ch=None):
+        # with the versions stamped and the deletes made before it
+        facts.append((key, sha, len(redacted) + len(deleted)))
+        return 1
 
     async def _cache(org, key, *, namespace, ch=None):
         deleted.append(("cache", org, key))
@@ -527,12 +545,16 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     async def _no_shared_copies(org, namespace, source):
         return []
 
+    suggested: list[tuple[str, ...]] = []
+
     async def _no_suggestions(org, namespace, key, memory_id, sha):
+        suggested.append((org, namespace, key, memory_id, sha))
         return 0
 
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", _profiles)
     monkeypatch.setattr(memory_repo, "shared_copies", _no_shared_copies)
     monkeypatch.setattr(memory_repo, "redact_versions", _redact_versions)
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", _facts)
     monkeypatch.setattr(memory_repo, "copy_traces", _copy_traces)
     monkeypatch.setattr(memory_repo, "next_version", _stamp)
     announced: list[tuple[str, int]] = []
@@ -573,14 +595,25 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     # transaction to recheck.
     key = ("o", "n", "a", "u", "s", "user_employer")
     assert redacted == [(key, inp.memory_id, 7, (_MEMORY, 9))]
-    assert traced == [(key, inp.memory_id, 12, 12)]  # the copy's trace, for a plan item
+    # The operands stated beside the redacted text at the key go too, by the hash of the
+    # version redacted. They go first, before a version is stamped and before the
+    # deletes of what quotes the key. A head that still holds the text keeps them: they
+    # are its operands. So do the suggestions bound to the version.
+    same_text = target_sha == head_sha == "c" * 64
+    assert facts == ([] if same_text else [(key, target_sha, 0)])
+    bound = ("o", "n", "user_employer", inp.memory_id, target_sha)
+    assert suggested == ([] if same_text else [bound])
+    # The copy's trace, for a plan item: not read while the head holds the redacted
+    # version's text, whose drafts stay too. Two versions stored without a content hash
+    # hold no common text.
+    assert traced == ([] if same_text else [(key, inp.memory_id, 12, 12)])
     assert announced == [("memory.redacted", 7), ("memory.redacted", 12)]
     # The stamp that bounds the search-row purge is taken before the head is read.
     assert events[:2] == ["stamp", "read"]
     # The key's derived rows are scrubbed too; the head is live, so its text stays.
     # The redacted version's hash goes too: its search rows go whatever their stamp.
     assert scrubbed == [
-        ("o", "n", "a", "u", "s", "user_employer", True, "head-inputs", "c" * 64, "d" * 64)
+        ("o", "n", "a", "u", "s", "user_employer", True, "head-inputs", target_sha, head_sha)
     ]
     assert deleted == [
         ("cache", "o", "user_employer"),
@@ -608,18 +641,16 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     # A gateway's end user is named by its subject too, and a call answered to the user by
     # its audience, under any of their spellings.
     audience = (
-        "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
+        f"has(arrayMap(s -> concat('user:', s), {folded_names('spellings')}), lowerUTF8(audience))"
     )
     # A call made with a token whose `subject` is a spelling of the entry list, or carried
     # for them, is named by that `subject`, which does not start with `user:`, and a call
     # their token carried by its `impersonated_by`, on a row whose `subject` is the user's
     # own `user:<id>` or no end user's.
-    by_subject = (
-        "(NOT startsWith(subject, 'user:') AND has({naming:Array(String)}, lowerUTF8(subject)))"
-    )
+    by_subject = f"(NOT startsWith(subject, 'user:') AND {spelled('subject', 'naming')})"
     carried_by = (
         "((subject = {p:String} OR NOT startsWith(subject, 'user:')) "
-        "AND has({naming:Array(String)}, lowerUTF8(impersonated_by)))"
+        f"AND {spelled('impersonated_by', 'naming')})"
     )
     by_column = (
         f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {audience} "
@@ -627,11 +658,9 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     )
     # An entry of a call of another caller names the user alone or after `user:`, under a
     # spelling of the entry list, which is bound apart from the user's spellings, whole or
-    # as the ledger stored it cut.
-    forms = (
-        "arrayConcat({naming:Array(String)}, "
-        "arrayMap(s -> concat('user:', s), {naming:Array(String)}))"
-    )
+    # as the ledger stored it cut, folded as the entry is.
+    listed = folded_names("naming")
+    forms = f"arrayConcat({listed}, arrayMap(s -> concat('user:', s), {listed}))"
     entry = (
         "k IN ('out_read_user_id', 'out_subject', 'read_user_id', 'subject') AND "
         f"has(arrayConcat({forms}, arrayMap(f -> if(lengthUTF8(f) > 200, "
