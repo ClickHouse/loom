@@ -78,7 +78,14 @@ async def _find(repo: _Commands, query: str, **options: Any) -> CodeSearchResult
     )
 
 
-@pytest.mark.parametrize("query", [_ARCHIVE, _SWITCH])
+@pytest.mark.parametrize(
+    "query",
+    [
+        _ARCHIVE,
+        _SWITCH,
+        _ARCHIVE.replace("batch.pack.zip", "batch-1.2.pack.zip on a valid input"),
+    ],
+)
 async def test_the_first_page_includes_the_rule_and_keeps_the_leading_function(query: str) -> None:
     repo = _Commands()
     budget = 2400 - risk.reserve_for(5)
@@ -172,6 +179,26 @@ async def test_the_output_rule_must_belong_to_the_same_invocation(text: str) -> 
             "I run ship /tmp/report.zip. What output is created?",
             "With `--dry-run`, ship data.zip prints one line.",
         ),
+        (
+            "I run unpack /tmp/report.gz. What output is created?",
+            "unpack sample.tar.gz creates a directory with the extracted files.",
+        ),
+        (
+            "I run unpack /tmp/report.tar.gz. What output is created?",
+            "unpack document.gz creates a single extracted file.",
+        ),
+        (
+            "I run sqlite3 data.db .dump. What does it print by default?",
+            "sqlite3 example.db prints an interactive prompt by default.",
+        ),
+        (
+            "I run ship /tmp/report.zip report.xml. What output is created?",
+            "ship data.zip prints one line.",
+        ),
+        (
+            "I run ship /tmp/report.zip > out. What output is created?",
+            "ship data.zip prints one line.",
+        ),
     ],
 )
 async def test_argument_values_and_usage_lines_are_not_output_rules(query: str, text: str) -> None:
@@ -179,10 +206,11 @@ async def test_argument_values_and_usage_lines_are_not_output_rules(query: str, 
     assert "command_reference" not in result.score_explanation
 
 
-async def test_a_bare_command_needs_an_example_with_the_input_type() -> None:
+@pytest.mark.parametrize("suffix", [".zip", ".tar.gz"])
+async def test_a_bare_command_needs_an_example_with_the_input_type(suffix: str) -> None:
     result = await _find(
-        _Commands(text="ship data.zip prints one line."),
-        "I run ship /tmp/report.zip. What output is created?",
+        _Commands(text=f"ship data{suffix} prints one line."),
+        f"I run ship /tmp/report{suffix}. What output is created?",
     )
     assert "command_reference" in result.score_explanation
 

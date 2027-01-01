@@ -20,11 +20,11 @@ from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import spelled_names
 from server.code.domain.units import CodeUnit
 
+_ARGUMENT = r"(?P<input>--[a-zA-Z][\w-]*|[\w./-]+?(?P<suffix>\.[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)?))"
 _INVOCATION = re.compile(
     r"\b(?i:run|running|invoke|execute) (?P<tick>`)?"
     r"(?P<command>[a-zA-Z][\w-]*(?: (?:-\w|[a-zA-Z][\w-]*)){0,2}) "
-    r"(?P<input>(?P<switch>--[a-zA-Z][\w-]*)|[\w./-]+?(?P<suffix>\.[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)?))"
-    r"(?(tick)`|(?(switch)(?=[,?!]|\.(?: |$)|$)|(?=[ ,?!]|\.(?: |$)|$)))"
+    rf"{_ARGUMENT}(?(tick)`|(?=[,?!]|\.(?: |$)|$| on (?:a|an|the|this|my) \w))"
 )
 # Require a question about the result. In "which script writes stdout?"
 # the requested subject is the writer, even though it names the output.
@@ -93,7 +93,7 @@ def command_request(query: str) -> CommandRequest | None:
             return None
     if (
         _INVOCATION.search(prose)
-        or re.search(r"(?:^| )-[-a-zA-Z]|[|;&()]|```|~~~", prose)
+        or re.search(r"(?:^| )-[-a-zA-Z]|[<>|;&()]|```|~~~", prose)
         or (call["suffix"] and (lang_for_path(call["input"]) or detect_by_extension(call["input"])))
         or not _implementation_request(prose)
         or asks_for_tests(query)
@@ -106,11 +106,16 @@ def command_request(query: str) -> CommandRequest | None:
     return CommandRequest(prose, call["command"], call["suffix"] or call["input"])
 
 
-def _example(body: str, pattern: re.Pattern[str], other: re.Pattern[str]) -> bool:
+def _example(body: str, request: CommandRequest, other: re.Pattern[str]) -> bool:
+    # Parse the same suffix in both places. A .tar.gz example can describe
+    # different output from a .gz example.
+    pattern = re.compile(rf"(?<![\w./-]){re.escape(request.command)} {_ARGUMENT}(?=[\s`:*]|$)")
     # The complete invocation must be followed by its output rule on the
     # same line. A modifier elsewhere on that line can change its meaning.
     for line in body.splitlines():
         if not (match := pattern.search(line)):
+            continue
+        if (match["suffix"] or match["input"]) != request.argument:
             continue
         rest = line[: match.start()] + " " + line[match.end() :]
         if _OPTION.search(rest) or re.search(r"[<>;&|]", rest) or other.search(rest):
@@ -138,7 +143,7 @@ def _input_rule(paragraph: str, argument: re.Pattern[str]) -> bool:
     return False
 
 
-def _matches(unit: CodeUnit, argument: re.Pattern[str], request: CommandRequest) -> bool:
+def _matches(unit: CodeUnit, request: CommandRequest) -> bool:
     if (
         unit.via != "both"
         or not 0 < unit.lexical_rank <= _FIRST_PAGE
@@ -154,17 +159,13 @@ def _matches(unit: CodeUnit, argument: re.Pattern[str], request: CommandRequest)
         return False
     executable = request.command.partition(" ")[0]
     other = re.compile(rf"(?<![\w./-]){re.escape(executable)}(?![\w./-])")
-    if request.argument.startswith("--"):
-        return _example(unit.body, argument, other)
     # Without a subcommand the executable alone cannot distinguish the
     # requested usage from another one. Require a literal input example.
-    if request.command == executable:
-        example = re.compile(
-            rf"(?<![\w./-]){re.escape(executable)} [\w./-]+{re.escape(request.argument)}(?![\w./-])"
-        )
-        return _example(unit.body, example, other)
+    if request.argument.startswith("--") or request.command == executable:
+        return _example(unit.body, request, other)
     # A paragraph between different usage headings has no clear owner.
     heading = re.compile(rf"{re.escape(request.command)}(?:[ \t]+(?:INPUT|FILE|ARCHIVE))?")
+    argument = re.compile(rf"(?<![\w./-]){re.escape(request.argument)}(?![\w=-]|\.\w)")
     paragraphs = re.split(r"\n\s*\n", unit.body)
     for i, p in enumerate(paragraphs):
         if other.search(p) or not argument.search(p):
@@ -187,12 +188,7 @@ def place_command_reference(st: _SearchState, ranked: list[CodeUnit], query: str
         or not _eligible(st, ranked, request.prose)
     ):
         return ranked
-    # Other commands in the same guide can use the same switch.
-    evidence = request.argument
-    if evidence.startswith("--"):
-        evidence = f"{request.command} {evidence}"
-    argument = re.compile(rf"(?<![\w./-]){re.escape(evidence)}(?![\w=-]|\.\w)")
-    matches = [i for i, u in enumerate(ranked[:_POOL_KEEP]) if _matches(u, argument, request)]
+    matches = [i for i, u in enumerate(ranked[:_POOL_KEEP]) if _matches(u, request)]
     if len(matches) != 1 or (index := matches[0]) < 2:
         return ranked
     # The first two bodies get the first claim on the budget. Scores stay in
