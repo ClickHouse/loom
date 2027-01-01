@@ -165,12 +165,9 @@ def select_java_members(
     # another implementation of the first call. Constructors can supply inputs.
     if actual - {a, b} or calls.difference((a, b), owners):
         return ()
-    # Require a question about the outcome if all calls appear in the setup.
-    if not actual and not re.search(
-        r"\b(?:results?|returns?|same|different|shared|copied|equal|changes?|happens?)\b",
-        request,
-        re.I,
-    ):
+    # A question about a wrapper can name both callees and ask about
+    # neither. Require a comparison or result for every part of the request.
+    if not _outcome(request):
         return ()
     # Keep the full qualifier. A package can contain another type with the
     # same simple name. A different member can be named without parentheses.
@@ -192,3 +189,22 @@ def select_java_members(
     selected = tuple(hits.values())
     ids = tuple(ranked[i].unit_id for i in selected)
     return selected if group_subject(query, ranked[:_FIRST_PAGE], ids) else ()
+
+
+def _outcome(request: str) -> bool:
+    if re.search(
+        r"\b(?:wrappers?|callers?|helpers?|adapters?|handlers?|clients?|delegates?|"
+        r"routines?|functions?|services?)\b",
+        request,
+        re.I,
+    ):
+        return False
+    return all(
+        re.search(
+            r"\b(?:results?|returns?|same|different|shared|copied|equal|changes?|happens?)\b",
+            part,
+            re.I,
+        )
+        for part in request.split("?")
+        if part.strip()
+    )

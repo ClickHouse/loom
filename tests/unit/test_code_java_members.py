@@ -189,6 +189,11 @@ async def test_a_second_setup_call_cannot_be_replaced_by_a_better_ranked_namesak
         "I call weight() on TreeBranch and TreeLeaf. Does another class delegate to either of them?",
         "I call weight() on TreeBranch and TreeLeaf. How does TreeBranch get constructed?",
         "I call weight() on TreeBranch and TreeLeaf. How do I set up a new TreeBranch?",
+        "Does the wrapper cache weight() on TreeBranch and TreeLeaf?",
+        "Does the wrapper cache the result of weight() on TreeBranch and TreeLeaf?",
+        "What does the adapter return after weight() on TreeBranch and TreeLeaf?",
+        "Does my helper combine weight() on TreeBranch and TreeLeaf?",
+        "Is the result the same when another wrapper transforms weight() on TreeBranch and TreeLeaf?",
         "Is weight() on TreeBranch and TreeLeaf ever invoked inside Root?",
     ],
 )
