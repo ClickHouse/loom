@@ -9,25 +9,25 @@ vectors too, and both lose their code rows, chunk terms and queued chunks. Every
 version keeps its postings and pairs, a headless one's too, until the daily step that starts
 the compaction pass, whose rewrite then leaves no masked posting part, and that step leaves
 a deleted version restored since the run; a page of keys a statement, it deletes the rows one
-delete of every handed run's keys would. A compaction run whose daily step failed keeps an
-erased head and names the error, and a step whose keys have waited the TTL less the interval
-and two days stages the erased version whose handed run the TTL took again, a restage cut
-short going on at the next step without staging a namespace again, and deletes its postings
-and pairs. A version restored while a run deletes keeps the rows its restore wrote,
-one whose restore was between its rows and its head included, and one whose restore failed
-after its marker keeps them until its head could no longer land, then loses them; no TTL
-takes a restore's marker, as it does an abandoned run's keys. A headless version that no
-head insert can still land for loses its segments. A dropped namespace's old id loses its
-rows of every table but its `dropped` `placement` row, and its restore markers, batch logs,
-term statistics and lease rows. An erased head leaves only once the masking pass and the
-centre recompute have read it, and one whose version kept an earlier row stays. An access
-group a record a day old found unreferenced goes with its members, under the writer leases,
-which go back. The retired-version purge takes an `imported` document's superseded version
-past the retirement window, and its deleted one past the restore window, from every table,
-and keeps another class's. The space pass takes a partition's masked segments out of its
-parts, once within its days; a writer replica that does not answer holds the rewrite until
-one interval past the shard's bound; and the compaction bound reads each org's stored bytes
-at the shard's newest metered hour."""
+delete of every handed run's keys would, each page reading only its keys' granules. A
+compaction run whose daily step failed keeps an erased head and names the error, and a step
+whose keys have waited the TTL less the interval and two days stages the erased version
+whose handed run the TTL took again, a restage cut short going on at the next step without
+staging a namespace again, and deletes its postings and pairs. A version restored while a
+run deletes keeps the rows its restore wrote, one whose restore was between its rows and its
+head included, and one whose restore failed after its marker keeps them until its head could
+no longer land, then loses them; no TTL takes a restore's marker, as it does an abandoned
+run's keys. A headless version that no head insert can still land for loses its segments. A
+dropped namespace's old id loses its rows of every table but its `dropped` `placement` row,
+and its restore markers, batch logs, term statistics and lease rows. An erased head leaves
+only once the masking pass and the centre recompute have read it, and one whose version kept
+an earlier row stays. An access group a record a day old found unreferenced goes with its
+members, under the writer leases, which go back. The retired-version purge takes an
+`imported` document's superseded version past the retirement window, and its deleted one
+past the restore window, from every table, and keeps another class's. The space pass takes a
+partition's masked segments out of its parts, once within its days; a writer replica that
+does not answer holds the rewrite until one interval past the shard's bound; and the
+compaction bound reads each org's stored bytes at the shard's newest metered hour."""
 
 from __future__ import annotations
 
@@ -571,11 +571,11 @@ async def test_the_daily_step_deletes_a_page_of_keys_a_statement_the_rows_one_de
     await _mask(shard_id)
     handed = await store.handed_runs(c)
     # Two runs of three keys: each more than a page, so each goes a key range at a time.
-    assert [n for _, n in handed] == [3, 3]
+    assert list(handed.values()) == [3, 3]
     monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 2)
     settle = timedelta(seconds=settings.knowledge_content_recount_settle_s)
     cutoff = store.marker_cutoff(await store.now(c) - settle, content_masking.orphan_lag_s())
-    every = store.page_params(store.HandedPage(tuple(r for r, _ in handed)))
+    every = store.page_params(store.HandedPage(tuple(handed)))
     one, before = {}, {}
     for table in POSTING_TABLES:
         states = sorted(store.DAILY_MASKED[table])
@@ -611,7 +611,48 @@ async def test_the_daily_step_deletes_a_page_of_keys_a_statement_the_rows_one_de
     for uri in kept:
         assert await _postings(c, entry, uri, first[uri].content_version) == (0, 0), uri
         assert all(await _postings(c, entry, uri, second[uri].content_version)), uri
-    assert await store.handed_runs(c) == []
+    assert await store.handed_runs(c) == {}
+
+
+async def test_a_page_of_a_handed_run_reads_only_the_granules_of_its_keys(
+    shards: Shards,
+) -> None:
+    """Fails when a page's key bounds are ones the primary key's index does not read, such
+    as a tuple comparison: each page's statement then reads its whole run, and deleting a
+    run of R keys a page at a time reads about R squared rows."""
+    entry = await _namespace("cp-page-index")
+    shard_id, c = await _shard(entry)
+    run = store.new_run()
+    # 100,000 keys of one namespace, about a dozen granules, in key order.
+    await c.execute(
+        "INSERT INTO pass_sets (org_id, ns_id, run, kind, doc_key, content_version, org, "
+        "namespace) SELECT 7, 11, {run:UInt64}, 'erased', "
+        "toFixedString(unhex(leftPad(hex(number), 32, '0')), 16), 1, '', '' "
+        "FROM numbers(100000)",
+        {"run": run},
+        dedup=False,
+    )
+
+    def key(n: int) -> store.Key:
+        return (7, 11, n.to_bytes(16, "big"), 1)
+
+    page = store.HandedPage((run,), key(30_000), key(50_000))
+    params = {**store.page_params(page), "states": ["erased"]}
+    where = f"{store.PAGE} AND kind IN {{states:Array(String)}}"
+
+    async def granules(condition: str, values: dict[str, Any]) -> int:
+        """The granules a read of the rows of `condition` takes once the indexes have been
+        read: a count of a partition alone would read none."""
+        sql = f"EXPLAIN ESTIMATE SELECT max(doc_key) FROM pass_sets WHERE {condition}"
+        return sum(int(r["marks"]) for r in await c.query_all(sql, values))
+
+    try:
+        assert await _count(c, f"pass_sets WHERE {where}", **params) == 20_000
+        # The page's keys are a fifth of the run's: a few granules of its dozen.
+        whole = await granules(store.RUN, {"run": run})
+        assert 2 * await granules(where, params) < whole, whole
+    finally:
+        await store.drop_run(c, run)
 
 
 async def test_a_late_daily_step_stages_again_an_erased_version_whose_handed_run_the_ttl_took(
@@ -632,7 +673,7 @@ async def test_a_late_daily_step_stages_again_an_erased_version_whose_handed_run
     version = (await _stored(c, entry, MINE)).content_version
     assert all(await _postings(c, entry, MINE, version))
     await _mask(shard_id)
-    [(handed, _)] = await store.handed_runs(c)
+    [handed] = await store.handed_runs(c)
     erased_head = await _heads(c, entry, MINE)
 
     async def recompute_slice(_c: Any, _e: content_directory.Entry, _shard: int) -> bool:
@@ -683,7 +724,7 @@ async def test_a_late_daily_step_stages_again_an_erased_version_whose_handed_run
             await _daily_step(shard_id, c)
     begun = await store.restaging(c)
     assert begun is not None and (entry.org_id, entry.ns_id) in staged
-    assert await store.restaged_in(c, begun[0]) == {(0, 0), *staged}
+    assert await store.restaged_in(c, begun[0]) == set(staged)
     staged.clear()
     # The restage's run holds the shard's ended versions: a key range of each at a time.
     monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 1)
@@ -1083,7 +1124,7 @@ async def test_a_writer_replica_that_does_not_answer_holds_the_rewrite_to_past_t
         await content_compaction.compact_shard(shard_id, held, 24)
         assert list(held.deferred) == [shard_id] and held.statements == 0
         # A look that retries it runs its rewrite alone, and waits again.
-        retried = await content_compaction.retry([], held.deferred, now)
+        retried = await content_compaction.retry({}, held.deferred, now)
         assert retried.deferred == held.deferred and retried.statements == 0
         assert len(await _heads(c, entry, MINE, apply_patch_parts=0)) == len(kept) + 1
     finally:

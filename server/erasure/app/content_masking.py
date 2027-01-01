@@ -421,11 +421,10 @@ async def mask_postings(c: ch.ContentShardClient, shard_id: int, now: datetime) 
                 await _restage(c, now)
         with within():
             handed = await store.handed_runs(c)
-        keys = dict(handed)
         upto = now - timedelta(seconds=settings.knowledge_content_recount_settle_s)
         cutoff = store.marker_cutoff(upto, orphan_lag_s())
-        for runs in store.handed_pages(handed):
-            if len(runs) == 1 and keys[runs[0]] > store.HANDED_PAGE_ROWS:
+        for runs, ranged in store.handed_pages(handed):
+            if ranged:
                 await _delete_by_range(c, runs[0], cutoff)
             else:
                 await _delete_page(c, store.HandedPage(tuple(runs)), cutoff)
@@ -440,14 +439,15 @@ async def mask_postings(c: ch.ContentShardClient, shard_id: int, now: datetime) 
 
 
 async def _delete_by_range(c: ch.ContentShardClient, run: int, cutoff: datetime) -> None:
-    """The keys of run `run`, more than a page, a page's key range at a time from past the
-    last one a step deleted of it, each range's last key recorded once both its deletes
-    returned."""
+    """Delete the keys of run `run`, which has more than a page, one page's key range at a
+    time. It starts past the last range a step recorded for the run and records each range
+    once both its deletes have returned."""
     after = await store.paged_to(c, run)
     while True:
         with within():
             upto = await store.page_end(c, run, after)
-        await _delete_page(c, store.HandedPage((run,), after, upto or store.LAST_KEY), cutoff)
+        last = store.LAST_KEY if upto is None else upto
+        await _delete_page(c, store.HandedPage((run,), after, last), cutoff)
         if upto is None:
             return
         await store.mark_paged(c, run, upto)
@@ -473,24 +473,36 @@ async def _restage(c: ch.ContentShardClient, now: datetime) -> None:
     head insert has no head to be found by.
 
     The run records each namespace it has staged, so a restage cut short goes on at the
-    next step from the namespaces it has not, unless it began more than `restage_after` ago:
-    then the TTL could take its first keys before a later restage, and a new one begins."""
-    found = await store.restaging(c)
-    if found is not None and now - found[1] <= restage_after():
-        run, began = found
-        done = await store.restaged_in(c, run)
-    else:
-        run, began, done = store.new_run(), now, set()
-        await store.mark_restaging(c, run, 0, 0, at=now)
+    next step from the namespaces it has not (`_restage_run`)."""
+    run, began, done = await _restage_run(c, now)
     placed = await content_placement.every(c)
     left = {(p.org_id, p.ns_id) for p in placed if p.state in ("active", "draining")} - done
     for org_id, ns_id in sorted(left):
         pass_context.check_stop()
         with within():
             await store.restage(c, run, org_id, ns_id)
-        await store.mark_restaging(c, run, org_id, ns_id, at=now)
+        await store.mark_restaged(c, run, org_id, ns_id)
     await store.hand_over(c, run)
     await store.write_marks(c, [store.shard_mark_row(RESTAGED, began)])
+
+
+async def _restage_run(
+    c: ch.ContentShardClient, now: datetime
+) -> tuple[int, datetime, set[tuple[int, int]]]:
+    """The run a restage at `now` stages in, when that restage began and the namespaces it
+    has staged: the newest restage not handed over, if it began within `restage_after`, or
+    a new one. An older one is not gone on with, since the TTL could take its first keys
+    before a later restage stages them again; its run, never handed over and so read by no
+    step, is dropped."""
+    found = await store.restaging(c)
+    if found is not None:
+        run, began = found
+        if now - began <= restage_after():
+            return run, began, await store.restaged_in(c, run)
+        await store.drop_run(c, run)
+    run = store.new_run()
+    await store.begin_restage(c, run, at=now)
+    return run, now, set()
 
 
 async def last_daily_step(c: ch.ContentShardClient) -> datetime:

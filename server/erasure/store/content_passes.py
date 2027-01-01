@@ -160,21 +160,32 @@ UNION ALL
 SELECT d.1, d.2, {{run:UInt64}}, '{DROPPING}', toFixedString('', 16), 0, 0, '', ''
 FROM (SELECT arrayJoin({{dropping:Array(Tuple(UInt64, UInt64))}}) AS d)
 """
+
+
+def _key_bound(prefix: str, op: str) -> str:
+    """Where a row's key, (org_id, ns_id, doc_key, content_version), is `op` ('>' or '<=')
+    the key `prefix` binds (`_key_params`). It compares a column at a time: the primary
+    key's index reads no tuple comparison, and a page would then read its whole run."""
+    # Hex: a raw doc key would leave text that is not UTF-8 in the query log.
+    doc = f"toFixedString(unhex({{{prefix}_doc:String}}), 16)"
+    leading = [
+        ("org_id", f"{{{prefix}_org:UInt64}}"),
+        ("ns_id", f"{{{prefix}_ns:UInt64}}"),
+        ("doc_key", doc),
+    ]
+    bound = f"content_version {op} {{{prefix}_version:UInt64}}"
+    strict = op.rstrip("=")
+    for column, value in reversed(leading):
+        bound = f"({column} {strict} {value} OR ({column} = {value} AND {bound}))"
+    return bound
+
+
 # The rows a delete reads of `pass_sets`: its run's, or a page of the daily step's handed
 # runs' keys, those past the page's first key and up to its last.
 RUN: Final = "run = {run:UInt64}"
-_KEY = "(org_id, ns_id, doc_key, content_version)"
-# A key bound's doc key goes as hex: raw, it would leave text that is not UTF-8 in the
-# query log, which its readers then get as hex.
-_AFTER = (
-    "({after_org:UInt64}, {after_ns:UInt64}, toFixedString(unhex({after_doc:String}), 16), "
-    "{after_version:UInt64})"
+PAGE: Final = (
+    f"run IN {{runs:Array(UInt64)}} AND {_key_bound('after', '>')} AND {_key_bound('upto', '<=')}"
 )
-_UPTO = (
-    "({upto_org:UInt64}, {upto_ns:UInt64}, toFixedString(unhex({upto_doc:String}), 16), "
-    "{upto_version:UInt64})"
-)
-PAGE: Final = f"run IN {{runs:Array(UInt64)}} AND {_KEY} > {_AFTER} AND {_KEY} <= {_UPTO}"
 
 
 def _restored(of_run: str) -> str:
@@ -476,11 +487,11 @@ _OLDEST_HANDED = (
     "/* content:handed_oldest */ SELECT ins_time FROM pass_sets "
     f"WHERE org_id = 0 AND ns_id = 0 AND kind = '{HANDED}' ORDER BY ins_time LIMIT 1"
 )
-# The key a page of a run ends on, a page of keys past the one it starts after, and the key
-# past it: with no key past it, the page takes the rest of the run.
+# A run's page past the key `after` binds: the page's last key and the key after it. No
+# second row means the page runs to the end of the run.
 _PAGE_END = f"""/* content:handed_page */
 SELECT org_id, ns_id, hex(doc_key) AS doc_key_hex, content_version FROM pass_sets
-WHERE run = {{run:UInt64}} AND kind IN {{states:Array(String)}} AND {_KEY} > {_AFTER}
+WHERE run = {{run:UInt64}} AND kind IN {{states:Array(String)}} AND {_key_bound("after", ">")}
 ORDER BY org_id, ns_id, doc_key, content_version LIMIT 2 OFFSET {{skip:UInt64}}
 """
 # The last key of the last page of a run the daily step deleted.
@@ -510,7 +521,7 @@ ORDER BY began DESC LIMIT 1
 """
 _RESTAGED_IN = (
     "/* content:restaged */ SELECT DISTINCT org_id, ns_id FROM pass_sets "
-    f"WHERE run = {{run:UInt64}} AND kind = '{RESTAGING}'"
+    f"WHERE run = {{run:UInt64}} AND kind = '{RESTAGING}' AND (org_id, ns_id) != (0, 0)"
 )
 
 
@@ -563,27 +574,30 @@ async def hand_over(c: ch.ContentShardClient, run: int) -> None:
     await c.insert("pass_sets", [_row(run, HANDED)])
 
 
-async def handed_runs(c: ch.ContentShardClient) -> list[tuple[int, int]]:
+async def handed_runs(c: ch.ContentShardClient) -> dict[int, int]:
     """The runs that handed their keys over, in order, each with its keys the step takes."""
     rows = await c.query_all(_HANDED_RUNS, {"states": sorted(DAILY_STATES)})
-    return [(int(r["run"]), int(r["n"])) for r in rows]
+    return {int(r["run"]): int(r["n"]) for r in rows}
 
 
-def handed_pages(handed: Sequence[tuple[int, int]]) -> list[list[int]]:
+def handed_pages(handed: Mapping[int, int]) -> list[tuple[list[int], bool]]:
     """The runs of `handed`, each with its keys, in pages in order: runs side by side while
     their keys sum to at most `HANDED_PAGE_ROWS` and their numbers fit one form field. A run
-    of more keys is a page alone, which the step deletes a key range at a time."""
+    of more keys is a page alone, which the step deletes a key range at a time: each page
+    comes with whether it is one."""
     pages: list[list[int]] = []
-    keys = width = 0
-    for run, n in handed:
+    sizes: list[int] = []
+    width = 0
+    for run, n in handed.items():
         added = ch_params.rendered_width(run)
-        if not pages or keys + n > HANDED_PAGE_ROWS or width + added > ch_params.FIELD_BYTES:
+        if not pages or sizes[-1] + n > HANDED_PAGE_ROWS or width + added > ch_params.FIELD_BYTES:
             pages.append([])
-            keys, width = 0, 2  # the brackets
+            sizes.append(0)
+            width = 2  # the brackets
         pages[-1].append(run)
-        keys += n
+        sizes[-1] += n
         width += added
-    return pages
+    return [(runs, n > HANDED_PAGE_ROWS) for runs, n in zip(pages, sizes, strict=True)]
 
 
 async def page_end(c: ch.ContentShardClient, run: int, after: Key) -> Key | None:
@@ -623,18 +637,21 @@ async def restaging(c: ch.ContentShardClient) -> tuple[int, datetime] | None:
 
 
 async def restaged_in(c: ch.ContentShardClient, run: int) -> set[tuple[int, int]]:
-    """The (org_id, ns_id) the restage of run `run` has staged, (0, 0) among them."""
+    """The (org_id, ns_id) of each namespace the restage of run `run` has staged."""
     rows = await c.query_all(_RESTAGED_IN, {"run": run})
     return {(int(r["org_id"]), int(r["ns_id"])) for r in rows}
 
 
-async def mark_restaging(
-    c: ch.ContentShardClient, run: int, org_id: int, ns_id: int, *, at: datetime
-) -> None:
+async def begin_restage(c: ch.ContentShardClient, run: int, *, at: datetime) -> None:
+    """Record in run `run`'s partition that a restage began in it at `at`, by the shard's
+    clock: its row of org and namespace 0, which `restaging` reads."""
+    await c.insert("pass_sets", [{**_row(run, RESTAGING), "ins_time": utc(at)}])
+
+
+async def mark_restaged(c: ch.ContentShardClient, run: int, org_id: int, ns_id: int) -> None:
     """Record in run `run`'s partition that its restage staged namespace `ns_id` of org
-    `org_id`, or, for org and namespace 0, that it began, at `at` by the shard's clock."""
-    row = _row(run, RESTAGING, (org_id, ns_id, bytes(16), 0))
-    await c.insert("pass_sets", [{**row, "ins_time": utc(at)}])
+    `org_id`."""
+    await c.insert("pass_sets", [_row(run, RESTAGING, (org_id, ns_id, bytes(16), 0))])
 
 
 async def restage(c: ch.ContentShardClient, run: int, org_id: int, ns_id: int) -> None:
