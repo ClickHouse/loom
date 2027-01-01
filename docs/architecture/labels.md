@@ -7480,10 +7480,16 @@ tombstoned one included.
     hold, whether or not the caller is served that head, in two cases. Over a live row it
     is served, under either name, the commit of that row's tombstone refuses over the
     head, where the same call with no such head answers `deleted`; the delete judges the
-    head above only where it is served no live row. Served a document under the derived
-    shadow, it refuses when its read of that document under the claim finds no live row it
-    is served, since a head read so carries no label set
-    ([storage authority](storage-authority.md#knowledge-documents)).
+    head above only where it is served no live row. A name holds one head per address,
+    so the tombstone could land only by replacing that head, deleting a version no read
+    serves and Postgres alone holds until the reconcile publishes it. Answering `deleted`
+    without it would leave the row served to every reader until then. So the refusal
+    stays, as `row_key_held` does for a write
+    ([kept versions](#kept-versions-and-sharing)), and says nothing of the head's label:
+    a guarded delete's `conflict` names the row the delete read whoever is served the
+    head. Served a document under the derived shadow, it refuses when its read of that
+    document under the claim finds no live row it is served, since a head read so carries
+    no label set ([storage authority](storage-authority.md#knowledge-documents)).
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
     the outcome, and the answer and its audit row name the id.
@@ -8366,13 +8372,14 @@ test fails any function under `server/` that calls `pair_of` without either.
   another person's kept version or a shared version its scope does not admit, the refusal
   is 422 `row_key_held` and names nothing of that version: not its content, its label,
   whose it is or that it is kept. It still tells the caller that the row key holds a
-  version it does not read, which is the one exception to a hidden version never being
-  named. A caller reaches it only by writing under that version's identity (for a kept
-  version, its person's own `user_id`) or at a document's address, which is one row
-  whatever its user. `memory.update` and `memory.update_by_id` reach it too, through a
-  revision that `memory.set` stores in the shadow ([revisions](#revisions)), which writes
-  under its row's own identity and key. Storing the row would remove a version this design
-  never removes in passing, and answering as stored without storing would lose the write
+  version it does not read, as the residuals of a write or delete over a hidden row do
+  ([one current version per key](#one-current-version-per-key)). A caller reaches it
+  only by writing under that version's identity (for a kept version, its person's own
+  `user_id`) or at a document's address, which is one row whatever its user.
+  `memory.update` and `memory.update_by_id` reach it too, through a revision that
+  `memory.set` stores in the shadow ([revisions](#revisions)), which writes under its
+  row's own identity and key. Storing the row would remove a version this design never
+  removes in passing, and answering as stored without storing would lose the write
   unannounced, so the refusal is the narrowest answer left.
 - **Compare-and-set.** A person who reads both versions may name either one's hash in
   `memory.set`'s `if_match_sha256`, whichever is served. A kept write filed under its
