@@ -679,9 +679,10 @@ async def test_distil_pairs_a_failed_session_with_its_nearest_success_and_writes
     # the candidate query excludes sessions that already carry a contrast reflection
     kind, sql, params = ch.calls[0]
     # a summary and a reflection pair with the outcome by the session's identity,
-    # not by the session id alone (two principals can share an id)
-    assert "s.agent = o.agent" in sql and "r.user_id = s.user_id" in sql
-    assert "s.user_id = o.user_id" in sql
+    # not by the session id alone (two principals can share an id); only an accepted
+    # fact at the key, which the write's fact guard reads, counts for any identity
+    assert "s.agent = o.agent" in sql and "has(r.held, (s.agent, s.user_id))" in sql
+    assert "s.user_id = o.user_id" in sql and "AS fact" in sql
     assert (
         "startsWith(memory_key, {prefix:String})" in sql
         and params["prefix"] == "reflection:contrast:"

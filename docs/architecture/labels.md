@@ -4299,12 +4299,12 @@ carry its head's label:
   label field a `resolves_source` table holds, which the counts read as a row's columns
   under that name. A worker that derives from summaries (the reflection distiller, the
   period digest) takes only a summary whose every source is a plain row with no removals.
-  The reflection distiller passes over a failed session that already has a reflection at
-  its key in the namespace itself only for the session's own reflection, whatever removal
-  entries it carries, which its write would rewrite, for a pinned one of another session
-  of the same agent and user, which refuses that write, or for an unpinned one of another
-  session with no removals: an unpinned one that carries a removal entry, or one in the
-  shadow, does not stop it
+  The reflection distiller passes over a failed session whose key holds, in the namespace
+  itself, the session's own reflection, whatever removal entries it carries, which its
+  write would rewrite, a reflection of another session of the same agent and user with no
+  removals, or an accepted fact of any identity, beside which the write's fact guard
+  refuses it. Any other row there, such as a proposal that carries a removal entry, or a
+  row in the shadow, does not stop it
   ([reflections](../features/memory/procedures-and-learnings.md#reflections)).
   The entity graph of a namespace comes from rows of the namespace itself, never of its
   shadow, so a reader whose scope leaves out none of those rows reads every source of the

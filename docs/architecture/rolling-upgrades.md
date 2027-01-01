@@ -36838,20 +36838,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_decision_strata_sql.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1386. **`reflection_distill` passes over a failed session for a reflection at its key only
-      when it is the session's own, a pinned one, or one with no removal entry** (no
-      migration, no setting, no stored form, no wire field; the pick's anti-join in
-      `session_outcomes._NEGATIVE_SQL`). N counts a live reflection at the key in the
-      namespace itself when it is at the session's own identity, whatever removal entries
-      it carries, when it is pinned, or when its `reach_removed` is empty. N-1 counts every
-      live reflection at the key there. While both serve, a pass N-1 runs still leaves out a
-      session whose key holds only an unpinned reflection of another session that carries a
-      removal entry, where N writes the session its reflection beside that row. N-1 leaves
-      out every session N leaves out, and once N has written the reflection both builds
-      find it at the session's identity and leave the session out. Neither build stores
-      anything new, so a rollback needs no step; a reflection N wrote stays.
-      `tests/unit/test_reflection_pick_label_scope.py` checks N's side; the mixed-version
-      gate does not check this rule.
+1386. **`reflection_distill` passes over a failed session only for its own reflection, a
+      reflection with no removal entry, or an accepted fact at its key** (no migration, no
+      setting, no stored form, no wire field; the pick in `session_outcomes._NEGATIVE_SQL`).
+      N leaves out a session whose key, in the namespace itself, holds the session's own
+      reflection whatever removal entries it carries, a reflection of the same agent and user
+      whose `reach_removed` is empty, or an accepted fact of any agent, user, session or type
+      (`reads.ESTABLISHED_FACT_SQL`, the condition of the write's fact guard). N-1 leaves out
+      a session whose key holds any live reflection of the same agent and user. While both
+      serve, a pass N-1 runs still leaves out a session whose key holds only a reflection of
+      another session of that agent and user that is not an accepted fact and carries a
+      removal entry, where N writes the session its reflection beside it; and N-1 still picks
+      a session whose key holds an accepted fact of another agent, user or type, makes its
+      model call and meets the write's 409, where N leaves it out. Once N has written a
+      session's reflection, both builds find it at the session's identity and leave the
+      session out. Neither build stores anything new, so a rollback needs no step; a
+      reflection N wrote stays. `tests/unit/test_reflection_pick_label_scope.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

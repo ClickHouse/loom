@@ -44,7 +44,7 @@ from server.llm.identity import reads_writer
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import subject_of
-from server.memory.store.reads import session_writers
+from server.memory.store.reads import ESTABLISHED_FACT_SQL, session_writers
 from server.memory.store.session_outcomes import RunIdentity, insert_outcomes, session_runs
 from server.observability.genai import llm_stage
 from server.settings import settings
@@ -437,9 +437,10 @@ async def label_sessions(
 
 # ------------------------------------------------------------------- pass 2
 
-# A reflection at the key leaves the session out when it is the session's own (the row the
-# write rewrites), a pinned peer (which refuses the write) or a peer every reader reads.
-_NEGATIVE_SQL = """
+# A session is left out when its key holds its own reflection (the row the write rewrites),
+# a reflection every reader reads, or an accepted fact of any identity, which refuses the write.
+_NEGATIVE_SQL = (
+    """
     SELECT o.org AS org, o.namespace AS namespace, o.agent AS agent,
            o.session_id AS session_id, o.reason AS reason, o.confidence AS confidence,
            s.summary_text AS summary_text, s.summary_embedding AS summary_embedding,
@@ -453,23 +454,27 @@ _NEGATIVE_SQL = """
         WHERE tombstoned_at IS NULL AND embedding_dim > 0
     ) AS s ON s.org = o.org AND s.namespace = o.namespace AND s.agent = o.agent
           AND s.user_id = o.user_id AND s.session_id = o.session_id
-    LEFT ANTI JOIN (
-        SELECT org, namespace, agent, user_id,
-               substring(memory_key, {plen:UInt16} + 1) AS reflected
+    LEFT JOIN (
+        SELECT org, namespace, substring(memory_key, {plen:UInt16} + 1) AS reflected,
+               max("""
+    + ESTABLISHED_FACT_SQL
+    + """) AS fact,
+               groupArrayIf((agent, user_id), memory_type = 'reflection'
+                   AND (session_id = reflected OR empty(reach_removed))) AS held
         FROM loom.memory FINAL
-        WHERE memory_type = 'reflection' AND startsWith(memory_key, {prefix:String})
-          AND tombstoned_at IS NULL
-          AND (session_id = substring(memory_key, {plen:UInt16} + 1)
-               OR pinned = 1 OR empty(reach_removed))
-    ) AS r ON r.org = o.org AND r.namespace = o.namespace AND r.agent = s.agent
-          AND r.user_id = s.user_id AND r.reflected = o.session_id
+        WHERE startsWith(memory_key, {prefix:String}) AND tombstoned_at IS NULL
+        GROUP BY org, namespace, reflected
+    ) AS r ON r.org = o.org AND r.namespace = o.namespace AND r.reflected = o.session_id
     WHERE o.outcome = 'negative' AND o.confidence >= {minc:Float32}
       AND has({seed:Array(String)}, o.source)
       AND o.judged_at > now() - INTERVAL {days:UInt16} DAY
+      AND NOT r.fact AND NOT has(r.held, (s.agent, s.user_id))
       /*off*/
     ORDER BY o.judged_at DESC
     LIMIT {lim:UInt32}
+    SETTINGS join_use_nulls = 0
 """
+)
 
 _NEAREST_POSITIVE_SQL = """
     SELECT s.org AS org, s.namespace AS namespace, s.agent AS agent, s.user_id AS user_id,

@@ -331,22 +331,22 @@ with `memory.search(memory_type="reflection")`.
   still waiting when its digest leaves the lookback is never labelled. It pairs confidently
   failed sessions with their nearest successful ones and distils the difference.
 
-The contrast pass leaves out a failed session that already has a reflection at its key,
-`reflection:contrast:<session_id>`, in the namespace itself:
+The contrast pass leaves out a failed session whose key, `reflection:contrast:<session_id>`,
+already holds one of these rows in the namespace itself:
 
 - the session's own reflection, whatever removal entries it carries, since the pass would
   rewrite that row;
-- a pinned reflection of another session of the same agent and user, whatever it carries,
-  since its pin refuses the pass's write;
-- an unpinned reflection of another session that carries no removal entry, which every
-  reader of the namespace reads whatever lapses later.
+- a reflection of another session of the same agent and user that carries no removal
+  entry, which every reader of the namespace reads whatever lapses later;
+- an accepted fact (`active`, `conflicted` or `duplicate`) of any agent, user, session or
+  type, whatever it carries, since the fact guard of the pass's write, a proposal, refuses
+  it beside one (409 `KEY_HOLDS_FACT`).
 
-An unpinned reflection of another session that carries any removal entry, lapsed or not,
-does not stop the pass, and neither does one in the namespace's derived shadow. The pass
-writes the session's own reflection beside it, since what the pass writes is read by every
-reader and a row some of them are not served must not decide whether it exists. Beside
-such a row that every reader still reads, the session gets a second reflection once; after
-that its own reflection leaves it out.
+Any other row at the key does not stop the pass, such as a proposal of another session that
+carries a removal entry, lapsed or not, or a row in the namespace's derived shadow. What the
+pass writes is served alike to every reader, so a row some of them are not served must not
+decide whether it exists. The pass writes the session's own reflection beside such a row
+once; after that, its own reflection leaves the session out.
 
 ## Learnings review queue
 
