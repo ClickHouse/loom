@@ -7796,10 +7796,14 @@ tombstoned one included.
   read after it run as private work apart from the request, as a single write's do
   (`writes._over_unserved`, `labels.unserved_apart`), and so does the claims' whole-row
   read of a head the call is not served that names a person
-  (`source_claims.heads_under_claim`'s `unserved`): for an entry that stores its row, the
-  call counts the statements a call at addresses that hold nothing counts, but for the
-  confirm reads the Postgres authority sends for a head in its state, and notes, fills
-  memos and logs with the request id what such a call does. A refusal of that commit that
+  (`source_claims.heads_under_claim`'s `unserved`). The confirm reads the Postgres
+  authority sends for a head in its state run as private work inside a request too, as in
+  every read by address (`documents._confirm`). So for an entry that stores its row, the
+  call counts the statements a call at addresses that hold nothing counts, and notes,
+  fills memos and logs with the request id what such a call does. The title of the rule
+  for such an entry ([rolling upgrades](rolling-upgrades.md), rule 1256) still names
+  those confirm reads as an exception, though a request counts none of them (rule 1251).
+  A refusal of that commit that
   one head can cause, which wrote nothing, has each head removed alone, and an entry over
   one that stays stores nothing and answers as a single write whose removal is refused
   (`writes._head_stayed`): 422 `row_key_held` for a hold placed since, its own 409 for a
