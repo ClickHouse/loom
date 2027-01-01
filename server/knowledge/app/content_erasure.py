@@ -196,7 +196,7 @@ async def _check_still_placed(entry: Entry) -> None:
 
 def _restoring(what: str) -> BackendUnavailableError:
     return BackendUnavailableError(
-        f"{what} is being restored: the erasure runs again after",
+        f"{what} is being restored: the erasure runs again once the restore ends",
         reason="namespace_restoring",
         retry_after_s=30,
     )
@@ -452,10 +452,11 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
     serves the namespace, and only the unheld step can finish it."""
     org, namespace = entry.org, entry.namespace
     entry = await stop_move(entry)
-    if entry.state not in ("active", "dropping"):
+    if entry.state == "restoring":
+        raise _restoring(f"content namespace {quoted_name(namespace)}")
+    if entry.state not in ("active", "dropping"):  # a move started since the abort
         raise BackendUnavailableError(
-            f"content namespace {quoted_name(namespace)} is {entry.state}: "
-            "the erasure runs again after",
+            f"content namespace {quoted_name(namespace)} is {entry.state}: the erasure runs again",
             reason=f"namespace_{entry.state}",
             retry_after_s=30,
         )
