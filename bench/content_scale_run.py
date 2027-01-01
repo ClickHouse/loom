@@ -91,6 +91,7 @@ from bench import content_scale_rig as rig
 from bench import content_scale_slices as slices
 from server.core import ch, content_directory, pg
 from server.erasure.app import content_masking
+from server.erasure.store import content_passes
 from server.knowledge.app import content_search, shard_reads
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.content_seal import doc_address
@@ -750,7 +751,7 @@ async def mask_ended(shard: int, entries: Iterable[content_directory.Entry]) -> 
     # A second past the settle time, so the servers' clock puts the heads before the cutoff.
     await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
     await masking_pass(shard)
-    await content_masking.mask_postings(await content_directory.writer_client(shard))
+    await daily_step(shard)
 
 
 async def masking_pass(shard: int) -> None:
@@ -759,6 +760,14 @@ async def masking_pass(shard: int) -> None:
     done = await asyncio.create_task(content_masking.run([shard]))
     if done.shards != 1:
         raise SystemExit("the masking pass failed on the shard: its warning says why")
+
+
+async def daily_step(shard: int) -> None:
+    """The masking pass's daily step on `shard`, its statements under the pass's query tag
+    and the caller's tag kept for its own."""
+    with ch.query_tag(load.MASKING_TAG):
+        c = await content_directory.writer_client(shard)
+        await content_masking.mask_postings(c, await content_passes.now(c))
 
 
 async def _on_stack(

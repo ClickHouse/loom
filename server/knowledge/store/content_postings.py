@@ -8,12 +8,13 @@ decision settings and under sequential consistency."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core import ch
+from server.knowledge.domain.content_batch import POSTINGS_DELETING
 from server.knowledge.domain.content_metering import DOCUMENTS
 from server.knowledge.domain.content_postings import (
     CORPUS_TERM,
@@ -58,6 +59,34 @@ async def mark_recount(
     attempt landed, and wrote after it, would clear a mark written before it."""
     names = {"org_id": org_id, "ns_id": ns_id, "org": org, "namespace": namespace}
     await c.insert("pass_marks", [{**names, "pass": p} for p in (RECOUNT, UNEMBEDDED)])
+
+
+# Of one posting of each version a restore indexes again, those the shard holds under the
+# same group index, read only while no daily step is deleting postings.
+_HELD_POSTINGS = (
+    "/* content:restore_held_postings */ SELECT DISTINCT doc_key8, content_version "
+    "FROM postings WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND (term, level, doc_key8, content_version, chunk, group_index) IN "
+    "{probes:Array(Tuple(UInt64, UInt16, UInt64, UInt64, UInt32, UInt32))} "
+    "AND (SELECT count() FROM pass_sets WHERE org_id = 0 AND ns_id = 0 "
+    f"AND kind = '{POSTINGS_DELETING}') = 0"
+)
+
+
+async def held_postings(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, probes: Sequence[Mapping[str, Any]]
+) -> set[tuple[int, int]]:
+    """The (doc_key8, content_version) of each of `probes`, one posting row of a version a
+    restore indexes again, that the shard holds; none while a daily step marked its runs
+    (`content_batch.POSTINGS_DELETING`), whose deletes may be taking the version's rows."""
+    key = ("term", "level", "doc_key8", "content_version", "chunk", "group_index")
+    params = {
+        "org_id": org_id,
+        "ns_id": ns_id,
+        "probes": [tuple(p[k] for k in key) for p in probes],
+    }
+    rows = await c.query_all(_HELD_POSTINGS, params, settings=ch.SHARD_KEYED_READ)
+    return {(int(r["doc_key8"]), int(r["content_version"])) for r in rows}
 
 
 @dataclass(frozen=True)

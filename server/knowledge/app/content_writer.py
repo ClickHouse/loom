@@ -20,13 +20,14 @@ A batch: (1) reads the heads of its documents and refuses what an erasure remove
 moved past the head an entry read and a stale `expected_revision`; (2) reads its keys and
 its namespace's holds in one Postgres statement and refuses what a hold keeps; (3) writes
 its batch log, waited, on the cell's service, while its lease is held; (4) inserts the
-marker of each deleted version it restores, then every row a version needs, in parallel,
-then (5) its heads, guarded by the namespace's placement, the commit point; (6) re-checks
-its lease, answering `outcome_unknown` when it was lost; (7) inserts its sync entries, whose
-failure is logged: the batch is committed by then. Every insert is sent under the lease
-(`rmt_carry.under_lease`), and a send left unanswered keeps the bucket from running
-anything else until it can no longer run. A batch whose heads did not land is closed by the
-holder before its next batch or release.
+marker of each deleted version it restores, then every row a version needs, in parallel, but
+the postings and pairs a restored version still has on the shard, then (5) its heads,
+guarded by the namespace's placement, the commit point; (6) re-checks its lease, answering
+`outcome_unknown` when it was lost; (7) inserts its sync entries, whose failure is logged:
+the batch is committed by then. Every insert is sent under the lease
+(`rmt_carry.under_lease`), and a send left unanswered keeps the bucket from running anything
+else until it can no longer run. A batch whose heads did not land is closed by the holder
+before its next batch or release.
 
 The embedder returns each vector to its bucket's writer (`submit_vectors`), whose next
 batch inserts it as a `vectors` row while its version's head, read in step 1, is `live`,
@@ -119,7 +120,7 @@ from server.knowledge.store import (
 )
 from server.knowledge.store import content_vectors as vector_store
 from server.knowledge.store import vector_codes as code_store
-from server.knowledge.store.content_postings import mark_recount
+from server.knowledge.store.content_postings import held_postings, mark_recount
 from server.knowledge.store.legal_holds import hold_owners
 from server.observability import metrics
 from server.settings import settings
@@ -1883,6 +1884,7 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         # The markers go first: a masking delete that could take a restored version's rows
         # then reads its marker or its head.
         await shard_writes.insert(shard, "pass_sets", built.restoring)
+        await _leave_held_postings(b, shard, built)
         # Before the namespace's own rows: a step that fails there runs again whole.
         await _send_to_source_copies(b, rows.get("held_keys", []), rows["heads"] if erasure else [])
         await _send_before_heads(shard, built)
@@ -1918,6 +1920,30 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
                 type(e).__name__,
                 e,
             )
+
+
+async def _leave_held_postings(b: Bucket, shard: ch.ContentShardClient, built: _Built) -> None:
+    """Leave out of `built` the postings and pairs of each version it restores whose own the
+    shard still holds, read once its markers are in: the daily step keeps them, since one
+    that starts later reads a marker, and one already deleting has marked its runs, which
+    the read finds. A restore before the daily step so writes no second copy for the
+    lexical leg to score twice (docs/architecture/content-shards.md#the-daily-step)."""
+    restored = {
+        (content_postings.doc_key8(m["doc_key"]), m["content_version"]) for m in built.restoring
+    }
+    probes: dict[tuple[int, int], dict[str, Any]] = {}
+    for p in built.rows.get("postings", []):
+        key = (p["doc_key8"], p["content_version"])
+        if key in restored:
+            probes.setdefault(key, p)
+    if not probes:
+        return
+    held = await held_postings(shard, b.entry.org_id, b.entry.ns_id, list(probes.values()))
+    if not held:
+        return
+    for table in content_postings.POSTING_TABLES:
+        rows = built.rows.get(table, [])
+        built.rows[table] = [r for r in rows if (r["doc_key8"], r["content_version"]) not in held]
 
 
 async def _send_before_heads(shard: ch.ContentShardClient, built: _Built) -> None:

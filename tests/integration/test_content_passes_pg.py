@@ -8,15 +8,16 @@ its erasure wrote. A superseded version keeps its heads and segments, a deleted 
 vectors too, and both lose their code rows, chunk terms and queued chunks. Every ended
 version keeps its postings and pairs, a headless one's too, until the daily step that starts
 the compaction pass, whose rewrite then leaves no masked posting part, and that step leaves
-a deleted version restored since the run. A version restored while a run deletes keeps the
-rows its restore wrote, one whose restore was between its rows and its head included, and
-one whose restore failed after its marker keeps them until its head could no longer land,
-then loses them; no TTL takes a restore's marker, as it does an abandoned run's keys. A
-headless version that no head insert can still land for loses its segments. A dropped
-namespace's old id loses its rows of every table but its `dropped` `placement` row, and its
-restore markers, batch logs, term statistics and lease rows. An erased head leaves only once
-the masking pass and the centre recompute have read it, and one whose version kept an
-earlier row stays. An access group a record a day old found unreferenced goes with its
+a deleted version restored since the run, whose restore wrote no second copy of them, while
+one restored as a step deletes writes them again. A version restored while a run deletes
+keeps the rows its restore wrote, one whose restore was between its rows and its head
+included, and one whose restore failed after its marker keeps them until its head could no
+longer land, then loses them; no TTL takes a restore's marker, as it does an abandoned run's
+keys. A headless version that no head insert can still land for loses its segments. A
+dropped namespace's old id loses its rows of every table but its `dropped` `placement` row,
+and its restore markers, batch logs, term statistics and lease rows. An erased head leaves
+only once the masking pass and the centre recompute have read it, and one whose version kept
+an earlier row stays. An access group a record a day old found unreferenced goes with its
 members, under the writer leases, which go back. The retired-version purge takes an
 `imported` document's superseded version past the retirement window, and its deleted one
 past the restore window, from every table, and keeps another class's. The space pass takes a
@@ -186,6 +187,11 @@ async def _mask(shard_id: int) -> content_masking.Result:
     result = content_masking.Result()
     await content_masking.mask_shard(shard_id, result)
     return result
+
+
+async def _daily_step(c: ch.ContentShardClient) -> int:
+    """The masking pass's daily step on the shard behind `c`, at the shard's clock."""
+    return await content_masking.mask_postings(c, await store.now(c))
 
 
 async def test_a_user_erasures_rows_are_masked_then_compacted_out_of_their_parts(
@@ -431,7 +437,7 @@ async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_can
     # The run that stages the deleted head finds the marker, whose restore's head could
     # still land: every row of the version stays, through the daily step too.
     await _mask(shard_id)
-    assert await content_masking.mask_postings(c) == 1
+    assert await _daily_step(c) == 1
     rows = await _version_rows(c, entry, THEIRS, version)
     assert all(rows.values()), rows
 
@@ -440,7 +446,7 @@ async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_can
     _clock_ahead(monkeypatch, timedelta(seconds=content_masking.orphan_lag_s() + 60))
     result = await _mask(shard_id)
     assert result.staged >= 1
-    assert await content_masking.mask_postings(c) == 1
+    assert await _daily_step(c) == 1
     rows = await _version_rows(c, entry, THEIRS, version)
     derived = {"vector_codes": 0, "chunk_terms": 0, "postings": 0, "embed_queue": 0}
     assert {t: rows[t] for t in derived} == derived, rows
@@ -515,23 +521,40 @@ async def test_ended_versions_keep_their_postings_and_pairs_until_the_compaction
         rows = await _version_rows(c, entry, uri, head.content_version)
         assert rows["chunk_terms"] == 0, uri
     assert await cw.submit(entry, [restore]) == [None]
-    # The restore wrote its postings and pairs beside the version's own, which stay, as they
-    # do on a restore within the hourly run's settle time.
-    restored = await _postings(c, entry, THEIRS, version)
-    assert restored == tuple(2 * n for n in before[THEIRS])
+    # The shard still held the version's postings and pairs: the restore wrote no second
+    # copy, which the lexical leg would score twice.
+    assert await _postings(c, entry, THEIRS, version) == before[THEIRS]
 
     compacted = content_compaction.Result()
     await content_compaction.compact_shard(shard_id, compacted, 24)
-    assert compacted.handed == 1
+    assert compacted.daily_runs == 1
     for uri, head in ended.items():
         if uri != THEIRS:
             assert await _postings(c, entry, uri, head.content_version) == (0, 0), uri
-    assert await _postings(c, entry, THEIRS, version) == restored
+    # The step left the restored version's own.
+    assert await _postings(c, entry, THEIRS, version) == before[THEIRS]
     # The rewrite took the masked rows out of the posting tables' parts.
     masked = {m.table for m in await store.masked_tables(c) if m.masked}
     assert not masked & set(POSTING_TABLES), masked
     # The step dropped the run's partition: the next step deletes nothing.
-    assert await content_masking.mask_postings(c) == 0
+    assert await _daily_step(c) == 0
+
+
+async def test_a_restore_while_a_daily_step_deletes_writes_its_postings_and_pairs_again(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a restore that lands while a daily step's deletes may be taking its
+    version's postings and pairs writes none, which would leave the live version out of
+    the lexical leg."""
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace("cp-daily-deleting")
+    _, c = await _shard(entry)
+    version, restore = await _deleted_version(entry, c)
+    before = await _postings(c, entry, THEIRS, version)
+    # A step that marked its runs and has not yet dropped them.
+    await store.mark_deleting(c, [store.new_run()])
+    assert await cw.submit(entry, [restore]) == [None]
+    assert await _postings(c, entry, THEIRS, version) == tuple(2 * n for n in before)
 
 
 async def test_the_restore_markers_outlive_the_ttl_that_takes_an_abandoned_runs_keys(
@@ -807,7 +830,7 @@ async def test_the_retired_purge_takes_an_imported_documents_ended_versions_past
     assert await cw.submit(entry, [delete]) == [None]
     new = await _stored(c, entry, MINE)
     await _mask(shard_id)
-    await content_masking.mask_postings(c)
+    await _daily_step(c)
     none = {t: 0 for t in ("heads", "segments", "vectors", "vector_codes", "chunk_terms")}
     none |= {"embed_queue": 0, "postings": 0}
     ended = {**none, "heads": 2, "segments": 1}

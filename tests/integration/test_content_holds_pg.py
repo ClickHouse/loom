@@ -39,7 +39,7 @@ from server.core import ch, content_directory, leases, pg
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.erasure.app import content_masking
-from server.erasure.store import key_retirement
+from server.erasure.store import content_passes, key_retirement
 from server.erasure.workers import content_key_retire
 from server.knowledge.app import (
     content_erasure,
@@ -729,7 +729,7 @@ async def test_the_masking_pass_masks_a_held_namespace_as_any_other(shards: Shar
 
     result = content_masking.Result()
     await content_masking.mask_shard(shard_id, result)
-    assert await content_masking.mask_postings(c) == 1
+    assert await content_masking.mask_postings(c, await content_passes.now(c)) == 1
     assert result.namespaces >= 1
     assert not await _version_rows(c, entry, HELD, old.content_version)
     assert await _segments(c, entry, HELD, old.content_version) == 1

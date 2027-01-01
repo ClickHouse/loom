@@ -37,7 +37,8 @@ The daily step (`mask_postings`) deletes the postings and pairs of the handed ru
 versions (`census.CONTENT_DAILY_MASKS`), then drops their partitions. The compaction pass
 runs it first on each shard, so its rewrite takes what it deleted; with
 `erasure_reclaim_enabled` off, when no compaction pass runs, this pass runs it on a shard
-after the shard's run once a `content_compaction_interval_hours` passed since its last.
+after the shard's run once a `content_compaction_interval_hours` passed since its last. A
+step that fails leaves its runs to the next one, and the shard's run is not failed for it.
 
 A run cut short advances nothing: the next one stages the same versions again, and the
 abandoned run's rows leave with the table's 30-day TTL. While a slice's training mark is
@@ -105,7 +106,7 @@ class Result:
     retired: int = 0
     summed: int = 0
     # Handed runs whose postings and pairs the daily step deleted.
-    handed: int = 0
+    daily_runs: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return asdict(self)
@@ -169,14 +170,14 @@ async def run(shards: Sequence[int] | None = None) -> Result:
         pass_context.check_stop()
         try:
             await mask_shard(shard_id, result)
-            # With reclaim on, the compaction pass runs the daily step before its rewrite.
-            if not settings.erasure_reclaim_enabled:
-                await _daily_step(shard_id, result)
             result.shards += 1
         except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
             log.warning("content masking: shard %d left for the next pass: %s", shard_id, e)
             pass_context.note_failure(e, f"content shard {shard_id}")
-    if not result.staged and not result.dropped and not result.handed:
+        # With reclaim on, the compaction pass runs the daily step before its rewrite.
+        if not settings.erasure_reclaim_enabled:
+            await _daily_step(shard_id, result)
+    if not result.staged and not result.dropped and not result.daily_runs:
         pass_context.mark_idle()
     return result
 
@@ -352,16 +353,19 @@ async def mask_shard(shard_id: int, result: Result) -> None:
     )
 
 
-async def mask_postings(c: ch.ContentShardClient) -> int:
-    """The daily step on the shard behind `c`: one delete per posting table of the handed
-    runs' keys, with the restore markers counted from the settle time and the orphan lag
-    before the shard's clock, as a run counts them; once both returned, each run's partition
-    dropped and the shard's `postings` mark written. Returns the runs whose keys it deleted.
-    A delete that fails drops nothing, and the next step names the same runs."""
-    now = await store.now(c)
+async def mask_postings(c: ch.ContentShardClient, now: datetime) -> int:
+    """The daily step on the shard behind `c`, whose clock read `now`: the handed runs
+    marked as the step's, one delete per posting table of their keys, with the restore
+    markers counted from the settle time and the orphan lag before `now`, as a run counts
+    them; once both returned, each run's partition dropped and the shard's `postings` mark
+    written. Returns the runs whose keys it deleted. A delete that fails drops nothing, and
+    the next step names the same runs."""
     with within():
         runs = await store.handed_runs(c)
     if runs:
+        # Before the deletes, which may take a version's postings before its restore's
+        # marker lands: that restore reads the mark and writes them again.
+        await store.mark_deleting(c, runs)
         upto = now - timedelta(seconds=settings.knowledge_content_recount_settle_s)
         cutoff = store.marker_cutoff(upto, orphan_lag_s())
         for table in store.DAILY_MASKED:
@@ -376,13 +380,20 @@ async def mask_postings(c: ch.ContentShardClient) -> int:
 
 async def _daily_step(shard_id: int, result: Result) -> None:
     """The daily step on shard `shard_id`, once its `postings` mark is a compaction interval
-    old (`content_compaction_interval_hours`): as often as the compaction pass runs it."""
-    c = await content_directory.writer_client(shard_id)
-    mark = (await store.marks(c, [POSTINGS])).get((0, 0, POSTINGS))
-    last = EPOCH if mark is None else mark.watermark
-    interval = timedelta(hours=settings.content_compaction_interval_hours)
-    if await store.now(c) - last >= interval:
-        result.handed += await mask_postings(c)
+    old (`content_compaction_interval_hours`): as often as the compaction pass runs it. One
+    that fails leaves the handed runs to the next pass."""
+    try:
+        c = await content_directory.writer_client(shard_id)
+        now = await store.now(c)
+        mark = (await store.marks(c, [POSTINGS])).get((0, 0, POSTINGS))
+        last = EPOCH if mark is None else mark.watermark
+        if now - last >= timedelta(hours=settings.content_compaction_interval_hours):
+            result.daily_runs += await mask_postings(c, now)
+    except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
+        log.warning(
+            "content masking: shard %d's daily step left for the next pass: %s", shard_id, e
+        )
+        pass_context.note_failure(e, f"content shard {shard_id} daily step")
 
 
 async def start_over(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None:

@@ -6,8 +6,9 @@ A pass runs once a `content_compaction_interval_hours`. Each run of a shard, on 
 service, first runs the masking pass's daily step (`content_masking.mask_postings`): the
 postings and pairs of the ended versions the hourly runs handed over leave, so step 6 of the
 same run rewrites them out of their parts when the shard's bound is due. The step waits for
-no writer replica: its bound is an erasure's, as the hourly deletes' is. Then, over the
-namespaces the masking pass works on:
+no writer replica: its bound is an erasure's, as the hourly deletes' is. One that fails
+leaves its runs to the next pass's and the run goes on, and a look that runs a failed shard
+again runs no daily step. Then, over the namespaces the masking pass works on:
 
 1. Each slice with a version erased since its `compaction` watermark, up to the earliest
    head time a masking run of the namespace can still stage from
@@ -113,7 +114,7 @@ class Result:
     shards: int = 0
     namespaces: int = 0
     # Handed masking runs whose postings and pairs the daily step deleted.
-    handed: int = 0
+    daily_runs: int = 0
     # Slices whose centres were recomputed, and those a live training held.
     centres: int = 0
     training: int = 0
@@ -142,22 +143,25 @@ class Result:
         return asdict(self)
 
 
-async def run(only: Collection[int] | None = None) -> Result:
-    """One pass over every content shard no restore replaced, or over those of `only`."""
+async def run(only: Collection[int] | None = None, *, daily: bool = True) -> Result:
+    """One pass over every content shard no restore replaced, or over those of `only`; with
+    `daily` false, a look's run again of failed shards, no shard runs the daily step."""
     result = Result()
     serving = set(await content_directory.serving_shards())
     bounds = await _bounds(serving)
     shards = serving if only is None else serving & set(only)
     for shard_id in sorted(shards):
-        await _guarded(shard_id, result, partial(compact_shard, shard_id, result, bounds[shard_id]))
+        work = partial(compact_shard, shard_id, result, bounds[shard_id], daily=daily)
+        await _guarded(shard_id, result, work)
     return result
 
 
 async def retry(failed: Collection[int], waiting: Mapping[int, int]) -> Result:
-    """A look between two passes: each shard of `failed` run again whole, and step 6 alone
-    on each of `waiting`, whose rewrite waits for a writer replica, with when its bound
-    ends (Unix seconds). The pass that left a shard waiting ran its other steps."""
-    result = await run(failed) if failed else Result()
+    """A look between two passes: each shard of `failed` run again whole but its daily step,
+    which the pass ran, and step 6 alone on each of `waiting`, whose rewrite waits for a
+    writer replica, with when its bound ends (Unix seconds). The pass that left a shard
+    waiting ran its other steps."""
+    result = await run(failed, daily=False) if failed else Result()
     if not waiting:
         return result
     serving = set(await content_directory.serving_shards())
@@ -179,12 +183,16 @@ async def _guarded(shard_id: int, result: Result, work: Callable[[], Awaitable[N
         result.failed.append(shard_id)
 
 
-async def compact_shard(shard_id: int, result: Result, bound_hours: int) -> None:
-    """One run of shard `shard_id` (the daily step, then steps 1 to 8), whose compaction
-    bound is `bound_hours`."""
+async def compact_shard(
+    shard_id: int, result: Result, bound_hours: int, *, daily: bool = True
+) -> None:
+    """One run of shard `shard_id` (with `daily`, the daily step, then steps 1 to 8), whose
+    compaction bound is `bound_hours`."""
     ch.set_query_tag("content_compaction")
     c = await content_directory.writer_client(shard_id)
-    result.handed += await mask_postings(c)
+    if daily:
+        await _daily_step(c, shard_id, result)
+    # Read after the daily step, whose deletes can run long: the bound is judged by it.
     now = await store.now(c)
     found = await placements(c, shard_id)
     entries = found.active
@@ -214,6 +222,18 @@ async def compact_shard(shard_id: int, result: Result, bound_hours: int) -> None
         if await _space(c, replicas, result):
             await store.write_marks(c, [store.shard_mark_row(SPACE, now)])
     result.merged += await vector_codes_merge.forced_merge(shard_id, found.active)
+
+
+async def _daily_step(c: ch.ContentShardClient, shard_id: int, result: Result) -> None:
+    """The masking pass's daily step on shard `shard_id`: one that fails leaves its runs to
+    the next pass's, and none of the run's other steps waits on it."""
+    try:
+        result.daily_runs += await mask_postings(c, await store.now(c))
+    except Exception as e:  # noqa: BLE001 — every other step must still meet its bound
+        log.warning(
+            "content compaction: shard %d's daily step left for the next pass: %s", shard_id, e
+        )
+        pass_context.note_failure(e, f"content shard {shard_id} daily step")
 
 
 async def rewrite_shard(shard_id: int, result: Result, ends: datetime) -> None:

@@ -573,6 +573,9 @@ class _Fakes:
         self.doc_held: dict[tuple[bytes, int], DocumentKey] = {}
         # The source shards of the namespace's flipped move whose copy is not dropped yet.
         self.draining: list[ShardRange] = []
+        # The (doc_key8, content_version) whose postings the shard holds while no daily
+        # step is deleting postings.
+        self.postings_held: set[tuple[int, int]] = set()
 
 
 @pytest.fixture
@@ -644,6 +647,10 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Fakes]:
     async def mark(*_a: Any, **_k: Any) -> None:
         f.calls.append(("pass_marks", None))
 
+    async def held_postings(_c: Any, _o: int, _n: int, probes: Any) -> set[tuple[int, int]]:
+        f.calls.append(("held_postings", [dict(p) for p in probes]))
+        return {(p["doc_key8"], p["content_version"]) for p in probes} & f.postings_held
+
     async def versions_held(_c: Any, _o: int, _n: int, versions: Any) -> dict[Any, int]:
         f.calls.append(("versions_held", sorted(versions)))
         return {v: at for v, at in f.held.items() if v in set(versions)}
@@ -687,6 +694,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Fakes]:
     monkeypatch.setattr(shard_holds, "held_document_keys", held_document_keys)
     monkeypatch.setattr(leases, "renew_writer_row", renew)
     monkeypatch.setattr(cw, "mark_recount", mark)
+    monkeypatch.setattr(cw, "held_postings", held_postings)
     monkeypatch.setattr(cw.content_vectors, "reuse", reuse)
     monkeypatch.setattr(content_directory, "resolve", resolve)
     monkeypatch.setattr(ch, "get_client", lambda: "cell")
@@ -1038,6 +1046,45 @@ async def test_a_restore_writes_a_live_head_and_indexes_its_version_again(fakes:
             "head_version": cb.head_version(1, 1),
         }
     ]
+
+
+@pytest.mark.parametrize("held", [False, True])
+async def test_a_restore_sends_no_postings_or_pairs_its_version_still_has(
+    fakes: _Fakes, held: bool
+) -> None:
+    """Fails when a restore that lands before the daily step writes its version's postings
+    and pairs beside those the shard still holds, which the lexical leg would score twice,
+    when it reads them before its marker is in, or when one whose postings the daily step
+    took writes none."""
+    fakes.heads = [_head(100, cb.head_version(1, 1), "deleted")]
+    if held:
+        fakes.postings_held = {(cp.doc_key8(KEY), 100)}
+    restore = Entry(
+        URI,
+        Op.RESTORE,
+        over=Read(100, cb.head_version(1, 1)),
+        content_version=100,
+        segments=(_segment(),),
+        contexts=("",),
+        group=GROUP,
+    )
+    assert await cw.run(_bucket(), [restore]) == [None]
+    names = [n for n, _ in fakes.calls]
+    assert names.index("pass_sets") < names.index("held_postings") < names.index("chunk_terms")
+    # One posting of the version, under the group index its restore writes.
+    [probes] = [rows for n, rows in fakes.calls if n == "held_postings"]
+    [probe] = probes
+    assert (probe["doc_key8"], probe["content_version"]) == (cp.doc_key8(KEY), 100)
+    sent = set(_tables(fakes))
+    assert (
+        not {"postings", "pair_postings"} & sent if held else {"postings", "pair_postings"} <= sent
+    )
+    assert {"chunk_terms", "term_df", "heads"} <= sent
+    # A write indexes a new version, which no posting can hold yet: it reads none.
+    fakes.calls.clear()
+    fakes.heads = [_head(100, cb.head_version(2, 1))]
+    assert await cw.run(_bucket(), [_write(over=Read(100, cb.head_version(2, 1)))]) == [None]
+    assert "held_postings" not in [n for n, _ in fakes.calls]
 
 
 async def test_a_restore_whose_marker_fails_sends_none_of_its_rows(fakes: _Fakes) -> None:

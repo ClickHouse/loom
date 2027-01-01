@@ -15,9 +15,9 @@ a later run stages the version of a marker whose restore can no longer land.
 
 A run sends no delete to the posting tables (`DAILY_MASKED`) for an ended version: once its
 other deletes have returned, a run that staged such a version keeps its partition and hands
-it over in one `handed` row (`hand_over`). The masking pass's daily step sends one delete
-per posting table that reads the keys of every handed run whose partition is left
-(`mask_handed`), then drops their partitions.
+it over in one `handed` row there (`hand_over`). The masking pass's daily step marks the
+handed runs `postings_deleting` (`mark_deleting`), sends one delete per posting table that
+reads the keys of every handed run (`mask_handed`), then drops their partitions.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from server.erasure.store.census import (
     CONTENT_MOVED,
     CONTENT_SHARD_SUBSTRATES,
 )
-from server.knowledge.domain.content_batch import RESTORES_RUN, RESTORING
+from server.knowledge.domain.content_batch import POSTINGS_DELETING, RESTORES_RUN, RESTORING
 from server.knowledge.domain.content_metering import STORED_BYTES, marker
 from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.knowledge.domain.org_lists import SummedVersion
@@ -53,12 +53,10 @@ COMPACTION: Final = "compaction"
 EVIDENCE: Final = "evidence"
 # The `pass_sets` kinds besides the head states: a head row below its version's newest, a
 # dropped namespace whose every row goes, and a run that handed its posting keys to the
-# daily step, one row in the partition `HANDED_RUN` that names the run in `head_version`.
+# daily step, one row of org and namespace 0 in the run's own partition.
 HEAD: Final = "head"
 DROPPING: Final = "dropping"
 HANDED: Final = "handed"
-# Above every number `new_run` draws, and no restore marker's.
-HANDED_RUN: Final = 2**63
 # The one ended state a head change takes back: `knowledge.restore` makes a deleted version
 # live again and writes its code rows, chunk terms and postings again.
 DELETED: Final = "deleted"
@@ -234,10 +232,11 @@ def mask_sql(
     return f"/* content:{marker} */ DELETE FROM {table} WHERE {named}"
 
 
-def mask_params(run: int, states: Collection[str], cutoff: datetime) -> dict[str, Any]:
-    """The parameters of `run`'s delete (`mask_sql`), which counts the restore markers
+def mask_params(states: Collection[str], cutoff: datetime, **runs: Any) -> dict[str, Any]:
+    """The parameters of a delete (`mask_sql`) of the runs `runs` binds, `run=` a run's
+    number (`RUN`) or `runs=` the daily step's (`RUNS`), which counts the restore markers
     inserted after `cutoff`."""
-    return {"run": run, "states": sorted(states), "marker_cutoff": utc(cutoff)}
+    return {**runs, "states": sorted(states), "marker_cutoff": utc(cutoff)}
 
 
 def named_sql(table: str, states: Collection[str], dropping: bool, of_run: str = RUN) -> str:
@@ -417,41 +416,49 @@ async def mask(
     table of `PATCHED`, a mask every replica has applied on any other. It counts the restore
     markers inserted after `cutoff` (`marker_cutoff`)."""
     sql = mask_sql(table, states, dropping)
-    params = mask_params(run, states, cutoff)
+    params = mask_params(states, cutoff, run=run)
     with governance_journal.not_journalled("content.masking"):
         await c.execute(sql, params, settings=mask_settings(table))
 
 
 # -- the daily step ------------------------------------------------------------------------
 
-# The handed runs whose partition is left.
+# The runs that handed their keys over, whose partitions are left until the daily step.
 _HANDED_RUNS = (
-    "/* content:handed_runs */ SELECT DISTINCT run FROM pass_sets WHERE run IN ("
-    f"SELECT head_version FROM pass_sets WHERE run = {HANDED_RUN} AND kind = '{HANDED}') "
-    "ORDER BY run"
+    "/* content:handed_runs */ SELECT DISTINCT run FROM pass_sets "
+    f"WHERE org_id = 0 AND ns_id = 0 AND kind = '{HANDED}' ORDER BY run"
 )
 
 
-async def hand_over(c: ch.ContentShardClient, run: int) -> None:
-    """Hand run `run`'s keys of `DAILY_STATES` to the daily step: its `handed` row, which
-    the step reads the run's partition by. The run keeps its partition."""
-    row = {
+def _run_row(run: int, kind: str) -> dict[str, Any]:
+    """A `pass_sets` row of `kind` in run `run`'s partition, of org and namespace 0."""
+    return {
         "org_id": 0,
         "ns_id": 0,
-        "run": HANDED_RUN,
-        "kind": HANDED,
+        "run": run,
+        "kind": kind,
         "doc_key": bytes(16),
         "content_version": 0,
-        "head_version": run,
         "org": "",
         "namespace": "",
     }
-    await c.insert("pass_sets", [row])
+
+
+async def hand_over(c: ch.ContentShardClient, run: int) -> None:
+    """Hand run `run`'s keys of `DAILY_STATES` to the daily step: its `handed` row, in the
+    partition the run keeps, which the step drops."""
+    await c.insert("pass_sets", [_run_row(run, HANDED)])
 
 
 async def handed_runs(c: ch.ContentShardClient) -> list[int]:
-    """The runs that handed their keys over and whose partition is left, in order."""
+    """The runs that handed their keys over, in order."""
     return [int(r["run"]) for r in await c.query_all(_HANDED_RUNS)]
+
+
+async def mark_deleting(c: ch.ContentShardClient, runs: Sequence[int]) -> None:
+    """Mark `runs` as the daily step's before its deletes (`POSTINGS_DELETING`): while a
+    mark is left, a restore writes its version's postings and pairs again."""
+    await c.insert("pass_sets", [_run_row(run, POSTINGS_DELETING) for run in runs])
 
 
 async def mask_handed(
@@ -462,8 +469,8 @@ async def mask_handed(
     made live again or can still make live, counting the restore markers inserted after
     `cutoff`; returned once every replica has applied its mask."""
     states = DAILY_MASKED[table]
-    sql = mask_sql(table, states, False, "postings_mask", RUNS)
-    params = {"runs": list(runs), "states": sorted(states), "marker_cutoff": utc(cutoff)}
+    sql = mask_sql(table, states, dropping=False, marker="postings_mask", of_run=RUNS)
+    params = mask_params(states, cutoff, runs=list(runs))
     with governance_journal.not_journalled("content.masking"):
         await c.execute(sql, params, settings=mask_settings(table))
 
@@ -522,9 +529,9 @@ async def summed_versions(
 
 
 def new_run() -> int:
-    """A run number, drawn at random, never 0, the restore markers' partition
-    (`RESTORES_RUN`), and below `HANDED_RUN`: a masking run and a compaction run on one
-    shard never share a partition of `pass_sets`."""
+    """A run number, drawn at random and never 0, the restore markers' partition
+    (`RESTORES_RUN`): a masking run and a compaction run on one shard never share a
+    partition of `pass_sets`."""
     return 1 + secrets.randbelow(2**63 - 1)
 
 

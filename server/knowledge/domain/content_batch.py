@@ -641,6 +641,11 @@ def postings_and_pairs(
 # a marker: it leaves with its namespace's drop.
 RESTORES_RUN: Final = 0
 RESTORING: Final = "restoring"
+# The `pass_sets` row, of org and namespace 0, that the masking pass's daily step inserts in
+# each handed run's partition before it deletes their postings and pairs; it leaves with
+# the partition once both deletes have returned. While one is left, a restore writes its
+# version's postings and pairs again whatever the shard holds.
+POSTINGS_DELETING: Final = "postings_deleting"
 
 
 def restore_marker(
