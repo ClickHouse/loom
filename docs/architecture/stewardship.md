@@ -443,7 +443,7 @@ whose memory or document is stored in the namespace's derived shadow, which a re
 its label is listed, and one whose row carries a removal entry whose rule lapsed, which a
 reader the rule still admits is listed; past `label_removals_max` entries it leaves out
 every row that carries one. So no count a reader of the inbox is sent depends on a row
-that reader may not read. A namespace whose only waiting items are such rows gets no
+that some reader's labels hide. A namespace whose only waiting items are such rows gets no
 reminder, and a pass that finds nothing else waiting cancels an open one (reason
 `nothing waits`). A turn whose removal entries cannot be read would hide every row that
 carries one, rows a reader of the inbox may read, so it ends as an unread count does:
@@ -492,7 +492,7 @@ absent key never reads as zero. The curator's pass counted every row of the name
 so while the scope may leave a row out, by a removal entry whose rule lapsed or past
 `label_removals_max` entries, neither number is read (`codes.pass_figures_served`,
 decided by the label state alone): the reminder sends no count that may hold a row some
-reader of the inbox does not read, and `findings_not_stored` still says whether the
+reader's labels hide, and `findings_not_stored` still says whether the
 counts stopped. A warning, an info finding and a worklist kind are in neither number.
 The objective words the three as "2 critical audit findings", "1 validation error" and
 "daily findings are no longer stored".

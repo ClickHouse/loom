@@ -239,20 +239,44 @@ async def test_a_version_the_caller_may_not_read_adds_none_of_its_readers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The caller reads `SHOWN` at its head, and not its older version, which carried a
-    removal entry the caller does not hold. Fails when every version of a row the caller
-    reads counts: the older version's reader then joins the row's three."""
+    removal entry the caller does not hold, nor that version's search document, written at
+    its version and not yet merged away. Fails when every version or search document of a
+    row the caller reads counts: the older version's reader then joins the row's three."""
     head = _row(SHOWN, agent="a", version=11)
     await _store(
         tmp_path,
         monkeypatch,
         heads=[head],
         versions=[_row(SHOWN, agent="a", version=10, removed=True), head],
-        documents=[],
+        documents=[_document("a", 10, removed=True)],
         receipts=[("r1", 10, ""), ("r2", 11, ""), ("r3", 11, ""), ("r4", 11, "")],
     )
     assert await _counted(monkeypatch, UNHELD) == [(SHOWN, 3)]
     # A reader of every version counts all four.
     assert await _counted(monkeypatch, LabelScope(targets=(NS,))) == [(SHOWN, 4)]
+
+
+async def test_the_versions_of_a_deleted_row_count_for_no_row_written_after_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The identity `a` held the key under another memory id, deleted before `SHOWN` was
+    written there; its version stays in the history, and its search document gave way to
+    `SHOWN`'s. Fails when a version counts under the live row's identity and key whatever
+    its memory id: the deleted row's three readers then join `SHOWN`'s."""
+    earlier = _row(str(uuid.UUID(int=3)), agent="a", version=5, sha=OTHER_TEXT)
+    head = _row(SHOWN, agent="a", version=11)
+    await _store(
+        tmp_path,
+        monkeypatch,
+        heads=[earlier, head],
+        versions=[earlier, head],
+        documents=[_document("a", 11)],
+        receipts=[
+            *((who, 11, "") for who in ("r1", "r2", "r3")),
+            *((who, 5, "") for who in ("r4", "r5", "r6")),
+        ],
+    )
+    assert await _counted(monkeypatch, LabelScope(targets=(NS,))) == [(SHOWN, 3)]
 
 
 async def test_a_search_hit_after_a_metadata_copy_counts_for_its_row(
