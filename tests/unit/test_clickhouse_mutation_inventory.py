@@ -1236,10 +1236,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # from the census: tables of a content shard's database, none of which carries a
         # projection.
         ("server/erasure/app/content_masking.py", "mask_shard", "mask"): 1,
-        # The daily step's delete on each posting table (`content_passes.DAILY_MASKED`), a
-        # dict built from the census: tables of a content shard's database, neither of which
-        # carries a projection.
-        ("server/erasure/app/content_masking.py", "mask_postings", "mask_handed"): 1,
+        # The daily step's delete of a page on each posting table
+        # (`content_passes.DAILY_MASKED`), a dict built from the census: tables of a content
+        # shard's database, neither of which carries a projection.
+        ("server/erasure/app/content_masking.py", "_delete_page", "mask_handed"): 1,
         # The retired-version purge's one delete on each table its caller passes
         # (`content_passes.RETIRED_TABLES`): tables of a content shard's database, none of
         # which carries a projection.

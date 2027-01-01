@@ -15,9 +15,11 @@ a later run stages the version of a marker whose restore can no longer land.
 
 A run sends no delete to the posting tables (`DAILY_MASKED`) for an ended version: once its
 other deletes have returned, a run that staged such a version keeps its partition and hands
-it over in one `handed` row there (`hand_over`). The masking pass's daily step sends one
-delete per posting table that reads the keys of every handed run (`mask_handed`), then drops
-their partitions.
+it over in one `handed` row there (`hand_over`). The masking pass's daily step deletes the
+handed runs' keys a page at a time, one delete per posting table a page (`mask_handed`): the
+runs side by side while their keys fit `HANDED_PAGE_ROWS`, and a run of more keys a key
+range at a time (`page_end`), each range's last key recorded in the run's partition
+(`mark_paged`). It drops each run's partition once its pages are deleted.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 from uuid import UUID
 
-from server.core import ch, governance_journal
+from server.core import ch, ch_params, governance_journal
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.erasure.store.census import (
     CONTENT_DAILY_MASKS,
@@ -53,10 +55,15 @@ COMPACTION: Final = "compaction"
 EVIDENCE: Final = "evidence"
 # The `pass_sets` kinds besides the head states: a head row below its version's newest, a
 # dropped namespace whose every row goes, and a run that handed its posting keys to the
-# daily step, one row of org and namespace 0 in the run's own partition.
+# daily step, one row of org and namespace 0 in the run's own partition. In a handed run's
+# partition, the last key of each page of it the daily step deleted (`paged`); in a late
+# step's restage run, one row of org and namespace 0 as it begins and one of each namespace
+# it has staged (`restaging`).
 HEAD: Final = "head"
 DROPPING: Final = "dropping"
 HANDED: Final = "handed"
+PAGED: Final = "paged"
+RESTAGING: Final = "restaging"
 # The one ended state a head change takes back: `knowledge.restore` makes a deleted version
 # live again and writes its code rows, chunk terms and postings again.
 DELETED: Final = "deleted"
@@ -153,9 +160,21 @@ UNION ALL
 SELECT d.1, d.2, {{run:UInt64}}, '{DROPPING}', toFixedString('', 16), 0, 0, '', ''
 FROM (SELECT arrayJoin({{dropping:Array(Tuple(UInt64, UInt64))}}) AS d)
 """
-# The rows a delete reads of `pass_sets`: its run's, or the daily step's handed runs'.
+# The rows a delete reads of `pass_sets`: its run's, or a page of the daily step's handed
+# runs' keys, those past the page's first key and up to its last.
 RUN: Final = "run = {run:UInt64}"
-RUNS: Final = "run IN {runs:Array(UInt64)}"
+_KEY = "(org_id, ns_id, doc_key, content_version)"
+# A key bound's doc key goes as hex: raw, it would leave text that is not UTF-8 in the
+# query log, which its readers then get as hex.
+_AFTER = (
+    "({after_org:UInt64}, {after_ns:UInt64}, toFixedString(unhex({after_doc:String}), 16), "
+    "{after_version:UInt64})"
+)
+_UPTO = (
+    "({upto_org:UInt64}, {upto_ns:UInt64}, toFixedString(unhex({upto_doc:String}), 16), "
+    "{upto_version:UInt64})"
+)
+PAGE: Final = f"run IN {{runs:Array(UInt64)}} AND {_KEY} > {_AFTER} AND {_KEY} <= {_UPTO}"
 
 
 def _restored(of_run: str) -> str:
@@ -235,23 +254,15 @@ def mask_sql(
     return f"/* content:{marker} */ DELETE FROM {table} WHERE {named}"
 
 
-def mask_params(
-    states: Collection[str],
-    cutoff: datetime,
-    *,
-    run: int | None = None,
-    runs: Sequence[int] | None = None,
-) -> dict[str, Any]:
-    """The parameters of a delete (`mask_sql`) that reads the keys of `run` (`RUN`) or of
-    the daily step's `runs` (`RUNS`), which counts the restore markers inserted after
-    `cutoff`."""
-    of_run = {"run": run} if runs is None else {"runs": list(runs)}
-    return {**of_run, "states": sorted(states), "marker_cutoff": utc(cutoff)}
+def mask_params(states: Collection[str], cutoff: datetime, *, run: int) -> dict[str, Any]:
+    """The parameters of run `run`'s delete (`mask_sql`), which counts the restore markers
+    inserted after `cutoff`."""
+    return {"run": run, "states": sorted(states), "marker_cutoff": utc(cutoff)}
 
 
 def named_sql(table: str, states: Collection[str], dropping: bool, of_run: str = RUN) -> str:
     """Where a row of `table` is one the run's delete on it names (`mask_sql`): the staged
-    rows of the run (`RUN`), or of the daily step's runs (`RUNS`)."""
+    rows of the run (`RUN`), or of a page of the daily step's keys (`PAGE`)."""
     terms = []
     if states:
         key, read = delete_key(table)
@@ -433,17 +444,51 @@ async def mask(
 
 # -- the daily step ------------------------------------------------------------------------
 
-# The runs that handed their keys over, whose partitions are left until the daily step.
-_HANDED_RUNS = (
-    "/* content:handed_runs */ SELECT DISTINCT run FROM pass_sets "
-    f"WHERE org_id = 0 AND ns_id = 0 AND kind = '{HANDED}' ORDER BY run"
-)
+# A staged key as the daily step pages a run's keys: org, namespace, document key, version.
+Key = tuple[int, int, bytes, int]
+# Before and past every staged key: a version is its write time in nanoseconds, never 0.
+FIRST_KEY: Final[Key] = (0, 0, bytes(16), 0)
+LAST_KEY: Final[Key] = (2**64 - 1, 2**64 - 1, b"\xff" * 16, 2**64 - 1)
+# The keys one daily-step delete's set holds at most, with the runs' numbers it binds in one
+# form field (`ch_params.FIELD_BYTES`): a page of the handed runs. A set of a million keys
+# took 163 MiB on ClickHouse 26.12.
+HANDED_PAGE_ROWS: Final = 1_000_000  # not a setting: bounds one delete's set in memory
 
 
+@dataclass(frozen=True)
+class HandedPage:
+    """A page of the daily step's keys: those of `runs` past `after` and up to `upto`, in
+    key order. A page of whole runs takes every key of them."""
+
+    runs: tuple[int, ...]
+    after: Key = FIRST_KEY
+    upto: Key = LAST_KEY
+
+
+# The runs that handed their keys over, whose partitions are left until the daily step, each
+# with its keys of the states the step takes.
+_HANDED_RUNS = f"""/* content:handed_runs */
+SELECT run, countIf(kind IN {{states:Array(String)}}) AS n FROM pass_sets
+WHERE run IN (SELECT run FROM pass_sets WHERE org_id = 0 AND ns_id = 0 AND kind = '{HANDED}')
+GROUP BY run ORDER BY run
+"""
 _OLDEST_HANDED = (
     "/* content:handed_oldest */ SELECT ins_time FROM pass_sets "
     f"WHERE org_id = 0 AND ns_id = 0 AND kind = '{HANDED}' ORDER BY ins_time LIMIT 1"
 )
+# The key a page of a run ends on, a page of keys past the one it starts after, and the key
+# past it: with no key past it, the page takes the rest of the run.
+_PAGE_END = f"""/* content:handed_page */
+SELECT org_id, ns_id, hex(doc_key) AS doc_key_hex, content_version FROM pass_sets
+WHERE run = {{run:UInt64}} AND kind IN {{states:Array(String)}} AND {_KEY} > {_AFTER}
+ORDER BY org_id, ns_id, doc_key, content_version LIMIT 2 OFFSET {{skip:UInt64}}
+"""
+# The last key of the last page of a run the daily step deleted.
+_PAGED_TO = f"""/* content:handed_paged */
+SELECT org_id, ns_id, hex(doc_key) AS doc_key_hex, content_version FROM pass_sets
+WHERE run = {{run:UInt64}} AND kind = '{PAGED}'
+ORDER BY org_id DESC, ns_id DESC, doc_key DESC, content_version DESC LIMIT 1
+"""
 # A late daily step's keys of one namespace, staged again from its heads whenever they were
 # written: each version whose newest head, read under the decision settings, is in a state
 # the step takes, one row of that state. The step reads no head row below the newest.
@@ -456,33 +501,140 @@ WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
 GROUP BY org_id, ns_id, doc_key, content_version
 HAVING newest IN {states:Array(String)}
 """
+# The newest restage not handed over yet, with when it began.
+_RESTAGING = f"""/* content:restaging */
+SELECT run, min(ins_time) AS began FROM pass_sets
+WHERE org_id = 0 AND ns_id = 0 AND kind IN ('{RESTAGING}', '{HANDED}')
+GROUP BY run HAVING countIf(kind = '{HANDED}') = 0
+ORDER BY began DESC LIMIT 1
+"""
+_RESTAGED_IN = (
+    "/* content:restaged */ SELECT DISTINCT org_id, ns_id FROM pass_sets "
+    f"WHERE run = {{run:UInt64}} AND kind = '{RESTAGING}'"
+)
+
+
+def _row(run: int, kind: str, key: Key = FIRST_KEY) -> dict[str, Any]:
+    """A `pass_sets` row of `kind` in run `run`'s partition at `key`, with no names."""
+    org_id, ns_id, doc_key, content_version = key
+    return {
+        "org_id": org_id,
+        "ns_id": ns_id,
+        "run": run,
+        "kind": kind,
+        "doc_key": doc_key,
+        "content_version": content_version,
+        "org": "",
+        "namespace": "",
+    }
+
+
+def _key(row: Mapping[str, Any]) -> Key:
+    return (
+        int(row["org_id"]),
+        int(row["ns_id"]),
+        bytes.fromhex(str(row["doc_key_hex"])),
+        int(row["content_version"]),
+    )
+
+
+def _key_params(prefix: str, key: Key) -> dict[str, Any]:
+    org_id, ns_id, doc_key, content_version = key
+    return {
+        f"{prefix}_org": org_id,
+        f"{prefix}_ns": ns_id,
+        f"{prefix}_doc": doc_key.hex(),
+        f"{prefix}_version": content_version,
+    }
+
+
+def page_params(page: HandedPage) -> dict[str, Any]:
+    """The parameters `PAGE` binds for `page`."""
+    return {
+        "runs": list(page.runs),
+        **_key_params("after", page.after),
+        **_key_params("upto", page.upto),
+    }
 
 
 async def hand_over(c: ch.ContentShardClient, run: int) -> None:
     """Hand run `run`'s keys of `DAILY_STATES` to the daily step: its `handed` row, of org
     and namespace 0, in the partition the run keeps, which the step drops."""
-    row = {
-        "org_id": 0,
-        "ns_id": 0,
+    await c.insert("pass_sets", [_row(run, HANDED)])
+
+
+async def handed_runs(c: ch.ContentShardClient) -> list[tuple[int, int]]:
+    """The runs that handed their keys over, in order, each with its keys the step takes."""
+    rows = await c.query_all(_HANDED_RUNS, {"states": sorted(DAILY_STATES)})
+    return [(int(r["run"]), int(r["n"])) for r in rows]
+
+
+def handed_pages(handed: Sequence[tuple[int, int]]) -> list[list[int]]:
+    """The runs of `handed`, each with its keys, in pages in order: runs side by side while
+    their keys sum to at most `HANDED_PAGE_ROWS` and their numbers fit one form field. A run
+    of more keys is a page alone, which the step deletes a key range at a time."""
+    pages: list[list[int]] = []
+    keys = width = 0
+    for run, n in handed:
+        added = ch_params.rendered_width(run)
+        if not pages or keys + n > HANDED_PAGE_ROWS or width + added > ch_params.FIELD_BYTES:
+            pages.append([])
+            keys, width = 0, 2  # the brackets
+        pages[-1].append(run)
+        keys += n
+        width += added
+    return pages
+
+
+async def page_end(c: ch.ContentShardClient, run: int, after: Key) -> Key | None:
+    """The last key of the page of run `run` that starts past `after`, `HANDED_PAGE_ROWS`
+    keys on, or None when no key is left past that: the page takes the rest of the run."""
+    params = {
         "run": run,
-        "kind": HANDED,
-        "doc_key": bytes(16),
-        "content_version": 0,
-        "org": "",
-        "namespace": "",
+        "states": sorted(DAILY_STATES),
+        "skip": HANDED_PAGE_ROWS - 1,
+        **_key_params("after", after),
     }
-    await c.insert("pass_sets", [row])
+    rows = await c.query_all(_PAGE_END, params)
+    return _key(rows[0]) if len(rows) == 2 else None
 
 
-async def handed_runs(c: ch.ContentShardClient) -> list[int]:
-    """The runs that handed their keys over, in order."""
-    return [int(r["run"]) for r in await c.query_all(_HANDED_RUNS)]
+async def paged_to(c: ch.ContentShardClient, run: int) -> Key:
+    """The last key of the pages of run `run` a daily step deleted, `FIRST_KEY` for none."""
+    row = await c.query_one(_PAGED_TO, {"run": run})
+    return FIRST_KEY if row is None else _key(row)
+
+
+async def mark_paged(c: ch.ContentShardClient, run: int, upto: Key) -> None:
+    """Record that a daily step deleted run `run`'s keys up to `upto`."""
+    await c.insert("pass_sets", [_row(run, PAGED, upto)])
 
 
 async def oldest_handed(c: ch.ContentShardClient) -> datetime | None:
     """When the oldest run that handed its keys over and still keeps them did so, or None."""
     row = await c.query_one(_OLDEST_HANDED)
     return None if row is None else utc(row["ins_time"])
+
+
+async def restaging(c: ch.ContentShardClient) -> tuple[int, datetime] | None:
+    """The newest restage begun and not handed over, and when it began; None for none."""
+    row = await c.query_one(_RESTAGING)
+    return None if row is None else (int(row["run"]), utc(row["began"]))
+
+
+async def restaged_in(c: ch.ContentShardClient, run: int) -> set[tuple[int, int]]:
+    """The (org_id, ns_id) the restage of run `run` has staged, (0, 0) among them."""
+    rows = await c.query_all(_RESTAGED_IN, {"run": run})
+    return {(int(r["org_id"]), int(r["ns_id"])) for r in rows}
+
+
+async def mark_restaging(
+    c: ch.ContentShardClient, run: int, org_id: int, ns_id: int, *, at: datetime
+) -> None:
+    """Record in run `run`'s partition that its restage staged namespace `ns_id` of org
+    `org_id`, or, for org and namespace 0, that it began, at `at` by the shard's clock."""
+    row = _row(run, RESTAGING, (org_id, ns_id, bytes(16), 0))
+    await c.insert("pass_sets", [{**row, "ins_time": utc(at)}])
 
 
 async def restage(c: ch.ContentShardClient, run: int, org_id: int, ns_id: int) -> None:
@@ -494,15 +646,15 @@ async def restage(c: ch.ContentShardClient, run: int, org_id: int, ns_id: int) -
 
 
 async def mask_handed(
-    c: ch.ContentShardClient, table: str, runs: Sequence[int], *, cutoff: datetime
+    c: ch.ContentShardClient, table: str, page: HandedPage, *, cutoff: datetime
 ) -> None:
-    """The daily step's one delete on `table`, a posting table: the rows of the versions of
-    `runs` in the states it takes (`DAILY_MASKED`), but those of a deleted version a restore
-    made live again or can still make live, counting the restore markers inserted after
-    `cutoff`; returned once every replica has applied its mask."""
+    """The daily step's delete on `table`, a posting table, of one page of the handed keys:
+    the rows of the page's versions in the states it takes (`DAILY_MASKED`), but those of a
+    deleted version a restore made live again or can still make live, counting the restore
+    markers inserted after `cutoff`; returned once every replica has applied its mask."""
     states = DAILY_MASKED[table]
-    sql = mask_sql(table, states, dropping=False, marker="postings_mask", of_run=RUNS)
-    params = mask_params(states, cutoff, runs=runs)
+    sql = mask_sql(table, states, dropping=False, marker="postings_mask", of_run=PAGE)
+    params = {**page_params(page), "states": sorted(states), "marker_cutoff": utc(cutoff)}
     with governance_journal.not_journalled("content.masking"):
         await c.execute(sql, params, settings=mask_settings(table))
 

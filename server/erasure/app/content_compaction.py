@@ -64,11 +64,16 @@ works on:
    shard's `space` mark, and the next pass runs it.
 8. `vector_codes_merge.forced_merge` merges the `vector_codes` partitions that are due.
 
-A run cut short leaves its watermarks: the next one repeats what it had not finished.
+A run cut short leaves its watermarks: the next one repeats what it had not finished. A
+pass takes the shards in id order from the first past the last shard the pass before it
+finished, round to that one, so passes cut short each time still reach every shard in turn.
+A look that runs failed shards again reads the stored bytes of those shards alone for their
+bounds (`_bounds`).
 """
 
 from __future__ import annotations
 
+import bisect
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -156,17 +161,29 @@ class Result:
         return asdict(self)
 
 
-async def run(only: Collection[int] | None = None, *, since: datetime | None = None) -> Result:
-    """One pass over every content shard no restore replaced, or over those of `only`; with
-    `since`, a look's run again of failed shards, a shard runs the daily step and step 6
-    only if the last of each went through before `since`."""
+async def run(
+    only: Collection[int] | None = None,
+    *,
+    since: datetime | None = None,
+    after: int | None = None,
+    finished: Callable[[int], None] | None = None,
+) -> Result:
+    """One pass over every content shard no restore replaced, or over those of `only`, in
+    id order from the first past shard `after` round to it, with `finished` called on each
+    shard whose run returned, failed or not; with `since`, a look's run again of failed
+    shards, a shard runs the daily step and step 6 only if the last of each went through
+    before `since`. The bounds come from the stored bytes of the shards it runs alone."""
     result = Result()
     serving = set(await content_directory.serving_shards())
-    bounds = await _bounds(serving)
-    shards = serving if only is None else serving & set(only)
-    for shard_id in sorted(shards):
+    shards = sorted(serving if only is None else serving & set(only))
+    bounds = await _bounds(shards)
+    # A pass cut short every time still reaches each shard: the next starts where it left.
+    cut = 0 if after is None else bisect.bisect_right(shards, after)
+    for shard_id in shards[cut:] + shards[:cut]:
         work = partial(compact_shard, shard_id, result, bounds[shard_id], since=since)
         await _guarded(shard_id, result, work)
+        if finished is not None:
+            finished(shard_id)
     return result
 
 
@@ -312,7 +329,9 @@ async def _writer_replicas(shard_id: int) -> int:
 
 async def _bounds(shards: Collection[int]) -> dict[int, int]:
     """Each of `shards`' compaction bound in hours, from the stored bytes each org placed on
-    it meters over all of them. A shard whose metering read fails takes
+    it meters over all of them, every serving shard for a pass and the failed ones for a
+    look: an org's bytes on a shard a look does not run count for nothing there, so the look
+    takes at most the pass's bound. A shard whose metering read fails takes
     `content_compaction_interval_hours`, the shortest, and its bytes count for no org."""
     interval = settings.content_compaction_interval_hours
     placed: dict[int, dict[int, int]] = {}

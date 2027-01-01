@@ -5,18 +5,21 @@ restored or being restored left, and the markers a run stages once their restore
 longer land; a run's order, from its one staging insert to its watermarks, which advance
 only after every delete; deleted versions in each table's one delete, with no writer
 stopped; a live training's hold on the watermark and the first run after it; held and
-dropped namespaces; the daily step, a late one's restage, the `late` shards and the doctor
-line that fails them; the compaction's centre slices, then its erased heads below what both
-passes and the daily step read, group deletion under the writer leases and part batches, and
-its rewrite's wait for a writer replica, to one interval past the shard's bound; the
-worker's interval and its failed and waiting shards, and the doctor line that names a shard
-waiting past its bound or says the pass is off; and the receipts a content scope leaves
-unstamped.
+dropped namespaces; the daily step a page of keys at a time, going on at a page that
+failed, a late one's restage, going on from the namespaces it has not staged, the `late`
+shards and the doctor line that fails them; the compaction's centre slices, then its erased
+heads below what both passes and the daily step read, group deletion under the writer leases
+and part batches, and its rewrite's wait for a writer replica, to one interval past the
+shard's bound; the worker's interval, its failed and waiting shards, a look's bounds from
+the shards it runs alone, passes cut short that still reach every shard in turn, and the
+doctor line that names a shard waiting past its bound or says the pass is off; and the
+receipts a content scope leaves unstamped.
 tests/integration/test_content_passes_pg.py runs both passes on ClickHouse and Postgres."""
 
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import re
 import uuid
@@ -31,6 +34,7 @@ from annotated_types import Le
 
 from server.core import (
     ch,
+    ch_params,
     content_directory,
     content_placement,
     governance_journal,
@@ -186,9 +190,9 @@ def test_a_delete_that_takes_deleted_versions_leaves_those_restored_or_being_res
     }
 
 
-async def test_the_daily_delete_reads_the_handed_runs_keys_of_every_ended_state() -> None:
-    """Fails when the daily step's delete reads one run alone, leaves out an ended state or
-    the restore check, or reads a posting by its full key."""
+async def test_the_daily_delete_reads_a_page_of_the_handed_keys_of_every_ended_state() -> None:
+    """Fails when the daily step's delete reads the handed runs' keys past its page, leaves
+    out an ended state or the restore check, or reads a posting by its full key."""
     sent: list[tuple[str, dict[str, Any], Any]] = []
 
     class _Client:
@@ -196,19 +200,29 @@ async def test_the_daily_delete_reads_the_handed_runs_keys_of_every_ended_state(
             sent.append((sql, params, kw.get("settings")))
 
     client: Any = _Client()
+    after = (7, 11, b"\x01" * 16, 5)
+    page = store.HandedPage((3, 5), after=after)
     for table in POSTING_TABLES:
         sent.clear()
-        await store.mask_handed(client, table, [3, 5], cutoff=NOW)
+        await store.mask_handed(client, table, page, cutoff=NOW)
         [(sql, params, settings_)] = sent
         assert sql.startswith(f"/* content:postings_mask */ DELETE FROM {table} WHERE ")
         assert "(org_id, ns_id, doc_key8, content_version) IN (SELECT org_id, ns_id, " in sql
         # The keys, the restore check's versions and its markers' namespaces: all of the
-        # handed runs'.
-        assert sql.count("run IN {runs:Array(UInt64)}") == 3
+        # page's.
+        assert sql.count(store.PAGE) == 3
         assert "run = {run:UInt64}" not in sql and "dropping" not in sql
         assert "HAVING toString(argMax(state, head_version)) = 'live'" in sql
         assert params == {
             "runs": [3, 5],
+            "after_org": 7,
+            "after_ns": 11,
+            "after_doc": "01" * 16,
+            "after_version": 5,
+            "upto_org": 2**64 - 1,
+            "upto_ns": 2**64 - 1,
+            "upto_doc": "ff" * 16,
+            "upto_version": 2**64 - 1,
             "states": ["deleted", "erased", "superseded", "withdrawn"],
             "marker_cutoff": NOW,
         }
@@ -220,20 +234,125 @@ async def test_the_daily_delete_reads_the_handed_runs_keys_of_every_ended_state(
     assert params == {"run": 7, "states": ["deleted"], "marker_cutoff": NOW}
 
 
+def test_the_handed_runs_go_in_pages_under_the_page_bound_and_one_form_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page of whole runs holds more keys than a page's set, binds more run
+    numbers than one form field carries, takes runs out of order, or puts a run of more keys
+    than a page beside another."""
+    monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 10)
+    handed = [(1, 4), (2, 6), (3, 1), (4, 25), (5, 0), (6, 10), (7, 3)]
+    assert store.handed_pages(handed) == [[1, 2], [3], [4], [5, 6], [7]]
+    # Runs with no key each, of the widest numbers: only the form field cuts them.
+    runs = [(2**63 - i, 0) for i in range(5000)]
+    pages = store.handed_pages(runs)
+    assert [r for p in pages for r in p] == [r for r, _ in runs] and len(pages) > 1
+    assert all(ch_params.fits(p) for p in pages)
+    assert not ch_params.fits(pages[0] + pages[1][:1])
+
+
+async def test_a_page_of_a_run_ends_a_page_of_keys_on_past_the_last_one_deleted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run's next page starts anywhere but past the last key a step recorded
+    for it, ends past a page of keys, ends short of the run's last key with none past it,
+    or counts a key of another run or of a state the step leaves."""
+    monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 3)
+    read: list[tuple[str, dict[str, Any]]] = []
+    inserted: list[dict[str, Any]] = []
+    key = (7, 11, bytes(range(16)), 9)
+    row = {"org_id": 7, "ns_id": 11, "doc_key_hex": bytes(range(16)).hex(), "content_version": 9}
+    past = {**row, "content_version": 10}
+    answers: list[Any] = [None, [row, past], [row]]
+
+    class _Client:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+            read.append((sql, params))
+            return answers.pop(0)
+
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            read.append((sql, params))
+            return answers.pop(0)
+
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            assert table == "pass_sets"
+            inserted.extend(rows)
+
+    client: Any = _Client()
+    assert await store.paged_to(client, 42) == store.FIRST_KEY
+    assert await store.page_end(client, 42, store.FIRST_KEY) == key
+    # The page's last key with none past it: the page takes the rest.
+    assert await store.page_end(client, 42, key) is None
+    paged, first, last = read
+    assert "kind = 'paged'" in paged[0] and paged[1] == {"run": 42}
+    assert "ORDER BY org_id DESC, ns_id DESC, doc_key DESC, content_version DESC" in paged[0]
+    assert "LIMIT 2 OFFSET {skip:UInt64}" in first[0] and "run = {run:UInt64}" in first[0]
+    assert first[1] == {
+        "run": 42,
+        "states": ["deleted", "erased", "superseded", "withdrawn"],
+        "skip": 2,
+        "after_org": 0,
+        "after_ns": 0,
+        "after_doc": "00" * 16,
+        "after_version": 0,
+    }
+    assert (last[1]["after_doc"], last[1]["after_version"]) == (bytes(range(16)).hex(), 9)
+    await store.mark_paged(client, 42, key)
+    [mark] = inserted
+    assert (mark["run"], mark["kind"], mark["org_id"], mark["ns_id"]) == (42, "paged", 7, 11)
+    assert (mark["doc_key"], mark["content_version"]) == (bytes(range(16)), 9)
+
+
+async def test_a_restage_records_its_start_and_each_namespace_it_staged_in_its_run() -> None:
+    """Fails when a restage's rows land outside its run's partition, when the restage a step
+    goes on with may be one already handed over, or not the newest."""
+    inserted: list[dict[str, Any]] = []
+    read: list[tuple[str, Any]] = []
+
+    class _Client:
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            assert table == "pass_sets"
+            inserted.extend(rows)
+
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+            read.append((sql, params))
+            return {"run": 42, "began": NOW.replace(tzinfo=None)}
+
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            read.append((sql, params))
+            return [{"org_id": 0, "ns_id": 0}, {"org_id": 7, "ns_id": 11}]
+
+    client: Any = _Client()
+    await store.mark_restaging(client, 42, 0, 0, at=NOW)
+    await store.mark_restaging(client, 42, 7, 11, at=NOW)
+    assert [(r["run"], r["kind"], r["org_id"], r["ns_id"]) for r in inserted] == [
+        (42, "restaging", 0, 0),
+        (42, "restaging", 7, 11),
+    ]
+    # When it began by the clock the step read, as `began` reads it back.
+    assert {r["ins_time"] for r in inserted} == {NOW}
+    assert await store.restaging(client) == (42, NOW)
+    assert await store.restaged_in(client, 42) == {(0, 0), (7, 11)}
+    (begun, _), (staged, params) = read
+    assert "WHERE org_id = 0 AND ns_id = 0 AND kind IN ('restaging', 'handed')" in begun
+    assert "HAVING countIf(kind = 'handed') = 0" in begun and "ORDER BY began DESC" in begun
+    assert "run = {run:UInt64} AND kind = 'restaging'" in staged and params == {"run": 42}
+
+
 async def test_a_handed_row_goes_in_its_runs_partition() -> None:
     """Fails when a run's `handed` row lands outside the run's partition, which the step's
-    drop then leaves, or when the step reads its runs by another key than org and namespace
-    0."""
+    drop then leaves, when the step reads its runs by another key than org and namespace 0,
+    or counts a run's keys of a state it leaves."""
     inserted: list[tuple[str, list[dict[str, Any]]]] = []
-    read: list[str] = []
+    read: list[tuple[str, Any]] = []
 
     class _Client:
         async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
             inserted.append((table, rows))
 
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            read.append(sql)
-            return [{"run": 17}, {"run": 42}]
+            read.append((sql, params))
+            return [{"run": 17, "n": 3}, {"run": 42, "n": 0}]
 
     client: Any = _Client()
     await store.hand_over(client, 42)
@@ -241,12 +360,11 @@ async def test_a_handed_row_goes_in_its_runs_partition() -> None:
     assert table == "pass_sets"
     assert (handed["run"], handed["kind"]) == (42, "handed")
     assert (handed["org_id"], handed["ns_id"], handed["content_version"]) == (0, 0, 0)
-    assert await store.handed_runs(client) == [17, 42]
-    [sql] = read
-    assert sql.endswith(
-        "SELECT DISTINCT run FROM pass_sets "
-        "WHERE org_id = 0 AND ns_id = 0 AND kind = 'handed' ORDER BY run"
-    )
+    assert await store.handed_runs(client) == [(17, 3), (42, 0)]
+    [(sql, params)] = read
+    assert "countIf(kind IN {states:Array(String)}) AS n" in sql
+    assert "WHERE org_id = 0 AND ns_id = 0 AND kind = 'handed'" in sql
+    assert params == {"states": ["deleted", "erased", "superseded", "withdrawn"]}
 
 
 async def test_a_run_stages_the_markers_whose_restores_can_no_longer_land() -> None:
@@ -323,10 +441,13 @@ class _Shard:
         self.kind = "pooled"
         # Orgs being deleted, whose `dropping` rows a pooled shard's run drops.
         self.retiring: list[str] = []
-        # The runs that handed their keys to the daily step, with a partition left, and when
-        # the oldest of them did.
+        # The runs that handed their keys to the daily step, with a partition left, each
+        # run's keys (one by default), and when the oldest of them did.
         self.handed: list[int] = []
+        self.keys: dict[int, int] = {}
         self.oldest: datetime | None = None
+        # Each late step's restage run with when it began and the namespaces it recorded.
+        self.restages: dict[int, tuple[datetime, set[tuple[int, int]]]] = {}
 
 
 def mark(entry: Entry, pass_: str, at: datetime, **kw: Any) -> store.Mark:
@@ -428,7 +549,8 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
         "mask_handed",
     ):
         monkeypatch.setattr(store, name, recorder(name))
-    monkeypatch.setattr(store, "handed_runs", recorder("handed_runs", lambda: list(s.handed)))
+    handed = recorder("handed_runs", lambda: [(r, s.keys.get(r, 1)) for r in s.handed])
+    monkeypatch.setattr(store, "handed_runs", handed)
 
     async def oldest_handed(_c: Any) -> datetime | None:
         return s.oldest
@@ -785,9 +907,9 @@ def test_the_orphan_lag_covers_a_lease_past_its_renewal_and_the_send_bound() -> 
 async def test_the_daily_step_deletes_the_handed_runs_keys_then_drops_their_partitions(
     shard: _Shard,
 ) -> None:
-    """Fails when the step sends more than one delete a posting table, counts the restore
-    markers from another cutoff than a run's, or drops a partition or writes its mark before
-    both deletes returned."""
+    """Fails when the step sends more than one delete a posting table for runs whose keys
+    fit a page, counts the restore markers from another cutoff than a run's, or drops a
+    partition or writes its mark before both deletes returned."""
     shard.handed = [17, 42]
     assert await cm.mask_postings("shard-5", 5, NOW) == 2
     names = [c[0] for c in shard.calls]
@@ -799,7 +921,7 @@ async def test_the_daily_step_deletes_the_handed_runs_keys_then_drops_their_part
         "write_marks",
     ]
     deletes = _named(shard.calls, "mask_handed")
-    assert [c[1] for c in deletes] == [(t, [17, 42]) for t in POSTING_TABLES]
+    assert [c[1] for c in deletes] == [(t, store.HandedPage((17, 42))) for t in POSTING_TABLES]
     upto = NOW - timedelta(seconds=settings.knowledge_content_recount_settle_s)
     cutoff = upto - timedelta(seconds=cm.orphan_lag_s())
     assert {c[2]["cutoff"] for c in deletes} == {cutoff}
@@ -810,19 +932,122 @@ async def test_the_daily_step_deletes_the_handed_runs_keys_then_drops_their_part
     ]
 
 
-async def test_a_failed_daily_delete_drops_nothing_and_the_next_step_names_the_same_runs(
-    shard: _Shard,
+def _key(n: int) -> store.Key:
+    """The `n`th staged key of a run, in key order."""
+    return (7, 11, n.to_bytes(16, "big"), n)
+
+
+def _paging(
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch, keys: dict[int, list[store.Key]]
 ) -> None:
-    shard.handed = [17, 42]
-    shard.fail_on = "mask_handed"
-    with pytest.raises(RuntimeError):
+    """Each handed run of `keys` holds those keys, which its pages end on, and a run a step
+    drops leaves the handed runs."""
+
+    async def handed_runs(_c: Any) -> list[tuple[int, int]]:
+        shard.calls.append(("handed_runs", (), {}))
+        return [(r, len(keys[r])) for r in shard.handed]
+
+    async def page_end(_c: Any, run: int, after: store.Key) -> store.Key | None:
+        past = [k for k in sorted(keys[run]) if k > after]
+        page = store.HANDED_PAGE_ROWS
+        return past[page - 1] if len(past) > page else None
+
+    async def paged_to(_c: Any, run: int) -> store.Key:
+        marked = [c[1][1] for c in shard.calls if c[0] == "mark_paged" and c[1][0] == run]
+        return max(marked, default=store.FIRST_KEY)
+
+    async def drop_run(_c: Any, run: int) -> None:
+        shard.calls.append(("drop_run", (run,), {}))
+        if run in shard.handed:
+            shard.handed.remove(run)
+
+    monkeypatch.setattr(store, "handed_runs", handed_runs)
+    monkeypatch.setattr(store, "page_end", page_end)
+    monkeypatch.setattr(store, "paged_to", paged_to)
+    monkeypatch.setattr(store, "mark_paged", _recorded(shard, "mark_paged"))
+    monkeypatch.setattr(store, "drop_run", drop_run)
+
+
+def _page_keys(keys: dict[int, list[store.Key]], page: store.HandedPage) -> int:
+    """The keys a page's delete names."""
+    return sum(page.after < k <= page.upto for r in page.runs for k in keys[r])
+
+
+async def test_the_daily_step_deletes_a_page_of_keys_a_statement(
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a delete names more keys than a page's set holds, as one over every handed
+    run did however many keys the runs held; when a page's runs are dropped before both its
+    deletes returned; when a run of more keys than a page goes whole, or its pages leave a
+    key out or record no progress; or when the step writes its mark before every page went
+    through."""
+    monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 3)
+    keys = {17: [_key(1), _key(2)], 42: [_key(5)], 43: [_key(n) for n in range(1, 8)]}
+    keys[44] = keys[43][:3]
+    _paging(shard, monkeypatch, keys)
+    shard.handed = [17, 42, 43, 44]
+    assert await cm.mask_postings("shard-5", 5, NOW) == 4
+    pages = [
+        store.HandedPage((17, 42)),
+        store.HandedPage((43,), store.FIRST_KEY, _key(3)),
+        store.HandedPage((43,), _key(3), _key(6)),
+        store.HandedPage((43,), _key(6), store.LAST_KEY),
+        store.HandedPage((44,)),
+    ]
+    sent = [c[1] for c in _named(shard.calls, "mask_handed")]
+    assert sent == [(t, p) for p in pages for t in POSTING_TABLES]
+    assert [_page_keys(keys, p) for p in pages] == [3, 3, 3, 1, 3]
+    names = [c[0] for c in shard.calls if c[0] != "mask_handed"]
+    assert names == [
+        "handed_runs",
+        *["drop_run"] * 2,
+        *["mark_paged"] * 2,
+        "drop_run",
+        "drop_run",
+        "write_marks",
+    ]
+    assert [c[1] for c in _named(shard.calls, "mark_paged")] == [(43, _key(3)), (43, _key(6))]
+    assert shard.handed == []
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["whole-runs", "one-run"])
+async def test_a_daily_step_that_fails_on_a_page_goes_on_from_that_page(
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch, whole: bool
+) -> None:
+    """Fails when a step whose second page fails sends the first page again at the next
+    step, drops the failed page's run or records it deleted, skips it at the next step, or
+    writes its mark; for pages of whole runs and the key ranges of one run alike."""
+    monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 3)
+    if whole:
+        keys = {17: [_key(1)] * 3, 42: [_key(2)] * 3, 43: [_key(3)] * 3}
+        pages = [store.HandedPage((r,)) for r in keys]
+    else:
+        keys = {43: [_key(n) for n in range(1, 8)]}
+        ends = [store.FIRST_KEY, _key(3), _key(6), store.LAST_KEY]
+        pages = [store.HandedPage((43,), a, b) for a, b in itertools.pairwise(ends)]
+    _paging(shard, monkeypatch, keys)
+    shard.handed = list(keys)
+    sent: list[tuple[str, store.HandedPage]] = []
+    fails = True
+
+    async def mask_handed(_c: Any, table: str, page: store.HandedPage, **_kw: Any) -> None:
+        # The second page's delete on the second table.
+        if fails and len(sent) == 3:
+            raise RuntimeError("memory limit exceeded")
+        sent.append((table, page))
+
+    monkeypatch.setattr(store, "mask_handed", mask_handed)
+    with pytest.raises(RuntimeError, match="memory limit exceeded"):
         await cm.mask_postings("shard-5", 5, NOW)
-    names = [c[0] for c in shard.calls]
-    assert "drop_run" not in names and "write_marks" not in names
-    shard.fail_on = None
-    shard.calls.clear()
-    assert await cm.mask_postings("shard-5", 5, NOW) == 2
-    assert [c[1][1] for c in _named(shard.calls, "mask_handed")] == [[17, 42]] * 2
+    assert [p for _, p in sent] == [pages[0]] * 2 + [pages[1]]
+    assert not _named(shard.calls, "write_marks")
+    assert shard.handed == (list(keys)[1:] if whole else [43])
+    fails = False
+    sent.clear()
+    left = len(shard.handed)
+    assert await cm.mask_postings("shard-5", 5, NOW) == left
+    assert [p for _, p in sent] == [p for p in pages[1:] for _ in POSTING_TABLES]
+    assert shard.handed == []
 
 
 async def test_a_daily_step_with_no_handed_run_sends_no_delete(shard: _Shard) -> None:
@@ -899,13 +1124,28 @@ def _restage_due() -> timedelta:
 
 
 def _handing_over(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A run handed over joins the handed runs the step reads."""
+    """A run handed over joins the handed runs the step reads, and a restage's rows stay in
+    its run (`shard.restages`), with when it began."""
 
     async def hand_over(_c: Any, run: int) -> None:
         shard.calls.append(("hand_over", (run,), {}))
         shard.handed.append(run)
 
+    async def restaging(_c: Any) -> tuple[int, datetime] | None:
+        begun = [(b, r) for r, (b, _) in shard.restages.items() if r not in shard.handed]
+        return None if not begun else (max(begun)[1], max(begun)[0])
+
+    async def restaged_in(_c: Any, run: int) -> set[tuple[int, int]]:
+        return set(shard.restages[run][1])
+
+    async def mark_restaging(_c: Any, run: int, org_id: int, ns_id: int, at: datetime) -> None:
+        shard.calls.append(("mark_restaging", (run, org_id, ns_id), {"at": at}))
+        shard.restages.setdefault(run, (at, set()))[1].add((org_id, ns_id))
+
     monkeypatch.setattr(store, "hand_over", hand_over)
+    monkeypatch.setattr(store, "restaging", restaging)
+    monkeypatch.setattr(store, "restaged_in", restaged_in)
+    monkeypatch.setattr(store, "mark_restaging", mark_restaging)
     monkeypatch.setattr(store, "restage", _recorded(shard, "restage"))
 
 
@@ -927,8 +1167,9 @@ async def test_a_step_whose_keys_waited_past_the_restage_margin_stages_them_agai
     """Fails when a step whose keys the TTL of `pass_sets` could take before the next try an
     interval away stages no ended version again, leaves out an active or a move's draining
     namespace, stages a dropping one, stages the namespaces in one statement rather than one
-    each, or deletes before the run it staged is handed over, so the step does not take it;
-    or when its warning does not name the shard."""
+    each, records a namespace before it is staged, or deletes before the run it staged is
+    handed over, so the step does not take it; or when its warning does not name the
+    shard."""
     _handing_over(shard, monkeypatch)
     if draining:
         shard.placed = [*shard.placed, Placed(7, 13, 1, "draining", 0, "acme", "moved")]
@@ -944,32 +1185,82 @@ async def test_a_step_whose_keys_waited_past_the_restage_margin_stages_them_agai
     names = [c[0] for c in shard.calls]
     staged = [c[1] for c in _named(shard.calls, "restage")]
     assert staged == [(42, 7, n) for n in ((11, 12, 13) if draining else (11, 12))]
-    assert names[len(staged) :][:3] == ["hand_over", "write_marks", "handed_runs"]
+    assert [c[1] for c in _named(shard.calls, "mark_restaging")] == [(42, 0, 0), *staged]
+    begun = 1 + 2 * len(staged)
+    assert names[:begun] == ["mark_restaging", *["restage", "mark_restaging"] * len(staged)]
+    assert names[begun:][:3] == ["hand_over", "write_marks", "handed_runs"]
     assert [c[1] for c in _named(shard.calls, "mask_handed")] == [
-        (t, [17, 42]) for t in POSTING_TABLES
+        (t, store.HandedPage((17, 42))) for t in POSTING_TABLES
     ]
     restaged, done = (c[1][0] for c in _named(shard.calls, "write_marks"))
     assert [(r["pass"], r["watermark"]) for r in restaged] == [(store.RESTAGED, NOW)]
     assert [(r["pass"], r["watermark"]) for r in done] == [(store.POSTINGS, NOW)]
 
 
-async def test_a_restage_that_fails_drops_its_run_and_the_next_step_restages_again(
+async def test_a_restage_cut_short_goes_on_from_the_namespaces_it_has_not_staged(
     shard: _Shard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a restage cut on a namespace hands its run over, writes its mark, or
-    leaves its part of the shard's versions to the TTL while each retry stages another, or
-    when the next step does not restage again."""
+    """Fails when a restage cut short after two of five namespaces stages the first two again
+    at the next step, or drops what it staged so every try starts from scratch; hands its
+    run over or writes its mark before every namespace is staged; dates its mark from the
+    step that finished it rather than the one that began it, so the TTL could take its
+    first keys before the next restage; or when a delete after it names more than a page of
+    the keys it staged."""
     _handing_over(shard, monkeypatch)
+    monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 3)
+    shard.placed = [Placed(7, n, 1, "active", 0, "acme", f"ns{n}") for n in range(11, 16)]
+    keys = {17: [_key(9)], 42: [_key(n) for n in range(1, 8)]}
+    _paging(shard, monkeypatch, keys)
     shard.handed = [17]
     _shard_marks(shard, postings=NOW - _restage_due() - timedelta(seconds=1))
-    shard.fail_on = "restage"
-    with pytest.raises(RuntimeError, match="restage failed"):
+    cut = True
+
+    async def restage(_c: Any, run: int, org_id: int, ns_id: int) -> None:
+        if cut and len(_named(shard.calls, "restage")) == 2:
+            raise pass_context.PassStopped
+        shard.calls.append(("restage", (run, org_id, ns_id), {}))
+
+    monkeypatch.setattr(store, "restage", restage)
+    with pytest.raises(pass_context.PassStopped):
         await cm.mask_postings("shard-5", 5, NOW)
-    assert shard.calls == [("drop_run", (42,), {})] and shard.handed == [17]
-    shard.fail_on = None
+    assert [c[1] for c in _named(shard.calls, "mark_restaging")] == [
+        (42, 0, 0),
+        (42, 7, 11),
+        (42, 7, 12),
+    ]
+    assert not _named(shard.calls, "hand_over") and not _named(shard.calls, "write_marks")
+    cut = False
     shard.calls.clear()
-    assert await cm.mask_postings("shard-5", 5, NOW) == 2
-    assert len(_named(shard.calls, "restage")) == 2
+    later = NOW + timedelta(minutes=10)
+    assert await cm.mask_postings("shard-5", 5, later) == 2
+    assert [c[1] for c in _named(shard.calls, "restage")] == [(42, 7, n) for n in (13, 14, 15)]
+    assert (42, 0, 0) not in [c[1] for c in _named(shard.calls, "mark_restaging")]
+    restaged, done = (c[1][0] for c in _named(shard.calls, "write_marks"))
+    assert [(r["pass"], r["watermark"]) for r in restaged] == [(store.RESTAGED, NOW)]
+    assert [(r["pass"], r["watermark"]) for r in done] == [(store.POSTINGS, later)]
+    pages = [p for _, p in (c[1] for c in _named(shard.calls, "mask_handed"))]
+    assert {p.runs for p in pages} == {(17,), (42,)} and len(pages) == 4 * len(POSTING_TABLES)
+    assert all(_page_keys(keys, p) <= 3 for p in pages)
+
+
+@pytest.mark.parametrize("past", [False, True], ids=["within", "past"])
+async def test_a_restage_begun_past_the_restage_margin_begins_again(
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch, past: bool
+) -> None:
+    """Fails when a step goes on with a restage begun longer ago than the restage margin,
+    whose first keys the TTL could take before the next restage, or begins again one begun
+    within it."""
+    _handing_over(shard, monkeypatch)
+    began = NOW - cm.restage_after() - timedelta(seconds=int(past))
+    shard.restages[41] = (began, {(0, 0), (7, 11)})
+    shard.handed = [17]
+    _shard_marks(shard, postings=NOW - _restage_due() - timedelta(seconds=1))
+    await cm.mask_postings("shard-5", 5, NOW)
+    staged = [c[1] for c in _named(shard.calls, "restage")]
+    assert staged == ([(42, 7, 11), (42, 7, 12)] if past else [(41, 7, 12)])
+    assert [c[1] for c in _named(shard.calls, "hand_over")] == [(42,) if past else (41,)]
+    [restaged, _] = (c[1][0] for c in _named(shard.calls, "write_marks"))
+    assert [r["watermark"] for r in restaged] == [NOW if past else began]
 
 
 @pytest.mark.parametrize(
@@ -1517,11 +1808,11 @@ async def test_a_run_sends_the_daily_deletes_first_whatever_the_writer_replicas(
     monkeypatch.setattr(cc, "mask_postings", cm.mask_postings)
     calls = compaction.calls
 
-    async def handed_runs(_c: Any) -> list[int]:
-        return [17]
+    async def handed_runs(_c: Any) -> list[tuple[int, int]]:
+        return [(17, 1)]
 
-    async def mask_handed(_c: Any, table: str, runs: Any, **_kw: Any) -> None:
-        calls.append(("mask_handed", (table, runs), {}))
+    async def mask_handed(_c: Any, table: str, page: Any, **_kw: Any) -> None:
+        calls.append(("mask_handed", (table, page), {}))
 
     monkeypatch.setattr(store, "handed_runs", handed_runs)
     monkeypatch.setattr(store, "mask_handed", mask_handed)
@@ -2062,6 +2353,88 @@ async def test_a_shard_whose_run_fails_is_named_and_the_others_compacted(
     # A run of named shards runs those still registered.
     seen.clear()
     assert (await cc.run([6, 9])).failed == [6] and seen == [6]
+
+
+async def test_a_look_reads_the_stored_bytes_of_the_shards_it_runs_again_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a look that runs one failed shard again reads the stored bytes of another
+    serving shard, one read a shard at every 10-minute look while a daily step keeps
+    failing, or when a pass reads those of fewer than every serving shard."""
+    read: list[int] = []
+    bounds: dict[int, int] = {}
+
+    async def serving_shards() -> list[int]:
+        return [5, 6, 8]
+
+    async def writer_client(shard_id: int) -> int:
+        return shard_id
+
+    async def org_stored(c: int) -> dict[int, int]:
+        read.append(c)
+        return {7: 0}
+
+    async def compact_shard(shard_id: int, _result: Any, bound_hours: int, **_kw: Any) -> None:
+        bounds[shard_id] = bound_hours
+
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(store, "org_stored", org_stored)
+    monkeypatch.setattr(cc, "compact_shard", compact_shard)
+    result = await cc.retry([6, 9], {}, NOW)
+    assert read == [6] and bounds == {6: settings.content_compaction_interval_hours}
+    assert result.shards == 1
+    read.clear()
+    await cc.run()
+    assert read == [5, 6, 8]
+
+
+async def test_passes_cut_short_reach_every_shard_in_turn_round_the_shards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass cut short starts the next from the lowest shard id again, so the
+    highest never reach their daily step while passes keep being cut; when the next does
+    not go on round to the shards below where it started; or when a pass cut short moves
+    the last pass's start, whose interval decides when the next pass is due, or its failed
+    shards."""
+    cursor = {"value": json.dumps({"started": 0, "failed": [8], "deferred": {}, "left": 0})}
+    reached: list[list[int]] = []
+    cut = True
+
+    async def serving_shards() -> list[int]:
+        return [5, 6, 8, 9, 11]
+
+    async def bounds(shards: Any) -> dict[int, int]:
+        return dict.fromkeys(shards, 24)
+
+    async def compact_shard(shard_id: int, result: cc.Result, _bound: int, **_kw: Any) -> None:
+        if cut and len(reached[-1]) == 2:
+            raise pass_context.PassStopped
+        reached[-1].append(shard_id)
+        if shard_id == 9:
+            raise RuntimeError("daily step failed")
+
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(cc, "_bounds", bounds)
+    monkeypatch.setattr(cc, "compact_shard", compact_shard)
+    monkeypatch.setattr(pass_context, "resume_cursor", lambda: cursor["value"])
+    monkeypatch.setattr(pass_context, "set_cursor", lambda v: cursor.update(value=v))
+    for _ in range(3):
+        reached.append([])
+        with pytest.raises(pass_context.PassStopped):
+            await compaction_worker.run_pass()
+        left = json.loads(cursor["value"])
+        assert (left["started"], left["failed"]) == (0, [8])
+    # Five shards, two a pass: each reached within three passes, a failed one counted as
+    # reached.
+    assert reached == [[5, 6], [8, 9], [11, 5]] and left["after"] == 5
+    # A pass that goes through starts past where the last one left, and keeps that place.
+    cut = False
+    reached.append([])
+    await compaction_worker.run_pass()
+    assert reached[-1] == [6, 8, 9, 11, 5]
+    left = json.loads(cursor["value"])
+    assert left["after"] == 5 and left["failed"] == [9] and left["started"] > 0
 
 
 async def test_the_compaction_worker_runs_once_an_interval_and_a_failed_shard_at_each_look(
