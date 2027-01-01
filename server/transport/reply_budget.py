@@ -77,25 +77,35 @@ cannot hold both: a reply that cannot is refused with `ReplyBudgetTooSmallError`
 names the least budget that serves one with its continuation. Fitting measures the skeleton
 once (twice when a reply holds stored and live items), each item once, in both of its forms
 for a client that is sent them apart (`Measure.also_unfenced`), and a text by the escaped
-length of its slices. It measures the whole reply only to find it over, to confirm the
-result, to step back from a count of items that does not fit (`_StepBack`), to size the
-least reply that keeps a range's text, which bounds the cut, to size a page of the
-whitespace that leads a text and the page after it, cut and whole, when that least reply is
-over, and to size the least reply that keeps an item, for a refusal and before the clip of
-a first item counted in both forms, so a large reply costs a few full measures.
+length of its slices. A query result's rows are measured as far as the budget reaches: as
+their list alone holds them, which gives the most rows the reply may keep, then those rows
+as the reply holds them, each string cell fenced (`Measure.entries`). It measures the whole
+reply only to find it over, to confirm the result, to step back from a count of items that
+does not fit or on from one that does (`_StepBack`), to size the least reply that keeps a
+range's text, which bounds the cut, to size a page of the whitespace that leads a text and
+the page after it, cut and whole, when that least reply is over, and to size the least
+reply that keeps an item, for a refusal and before the clip of a first item counted in both
+forms, so a large reply costs a few full measures. A reply whose floor holds and is over
+the budget (`Measure.floor`) is over it with no measure of it whole; one whose floor is
+over the budget and does not hold is measured whole in a worker thread (`_within`). Where
+a refusal names the size of a reply whose floor is over the budget, or a shed is sized by
+it, that measure is taken in a worker thread too (`_off_loop`), as is the measure of a
+first item that is over the budget as written (`_entry`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import logging
 from bisect import bisect_right
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, partial
 from itertools import accumulate
 from typing import Any, Final, NamedTuple
 
@@ -359,6 +369,21 @@ def _measured_shape(payload: Mapping[str, Any], measure: Measure) -> ReplyShape:
     return ReplyShape(kind="ranges", paths=(longest[1],) if longest is not None else ())
 
 
+class Floor(NamedTuple):
+    """A reply measured as its transport sends it but with no fence call
+    (`Measure.floor`): its `chars`, and whether `whole` gives the reply no less
+    (`holds`). It holds wherever a fence only adds its markers, and not for a reply sent
+    fenced that holds text a fence writes shorter (`prompt_fence.keeps_text`)."""
+
+    chars: int
+    holds: bool = True
+
+
+# The runs of items `Measure.entries` fences on the way to its reach as written: a run
+# is the items that take a `_RUNS`th of the reach, one item at least.
+_RUNS: Final = 8
+
+
 @dataclass(frozen=True)
 class Measure:
     """How a transport measures what it sends: `whole` measures a reply, and `ascii`
@@ -372,7 +397,14 @@ class Measure:
     block writes non-ASCII text as itself and another block holds the answer unfenced
     with escapes (over MCP the text block and the structured content sent to any other
     client). Either block can then be the longer one, so an item is measured as the
-    longer of its two forms, which is no less than `whole` counts for it."""
+    longer of its two forms, which is no less than `whole` counts for it. `floor`
+    measures a reply as it is sent but with no fence call (`Floor`), which `whole` gives
+    the reply no less than while it holds: a reply whose floor holds and is over its
+    budget is over it, and the fit measures it whole only for a size it names or sizes a
+    step by. That measure, and the one of a reply whose floor is over its budget and
+    does not hold, is taken in a worker thread (`_off_loop`). With none, every reply is
+    measured whole where the fit stands: so for a measure that fences nothing, whose
+    `whole` is its own floor."""
 
     whole: Callable[[dict[str, Any]], int]
     ascii: bool
@@ -383,6 +415,7 @@ class Measure:
     form: Callable[[str, list[Any]], tuple[Any, list[Any]]] | None = None
     fenced: bool = False
     also_unfenced: bool = False
+    floor: Callable[[dict[str, Any]], Floor] | None = None
 
     def item(self, value: Any) -> int:
         """`value` measured alone: its JSON and a separator, fenced when `fenced` as a value
@@ -395,7 +428,14 @@ class Measure:
             fenced, _ = prompt_fence.fence_untrusted(value, prompt_fence.new_nonce())
         return self._longer(value, fenced)
 
-    def entries(self, path: str, items: list[Any]) -> list[int]:
+    def entries(
+        self,
+        path: str,
+        items: list[Any],
+        *,
+        beside: Mapping[str, Any] | None = None,
+        reach: int | None = None,
+    ) -> list[int]:
         """Each of `items`, the list at `path`, as one more entry of it as it is sent
         (`form`), the first with what the list sends once while it keeps an item. When
         `fenced`, the list is fenced once, as the reply holds it
@@ -404,27 +444,58 @@ class Measure:
         columns and constants, as the items they stand for, each part measured apart. An
         item then measures what `whole` counts for it, or no less than that when
         `also_unfenced` (the longer of its two forms), except one that takes its class
-        from a record above the list and a query result's row, whose list alone names no
-        column: each is measured unfenced, and the fit's last check is `whole`, which
-        fences it."""
+        from a record above the list, which is measured unfenced: the fit's last check is
+        `whole`, which fences it. So is a query result's row, whose list alone names no
+        column, unless `beside`, which is read with `reach`, holds what the fence reads
+        beside the rows (`prompt_fence.rows_head`): each row is then fenced as the reply
+        holds it. With `reach`, a list sent as it is is fenced in order, a run of items at
+        a time (`_RUNS`), until the sizes so measured pass `reach` or the next item is
+        over `reach` alone as written: every item from there on is measured as written.
+        A fit whose budget is `reach` keeps such an item only as its first, which it
+        measures alone (`entry`), so it needs no fenced size of one."""
         head, forms = (None, items) if self.form is None else self.form(path, items)
         plain_head, plain = head, forms
         if self.fenced:
             nonce = prompt_fence.new_nonce()
-            if head is None:
-                key = path.rpartition(".")[2]
-                forms = prompt_fence.fence_untrusted({key: forms}, nonce)[0][key]
-            else:
+            key = path.rpartition(".")[2]
+            if head is not None:
                 table, _ = prompt_fence.fence_untrusted({**head, "rows": forms}, nonce)
                 head, forms = {name: table[name] for name in head}, table["rows"]
+            elif reach is not None:
+                return self._to_reach(key, forms, beside or {}, reach, nonce)
+            else:
+                forms = prompt_fence.fence_untrusted({key: forms}, nonce)[0][key]
         sizes = [self._longer(item, held) for item, held in zip(plain, forms, strict=True)]
         if sizes and head is not None:
             sizes[0] += self._longer(plain_head, head)
         return sizes
 
+    def _to_reach(
+        self, key: str, items: list[Any], beside: Mapping[str, Any], reach: int, nonce: str
+    ) -> list[int]:
+        """`entries` of `items`, sent as they are under `key`, fenced beside `beside` as
+        far as `reach`, under the one `nonce`."""
+        sizes = [self._sent(item) for item in items]
+        at = used = 0
+        while at < len(items) and used <= reach and sizes[at] <= reach:
+            end, room = at + 1, reach // _RUNS - sizes[at]
+            while end < len(items) and sizes[end] <= room:
+                room -= sizes[end]
+                end += 1
+            run = prompt_fence.fence_untrusted({**beside, key: items[at:end]}, nonce)[0][key]
+            for i, held in enumerate(run, start=at):
+                sizes[i] = self._longer(items[i], held)
+                used += sizes[i]
+            at = end
+        return sizes
+
     def entry(self, path: str, item: Any) -> int:
         """`item` as the one entry of the list at `path`, as it is sent."""
         return self.entries(path, [item])[0]
+
+    def past(self, item: Any, reach: int) -> bool:
+        """Whether the measure fences and `item` is over `reach` as written."""
+        return self.fenced and self._sent(item) > reach
 
     def _longer(self, plain: Any, fenced: Any) -> int:
         """One more entry of a list in the block that holds it longer: `fenced`, the entry
@@ -512,22 +583,29 @@ class _StepBack:
     by, so a count that ran short of what the reply sends of each item costs a few whole
     measures of the reply, never one for each item it was over by. `via` is a count the
     doubling tries on its way past it: one whose reply can fit where the reply of fewer
-    items does not."""
+    items does not. `most` is the most items the reply may keep where the estimate can
+    count an item for more than the reply sends of it: from a count that fits before any
+    did not, the tries go on the same way, one more, two more, four more, up to `most`."""
 
-    def __init__(self, floor: int, via: int | None = None) -> None:
+    def __init__(self, floor: int, via: int | None = None, most: int | None = None) -> None:
         self._floor = floor
         self._via = via
+        self._most = most
         self._fits: int | None = None
         self._over: int | None = None
-        self._top, self._back = 0, 1
+        self._top, self._back, self._on = 0, 1, 1
 
     def tried(self, count: int, fits: bool) -> int | None:
         """The count to try after `count`, which fits or does not; None when there is
-        none: the first count tried fits, or the most that fit is found, or `floor` does
-        not fit."""
+        none: the first count tried fits and `most` names no more, or the most that fit
+        is found, or `floor` does not fit."""
         if fits:
             if self._over is None:
-                return None
+                if self._most is None or count >= self._most:
+                    return None
+                self._fits, more = count, min(self._most, count + self._on)
+                self._on *= 2
+                return more
             self._fits = count
         else:
             if self._over is None:
@@ -752,6 +830,47 @@ async def _has_more_items(park: ParkFn | None, result: Any) -> bool:
     return await park([], 0) is not None
 
 
+# Runs every measure a fit takes off the event loop (`_off_loop`): one at a time in a
+# process, in a thread of its own, never one of the default executor's.
+_MEASURES: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-reply-measure")
+
+
+async def _off_loop(measure: Callable[..., int], *args: Any) -> int:
+    """`measure(*args)` taken in the worker thread of `_MEASURES`, with the caller's
+    context: a fenced measure of a reply or an item that is over the budget as written.
+    The fit awaits it before its next step, so a measure that keeps what it rendered
+    last (an MCP reply's blocks) is entered by one thread at a time."""
+    call = partial(copy_context().run, measure, *args)
+    return await asyncio.get_running_loop().run_in_executor(_MEASURES, call)
+
+
+async def _within(measure: Measure, payload: dict[str, Any], chars: int) -> int | None:
+    """What `measure.whole` gives `payload`, or None for a reply its floor shows over
+    `chars` (`Measure.floor`), of which no fenced measure is made. A reply whose floor
+    is within `chars` is measured here: the fence reads no more of it than a reply of
+    `chars` characters holds. One whose floor is over `chars` but does not hold is
+    measured in a worker thread."""
+    floor = measure.floor(payload) if measure.floor is not None else None
+    if floor is None or floor.chars <= chars:
+        return measure.whole(payload)
+    return None if floor.holds else await _off_loop(measure.whole, payload)
+
+
+async def _whole(measure: Measure, payload: dict[str, Any], chars: int) -> int:
+    """What `measure.whole` gives `payload`, for a size the fit names or sizes a step
+    by: taken in a worker thread when the reply's floor is over `chars` (`_within`)."""
+    size = await _within(measure, payload, chars)
+    return size if size is not None else await _off_loop(measure.whole, payload)
+
+
+async def _entry(fit: _Fit, path: str, item: Any) -> int:
+    """`Measure.entry` of `item`, of the list at `path`, taken in a worker thread when
+    the item is fenced and over the budget as written (`Measure.past`)."""
+    if fit.measure.past(item, fit.chars):
+        return await _off_loop(fit.measure.entry, path, item)
+    return fit.measure.entry(path, item)
+
+
 async def fit_reply(
     payload: dict[str, Any],
     budget: ReplyBudget,
@@ -793,9 +912,15 @@ async def fit_reply(
         payload = offset.resumed.payload
     if budget.chars is None:
         return _served(payload, shape, offset)
-    size = measure.whole(payload)
-    if size <= budget.chars and not await _has_more_items(park, result):
+    size, uncut = await _within(measure, payload, budget.chars), payload
+    if size is not None and size <= budget.chars and not await _has_more_items(park, result):
         return _served(payload, shape, offset)
+
+    async def measured() -> int:
+        """The size of the reply before any cut, taken now where its floor alone showed
+        it over the budget."""
+        return size if size is not None else await _off_loop(measure.whole, uncut)
+
     paged = _paged_text(payload, shape)
     if offset is None:
         shape = resolved_shape(payload, shape, measure)
@@ -830,9 +955,9 @@ async def fit_reply(
         park_template=park_template,
     )
     if shape.kind == "whole":
-        raise fit.refuse(size)
+        raise fit.refuse(await measured())
     if shape.shed is not None:
-        shed = await _shed_fit(fit, size)
+        shed = await _shed_fit(fit, await measured())
         if isinstance(shed, Fitted):
             return shed
         fit = shed
@@ -851,8 +976,8 @@ async def fit_reply(
             raise refused from None
 
 
-async def _shed_fit(fit: _Fit, size: int) -> _Fit | Fitted:
-    """`fit`'s reply, `size` characters as measured whole, with what its items carry beside
+async def _shed_fit(fit: _Fit, whole: int) -> _Fit | Fitted:
+    """`fit`'s reply, `whole` characters as measured whole, with what its items carry beside
     their own fields left out (`ReplyShape.shed`): as much as its items measure it over by,
     then, when the whole reply still measures over, all of it. A reply that then fits is
     served uncut as `fit_reply` serves one, when no parker names the rest of the answer;
@@ -860,12 +985,13 @@ async def _shed_fit(fit: _Fit, size: int) -> _Fit | Fitted:
     then names the rest of. A reply whose items carry nothing to shed is left to the cut
     after one pass."""
     shed = fit.payload
-    for over in (size - fit.chars, None):
+    for over in (whole - fit.chars, None):
         lean = _shed(fit, over)
         if lean is None:
             return fit
         shed = lean
-        if fit.measure.whole(lean) <= fit.chars:
+        size = await _within(fit.measure, lean, fit.chars)
+        if size is not None and size <= fit.chars:
             if not await _has_more_items(fit.park, fit.result):
                 return _served(lean, fit.shape, fit.offset)
             break
@@ -1054,7 +1180,11 @@ async def _fit_items(fit: _Fit) -> Fitted:
     # A list's paired entries ride with their items, and its derived fields with its last
     # item: the skeleton left them out.
     riding = _riding_sizes(fit, lists)
-    sizes = [size for path, items in lists for size in fit.measure.entries(path, items)]
+    sizes = [
+        size
+        for path, items in lists
+        for size in fit.measure.entries(path, items, reach=_reach(fit, path))
+    ]
     lean = _lean_skeleton(fit, empty, is_live, stored)
     # A reply that keeps its one stored item alone, clipped or whole, before live items
     # leaves out live items alone: its first item is measured against the lean skeleton.
@@ -1067,17 +1197,16 @@ async def _fit_items(fit: _Fit) -> Fitted:
         k, used = stored, all_stored
     if k == 0 and head > fit.chars:
         raise await _too_small(fit, lists, is_live, flat, key, head, all_stored)
-    for size in sizes[k:]:
-        used += size + riding.get(k, 0)
-        if used > fit.chars:
-            break
-        k += 1
+    # The items the sizes keep are the most the reply may keep. A query result's rows
+    # among them are then counted as the reply holds them, which keeps no more.
+    top = _kept_by(sizes, riding, k, used, fit.chars)
+    k = min(top, _kept_by(_as_held(fit, lists, sizes, top), riding, k, used, fit.chars))
     room, clip = fit.chars - head, None
     if (
         k == 0
         and flat
         and (
-            head + fit.measure.entry(first, flat[0]) + riding.get(0, 0) <= fit.chars
+            head + await _entry(fit, first, flat[0]) + riding.get(0, 0) <= fit.chars
             or (
                 fit.measure.also_unfenced
                 and await _least_reply(fit, lists, is_live, flat, None) <= fit.chars
@@ -1105,7 +1234,7 @@ async def _fit_items(fit: _Fit) -> Fitted:
     while True:
         if clip is None and k >= 1:
             # The first pass alone: each later one holds a clip.
-            k, payload, cut, size = await _most_whole(fit, lists, is_live, flat, k)
+            k, payload, cut, size = await _most_whole(fit, lists, is_live, flat, k, top)
         else:
             items, kept = ([clip[0], *flat[1:]], clip[1]) if clip is not None else (flat, None)
             payload, cut = await _cut_items(fit, lists, is_live, items, k, kept)
@@ -1116,7 +1245,7 @@ async def _fit_items(fit: _Fit) -> Fitted:
         # page serves its lead text alone, or the reply of no item that would be left is
         # refused for this one's size.
         if clip is None:
-            room = fit.measure.entry(first, flat[0]) if flat else 0
+            room = await _entry(fit, first, flat[0]) if flat else 0
         room -= size - fit.chars
         clip = _clipped(flat[0], key, first, room, fit) if flat else None
         if clip is None:
@@ -1130,22 +1259,68 @@ async def _fit_items(fit: _Fit) -> Fitted:
     return await _fitted(fit, lists, is_live, flat, k, payload, cut)
 
 
+def _reach(fit: _Fit, path: str) -> int | None:
+    """How far the fit measures the list at `path` fenced (`Measure.entries`): the budget
+    for a query result's rows (`prompt_fence.rows_head`), which the reply keeps none of
+    past it, and None for any other list, measured whole."""
+    rows = fit.measure.fenced and prompt_fence.rows_head(fit.payload, path) is not None
+    return fit.chars if rows else None
+
+
+def _kept_by(sizes: list[int], riding: Mapping[int, int], k: int, used: int, chars: int) -> int:
+    """The count of items a reply of `chars` characters keeps by their `sizes` and what
+    rides beside each (`_riding_sizes`), counted on from the first `k`, which take `used`
+    characters with the skeleton."""
+    for size in sizes[k:]:
+        used += size + riding.get(k, 0)
+        if used > chars:
+            break
+        k += 1
+    return k
+
+
+def _as_held(
+    fit: _Fit, lists: list[tuple[str, list[Any]]], sizes: list[int], top: int
+) -> list[int]:
+    """`sizes`, each of `lists`' items as its list alone holds it, with each of the first
+    `top` items that is a query result's row measured as the reply holds it: fenced
+    beside the result's columns, as far as the budget reaches (`Measure.entries`).
+    `sizes` itself for a reply that holds no such row or whose measure fences nothing."""
+    held, at = sizes, 0
+    for path, items in lists:
+        within = min(len(items), top - at)
+        head = prompt_fence.rows_head(fit.payload, path) if fit.measure.fenced else None
+        if head is not None and within > 0:
+            rows = fit.measure.entries(path, items[:within], beside=head, reach=fit.chars)
+            held = [*held[:at], *rows, *held[at + within :]]
+        at += len(items)
+    return held
+
+
 async def _most_whole(
-    fit: _Fit, lists: list[tuple[str, list[Any]]], is_live: list[bool], flat: list[Any], k: int
+    fit: _Fit,
+    lists: list[tuple[str, list[Any]]],
+    is_live: list[bool],
+    flat: list[Any],
+    k: int,
+    top: int,
 ) -> tuple[int, dict[str, Any], Cut, int]:
     """The cut that keeps the most whole items of `flat` that fit, searched from `k`, the
     count the items' sizes gave: the count it keeps, its reply, its cut and the reply's
     size. A reply of `k` items is over the budget when the filled continuation or counts
     outgrew the placeholder, or the count of an item ran short of what the reply sends of
     it: fewer items are tried (`_StepBack`), the tail parked again from each count. A
-    blob another try parked is left to expire. The count of stored items is tried on the
-    way past it: the cut that keeps them all names no `next`, so its reply can fit where
-    the reply of one fewer does not. A parker that fails on a try after one that fits
-    ends the search on that fit, whose page is stored; one that failed before any try
-    fit stores no page for the tries after it, and the search goes on among replies that
-    name no `next`. When no count fits, the answer is the reply of the first item alone,
-    whose size is over the budget."""
-    search = _StepBack(1, via=is_live.count(False))
+    reply of `k` items that fits is not the most that do where `k` is under `top`, the
+    most the reply may keep (a query result's rows, counted as the reply holds them,
+    which can count a row for more than the reply sends of it): more items are tried, up
+    to `top`. A blob another try parked is left to expire. The count of stored items is
+    tried on the way past it: the cut that keeps them all names no `next`, so its reply
+    can fit where the reply of one fewer does not. A parker that fails on a try after one
+    that fits ends the search on that fit, whose page is stored; one that failed before
+    any try fit stores no page for the tries after it, and the search goes on among
+    replies that name no `next`. When no count fits, the answer is the reply of the first
+    item alone, whose size is over the budget."""
+    search = _StepBack(1, via=is_live.count(False), most=top)
     most: tuple[int, dict[str, Any], Cut, int] | None = None
     while True:
         parking = fit.park_error is None
@@ -1440,7 +1615,9 @@ async def _least_kept(
     riding = _riding_sizes(fit, lists).get(0, 0) if key is None else 0
     whole = await _least_reply(fit, lists, is_live, flat, key)
     first = next(path for path, items in lists if items)
-    least = max(base + _least(flat[0], key, first, fit) + riding, whole)
+    # An item that cannot be clipped is measured whole (`_entry`).
+    entry = await _entry(fit, first, flat[0]) if key is None else _least(flat[0], key, first, fit)
+    least = max(base + entry + riding, whole)
     if fit.measure.also_unfenced:
         unclipped = whole if key is None else await _least_reply(fit, lists, is_live, flat, None)
         least = min(least, unclipped)
@@ -1466,7 +1643,7 @@ async def _least_reply(
     next_call, next_live = fit.placeholders(is_live, 1)
     if fit.park is None:
         next_call = await fit.next_call(flat, is_live, 1, None if key is None else 0)
-    return fit.measure.whole(fit.with_cut(payload, cut, next_call, next_live))
+    return await _whole(fit.measure, fit.with_cut(payload, cut, next_call, next_live), fit.chars)
 
 
 def _least(item: Any, key: str | None, path: str, fit: _Fit) -> int:
@@ -1497,7 +1674,7 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
     text: str = value_at(fit.payload, key) if key is not None else ""
     if key is None or not text:
         # No text a cut can keep a character of: the reply is refused for its whole size.
-        raise fit.refuse(fit.measure.whole(fit.payload))
+        raise fit.refuse(await _whole(fit.measure, fit.payload, fit.chars))
     lists = lists_at(fit.payload, fit.shape.paths) if lead else []
     flat = [item for _, items in lists for item in items]
     rest = without(
@@ -1525,7 +1702,7 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
         # A page of whitespace alone that names no continuation is no answer: refused for
         # the whole reply; under `plain`, `fit_reply` raises the refusal of the cut with
         # its `next`.
-        raise fit.refuse(fit.measure.whole(fit.payload))
+        raise fit.refuse(await _whole(fit.measure, fit.payload, fit.chars))
     least, end = least_at(one), len(text)
     if least > fit.chars and one > 1 and continues:
         # Leading whitespace the page cannot hold with the character after it is paged by

@@ -51,7 +51,7 @@ from server.transport.next_render import (
     render_next,
     render_nexts,
 )
-from server.transport.reply_budget import CLIP_MARKER, Measure, fit_answer
+from server.transport.reply_budget import CLIP_MARKER, Floor, Measure, fit_answer
 from server.transport.reply_shaping import list_form, shaped
 
 if TYPE_CHECKING:
@@ -225,6 +225,15 @@ class _SentText:
             sent, _ = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
         return max(self._lead + len(text), reply_chars(sent))
 
+    def floor(self, payload: Any) -> Floor:
+        """The floor of the reply of `payload` (`Measure.floor`): its structured content
+        as it is shaped, counted as written (`reply_chars`), which renders no text and
+        calls no fence. `measure` gives a client that is sent the content as written no
+        less, whatever it holds, and a client that is sent it fenced no less while it
+        holds no text a fence writes shorter (`prompt_fence.keeps_text`)."""
+        written = json.dumps(self._shape(payload), default=str)
+        return Floor(len(written), not self.fenced or prompt_fence.keeps_text(written))
+
 
 async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     """The `loom_search` tool's result: a text summary and the lean sections, rendered
@@ -283,7 +292,9 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         fenced=call.fenced_structured,
     )
     # The text summary prints each hit from the hit whole, whatever `fields` and `format`
-    # ask of the structured content: each hit is measured whole (`list_form`).
+    # ask of the structured content: each hit is measured whole (`list_form`). The measure
+    # names no floor: the summary is rendered from what this call holds (`shown`), where
+    # the fit stands, and a search's hits are capped.
     fitted = await fit_answer(
         call.op,
         result,
@@ -566,13 +577,16 @@ async def _success_response(
         # The text block is the structured content fenced (`tool_text`), for every client,
         # so an item is measured fenced whatever `sent.fenced` says of that content. Sent
         # unfenced, the content is the longer block where its escapes outgrow the fence's
-        # markers: an item is then measured as the longer of the two.
+        # markers: an item is then measured as the longer of the two. The fit takes the
+        # measure of a reply over its floor in a worker thread and awaits it: `sent` is
+        # this call's own, and its text a pure render of the content.
         measure=Measure(
             whole=sent.measure,
             ascii=True,
             form=list_form(op.name, input_obj),
             fenced=True,
             also_unfenced=not sent.fenced,
+            floor=sent.floor,
         ),
         render=lambda next_call: render_next(next_call, call.listing()),
         shape=ReplyShape(kind="whole") if whole_pack else None,

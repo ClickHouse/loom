@@ -878,6 +878,21 @@ def fence_data(label: str, text: str, nonce: str) -> str:
     return fence_block("data", label, link_text(text), nonce)
 
 
+# What a text holds wherever a fence writes it another way: the start of text shaped like
+# a marker (`fence_block`), the middle of a Markdown link and the start of a chat link
+# (`link_text`).
+_REWRITE_SIGNS: Final = ("<<", "](", "<http")
+
+
+def keeps_text(written: str) -> bool:
+    """Whether a fence prints every text held in `written`, a text or the JSON of a value
+    (which writes each sign as itself), byte for byte between its markers: it holds no
+    sign of text a fence writes another way (`_REWRITE_SIGNS`). Such a value is no
+    shorter fenced than as written: each string the fence wraps gains its markers, and
+    no two keys of a mapping come to read the same (`_fenced_text`)."""
+    return not any(sign in written for sign in _REWRITE_SIGNS)
+
+
 # Every character `str.splitlines` ends a line at, each written as a blank by `one_line`.
 _LINE_BREAKS: Final = str.maketrans(dict.fromkeys("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029", " "))
 
@@ -967,6 +982,17 @@ def may_fence_rows(names: Collection[str], rows: Iterable[Sequence[Any]]) -> boo
     if "source_class" in names or any(name in read or _any_class_label(name) for name in names):
         return True
     return any(isinstance(cell, Mapping | list | tuple) for row in rows for cell in row)
+
+
+def rows_head(answer: Mapping[Any, Any], path: str) -> dict[str, Any] | None:
+    """What `fence_untrusted` reads beside the list at `path` of `answer` to fence its
+    items, when the answer is a query result (`QUERY_CELL_LABEL`) and the list its rows:
+    the result's columns. Any run of the rows, fenced under their key beside it, is
+    fenced as the answer's rows are. None for any other list, which the fence reads by
+    its own key, by the items its rows stand for or by the records above it."""
+    if path != _ROWS_KEY or not _query_result(answer) or _table_columns(answer) is None:
+        return None
+    return {"columns": answer["columns"]}
 
 
 def _fence(

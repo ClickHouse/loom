@@ -2173,6 +2173,223 @@ def test_a_step_back_that_finds_no_count_ends_on_its_floor() -> None:
     assert len(tried) <= 2 * (40 - 1).bit_length() + 2
 
 
+def test_a_search_given_the_most_a_reply_may_keep_goes_on_past_a_count_that_fits() -> None:
+    """A count that fits is not the most that do where the estimate that gave it counts an
+    item for more than the reply sends of it. Given the most items the reply may keep
+    (`most`), the search goes on from a first count that fits: one more, two more, four
+    more and on by doubling, up to `most`, then the middle of the gap. Fails when the
+    search ends on the first count that fits, when it tries a count over `most`, and
+    when it takes one item at a time."""
+    for start in (1, 2, 7, 100):
+        for most in (start, start + 1, start + 2, start + 9, start + 500):
+            for fits_to in sorted({start, start + 1, start + 3, most - 1, most, most + 5}):
+                if fits_to < start:
+                    continue
+                search, tried, found = reply_budgets._StepBack(1, most=most), [], None
+                count: int | None = start
+                while count is not None:
+                    tried.append(count)
+                    fits = count <= fits_to
+                    found = count if fits else found
+                    count = search.tried(count, fits)
+                assert found == min(fits_to, most), (start, most, fits_to)
+                assert max(tried) <= most, (start, most, fits_to)
+                assert len(tried) <= 2 * (found - start).bit_length() + 3, (start, most, tried)
+
+
+def _floored(measure: Measure) -> Measure:
+    """`measure` with the floor a measure that fences names: the payload as MCP counts it
+    as written, which holds while it holds no text a fence writes shorter."""
+
+    def floor(payload: dict[str, Any]) -> reply_budgets.Floor:
+        written = json.dumps(payload, default=str)
+        return reply_budgets.Floor(len(written), prompt_fence.keeps_text(written))
+
+    return dataclasses.replace(measure, floor=floor)
+
+
+def _copied_hits(n: int, size: int = 300) -> list[dict[str, Any]]:
+    return [{**hit, "source_class": "imported"} for hit in _hits(n, size)]
+
+
+# A reply over its budget of each shape the fit cuts or refuses by, with budgets that
+# cut it, refuse it and serve it whole.
+_FLOORED_FITS: dict[str, tuple[ReplyShape, dict[str, Any], tuple[int, ...]]] = {
+    "items": (ITEMS, {"results": _copied_hits(20)}, (200, 500, 2_000, 5_000, 9_000)),
+    "rows of a query result": (
+        ROWS,
+        {
+            "columns": [{"name": "note", "type": "String"}, {"name": "n", "type": "UInt64"}],
+            "rows": [[f"note {i}", i] for i in range(200)],
+            "row_count": 200,
+        },
+        (150, 400, 2_000, 9_000, 40_000),
+    ),
+    "a whole answer": (WHOLE, {"results": _copied_hits(20)}, (500, 5_000, 9_000)),
+    "items that shed": (
+        dataclasses.replace(ITEMS, shed=_shed_extra),
+        {"results": [{**hit, "extra": "y" * 300} for hit in _copied_hits(12, 100)]},
+        (300, 1_500, 3_000, 4_500, 9_000),
+    ),
+    "a text": (
+        ReplyShape(kind="ranges", paths=("content",), narrow=("limit",)),
+        {"content": "word " * 2_000, "source_class": "imported"},
+        (100, 400, 5_000, 12_000),
+    ),
+    "no text to cut": (
+        ReplyShape(kind="ranges"),
+        {"counts": {f"k{i:03d}": i for i in range(400)}},
+        (300, 3_000, 9_000),
+    ),
+    "links written as text": (
+        ROWS,
+        {
+            "columns": [{"name": "note", "type": "String"}],
+            "rows": [[" ".join(f"[r{i}](kb://r/{i})" for i in range(400))]] * 3,
+            "row_count": 3,
+        },
+        (2_000, 7_300, 7_600, 14_500, 15_000, 21_500, 30_000),
+    ),
+}
+
+
+async def _outcome(payload: dict[str, Any], chars: int, shape: ReplyShape, measure: Measure) -> Any:
+    """What a fit of `payload` answers: its reply, cut and spans, or what its refusal
+    names."""
+    try:
+        fitted = await _fit(payload, chars, shape, measure=measure, op="audit.list")
+    except ReplyBudgetTooSmallError as refused:
+        return refused.extra
+    return fitted.payload, fitted.cut, fitted.kept, fitted.dropped
+
+
+@pytest.mark.parametrize("held", sorted(_FLOORED_FITS))
+async def test_a_measure_that_names_a_floor_fits_every_reply_as_one_that_names_none(
+    held: str,
+) -> None:
+    """A floor only says which measures a fit can leave out or take off the event loop:
+    the reply, its cut, its spans and the size a refusal names are those of the same
+    measure with no floor, for a reply cut in its items, its rows or its text, shed,
+    refused whole or served as it is, and for one whose text a fence writes shorter than
+    its floor, which fits a budget its floor is over. Fails when a floor changes what a
+    fit answers."""
+    shape, payload, budgets = _FLOORED_FITS[held]
+    answers = set()
+    for chars in budgets:
+        plain = await _outcome(payload, chars, shape, FENCED_MEASURE)
+        assert await _outcome(payload, chars, shape, _floored(FENCED_MEASURE)) == plain, chars
+        answers.add("refused" if isinstance(plain, dict) else "cut" if plain[1] else "whole")
+    assert len(answers) > 1, answers
+
+
+async def test_a_reply_over_its_floor_is_measured_whole_only_off_the_event_loop() -> None:
+    """A reply whose floor is over the budget cannot fit, so a fit that cuts it never
+    measures it whole. The size a refusal of a `whole` answer names, and the size a shed
+    is sized by, is that measure: it is taken in a worker thread. Fails when the uncut
+    answer is measured on the event loop's thread, or measured at all by a fit that
+    only cuts it."""
+    import threading
+
+    payload = {"results": _copied_hits(20)}
+    uncut, loop_thread = reply_chars(payload), threading.get_ident()
+    measured: list[tuple[bool, int]] = []
+
+    def whole(value: dict[str, Any]) -> int:
+        measured.append((threading.get_ident() == loop_thread, reply_chars(value)))
+        return _fenced_chars(value)
+
+    measure = _floored(Measure(whole=whole, ascii=True, fenced=True))
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit(payload, 2_000, WHOLE, measure=measure)
+    assert refused.value.extra["min_reply_chars"] == _fenced_chars(payload) + MIN_MARGIN_CHARS
+    assert measured == [(False, uncut)]
+    measured.clear()
+    cut = await _fit(payload, 2_000, ITEMS, measure=measure)
+    assert 0 < len(cut.payload["results"]) < 20
+    assert measured and uncut not in [size for _, size in measured]
+    measured.clear()
+    shed = dataclasses.replace(ITEMS, shed=_shed_extra)
+    carrying = {"results": [{**hit, "extra": "y" * 300} for hit in _copied_hits(12, 100)]}
+    await _fit(carrying, 1_500, shed, measure=measure)
+    assert (False, reply_chars(carrying)) in measured
+    assert (True, reply_chars(carrying)) not in measured
+
+
+async def test_fits_that_run_together_measure_off_the_event_loop_in_one_thread() -> None:
+    """Fits that run together and each measure a reply whole off the event loop take
+    those measures in one worker thread of the fit's own, so one at a time: none runs in
+    a thread of the default executor, where `asyncio.to_thread` runs a call. Fails when
+    such a measure runs in a thread of the default executor, or in more than one
+    thread."""
+    import asyncio
+    import threading
+
+    payload = {"results": _copied_hits(20)}
+    loop_thread = threading.get_ident()
+    threads: list[str] = []
+
+    def whole(value: dict[str, Any]) -> int:
+        if threading.get_ident() != loop_thread:
+            threads.append(threading.current_thread().name)
+        return _fenced_chars(value)
+
+    measure = _floored(Measure(whole=whole, ascii=True, fenced=True))
+
+    async def refused() -> int:
+        with pytest.raises(ReplyBudgetTooSmallError) as error:
+            await _fit(payload, 2_000, WHOLE, measure=measure)
+        return error.value.extra["min_reply_chars"]
+
+    assert len(set(await asyncio.gather(*(refused() for _ in range(4))))) == 1
+    assert len(threads) == 4 and len(set(threads)) == 1
+    assert threads[0].startswith("loom-reply-measure")
+
+
+async def test_a_row_over_the_budget_as_written_ends_the_rows_a_fit_counts_fenced() -> None:
+    """A fence writes a Markdown link as text, a character shorter, so a cell that names
+    a copied class and holds many links is shorter fenced than as written.
+    `Measure.entries` still measures a row that is over its reach alone as written as
+    written, and every row after it. A fit keeps such a row only as its first, measured
+    alone, and no row after one, where the reply of one more row would fit as it is
+    sent. Fails when a row over the reach as written is counted fenced, or when a fit
+    keeps a row past one."""
+    links = " ".join(f"[r{i}](kb://r/{i})" for i in range(1_200))
+    long = [{"source_class": "imported", "content": links}, 1]
+    short = [{"source_class": "imported", "content": "note"}, 2]
+    rows = [short, long, short]
+    written, fenced = MCP_MEASURE.entries("rows", rows), FENCED_MEASURE.entries("rows", rows)
+    assert fenced[0] > written[0] and fenced[1] < written[1]
+    chars = written[1] - 1
+    counted = FENCED_MEASURE.entries("rows", rows, reach=chars)
+    assert counted == [fenced[0], written[1], written[2]]
+    columns = [{"name": "doc", "type": "String"}, {"name": "n", "type": "UInt64"}]
+    for held in ([short, long, long], [long, short, long]):
+        answer = {"columns": columns, "rows": held, "row_count": 3}
+        fitted = await _fit(answer, chars, ROWS, measure=FENCED_MEASURE, op="audit.list")
+        assert fitted.payload["rows"] == held[:1]
+        assert _fenced_chars(fitted.payload) <= chars
+        assert _fenced_chars({**fitted.payload, "rows": held[:2]}) < chars
+
+
+def test_a_shaped_measure_takes_its_floor_of_the_reply_as_it_is_shaped() -> None:
+    """A measure of the reply as it is shaped (`shaped_measure`) names the floor of that
+    reply, as it measures that reply whole. Fails when the floor is of the answer before
+    it is shaped, which is over what a table of it measures."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.transport.reply_shaping import shaped, shaped_measure
+
+    asked = KnowledgeSearchInput.model_validate(
+        {"org": "acme", "namespace": "team", "query": "q", "format": "table", "fields": ["title"]}
+    )
+    hits = [{"ref": f"doc:{i}", "title": f"Page {i}", "content": "x" * 400} for i in range(8)]
+    payload = {"results": hits}
+    measure = shaped_measure(_floored(FENCED_MEASURE), "knowledge.search", asked)
+    assert measure.floor is not None
+    sent = reply_chars(shaped(payload, "knowledge.search", asked))
+    assert measure.floor(payload) == reply_budgets.Floor(sent)
+    assert measure.floor(payload).chars <= measure.whole(payload) < reply_chars(payload)
+
+
 async def test_a_list_counted_short_of_what_the_reply_sends_is_cut_in_a_few_whole_measures() -> (
     None
 ):

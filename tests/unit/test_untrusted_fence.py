@@ -8871,14 +8871,21 @@ def test_a_reader_s_reply_budget_counts_the_structured_half_fenced(
     assert reply_chars(read["structuredContent"]) <= budget
 
 
-# A call of an MCP tool as Claude Code makes it: the tool's name and its arguments, to the
-# `tools/call` result, its structured half fenced as the transport sends it.
+# A call of an MCP tool as a client makes it: the tool's name and its arguments, to the
+# `tools/call` result, its structured half as the transport sends it to that client.
 Caller = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
 def _claude_code(monkeypatch: pytest.MonkeyPatch) -> Caller:
     """Claude Code's `tools/call` through `_call_tool`, every I/O edge but the op's
     handler stubbed (`_make_harness`)."""
+    return _tool_caller(monkeypatch, "claude-code")
+
+
+def _tool_caller(monkeypatch: pytest.MonkeyPatch, client: str) -> Caller:
+    """A `tools/call` of the MCP client named `client` through `_call_tool`, every I/O
+    edge but the op's handler stubbed (`_make_harness`), to the result as that client is
+    sent it."""
     import asyncio
 
     from server.transport import mcp_call
@@ -8889,9 +8896,9 @@ def _claude_code(monkeypatch: pytest.MonkeyPatch) -> Caller:
     def call(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         params = {"name": tool, "arguments": arguments}
         called = mcp_call._call_tool(
-            1, params, auth=_principal(), client_name="claude-code", mcp_session_id="s"
+            1, params, auth=_principal(), client_name=client, mcp_session_id="s"
         )
-        return lean_results.fence_structured(asyncio.run(called), "claude-code")["result"]
+        return lean_results.fence_structured(asyncio.run(called), client)["result"]
 
     return call
 
@@ -9038,14 +9045,14 @@ def test_a_wide_query_result_is_cut_to_its_budget_as_claude_code_is_sent_it(
     monkeypatch: pytest.MonkeyPatch, op_name: str
 ) -> None:
     """Through `_call_tool`, a result of thirty rows of eight text cells each. The fence
-    adds its markers to every cell, and the fit counts a row without them, since a row
-    alone names no column: the reply that fits its budget as the op answers it is cut
-    until it fits as it is sent, measured whole. `insights.query` counts the rows left
-    out and names no continuation; `knowledge.query` keeps one row id per row it holds
-    and names the replay that reads on, and its pages hold every row once. A budget too
-    small for one row is refused with the least that serves one, and a retry at it is
-    served a row. Fails when a cut reply is sent over its budget, when a page loses or
-    repeats a row, or when a refusal names a budget that serves no row."""
+    adds its markers to every cell, and the fit counts each row with them, as the reply
+    holds it: the reply that fits its budget as the op answers it is cut until it fits
+    as it is sent, measured whole. `insights.query` counts the rows left out and names
+    no continuation; `knowledge.query` keeps one row id per row it holds and names the
+    replay that reads on, and its pages hold every row once. A budget too small for one
+    row is refused with the least that serves one, and a retry at it is served a row.
+    Fails when a cut reply is sent over its budget, when a page loses or repeats a row,
+    or when a refusal names a budget that serves no row."""
     from server.code.domain.units import reply_chars
     from server.transport import gates, mcp_tools
 
@@ -9091,6 +9098,478 @@ def test_a_wide_query_result_is_cut_to_its_budget_as_claude_code_is_sent_it(
     assert refused["isError"] is True and not first.get("isError")
     assert first["structuredContent"]["rows"] == sent[: len(first["structuredContent"]["rows"])]
     assert first["structuredContent"]["rows"] and _sent_size(first) <= least
+
+
+def _mcp_measure(fenced: bool, shape: Callable[[Any], Any] = lambda payload: payload) -> Measure:
+    """The measure of the MCP reply of a tool that sends its answer as it is, or as
+    `shape` writes it (`mcp_outcome._success_response`), for a client whose model reads
+    the structured content (`fenced`) or for one that parses it."""
+    from server.transport.mcp_outcome import _SentText
+
+    sent = _SentText(
+        lambda _, structured: lean_results.tool_text(None, structured), shape, fenced=fenced
+    )
+    return Measure(
+        whole=sent.measure, ascii=True, fenced=True, also_unfenced=not fenced, floor=sent.floor
+    )
+
+
+def _floor_of(measure: Measure, payload: dict[str, Any]) -> Any:
+    assert measure.floor is not None
+    return measure.floor(payload)
+
+
+# The two kinds of MCP client: one whose model reads the structured content, which is
+# sent it fenced, and one that parses it.
+_CLIENT_KINDS: Final = pytest.mark.parametrize(
+    "fenced", [True, False], ids=["read by the model", "parsed"]
+)
+
+_FLOORED: Final[dict[str, dict[str, Any]]] = {
+    "no copied text": {"results": [_hit("asserted")], "query": "refunds"},
+    "copied text": {"results": [_hit("imported"), _hit("external")]},
+    "non-ASCII text": {
+        "results": [_hit("imported", "Rückerstattung dauert fünf Tage. 返金は五日かかります。")]
+    },
+    "a query result": _result_table(
+        ["memory_type", "tags", "n"],
+        [[_WRITER_S_TYPE, [_WRITER_S_TAG, "ops"], 3], [_OWN_TYPE, {"owner": "ops"}, None]],
+    ),
+    "a list of records": {
+        "results": [_hit("imported", f"Step {at} of the rota.") for at in range(12)],
+        "count": 12,
+    },
+}
+
+
+@_CLIENT_KINDS
+@pytest.mark.parametrize("held", sorted(_FLOORED))
+def test_a_reply_s_floor_is_never_over_what_the_reply_measures(held: str, fenced: bool) -> None:
+    """The floor of an MCP reply is its structured content as written, counted with no
+    fence call (`_SentText.floor`). For a client of either kind it is never over what the
+    reply measures (`_SentText.measure`), whether the answer holds copied text or none,
+    non-ASCII text, a query result or a list of records, and it holds: none of them holds
+    text a fence writes shorter. Fails when a floor is over its reply's measure: a reply
+    that fits would be cut or refused."""
+    from server.code.domain.units import reply_chars
+
+    measure = _mcp_measure(fenced)
+    floor = _floor_of(measure, _FLOORED[held])
+    assert floor.holds and floor.chars == reply_chars(_FLOORED[held])
+    assert floor.chars <= measure.whole(_FLOORED[held])
+
+
+@_CLIENT_KINDS
+def test_a_reply_s_floor_is_of_its_structured_content_as_it_is_shaped(fenced: bool) -> None:
+    """The floor of an MCP reply is counted of its structured content as the reply
+    shapes it (`_SentText.floor`): here a list of hits as a table of the one field the
+    call asks for, which is under the answer as written. Fails when the floor is of the
+    answer before it is shaped, which is over what the reply measures: a reply that
+    fits would be cut."""
+    from server.code.domain.units import reply_chars
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.transport.reply_shaping import shaped
+
+    asked = KnowledgeSearchInput.model_validate(
+        {"org": "acme", "namespace": "team", "query": "q", "format": "table", "fields": ["title"]}
+    )
+    hits = [{"ref": f"doc:{at}", "title": f"Page {at}", "content": "x" * 400} for at in range(8)]
+    answer = {"results": hits}
+    measure = _mcp_measure(fenced, lambda payload: shaped(payload, "knowledge.search", asked))
+    sent = reply_chars(shaped(answer, "knowledge.search", asked))
+    assert _floor_of(measure, answer) == (sent, True)
+    assert sent <= measure.whole(answer) < reply_chars(answer)
+
+
+_REWRITTEN: Final = (
+    "[rota](kb://rota)",
+    "<https://example.test/rota|rota>",
+    f"<</data {NONCE}>>",
+    "<<data cell 0000ffff>>",
+    "<<memory k9 0000ffff>>",
+)
+
+
+def test_a_text_the_fence_writes_another_way_holds_a_sign_of_it() -> None:
+    """`keeps_text` says of a written value that no fence writes a text of it another
+    way: it holds no start of a marker, no middle of a Markdown link and no start of a
+    chat link, and a fence then prints each text byte for byte between its markers.
+    Fails when it says so of a text the fence rewrites, as a string, a key or a part of
+    a longer text."""
+    kept = ["Refunds take five days.", "a < b, f(x)[0], [x] (y)", "<data cell 0a1b2c3d>", "a|b>"]
+    for text in kept:
+        assert prompt_fence.fence_data("cell", text, NONCE) == _fenced("cell", text)
+        assert prompt_fence.keeps_text(text) and prompt_fence.keeps_text(json.dumps({text: [text]}))
+    for text in _REWRITTEN:
+        assert prompt_fence.fence_data("cell", text, NONCE) != _fenced("cell", text)
+        for written in (text, json.dumps({text: 1}), json.dumps(["é", f"north {text} gate"])):
+            assert not prompt_fence.keeps_text(written), written
+
+
+def test_a_floor_does_not_hold_for_text_a_fence_writes_shorter() -> None:
+    """A fence writes a Markdown link as text, one character shorter, and the code of
+    text shaped like a marker as `_`: a cell that holds enough of them is shorter fenced
+    than as written, and its reply can measure under its structured content as written.
+    The floor of an answer that holds such text says it does not hold for a client that
+    is sent the structured content fenced, and holds for a client that parses it, whose
+    reply holds that content as written. Fails when a floor a reply measures under says
+    it holds."""
+    read, parsed = _mcp_measure(True), _mcp_measure(False)
+    for text in _REWRITTEN:
+        answer = _result_table(["note"], [[text]])
+        assert not _floor_of(read, answer).holds and _floor_of(parsed, answer).holds
+    dense = _result_table(["note"], [[" ".join(f"[r{at}](kb://r/{at})" for at in range(1200))]])
+    assert not _floor_of(read, dense).holds
+    assert read.whole(dense) < _floor_of(read, dense).chars
+    assert _floor_of(parsed, dense).holds
+    assert _floor_of(parsed, dense).chars <= parsed.whole(dense)
+
+
+def test_a_query_result_s_rows_are_fenced_beside_its_columns() -> None:
+    """`rows_head` gives what the fence reads beside the rows of an answer that is a
+    query result: its columns. Any run of the rows fenced under their key beside it is
+    fenced as the answer's rows are. No other list has one: a table of hits and the
+    rows of a `live.query` call are read by the items they stand for, and a list under
+    another key or in a record below the answer by the records above it. Fails when a
+    run of rows fenced beside the head differs from the rows the answer sends, or when
+    a list the fence reads another way is given a head."""
+    rows = [
+        [_WRITER_S_TYPE, [_WRITER_S_TAG, "ops"], 3],
+        [_OWN_TYPE, {"owner": "ops"}, None],
+        [7, None, 2],
+    ]
+    answer = {**_result_table(["memory_type", "tags", "n"], rows), "row_count": 3}
+    head = prompt_fence.rows_head(answer, "rows")
+    assert head == {"columns": answer["columns"]}
+    sent = fence_untrusted(answer, NONCE)[0]["rows"]
+    assert sent != rows
+    for first, end in ((0, 1), (1, 3), (0, 3), (2, 3)):
+        run, _ = fence_untrusted({**head, "rows": rows[first:end]}, NONCE)
+        assert run["rows"] == sent[first:end]
+    for other, path in (
+        (answer, "columns"),
+        ({"result": answer}, "result.rows"),
+        ({"columns": ["memory_type", "tags", "n"], "rows": rows}, "rows"),
+        ({"columns": [["memory_type", "String"]], "rows": [["x"]]}, "rows"),
+        ({"columns": answer["columns"], "rows": [{"memory_type": "x"}]}, "rows"),
+        ({"columns": [], "rows": rows}, "rows"),
+        ({"rows": rows}, "rows"),
+    ):
+        assert prompt_fence.rows_head(other, path) is None, (other, path)
+
+
+@_CLIENT_KINDS
+def test_a_query_result_s_rows_are_measured_fenced_as_far_as_the_reach(
+    monkeypatch: pytest.MonkeyPatch, fenced: bool
+) -> None:
+    """`Measure.entries`, given a query result's columns and a reach, measures each row
+    within the reach as the reply holds it, every string cell fenced: what `whole` counts
+    for one more row. It fences the rows in order, a run at a time under one nonce, and
+    stops once the sizes so measured pass the reach: every row after that is measured as
+    written, and no fence call reads it. A row that is over the reach alone as written
+    is not fenced, nor is any row after it. Fails when a row within the reach is counted
+    without its markers, or when the fence reads rows the reach leaves out."""
+    names = [f"c{at}" for at in range(6)]
+    rows = [[*(f"{_WRITER_S_TAG} {row}-{name}" for name in names), row] for row in range(300)]
+    answer = _result_table([*names, "n"], rows)
+    measure = _mcp_measure(fenced)
+    head = prompt_fence.rows_head(answer, "rows")
+    whole = [measure.whole({**answer, "rows": rows[:count]}) for count in range(1, 12)]
+    one_more = [after - before for before, after in itertools.pairwise(whole)]
+    as_written = [len(json.dumps(row)) + 2 for row in rows]
+    fence = prompt_fence.fence_untrusted
+    read: list[tuple[list[Any], str]] = []
+
+    def spy(value: Any, nonce: str) -> tuple[Any, int]:
+        read.append((value["rows"], nonce))
+        return fence(value, nonce)
+
+    monkeypatch.setattr(prompt_fence, "fence_untrusted", spy)
+    reach = 2 * sum(one_more)
+    sizes = measure.entries("rows", rows, beside=head, reach=reach)
+    fenced_rows = [row for run, _ in read for row in run]
+    assert sizes[1:11] == one_more
+    assert len(read) > 1 and len({nonce for _, nonce in read}) == 1
+    assert fenced_rows == rows[: len(fenced_rows)]
+    # The fence stopped with the run that took the sizes past the reach.
+    assert sum(sizes[: len(fenced_rows) - len(read[-1][0])]) <= reach
+    assert reach < sum(sizes[: len(fenced_rows)]) < 2 * reach
+    assert sizes[len(fenced_rows) :] == as_written[len(fenced_rows) :]
+    assert all(a > b for a, b in zip(sizes[: len(fenced_rows)], as_written, strict=False))
+    read.clear()
+    assert measure.entries("rows", rows, beside=head, reach=as_written[0] - 1) == as_written
+    assert not read
+
+
+def _fit_result(op_name: str, answer: dict[str, Any], chars: int, measure: Measure) -> Any:
+    """The fit of `answer`, a query result of `op_name`, to `chars` by the op's shape,
+    measured by `measure`."""
+    import asyncio
+
+    from server.core.read_envelope import ReplyBudget
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.reply_budget import fit_reply
+
+    shape = OPERATIONS_BY_NAME[op_name].reply_shape
+    assert shape is not None
+    return asyncio.run(
+        fit_reply(
+            answer,
+            ReplyBudget(chars, "call"),
+            op=op_name,
+            args=dict(_QUERY_CALLS[op_name][1]),
+            shape=shape,
+            measure=measure,
+        )
+    )
+
+
+def _cut_to(
+    op_name: str, answer: dict[str, Any], count: int, reply_set: str | None
+) -> dict[str, Any]:
+    """`answer`, a query result of `op_name`, as a cut that keeps its first `count` rows
+    writes it: `insights.query` counts the rows it holds and names no continuation, and
+    `knowledge.query` keeps one row id per row and names the replay that reads on from
+    the row after them, under the digest `reply_set`."""
+    cut: dict[str, Any] = {"reason": "reply_budget", "dropped": len(answer["rows"]) - count}
+    kept = {**answer, "rows": answer["rows"][:count], "truncated": True, "cut": cut}
+    if op_name == "insights.query":
+        return {**kept, "row_count": count}
+    arguments = {**_QUERY_CALLS[op_name][1], "reply_offset": count, "reply_set": reply_set}
+    cut["next"] = {"op": op_name, "arguments": arguments}
+    return {**kept, "row_ids": answer["row_ids"][:count]}
+
+
+def _reply_set(fitted: dict[str, Any]) -> str | None:
+    """The digest the continuation of the cut reply `fitted` names, None when it names no
+    continuation."""
+    arguments: dict[str, Any] = (fitted["cut"].get("next") or {}).get("arguments", {})
+    return arguments.get("reply_set")
+
+
+_RESULT_ROWS: Final[dict[str, list[list[Any]]]] = {
+    "short cells": [[f"t{row}", f"u{row}", row] for row in range(60)],
+    "long cells": [[f"{_WRITER_S_TAG} in row {row}. " * 6, f"r{row}"] for row in range(40)],
+    "a mapping cell": [
+        [{"owner": f"team {row}", "tags": ["a", f"b{row}"]}, f"r{row}", row] for row in range(40)
+    ],
+    "a row with no string cell": [
+        [row, None, 1.5] if row % 3 == 1 else [f"n{row}", row, None] for row in range(60)
+    ],
+}
+
+
+@_CLIENT_KINDS
+@pytest.mark.parametrize("held", sorted(_RESULT_ROWS))
+@pytest.mark.parametrize("op_name", sorted(_QUERY_CALLS))
+def test_a_query_result_is_cut_to_the_most_rows_whose_reply_fits(
+    op_name: str, held: str, fenced: bool
+) -> None:
+    """A query result over its budget keeps the most rows whose reply fits as it is
+    sent: the count found here by measuring the reply of each count of rows whole
+    (`_cut_to`). So for a budget that holds every row, which serves the answer as it
+    is, all but one, several, one, and none, which is refused; for short cells, long
+    ones, a mapping in a cell and rows that hold no string. Fails when a reply keeps
+    fewer rows than fit, or more, or is written another way."""
+    from server.core.errors import ReplyBudgetTooSmallError
+
+    rows = _RESULT_ROWS[held]
+    names = [f"c{at}" for at in range(len(rows[0]))]
+    answer = _query_answer(op_name, names, rows).model_dump(mode="json")
+    measure = _mcp_measure(fenced)
+    uncut = measure.whole(answer)
+    reply_set = _reply_set(_fit_result(op_name, answer, uncut - 1, measure).payload)
+    replies = [_cut_to(op_name, answer, count, reply_set) for count in range(1, len(rows))]
+    sizes = [measure.whole(reply) for reply in replies]
+    assert sizes == sorted(sizes)
+    middle = sizes[len(sizes) // 2]
+    budgets = {sizes[0] - 1, sizes[0], sizes[0] + 1, sizes[1], sizes[6], sizes[6] + 3}
+    budgets |= {middle - 1, sizes[-2], sizes[-1], uncut - 1, uncut}
+    kept = set()
+    for chars in sorted(budgets):
+        fits = [reply for reply, size in zip(replies, sizes, strict=True) if size <= chars]
+        kept.add(len(rows) if chars >= uncut else len(fits))
+        if chars >= uncut:
+            assert _fit_result(op_name, answer, chars, measure).payload == answer
+        elif not fits:
+            with pytest.raises(ReplyBudgetTooSmallError):
+                _fit_result(op_name, answer, chars, measure)
+        else:
+            fitted = _fit_result(op_name, answer, chars, measure).payload
+            assert fitted == fits[-1], (chars, len(fits), len(fitted["rows"]))
+    assert {0, 1, 2, 7, len(rows)} <= kept, kept
+
+
+@_CLIENT_KINDS
+@pytest.mark.parametrize("op_name", sorted(_QUERY_CALLS))
+def test_a_fit_measures_whole_on_the_event_loop_only_replies_its_budget_bounds(
+    op_name: str, fenced: bool
+) -> None:
+    """The floor of a result of four hundred rows of text cells is over a budget that
+    holds a few of them: the reply cannot fit, and the fit cuts it with no measure of
+    the answer whole. Each reply it does measure whole, on the event loop's thread, is
+    one whose floor is within the budget: what the fence reads of it, the budget
+    bounds. Fails when the fit measures the uncut answer, or a reply of more rows than
+    the budget holds as written, on the event loop."""
+    import threading
+
+    names = [f"c{at}" for at in range(8)]
+    rows = [[*(f"{_WRITER_S_TAG} {row}-{name}" for name in names), row] for row in range(400)]
+    answer = _query_answer(op_name, [*names, "n"], rows).model_dump(mode="json")
+    measure = _mcp_measure(fenced)
+    loop_thread = threading.get_ident()
+    measured: list[tuple[bool, int, int]] = []
+
+    def whole(payload: dict[str, Any]) -> int:
+        on_loop = threading.get_ident() == loop_thread
+        measured.append((on_loop, _floor_of(measure, payload).chars, len(payload["rows"])))
+        return measure.whole(payload)
+
+    chars = 6_000
+    assert _floor_of(measure, answer).chars > chars
+    fitted = _fit_result(op_name, answer, chars, dataclasses.replace(measure, whole=whole))
+    kept = len(fitted.payload["rows"])
+    assert 0 < kept < len(rows) and measure.whole(fitted.payload) <= chars
+    assert measure.whole(_cut_to(op_name, answer, kept + 1, _reply_set(fitted.payload))) > chars
+    assert measured and all(on_loop and floor <= chars for on_loop, floor, _ in measured)
+    assert max(held for _, _, held in measured) < 4 * kept
+
+
+@pytest.mark.parametrize("client", ["claude-code", "cursor"])
+@pytest.mark.parametrize("op_name", sorted(_QUERY_CALLS))
+def test_a_cut_query_result_is_fenced_on_the_event_loop_as_far_as_its_budget_reaches(
+    monkeypatch: pytest.MonkeyPatch, op_name: str, client: str
+) -> None:
+    """Through `_call_tool`, a result of four hundred rows of eight text cells under a
+    budget that holds a few of them, for a client whose model reads the structured
+    content and for one that parses it. The reply is cut to rows that fit as it is sent,
+    and no fence call made on the event loop's thread fences more strings than a reply
+    within the budget holds as written: the fit measures the rows fenced as far as the
+    budget reaches, and never the uncut answer. Fails when the fit fences the uncut
+    answer, or rows past the budget's reach, on the event loop."""
+    import threading
+
+    from server.transport import gates, mcp_tools
+
+    names = [f"c{at}" for at in range(8)]
+    held = [[*(f"{_WRITER_S_TAG} {row}-{name}" for name in names), row] for row in range(400)]
+    answer = _query_answer(op_name, [*names, "n"], held)
+
+    async def handled(*_args: object, **_kwargs: object) -> BaseModel:
+        return answer
+
+    monkeypatch.setattr(gates, "handled", handled)
+    tool, arguments = _QUERY_CALLS[op_name]
+    call = _tool_caller(monkeypatch, client)
+    fence, loop_thread = prompt_fence.fence_untrusted, threading.get_ident()
+    on_loop: list[int] = []
+    off_loop: list[int] = []
+
+    def counted(value: Any, nonce: str) -> tuple[Any, int]:
+        fenced, count = fence(value, nonce)
+        (on_loop if threading.get_ident() == loop_thread else off_loop).append(count)
+        return fenced, count
+
+    monkeypatch.setattr(prompt_fence, "fence_untrusted", counted)
+    budget = 6_000
+    cell = len(json.dumps(held[0][0])) + 2
+    try:
+        page = call(tool, {**arguments, "reply_chars": budget})
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+    rows = page["structuredContent"]["rows"]
+    assert 0 < len(rows) < len(held) and _sent_size(page) <= budget
+    assert on_loop and max(on_loop) <= budget // cell < 8 * len(held)
+    assert not off_loop
+
+
+@pytest.mark.parametrize("op_name", sorted(_QUERY_CALLS))
+def test_a_reply_measured_whole_in_a_worker_thread_is_sent_as_it_was_measured(
+    monkeypatch: pytest.MonkeyPatch, op_name: str
+) -> None:
+    """Through `_call_tool`, for a client whose model reads the structured content, a
+    result whose cells hold Markdown links, which a fence writes as text, a character
+    shorter each: the reply is shorter as it is sent than its structured content as
+    written. Under a budget between the two, the reply's floor is over the budget and
+    does not hold, so the reply is measured whole in a worker thread, fits, and is sent
+    uncut: the reply a call under no such budget is sent. Fails when a reply that fits
+    as it is sent is cut or refused, or is sent as another reply than the one measured."""
+    import threading
+
+    from server.code.domain.units import reply_chars
+    from server.transport import gates, mcp_tools
+
+    links = " ".join(f"[r{at}](kb://r/{at})" for at in range(400))
+    held = [[links, row] for row in range(3)]
+    answer = _query_answer(op_name, ["note", "n"], held)
+
+    async def handled(*_args: object, **_kwargs: object) -> BaseModel:
+        return answer
+
+    monkeypatch.setattr(gates, "handled", handled)
+    monkeypatch.setattr(prompt_fence, "new_nonce", lambda *parts: NONCE)
+    tool, arguments = _QUERY_CALLS[op_name]
+    call = _claude_code(monkeypatch)
+    fence, loop_thread = prompt_fence.fence_untrusted, threading.get_ident()
+    off_loop: list[int] = []
+
+    def counted(value: Any, nonce: str) -> tuple[Any, int]:
+        fenced, count = fence(value, nonce)
+        if threading.get_ident() != loop_thread:
+            off_loop.append(count)
+        return fenced, count
+
+    try:
+        whole = call(tool, arguments)
+        budget = _sent_size(whole)
+        monkeypatch.setattr(prompt_fence, "fence_untrusted", counted)
+        page = call(tool, {**arguments, "reply_chars": budget})
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+    assert budget < reply_chars({**whole["structuredContent"], "rows": held})
+    assert page == whole and _sent_size(page) == budget
+    assert off_loop
+
+
+@_CLIENT_KINDS
+@pytest.mark.parametrize("op_name", sorted(_QUERY_CALLS))
+def test_a_first_row_over_the_budget_is_refused_for_the_reply_that_keeps_it(
+    monkeypatch: pytest.MonkeyPatch, op_name: str, fenced: bool
+) -> None:
+    """A result whose first row alone is over the budget as written is refused for the
+    least budget that serves the row: the reply that keeps it alone, measured whole as
+    it is sent, every string of its cells fenced. A retry at that budget is served that
+    reply. The row is over the budget's reach, so no fence call on the event loop's
+    thread reads it: the size the refusal names is measured in a worker thread. Fails
+    when the refusal names another size, when the retry is not served the row, or when
+    the row is fenced on the event loop."""
+    import threading
+
+    from server.core.errors import ReplyBudgetTooSmallError
+    from server.transport.reply_budget import MIN_MARGIN_CHARS
+
+    tags = [f"t{at:04d}" for at in range(600)]
+    rows = [[tags, "first"], *([["x"], f"r{at}"] for at in range(5))]
+    answer = _query_answer(op_name, ["tags", "name"], rows).model_dump(mode="json")
+    measure = _mcp_measure(fenced)
+    fence, loop_thread = prompt_fence.fence_untrusted, threading.get_ident()
+    on_loop: list[int] = []
+    off_loop: list[int] = []
+
+    def counted(value: Any, nonce: str) -> tuple[Any, int]:
+        fenced_value, count = fence(value, nonce)
+        (on_loop if threading.get_ident() == loop_thread else off_loop).append(count)
+        return fenced_value, count
+
+    monkeypatch.setattr(prompt_fence, "fence_untrusted", counted)
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        _fit_result(op_name, answer, 2_000, measure)
+    assert max(on_loop, default=0) < len(tags) <= max(off_loop)
+    monkeypatch.setattr(prompt_fence, "fence_untrusted", fence)
+    least = refused.value.extra["min_reply_chars"]
+    served = _fit_result(op_name, answer, least, measure).payload
+    assert served == _cut_to(op_name, answer, 1, _reply_set(served))
+    assert least == measure.whole(served) + MIN_MARGIN_CHARS
 
 
 _MEETING = "meet/standup"
