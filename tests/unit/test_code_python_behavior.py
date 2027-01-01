@@ -420,6 +420,9 @@ async def test_two_implementations_of_the_public_function_in_one_package_keep_th
         "entry_write",
         "module_write",
         "replaced_api",
+        "missing_marker",
+        "rebound_marker",
+        "reset_marker",
         "hidden_tail",
     ],
 )
@@ -463,6 +466,13 @@ async def test_a_sibling_package_must_bind_the_public_function(
         )
     if case == "replaced_api":
         sources[_BUILDER] += b"from . import api\napi.field = other\n"
+    if case == "missing_marker":
+        sources[_BUILDER] = sources[_BUILDER].replace(b"NO_VALUE = object()", b"# removed")
+    if case == "rebound_marker":
+        sources[_BUILDER] += b"NO_VALUE = replacement\n"
+    if case == "reset_marker":
+        sources[_BUILDER] += b"def reset():\n    global NO_VALUE\n    NO_VALUE = object()\n"
+        sources["src/record/__init__.py"] += b"from .build import reset\nreset()\n"
     if case == "hidden_tail":
         sources[_BUILDER] += b"    NO_VALUE = other\n    return other\n"
     if case == "other":
@@ -513,7 +523,7 @@ async def test_a_sibling_package_must_bind_the_public_function(
     )
     state = _state()
     result = await _window(state, rows, query, repo=repo)
-    if case in ("bound", "split"):
+    if case in ("bound", "split") or ("marker" in case and "NO_VALUE" not in query):
         assert state.result.score_explanation_extra == (
             "sentinel" if "NO_VALUE" in query else "generated_method"
         )

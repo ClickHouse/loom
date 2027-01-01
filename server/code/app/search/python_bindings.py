@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+from collections.abc import Iterable
 
 from server.code.domain.extract import py_member_reads
 
 
-def function_bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Counter[str]:
+def binding_counts(nodes: Iterable[ast.AST]) -> Counter[str]:
     """Count possible rebindings, including local captures and comprehension targets."""
     counts: Counter[str] = Counter()
-    for node in ast.walk(fn):
+    for node in nodes:
         match node:
             case ast.Name(id=bound, ctx=ast.Store() | ast.Del()):
                 counts[bound] += 1
@@ -32,7 +33,7 @@ def function_bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Counter[str
 
 def identity_check(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
     """Ignore comments, prose and checks inside a different function."""
-    if function_bindings(fn)[name]:
+    if binding_counts(ast.walk(fn))[name]:
         return False
     nodes = py_member_reads._binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
     return any(

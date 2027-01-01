@@ -18,7 +18,7 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.mirrors import present_dir
 from server.code.app.read import _verified_blob
 from server.code.app.search.priors import _noise_path, asks_for_implementation
-from server.code.app.search.python_bindings import identity_check
+from server.code.app.search.python_bindings import binding_counts, identity_check
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.stable_head import at_stable_head
@@ -187,6 +187,31 @@ class _Related:
         # A binding after the visible check can make the marker local in the whole function.
         return unit.symbol == self.public or bool(self.marker and identity_check(node, self.marker))
 
+    def marker_bound(
+        self,
+        row: CodeUnit,
+        tree: ast.Module,
+        statements: list[ast.AST],
+        children: list[SymbolTable],
+    ) -> bool:
+        """An initializer can retain an old marker if the helper's module replaces it."""
+        if not self.marker or row.path != self.helpers[0].path:
+            return True
+        if binding_counts(statements)[
+            self.marker
+        ] != 1 or self.marker in py_member_reads._global_rebindings(children):
+            return False
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Assign):
+                targets = stmt.targets
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                targets = [stmt.target]
+            else:
+                continue
+            if any(isinstance(t, ast.Name) and t.id == self.marker for t in targets):
+                return True
+        return False
+
 
 def _definition(
     row: CodeUnit,
@@ -212,6 +237,8 @@ def _definition(
     ):
         return False
     children = py_member_reads._child_scopes(module)
+    if related and not related.marker_bound(row, tree, statements, children):
+        return False
     definitions = py_member_reads._definitions(statements, module, children)
     if name not in definitions:
         return False

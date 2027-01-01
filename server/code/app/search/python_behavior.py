@@ -9,7 +9,7 @@ from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
 from server.code.app.search.public_import import binds_helper
-from server.code.app.search.python_bindings import function_bindings, identity_check
+from server.code.app.search.python_bindings import binding_counts, identity_check
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name
 from server.code.domain.extract.chunker import continuation_prefixes
@@ -92,7 +92,7 @@ def _method_part(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> str:
     last = fn.body[-1]
     if not isinstance(last, ast.Return):
         return ""
-    bindings = function_bindings(fn)
+    bindings = binding_counts(ast.walk(fn))
     value = last.value
     if isinstance(value, ast.Name) and value.id == name:
         if bindings[name] == 1 and any(
