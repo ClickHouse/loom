@@ -13966,6 +13966,51 @@ def test_findings_history_of_namespace_a_is_refused_to_other_principals(
         assert not r.json().get("codes"), (who, r.text)
 
 
+def test_findings_history_is_withheld_where_a_lapsed_removal_may_hide_a_row(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """One stored day of a namespace whose removals hold an entry that lapsed. The pass
+    counted every row, so an admin of the namespace who does not read the removed
+    namespace is answered `counts_withheld: true` with no day, code or kind; an admin who
+    reads it too holds the entry and is answered the stored count, so the read is no
+    empty one."""
+    from server.memory.domain.finding_counts import Counts
+    from server.memory.store import finding_counts as counts_store
+
+    base, tag = control_plane_url, uuid.uuid4().hex[:6]
+    org = unique_org("leak-findings-lapsed")
+    eng, removed = f"eng-{tag}", f"x-{tag}"
+    lapsed_removal(ch_client, org, eng, removed)
+    removed_at = time.monotonic()
+    at = datetime.now(UTC)
+    key = "audit.hash_keys"
+    row = counts_store.row(
+        org, eng, int(at.timestamp()), at, Counts({key: 41}, {key: "warning"}, {key: 1}, [key], [])
+    )
+    columns = list(counts_store.COLUMNS)
+    ch_client.insert(
+        "loom.namespace_finding_counts", [[row[c] for c in columns]], column_names=columns
+    )
+    body = {"org": org, "namespace": eng, "days": 7}
+    # A call may reach any process, and each holds the org's removals for one cache life.
+    time.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+
+    admin = mint_test_token(org=org, namespaces=[eng], roles=["admin"], subject="ada")
+    withheld = _post(base, admin, "namespace.findings_history", body)
+    assert withheld.status_code == 200, withheld.text[:300]
+    answer = withheld.json()
+    assert answer["counts_withheld"] is True, withheld.text[:300]
+    assert (answer["days"], answer["codes"], answer["not_shown"]) == ([], [], [])
+    assert key not in withheld.text and removed not in withheld.text
+
+    both = mint_test_token(org=org, namespaces=[eng, removed], roles=["admin"], subject="ivy")
+    served = _post(base, both, "namespace.findings_history", body)
+    assert served.status_code == 200, served.text[:300]
+    assert served.json()["counts_withheld"] is False, served.text[:300]
+    (day,) = served.json()["days"]
+    assert day["counts"] == {key: 41}
+
+
 # ------------------------------------------------------- a skill and a guide at another time
 
 

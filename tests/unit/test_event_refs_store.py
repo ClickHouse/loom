@@ -40,13 +40,14 @@ def _ref(
     cns: str = "code-w",
     ns: str = "n",
     gone: str = "NULL",
+    agent: str = "a",
     user: str = "-",
     session: str = "-",
 ) -> str:
     return (
         "INSERT INTO loom.memory_event_refs (org, namespace, memory_id, code_namespace, ref, "
         "agent, user_id, session_id, memory_key, cue, cue_version, inputs_hash, written_at, "
-        f"tombstoned_at, version) VALUES ('o', '{ns}', '{ID[name]}', '{cns}', '{ref}', 'a', "
+        f"tombstoned_at, version) VALUES ('o', '{ns}', '{ID[name]}', '{cns}', '{ref}', '{agent}', "
         f"'{user}', '{session}', 'k-{name}', '{cue}', 1, 'h', '2026-12-01 09:00:00', {gone}, "
         f"{version})"
     )
@@ -72,17 +73,30 @@ ROWS = (
 )
 
 
+def _at(name: str, agent: str = "a") -> tuple[str, str, str, str, str, str]:
+    """Where the memory `name` of `_ref` is stored (`code_links.stored_at`)."""
+    return ("n", agent, "-", "-", f"k-{name}", ID[name])
+
+
 async def test_the_reads_by_memory_answer_with_each_refs_newest_version() -> None:
-    ch = _refs_ch(*ROWS)
-    keys = [("n", ID["a"]), ("n", ID["b"]), ("n", ID["d"])]
+    # a copy of memory a restored under another agent keeps its id, and refs of its own
+    ch = _refs_ch(*ROWS, _ref("a", "15", 1, agent="b"))
+    keys = [_at("a"), _at("b"), _at("d")]
     assert _got(await store.refs_for_memories("o", keys, ch=ch)) == [
         ("k-a", "code-w", "12", 2),
         ("k-a", "code-w", "14", 1),
         ("k-b", TAG, "12", 1),
     ]
-    assert _got(await store.cued_for_memories("o", keys, ch=ch)) == [("k-a", "code-w", "12", 2)]
-    (row,) = await store.cued_for_memories("o", keys[:1], ch=ch)
-    assert row["memory_id"] == ID["a"] and row["org"] == "o"
+    assert _got(await store.refs_for_memories("o", [_at("a", "b")], ch=ch)) == [
+        ("k-a", "code-w", "15", 1)
+    ]
+    named = [(at[0], at[-1]) for at in keys]  # by name and id: both stored rows of memory a
+    cued = await store.cued_for_memories("o", named, ch=ch)
+    assert sorted((r["agent"], r["ref"], int(r["version"])) for r in cued) == [
+        ("a", "12", 2),
+        ("b", "15", 1),
+    ]
+    assert {(r["memory_id"], r["org"]) for r in cued} == {(ID["a"], "o")}
     assert await store.refs_for_memories("o", [], ch=ch) == []
 
 
@@ -396,9 +410,8 @@ def _primary_keys(setup: list[str], sql: str, params: dict[str, Any]) -> list[st
 
 async def test_every_read_narrows_by_the_sort_key() -> None:
     ch = _Recording()
-    keys = [("n", ID["a"])]
-    await store.refs_for_memories("o", keys, ch=ch)
-    await store.cued_for_memories("o", keys, ch=ch)
+    await store.refs_for_memories("o", [_at("a")], ch=ch)
+    await store.cued_for_memories("o", [("n", ID["a"])], ch=ch)
     for scope in (WHOLE_NAMESPACE, OWN_SESSION):
         await store.cued_in_namespace("o", "n", scope=scope, ch=ch)
         await store.cued_in_namespace("o", "n", scope=scope, keys=["k-a"], ch=ch)

@@ -739,7 +739,7 @@ async def _handle_memory_list(
     await _page_trust(input, pairs)
     await mark_protected(input.org, pairs)
     if code_states:
-        set_states(out.entries, await read_states("memory.list", input.org, rows))
+        set_states(pairs, await read_states("memory.list", input.org, rows))
     if input.deleted_only:  # after the link read, whose shape this one's budget covers
         await mark_restore_refused(
             input.org, input.namespace, pairs, narrowed=scope.narrowed, by=input._marks_by
@@ -1579,7 +1579,7 @@ async def _score_entries(
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
     await mark_protected(input.org, pairs)
     if code_states:
-        set_states(entries, await read_states("memory.list", input.org, rows))
+        set_states(pairs, await read_states("memory.list", input.org, rows))
     return entries
 
 
@@ -2072,7 +2072,9 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
         note_row(r)
     if wants_states(input.fields):
         states = await read_states("memory.bulk_get", input.org, list(answered.values()))
-        set_states(results.values(), states)
+        # each answer takes the state of the row it serves, its own or its parent's
+        served_by = {k: fetched[k if k in fetched else parent_of[k]][0] for k in results}
+        set_states([(out, served_by[k]) for k, out in results.items()], states)
     missing = [k for k in input.memory_keys if k not in results]
     return MemoryBulkGetOutput(results=results, missing=missing)
 
