@@ -55,15 +55,23 @@ def _eligible(st: _SearchState, ranked: list[CodeUnit], query: str) -> bool:
 def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int) -> list[int]:
     # Keep the leading result, any resolved name and explicitly mentioned
     # methods on the first page. Leave all other hits in their relative order.
-    mentioned = set(re.findall(r"\b\w+\b(?!\.\w)", query))
+    leaf = re.compile(r"\b\w+\b(?!\.\w)")
+    mentioned = set(leaf.findall(query))
+    requests = [s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?")]
+    requested = set(leaf.findall(" ".join(requests))) if requests else mentioned
     order = list(range(fixed))
     order.extend(i for i in selected if i >= fixed)
     if len(order) > _FIRST_PAGE:
         return []
     order.extend(i for i in range(fixed, len(ranked)) if i not in selected)
-    displaced = set(range(min(len(ranked), _FIRST_PAGE))).difference(order[:_FIRST_PAGE])
-    if any(bare_name(unnumbered(ranked[i].symbol)) in mentioned for i in displaced):
-        return []
+    # A two-result page must protect the caller just as a full page does.
+    # Keep the decision independent of how deep a cursor retry searches.
+    for position, previous in enumerate(order):
+        if previous >= _FIRST_PAGE or position <= previous:
+            continue
+        names = mentioned if position >= _FIRST_PAGE else requested
+        if bare_name(unnumbered(ranked[previous].symbol)) in names:
+            return []
     return order
 
 
