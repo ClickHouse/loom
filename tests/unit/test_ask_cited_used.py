@@ -13,10 +13,21 @@ from typing import Any
 
 import pytest
 
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.app import after_write
 from server.memory.app.ask import handler as ask_mod
 from server.memory.store import usage as usage
+
+# The reach of a credit whose read was bounded to no user or session.
+_EVERY_ROW: dict[str, Any] = {
+    "scope": WHOLE_NAMESPACE,
+    "read_agent": None,
+    "user_id": None,
+    "session_id": None,
+    "session_ids": [],
+    "run_id": None,
+}
 
 
 def _hit(key: str, ns: str = "") -> SimpleNamespace:
@@ -53,6 +64,12 @@ def credit_spy(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         ns_keys: dict[str, list[str]],
         *,
         event_type: str,
+        scope: Any,
+        read_agent: str | None,
+        user_id: str | None,
+        session_id: str | None,
+        session_ids: list[str],
+        run_id: str | None,
         agent: str = "",
         label: Any = None,
         ch: Any = None,
@@ -248,7 +265,7 @@ async def test_record_usage_for_keys_resolves_ids_and_skips_other_namespaces(
         ]
     )
     n = await usage.record_usage_for_keys(
-        "o", {"ns": ["m1"], "shared": ["m2"]}, event_type="used", agent="bot", ch=ch
+        "o", {"ns": ["m1"], "shared": ["m2"]}, event_type="used", agent="bot", ch=ch, **_EVERY_ROW
     )
     assert n == 2
     assert sorted(ch.params["namespaces"]) == ["ns", "shared"] and sorted(ch.params["keys"]) == [
@@ -267,7 +284,10 @@ async def test_record_usage_for_keys_empty_is_a_noop() -> None:
         async def query_all(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
             raise AssertionError("must not query")
 
-    assert await usage.record_usage_for_keys("o", {"ns": []}, event_type="used", ch=_NoCH()) == 0
+    credited = await usage.record_usage_for_keys(
+        "o", {"ns": []}, event_type="used", ch=_NoCH(), **_EVERY_ROW
+    )
+    assert credited == 0
 
 
 def test_flag_defaults_on() -> None:

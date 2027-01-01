@@ -24,7 +24,7 @@ import {
   sameAnswer,
   withReached,
 } from "./namespace";
-import { hasOwnReach, readsOrg } from "./role";
+import { readsEveryNamespace, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
   patchEntry,
@@ -914,14 +914,14 @@ export const useStore = create<AppState>((set, get) => ({
       const reachedNamespaces = [...s.reachedNamespaces, row];
       return { reachedNamespaces, myNamespaces: s.myNamespaces && withReached(s.myNamespaces, reachedNamespaces) };
     }),
-  setOrgNamespaces: (orgNamespaces) => set((s) => (hasOwnReach(s.whoami) ? { orgNamespaces } : {})),
+  setOrgNamespaces: (orgNamespaces) => set((s) => (readsEveryNamespace(s.whoami) ? { orgNamespaces } : {})),
   setReachRefused: (reachRefused) => set((s) => (readsOrg(s.whoami) ? { reachRefused } : {})),
   // What the reach found (its rows) or refused lasts only while whoami holds it;
   // withReached put these very row objects in myNamespaces. A whoami read counts the
   // requests naming the caller afresh, so the count Labelled outputs listed gives way to it.
   setWhoami: (whoami) =>
     set((s) => {
-      const orgNamespaces = hasOwnReach(whoami) ? s.orgNamespaces : [];
+      const orgNamespaces = readsEveryNamespace(whoami) ? s.orgNamespaces : [];
       return readsOrg(whoami)
         ? { whoami, orgNamespaces, requestsListed: null }
         : {
@@ -1145,16 +1145,16 @@ export function reviewDecided(): void {
 }
 
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the
- *  person's agent calls that name no namespace. An org admin's pick becomes that
- *  default only once a fresh list_mine has an active row for it, while it is still the pick,
- *  so their own reach (`hasOwnReach`) never moves those calls. list_mine lists each live claim as a token
- *  row, so a claim that outlived its grant does not count. A namespace the person has just
- *  created, accepted or opened from their own tracker list is theirs: those callers save it
- *  with `setSavedNamespace`. */
+ *  person's agent calls that name no namespace. An org admin's pick becomes that default only
+ *  once a fresh list_mine has an active row for it, while it is still the pick, so the reach
+ *  its claim has over the org (`readsEveryNamespace`) never moves those calls. list_mine lists
+ *  each live claim as a token row, so a claim that outlived its grant does not count. A
+ *  namespace the person has just created, accepted or opened from their own tracker list is
+ *  theirs: those callers save it with `setSavedNamespace`. */
 export function savePick(ns: string): void {
   const { whoami, identity } = useStore.getState();
   // Auth off keeps the pick in this browser alone (`setSavedNamespace`), so it asks nothing.
-  if (!hasOwnReach(whoami) || isAuthDisabled()) return setSavedNamespace(ns);
+  if (!readsEveryNamespace(whoami) || isAuthDisabled()) return setSavedNamespace(ns);
   keepSavedNamespace(ns);
   if (!identity) return;
   listMine(identity.org).then(

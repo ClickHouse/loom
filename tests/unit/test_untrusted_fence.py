@@ -7920,7 +7920,17 @@ async def test_a_tier_row_names_the_class_its_row_stores(
     monkeypatch.setattr(tiers, "request_scope", lambda: None)
     monkeypatch.setattr(pg_validation, "stale_flags", _served)
     monkeypatch.setattr("server.memory.app.code_link_reads.annotate_hits", _annotate)
-    inp = SimpleNamespace(org="o", namespace="n", top_k=5, run_id="", anchor_first=1)
+    inp = SimpleNamespace(
+        org="o",
+        namespace="n",
+        agent="*",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        top_k=5,
+        run_id="",
+        anchor_first=1,
+    )
     (hit,), _ = await tiers._prepend_tier([], inp, "anchor_first", {}, work={})
     sent = hit.model_dump(mode="json")
     assert sent["source_class"] == named
@@ -8006,7 +8016,17 @@ async def test_an_external_tier_row_speaks_in_memory_ask_only_when_attested(
     monkeypatch.setattr(tiers, "request_scope", lambda: None)
     monkeypatch.setattr(pg_validation, "stale_flags", _served)
     monkeypatch.setattr("server.memory.app.code_link_reads.annotate_hits", _annotate)
-    inp = SimpleNamespace(org="o", namespace="n", top_k=5, run_id="", recent_first=1)
+    inp = SimpleNamespace(
+        org="o",
+        namespace="n",
+        agent="*",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        top_k=5,
+        run_id="",
+        recent_first=1,
+    )
     (hit,), _ = await tiers._prepend_tier([], inp, "recent_first", {}, work={})
     assert (hit.source_class, hit.verified) == ("external", attested)
     kept, held = exclude_unverified_external([hit])
@@ -8044,8 +8064,10 @@ async def _ask_fact_hit(
         "org": "o",
         "namespace": "n",
         "agent": "a",
+        "user_id": None,
         "session_id": None,
         "session_ids": [],
+        "run_id": None,
         "ch": ch,
     }
     if read == "bridge_by_key":
