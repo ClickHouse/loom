@@ -503,6 +503,15 @@ def remaining_token_budget(token_budget: int, spent: int) -> int:
     return max(1, token_budget - spent) if token_budget else 0
 
 
+def _body_within(unit: CodeUnit, limit: int) -> tuple[CodeUnit, int] | None:
+    whole = _without_repeated_context(unit)
+    # Even before JSON escaping and metadata, this body cannot fit at any rate.
+    if len(whole.body) >= (limit + 1) * _MAX_CHARS_PER_TOKEN:
+        return None
+    cost = estimate_unit_tokens(whole)
+    return (whole, cost) if cost <= limit else None
+
+
 def budget_units(
     units: list[CodeUnit],
     token_budget: int,
@@ -544,38 +553,25 @@ def budget_units(
         out.append(card)
         used += cost
 
-    def fits(unit: CodeUnit, reserved: int) -> tuple[CodeUnit, int] | None:
-        whole = _without_repeated_context(unit)
-        # Even before JSON escaping and metadata, this body cannot fit at any rate.
-        room = token_budget - used + reserved
-        if len(whole.body) >= (room + 1) * _MAX_CHARS_PER_TOKEN:
-            return None
-        # A short body can cost less than its pointer and free room for a later body.
-        total = used - reserved + estimate_unit_tokens(whole)
-        return (whole, total) if total <= token_budget else None
-
-    # A named call gets first use of the remaining space. Defer outlines
-    # only if it fits, retaining the usual order otherwise.
-    reordered = False
+    # A short definition can cost less than its card. Account for all
+    # such savings before deciding whether the named call fits.
     if preferred_body is not None:
+        proposed = used
+        selected = {}
         for index, unit, reserved in candidates:
-            if index == preferred_body and (choice := fits(unit, reserved)):
-                out[index], used = choice
-                candidates = [c for c in candidates if c[0] != index]
-                candidates.sort(key=lambda c: c[1].kind == "class_skeleton")
-                reordered = True
-                break
-    skipped = []
+            if choice := _body_within(unit, token_budget if index == preferred_body else reserved):
+                selected[index], cost = choice
+                proposed += cost - reserved
+        if preferred_body in selected and proposed <= token_budget:
+            for index, unit in selected.items():
+                out[index] = unit
+            used = proposed
+            candidates = [c for c in candidates if c[0] not in selected]
+            candidates.sort(key=lambda c: c[1].kind == "class_skeleton")
     for index, unit, reserved in candidates:
-        if choice := fits(unit, reserved):
-            out[index], used = choice
-        elif reordered:
-            skipped.append((index, unit, reserved, used))
-    # A body shorter than its card can restore room for a higher-ranked
-    # result. Such bodies always fit on the first pass.
-    for index, unit, reserved, previous in skipped:
-        if used < previous and (choice := fits(unit, reserved)):
-            out[index], used = choice
+        if choice := _body_within(unit, token_budget - used + reserved):
+            out[index], cost = choice
+            used += cost - reserved
     return out, used
 
 

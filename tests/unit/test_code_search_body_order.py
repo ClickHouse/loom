@@ -134,6 +134,39 @@ def _body(symbol: str, *, kind: str = "function", path: str = "src/flow.ts") -> 
     )
 
 
+def test_a_short_body_returns_its_space_before_an_outline_can_take_it() -> None:
+    rows = [
+        _body("src.flow::build", path="src/flow.py"),
+        _body("src.sub::idle", path="src/sub.py"),
+        _body("src.ops::compose", path="src/ops.py"),
+        _body("src.flow::Runner", kind="class_skeleton", path="src/flow.py"),
+    ]
+    rows[1].body, rows[1].end_line = "def idle(): pass\n", 1
+    rows[3].body = "class Runner:\n" + "".join(f"    def step_{i}(self): ...\n" for i in range(5))
+    rows[3].end_line = 6
+    cards, _ = budget_units(rows, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [*rows[:3], cards[3]]))
+    chosen = called_body("What does ops.compose(x) do?", rows)
+    assert chosen == 2
+    expected = [*rows[:3], cards[3]]
+    assert budget_units(rows, cap)[0] == expected
+    assert budget_units(rows, cap, preferred_body=chosen)[0] == expected
+
+
+def test_the_named_body_can_depend_on_space_from_a_later_short_body() -> None:
+    rows = [
+        _body("src.flow::build", path="src/flow.py"),
+        _body("src.ops::compose", path="src/ops.py"),
+        _body("src.sub::idle", path="src/sub.py"),
+    ]
+    rows[2].body, rows[2].end_line = "def idle(): pass\n", 1
+    cards, _ = budget_units(rows, 0, bodies="none")
+    expected = [cards[0], *rows[1:]]
+    cap = sum(map(estimate_unit_tokens, expected))
+    assert budget_units(rows, cap)[0] != expected
+    assert budget_units(rows, cap, preferred_body=1) == (expected, cap)
+
+
 def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> None:
     rows = [
         _body("flow::Runner", kind="class_skeleton"),
