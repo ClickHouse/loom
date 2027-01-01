@@ -822,6 +822,65 @@ async def test_entry_lock_with_a_tier_holds_its_checkout_but_hands_the_command_n
             os.kill(int(pid.read_text()), signal.SIGKILL)
 
 
+@pytest.mark.asyncio
+async def test_entry_lock_with_a_tier_writes_nothing_in_a_clone_the_tier_refuses(
+    monkeypatch, tmp_path
+) -> None:
+    """The lock is a file in the checkout's `.git`. At the sibling of a tier only the tree
+    calls for someone keeps a clone: the command runs and the wrapper leaves that `.git` as
+    it was."""
+    from server.cli import code_scip
+    from tests.unit.git_repo import git
+
+    cfg = repo_config(org="acme", namespace="code-web", scip_checkout_dir=str(tmp_path / "co"))
+    clone = tmp_path / "co.typescript"
+    clone.mkdir()
+    git(clone, "init", "-q")
+    (clone / "notes.ts").write_text("export const mine = 1;\n")
+    git(clone, "add", "notes.ts")
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [cfg])
+    monkeypatch.setattr(_Health, "writes", [])
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _Health)
+    before, ran = sorted(os.listdir(clone / ".git")), tmp_path / "ran"
+    args = argparse.Namespace(
+        org="acme", namespace="code-web", tier="typescript", command=["touch", str(ran)]
+    )
+    assert await code_scip._entry_locked(args) == 0
+    assert ran.exists() and sorted(os.listdir(clone / ".git")) == before
+
+
+@pytest.mark.asyncio
+async def test_entry_lock_with_a_tier_waits_for_another_entry_s_pass_in_a_shared_checkout(
+    monkeypatch, tmp_path
+) -> None:
+    """Two entries name one checkout. The tier refuses the second entry's, but the tree is
+    Loom's: while a pass of the first moves it the wrapper runs nothing and exits 75."""
+    from server.cli import code_scip
+    from server.code.app.index import compiler_tier, git_locks
+
+    shared = str(tmp_path / "co")
+    first, second = (
+        repo_config(org="acme", namespace=ns, scip_checkout_dir=shared)
+        for ns in ("code-api", "code-web")
+    )
+    checkout = tmp_path / "co.typescript"
+    (checkout / ".git").mkdir(parents=True)
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [first, second])
+    monkeypatch.setattr("server.code.domain.index.repos.local_repos", lambda: [first, second])
+    monkeypatch.setattr(_Health, "writes", [])
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _Health)
+    assert "another entry" in compiler_tier.refused_tree(second, "typescript")
+    ran = tmp_path / "ran"
+    args = argparse.Namespace(
+        org="acme", namespace="code-web", tier="typescript", command=["touch", str(ran)]
+    )
+    async with git_locks.holding(checkout, "code_scip_ts_delta", at_once=True):
+        assert await code_scip._entry_locked(args) == code_scip.ENTRY_HELD_EXIT
+    assert not ran.exists()
+    assert await code_scip._entry_locked(args) == 0
+    assert ran.exists()
+
+
 _JVM_YIELD = ">> code-web: the code_scip_jvm_delta worker owns the jvm tier — skipping"
 _PYTHON_YIELD = ">> code-web: the code_scip_py_delta worker owns the python tier — skipping"
 

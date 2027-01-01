@@ -1327,6 +1327,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   command's output, stderr included, to stdout, and holds that tier's checkout lock for
   the command's run, exiting 75 when another process holds it. The command does not
   inherit that lock, so a daemon it leaves does not keep the checkout.
+  Where the tier refuses its checkout because it holds a clone Loom did not make, such as
+  one beside the entry's checkout for a tier only the tree calls for, the wrapper takes no
+  lock and writes nothing there. The command still runs. An entry that names `jvm` gets
+  the lock in the checkout it configures.
 - **TypeScript dependencies are automatic.** Fresh checkouts install dependencies before
   compiler indexing, including development dependencies containing type definitions. Loom
   uses npm, pnpm, Yarn (classic or modern) or Bun according to the lockfile and disables

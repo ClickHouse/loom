@@ -13,6 +13,7 @@ import signal
 import sys
 import time
 import uuid
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -311,17 +312,30 @@ async def _entry_locked(args: argparse.Namespace) -> int:
         return 1
 
 
-def _tier_checkout(org: str, ns: str, tier: str) -> contextlib.AbstractAsyncContextManager[None]:
+@contextlib.asynccontextmanager
+async def _tier_checkout(org: str, ns: str, tier: str) -> AsyncIterator[None]:
     """The `tier`'s checkout lock of the configured entry, held by the wrapper alone: its
     command does not inherit it, so a build daemon the command leaves behind does not
-    keep the tier's pass out. Nothing without a tier or an entry."""
+    keep the tier's pass out. Nothing without a tier or an entry, nor in someone's clone
+    the tier refuses (`_refused_clone`): the lock is a file in its `.git`."""
     from server.code.app.index import git_locks
     from server.code.domain.index.repos import checkout_for, repo_for_namespace
 
     cfg = repo_for_namespace(org, ns) if tier else None
-    if cfg is None:
-        return contextlib.nullcontext()
-    return git_locks.holding(checkout_for(cfg, tier), "entry-lock", at_once=True)
+    if cfg is None or await asyncio.to_thread(_refused_clone, cfg, tier):
+        yield
+        return
+    async with git_locks.holding(checkout_for(cfg, tier), "entry-lock", at_once=True):
+        yield
+
+
+def _refused_clone(cfg: Any, tier: str) -> bool:
+    """Whether the tier refuses its checkout and a clone Loom did not make is there. A tree
+    refused for another reason, such as one two entries share, is Loom's and is locked."""
+    from server.code.app.index.compiler_tier import refused_tree, tier_tree
+    from server.code.app.index.tier_checkout import someones_clone
+
+    return bool(refused_tree(cfg, tier)) and someones_clone(tier_tree(cfg, tier), tier)
 
 
 # How much of a command's output `entry-lock --tier` keeps for its health record.
