@@ -12,8 +12,9 @@ drops a value a field row holds or keeps one no field row holds; one that stores
 holding a number JSON has no token for; one that takes a refused value its change
 brings; one that writes a field its record stores `unknown` or `rejected` as a
 `value`, or without the evidence its row holds; one that drops the evidence an `absent`
-row holds while its field is empty; and one that keeps an `absent` row beside a value in
-the record's text, which a rewrite whose field rows are not written leaves.
+row holds while its field is empty; one that keeps an `absent` row beside a value in
+the record's text, which a rewrite whose field rows are not written leaves; and one that
+keeps a `value` row's evidence id over a ref it writes in another text.
 
 A rewrite that is no erasure judges a required field it leaves empty by the record's
 stored text: it is refused while that text holds a value of the field, and writes the
@@ -972,6 +973,8 @@ _TABLES = (
     "memory_record_fields",
     "memory_record_conflicts",
 )
+# The schema's id, which a record write stores in its record row.
+_SCHEMA_ID = "00000000-0000-0000-0000-000000000007"
 # A field stored in each state a rewrite keeps, with the value the record's text holds.
 _IN_STATE = {
     "run_id": ("unknown", "r-7"),
@@ -985,6 +988,52 @@ SELECT org, namespace, schema_name, field_name, field_type, toString(value_state
        tombstoned_at, label_set_id, reach_removed
 FROM loom.memory_record_fields FINAL
 WHERE record_id = {rid:UUID}"""
+
+
+def _columns(read: list[dict[str, Any]]) -> dict[str, tuple[Any, ...]]:
+    """Every column of the field rows `read` but the evidence id and the version, by field
+    name."""
+    return {
+        r["field_name"]: (
+            r["org"],
+            r["namespace"],
+            r["schema_name"],
+            r["field_type"],
+            r["state"],
+            r["value_string"],
+            r["value_number"],
+            r["value_bool"],
+            r["tombstoned_at"],
+            int(r["label_set_id"]),
+            r["reach_removed"],
+        )
+        for r in read
+    }
+
+
+def _text_rows(written: dict[str, tuple[str, str]]) -> dict[str, tuple[Any, ...]]:
+    """The columns `_columns` reads of text fields written in the state and with the text
+    `written` gives, under no label set."""
+    return {
+        name: (ORG, NS, "decision", "string", *row, 0.0, False, None, 0, [])
+        for name, row in written.items()
+    }
+
+
+def _on_tables(path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
+    """The record tables as the schema declares them, kept under `path`, which a record
+    write and a rewrite of the decision schema's fields read and write."""
+    ch = KeptCH(path, *(ddl(t) for t in _TABLES), view("memory_record_versions_mv"))
+
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
+        return _SCHEMA_ID, FIELDS, {str(f["field_name"]): f for f in FIELDS}, ""
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(record_app, "_active_schema", schema)
+    monkeypatch.setattr(record_app, "get_client", lambda: ch)
+    monkeypatch.setattr(record_rewrites, "_default_client", lambda: ch)
+    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
+    return ch
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1009,7 +1058,7 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
     field is read back in no row, in two, or in a row of another org, namespace, schema
     or version, or when a row is read back with another type, value, evidence id, label
     set or removal entry."""
-    ch = KeptCH(tmp_path, *(ddl(t) for t in _TABLES), view("memory_record_versions_mv"))
+    ch = _on_tables(tmp_path, monkeypatch)
     whole = {**SAID, "addressed_to": "human:bo", _EMPTY: None}
     whole |= {name: value for name, (_state, value) in _IN_STATE.items()}
     record = {k: v for k, v in _row(OTHER, _text(whole), "active").items() if v is not None}
@@ -1026,44 +1075,16 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
             for name, (state, _value) in _IN_STATE.items()
         ],
     )
-
-    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
-        return "sid", FIELDS, {str(f["field_name"]): f for f in FIELDS}, ""
-
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(record_app, "_active_schema", schema)
-    monkeypatch.setattr(record_app, "get_client", lambda: ch)
-    monkeypatch.setattr(record_rewrites, "_default_client", lambda: ch)
-    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
     assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
     read = await ch.query_all(_READ_BACK, {"rid": OTHER})
     # The read filters by record id alone: a second row of a field, under another org,
     # namespace or schema, is counted before the rows are folded by field name.
     assert len(read) == len(whole)
-    rows = {
-        r["field_name"]: (
-            r["org"],
-            r["namespace"],
-            r["schema_name"],
-            r["field_type"],
-            r["state"],
-            r["value_string"],
-            r["value_number"],
-            r["value_bool"],
-            r["tombstoned_at"],
-            int(r["label_set_id"]),
-            r["reach_removed"],
-        )
-        for r in read
-    }
     # Every field of the record is a text field: a row holds no number and no boolean.
     written = {name: ("value", str(value)) for name, value in whole.items()}
     written |= {"owner_ref": ("value", _ref([])), _EMPTY: ("absent", "")}
     written |= {name: (state, "") for name, (state, _value) in _IN_STATE.items()}
-    assert rows == {
-        name: (ORG, NS, "decision", "string", *row, 0.0, False, None, 0, [])
-        for name, row in written.items()
-    }
+    assert _columns(read) == _text_rows(written)
     assert {r["field_name"]: r["evidence"] for r in read} == {
         name: EVIDENCE if name in (*_IN_STATE, _EMPTY) else None for name in whole
     }
@@ -1076,69 +1097,60 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
     assert _strict(stored["record_json"]) == {**whole, "owner_ref": _ref([])}
 
 
+# An owner ref that names `keys` twice with the person's key in the first member, which
+# the stored match reads, and the keys the rewrite leaves of the last member, which it
+# reads.
+_TWICE = [
+    pytest.param('{"keys":["pk-ana"],"name":"Ana Ruiz","keys":[]}', [], id="no-key-left"),
+    pytest.param(
+        '{"keys":["pk-ana"],"name":"Ana Ruiz","keys":["pk-ana","pk-bo"]}', [BO], id="a-key-left"
+    ),
+]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(("ref", "left"), _TWICE)
+async def test_a_ref_row_that_names_keys_twice_is_read_back_as_a_value_the_rewrite_brings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str, left: list[str]
+) -> None:
+    """On the tables as the schema declares them: a record whose owner ref names `keys`
+    twice, and the ref's field row, a `value` that holds that text with an evidence id.
+    The erasure form rewrites the record, which the stored match selects by the first
+    `keys` member. The ref is written as `decision_people.to_record` writes one, with the
+    keys of its last member but the person's, in the record's text and in its field row:
+    the row read back is a `value` that holds that text with no evidence id, as a value
+    the change brings, and every other row is read back as stored. Fails when the row
+    read back holds the stored text or the person's key, is in another state, keeps the
+    evidence id stated for the stored text, or differs in another column or the version."""
+    ch = _on_tables(tmp_path, monkeypatch)
+    whole = {**SAID, "owner_ref": ref}
+    record = {k: v for k, v in _row(OTHER, _text(whole), "active").items() if v is not None}
+    await ch.insert("loom.memory_records", [record])
+    of = {"org": ORG, "namespace": NS, "schema_name": "decision", "record_id": OTHER}
+    of |= {"field_type": "string", "version": 2, "evidence_id": EVIDENCE}
+    await ch.insert(
+        "loom.memory_record_fields",
+        [of | {"field_name": name, "value_string": str(value)} for name, value in whole.items()],
+    )
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    read = await ch.query_all(_READ_BACK, {"rid": OTHER})
+    assert len(read) == len(whole)
+    written = {name: ("value", str(value)) for name, value in SAID.items()}
+    assert _columns(read) == _text_rows(written | {"owner_ref": ("value", _ref(left))})
+    assert {r["field_name"]: r["evidence"] for r in read} == {
+        name: None if name == "owner_ref" else EVIDENCE for name in whole
+    }
+    (stored,) = await ch.query_all(
+        "SELECT record_json, version FROM loom.memory_records FINAL WHERE record_id = {rid:UUID}",
+        {"rid": OTHER},
+    )
+    assert {int(r["version"]) for r in read} == {int(stored["version"])}
+    assert _strict(stored["record_json"]) == {**whole, "owner_ref": _ref(left)}
+
+
 _RECORD_BACK = (
     "SELECT record_json, version FROM loom.memory_records FINAL WHERE record_id = {rid:UUID}"
 )
-
-
-def _record_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
-    """The record tables as the schema declares them, on ClickHouse alone, which a record
-    write and a rewrite then read and write, under the decision schema's fields."""
-    ch = KeptCH(tmp_path, *(ddl(t) for t in _TABLES), view("memory_record_versions_mv"))
-
-    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
-        by_name = {str(f["field_name"]): f for f in FIELDS}
-        return "00000000-0000-0000-0000-000000000007", FIELDS, by_name, ""
-
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(record_app, "_active_schema", schema)
-    monkeypatch.setattr(record_app, "get_client", lambda: ch)
-    monkeypatch.setattr(record_rewrites, "_default_client", lambda: ch)
-    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
-    return ch
-
-
-async def _served(ch: KeptCH, rid: str) -> tuple[dict[str, Any], int, dict[str, tuple[Any, ...]]]:
-    """What FINAL serves of the record `rid`: its text, its version, and its field rows by
-    field name, each as `_field_row` writes one. Fails when a field is served in two
-    rows."""
-    (record,) = await ch.query_all(_RECORD_BACK, {"rid": rid})
-    read = await ch.query_all(_READ_BACK, {"rid": rid})
-    rows = {
-        r["field_name"]: (
-            r["org"],
-            r["namespace"],
-            r["schema_name"],
-            r["field_type"],
-            r["state"],
-            r["value_string"],
-            r["value_number"],
-            r["value_bool"],
-            r["evidence"],
-            int(r["version"]),
-            r["tombstoned_at"],
-            int(r["label_set_id"]),
-            r["reach_removed"],
-        )
-        for r in read
-    }
-    assert len(rows) == len(read)
-    return _strict(record["record_json"]), int(record["version"]), rows
-
-
-def _field_row(
-    version: int,
-    state: str,
-    text: str = "",
-    number: float = 0.0,
-    flag: bool = False,
-    *,
-    kind: str = "string",
-    evidence: str | None = None,
-) -> tuple[Any, ...]:
-    """A field row of the key's records as `_served` reads one, every column but its
-    creation time: no tombstone time, no label set and no removal entry."""
-    return (ORG, NS, "decision", kind, state, text, number, flag, evidence, version, None, 0, [])
 
 
 class _NoFieldRows:
@@ -1170,7 +1182,7 @@ async def test_a_rewrite_that_is_no_erasure_completes_over_a_scrub_that_wrote_no
     rewrite of the key that is no erasure, when an emptied text is read back as a
     `value` or with the evidence id its value held, or when a field is read back in no
     row, in two, or at another version."""
-    ch = _record_tables(tmp_path, monkeypatch)
+    ch = _on_tables(tmp_path, monkeypatch)
     whole = {**SAID, "alternatives": "wait a week"}
     record = {k: v for k, v in _row(OTHER, _text(whole), "active").items() if v is not None}
     await ch.insert("loom.memory_records", [record])
@@ -1190,23 +1202,32 @@ async def test_a_rewrite_that_is_no_erasure_completes_over_a_scrub_that_wrote_no
     monkeypatch.setattr(record_app, "get_client", lambda: ch)
     emptied = ("scenario", "reasoning", "outcome", "alternatives")
     scrubbed = {**whole, **dict.fromkeys(emptied, ""), "owner_ref": _ref([]), "scrubbed": True}
-    text, scrub, rows = await _served(ch, OTHER)
+    (stored,) = await ch.query_all(_RECORD_BACK, {"rid": OTHER})
+    text, scrub = _strict(stored["record_json"]), int(stored["version"])
     assert text == scrubbed and scrub > 2
-    assert rows == {
-        name: _field_row(2, "value", str(value), evidence=proof.get(name, {}).get("evidence_id"))
-        for name, value in whole.items()
+    read = await ch.query_all(_READ_BACK, {"rid": OTHER})
+    assert len(read) == len(whole)
+    assert _columns(read) == _text_rows({k: ("value", str(v)) for k, v in whole.items()})
+    assert {r["field_name"]: r["evidence"] for r in read} == {
+        name: proof.get(name, {}).get("evidence_id") for name in whole
     }
+    assert {int(r["version"]) for r in read} == {2}
     change = record_app.RecordChange({**text, "revision": 2}, read_version=scrub)
     assert await record_app.restamp_records(ORG, NS, "decision", KEY, {OTHER: change}) == 1
-    text, version, rows = await _served(ch, OTHER)
-    assert text == {**scrubbed, "revision": 2} and version > scrub
-    assert rows == {
-        **{name: _field_row(version, "absent") for name in emptied},
-        "category": _field_row(version, "value", "deploy"),
-        "owner_ref": _field_row(version, "value", _ref([])),
-        "scrubbed": _field_row(version, "value", "true", 1.0, True, kind="boolean"),
-        "revision": _field_row(version, "value", "2", 2.0, True, kind="integer"),
+    (stored,) = await ch.query_all(_RECORD_BACK, {"rid": OTHER})
+    version = int(stored["version"])
+    assert _strict(stored["record_json"]) == {**scrubbed, "revision": 2} and version > scrub
+    read = await ch.query_all(_READ_BACK, {"rid": OTHER})
+    assert len(read) == len(scrubbed) + 1
+    texts = {"category": ("value", "deploy"), "owner_ref": ("value", _ref([]))}
+    texts |= dict.fromkeys(emptied, ("absent", ""))
+    # The mark and the revision are no text fields: each row holds its type and its values.
+    assert _columns(read) == _text_rows(texts) | {
+        "scrubbed": (ORG, NS, "decision", "boolean", "value", "true", 1.0, True, None, 0, []),
+        "revision": (ORG, NS, "decision", "integer", "value", "2", 2.0, True, None, 0, []),
     }
+    assert {r["field_name"]: r["evidence"] for r in read} == dict.fromkeys((*scrubbed, "revision"))
+    assert {int(r["version"]) for r in read} == {version}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1224,7 +1245,7 @@ async def test_a_required_text_a_record_write_stored_empty_is_rewritten_absent(
     empty or stores it otherwise, which this case then no longer reaches, when the
     rewrite is refused for the field, or when a row is read back in another state, with
     another value or at another version."""
-    ch = _record_tables(tmp_path, monkeypatch)
+    ch = _on_tables(tmp_path, monkeypatch)
     said = {"category": "deploy", "scenario": "rollout", "reasoning": "safer", "outcome": ""}
     rid = await record_app.write_closed_record(
         MemoryRecordWriteInput(
@@ -1236,20 +1257,29 @@ async def test_a_required_text_a_record_write_stored_empty_is_rewritten_absent(
             fields={name: RecordFieldInput(value=value) for name, value in said.items()},
         )
     )
-    text, wrote, rows = await _served(ch, rid)
+    (stored,) = await ch.query_all(_RECORD_BACK, {"rid": rid})
+    text, wrote = _strict(stored["record_json"]), int(stored["version"])
     assert text == said
-    assert rows == {name: _field_row(wrote, "value", value) for name, value in said.items()}
+    read = await ch.query_all(_READ_BACK, {"rid": rid})
+    assert len(read) == len(said)
+    written = {name: ("value", value) for name, value in said.items()}
+    assert _columns(read) == _text_rows(written)
+    assert {r["field_name"]: r["evidence"] for r in read} == dict.fromkeys(said)
+    assert {int(r["version"]) for r in read} == {wrote}
     change = record_app.RecordChange(
         {**text, "decision_maker_basis": "reviewed"}, read_version=wrote
     )
     assert await record_app.restamp_records(ORG, NS, "decision", KEY, {rid: change}) == 1
-    text, version, rows = await _served(ch, rid)
-    assert text == {**said, "decision_maker_basis": "reviewed"} and version > wrote
-    assert rows == {
-        **{name: _field_row(version, "value", value) for name, value in said.items()},
-        "outcome": _field_row(version, "absent"),
-        "decision_maker_basis": _field_row(version, "value", "reviewed"),
-    }
+    (stored,) = await ch.query_all(_RECORD_BACK, {"rid": rid})
+    version = int(stored["version"])
+    assert _strict(stored["record_json"]) == {**said, "decision_maker_basis": "reviewed"}
+    assert version > wrote
+    read = await ch.query_all(_READ_BACK, {"rid": rid})
+    assert len(read) == len(said) + 1
+    written |= {"outcome": ("absent", ""), "decision_maker_basis": ("value", "reviewed")}
+    assert _columns(read) == _text_rows(written)
+    assert {r["field_name"]: r["evidence"] for r in read} == dict.fromkeys(written)
+    assert {int(r["version"]) for r in read} == {version}
 
 
 def test_a_record_text_holds_a_number_json_has_no_token_for_as_its_text() -> None:

@@ -36534,38 +36534,123 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_records_writer_row_sql.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1378. **A rewrite that is no erasure writes a required field `absent` when the record's
-      stored JSON holds no value of it** (no migration, setting or wire field; the
-      refusal's condition in `records._restamped_fields`). A rewrite without `scrub`
-      (`records.restamp_records`) whose change leaves a required field empty is refused
-      400 `MISSING_REQUIRED_FIELD`, with nothing of the call written, on both builds while
-      the record's stored JSON holds a value of the field beside a field row stored
-      `value`. N asks the stored JSON whether the record holds a value; N-1 asks the field
-      row alone. They differ for a record whose stored JSON holds members and no value of
-      a required field (an empty text, null or no key) beside a `value` row: a rewrite
-      leaves one when its record row is written and its field rows are not, as an
-      erasure-form rewrite that empties the record's texts does when its insert of field
-      rows fails, and a record write that sends a required field as a value with an empty
-      text stores one. N writes such a record again: the field's row `absent` with no
-      evidence id, the JSON as the change holds it, every other field as the rewrite
-      writes it. N-1 answers the 400 for every rewrite of that record that is no erasure,
-      whatever it changes, and writes nothing of the call: the settle of the key's
-      versions (`decision_current.retire_versions`), `unmark_source_gone`, `stamp_said`,
-      the `source_gone` mark of the cascade's restamp, the close of the version before a
-      history version, the handoff of a governing item, the decision maker backfill, which
-      logs it and leaves the key, the write of a version stated again that leaves a
-      required text empty, which fails its try, and a person's `confirm` in
-      `decision.review`, which answers it to its caller after its review record is stored.
-      A rewrite of a record whose stored text does not read as an object with a member (a
-      text that does not parse, an empty object, a value that is no object) stays refused
-      on both builds while its change leaves empty a required field that holds a `value`
-      row: the field rows are then the only copy of the record's values. A record N wrote
-      again holds an `absent` row for the field, which neither build refuses. The erasure
-      form writes an emptied required field `absent` on both builds. While both builds
-      serve, a key that holds such a record is rewritten by whichever build takes the
-      call, so a refusal on N-1 clears once a rewrite of the record lands on N. A rollback
-      needs no step. `tests/unit/test_record_rewrite_stored_values.py` checks N's side;
-      the mixed-version gate does not check this rule.
+1378. **A person's copy rule preview and the owner's run judge a key less the rows their
+      caller is not served** (no migration, no stored form, no wire field). N judges a
+      candidate of a person's preview or of the owner's run less every row at its key
+      the caller is not served. Beside a live row of another identity, or another memory
+      at the copy's identity under either name, that the caller does not read, a
+      person's preview and the owner's run on N-1 refuse the candidate as `collision`
+      and write nothing. A person's preview on N answers `would_apply` beside each of
+      them: a preview computes no label, so it does not know which name the proposal
+      would be stored in. N's owner's run writes the proposal beside a row of another
+      identity, and beside another memory under the name the proposal is not stored in,
+      which it leaves live whatever lock or pin it holds. Beside another memory under
+      the name the proposal is stored in, N's run refuses the candidate as `collision`
+      at the write, so N's preview and run disagree there, as beside a memory written
+      there between the two. N's read of the rows at the candidates' keys answers, of
+      the live rows of other identities, one the caller reads first. While both builds
+      serve, a preview or an owner's run can answer such a candidate by the replica that
+      served it. A proposal N wrote is the source's copy on both builds, so a later run
+      on either answers `noop` with `pending` while the source is unchanged; once the
+      source is edited, N-1, which still judges the other row, refuses the owner's run
+      as `collision` where N writes the new text over the proposal. A service account's
+      preview, and scheduled and requested runs, judge every row on both builds. A
+      rollback leaves the proposals as ordinary `proposed` rows.
+      `tests/unit/test_copy_rule_run.py` and `tests/unit/test_copy_rule_preview.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1379. **A memory's code links are joined to the row stored under their name with their
+      id** (no migration, no setting, no stored form, no wire field;
+      `store.code_links.stored_at`). N matches a link to a memory head by the namespace it
+      stores and its memory id wherever links meet heads (the code state of `memory.get`,
+      `memory.list`, `memory.bulk_get`, `memory.get_by_id` and `memory.for_file`, a
+      symbol's lessons, the path lessons, `namespace.validate`'s unlinked memories, the
+      event refs, the linking pass and the rechecks), but for the copies a moved row
+      takes. N-1 matches by the id within a namespace for the code state of the point
+      reads and by the id alone elsewhere, so a symbol's lesson or a file read can take
+      the link of a person's kept version in the derived shadow, which the reader is not
+      served, and a pass that deletes or rewrites the shared row tombstones the kept
+      version's live links too. N-1 leaves a copy restored into another namespace with no
+      link of its own, held by the original's; N links it under its own name, so N's pass
+      makes those link builds. A row moved between the target and its derived shadow with
+      its text keeps no link on N-1; N copies the old name's links to the new name with
+      their state, at a fresh version, when a read of the id's heads finds the old name's
+      row deleted, and drops the old ones. While both builds serve, one read can answer
+      another row's code state on N-1 and the row's own on N, and a link N-1's pass
+      tombstoned for the other name stays tombstoned until a write of that row links it
+      again. On both builds two rows of one id under one name, a copy restored into the
+      namespace under another agent, share their links. Both builds read and write rows of
+      the same shapes, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_code_links_own_row.py`, `tests/unit/test_code_state_page.py` and
+      `tests/unit/test_code_unlinked.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1380. **A guarded `knowledge.update_metadata` and a guarded `knowledge.bulk_add` entry
+      below a head ClickHouse does not hold say so in their `note`** (no migration, no
+      setting, no stored form; the answer field `note` of a `knowledge.bulk_add` entry's
+      outcome; `writes._edit_under_claim`, `writes._entry_settled`,
+      `writes._bulk_entry_alone`). Under the Postgres authority, a guarded metadata edit
+      that names the revision a read serves, whose row the commit refuses over such a
+      head, answers its `conflict` on N with the `note` a guarded text write's or delete's
+      `conflict` carries over such a head, and so does a guarded `knowledge.bulk_add`
+      entry that names it, written in the batch or alone under its label. N-1 answers the
+      same `conflict` without `note`, which a client reads as ''. The note goes only where
+      the same call without `expected_revision` answers 409 `head_unpublished` for its own
+      document, decided by the same reads. An unguarded metadata edit refused so answers
+      that 409 on N, with the reason `head_unpublished`, and on N-1 the 409 of a moved
+      head, with no reason; a caller of N-1 reads a 409 that repeats after a fresh read as
+      such a head. On that refusal path of a metadata edit, guarded or not, N sends the
+      reads that choose that 409's reason (`writes.head_refusal`), which add three or more
+      statements: three Postgres reads and two ClickHouse reads over a head ClickHouse
+      does not hold; three over a moved head that ClickHouse holds, four when the first
+      ClickHouse read lands on a replica that does not show it yet; over a head whose
+      publication is still owed, one more ClickHouse read of the address's privacy removal
+      records (`document_removals.purges`), and where a `purged` record there names it,
+      the Postgres reads of that record's heads (`pg_documents.purged_heads`) and a
+      confirm read. The request counts each `head_versions` read and, under the target,
+      the head read and the first ClickHouse read of `head_columns`, and runs the rest
+      uncounted (`documents._newest`). So the ledger row's compute differs between the
+      builds; a `knowledge.bulk_add` sends the same statements on both. A
+      `knowledge.delete` refused at its tombstone's commit sends these same reads on both
+      builds, in the counts above. A `conflict` on another revision, and one over a head
+      another write moved since, carry no note on either build. The edit or entry that
+      answers that `conflict` stores and records nothing on either build, and both read
+      and write the same rows. A rollback needs no step.
+      `tests/unit/test_knowledge_write_unpublished_head.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1381. **A decision read takes an owner's or decision maker's name, person keys and group
+      from the ref only when the stored people-field match reads the same keys from the
+      ref's text** (no migration, setting or wire field; what a read serves of any other
+      ref differs by build, and nothing already stored is rewritten). The people read
+      (`decision_people.read_people`) parses a ref's text in Python and the stored
+      people-field match (`record_rewrites.ref_holds`) reads its `keys` with ClickHouse's
+      `JSONExtract`. N reads a ref only from a text the two read alike: a JSON object with
+      no member named twice, whose members are each a text or a list of texts, with no
+      unpaired surrogate in a member name or a text, parsed as stored, so with only the
+      spaces JSON allows around it. Every ref `decision.record`, a review and the
+      extractor write is such a text, as is a rewrite of one, and reads the same on both
+      builds. Any other ref, which a `memory.record.write` of the `decision` schema can
+      store, reads on N as a ref that is no JSON reads on both builds: the stored name,
+      with no person key and no group. Such a field serves no person address, a write of
+      the decision's row builds no people tag from it, and a per-item decision's owner
+      check judges no key of it. A correction in `decision.review` that writes the people
+      fields stores such a field as the build that takes it reads it: N the stored name
+      with no key and no group, N-1 the ref's own name, keys and group, with the plain
+      name the ref's. N-1 strips the text, parses it as Python's parser reads it, and
+      serves the ref's own name, the text entries of its last `keys` member and its group:
+      also of a text that names a member twice, holds a `NaN` or `Infinity` token, a
+      number, a boolean, a null, a nested value or an unpaired surrogate, or has a space
+      around it that JSON does not allow. N-1's read of a decision whose ref nests deeper
+      than the parser reads raises; N serves the stored name. While both serve, the name,
+      the address and the group served for such a field follow the build that served the
+      read, and the people tags of the decision's row follow the build that wrote it last:
+      a tag N-1 wrote stays until the decision's next write on N. N rewrites nothing
+      already stored and refuses no ref at a write; the stored match, the erasure's census
+      and its rewrite read a ref as before on both builds. A rollback needs no step.
+      `tests/unit/test_decision_people.py` and
+      `tests/unit/test_speaker_decisions_people.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

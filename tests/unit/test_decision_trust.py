@@ -2126,8 +2126,15 @@ def stored_records(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     if request.param == "postgres":
 
         async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-            assert "FROM loom.records r" in sql, sql
-            return [r for r in state.rows if r["memory_key"] in args[3]]
+            assert "FROM loom.records r" in sql and "w.*" in sql, sql
+            # The lateral join returns the writer's label columns even for an unlabelled row.
+            writer = {
+                "input_namespaces": [],
+                "reach_removed": [],
+                "label_set_id": 0,
+                "derived_from_run": "",
+            }
+            return [r | writer for r in state.rows if r["memory_key"] in args[3]]
 
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg, "fetch", fetch)
