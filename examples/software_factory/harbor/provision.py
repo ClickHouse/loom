@@ -42,11 +42,34 @@ def remote_identity(task):
 
 
 OWNER_LABEL = "loom.factory.owner"
+# The plugin's calls reach Loom through Harbor's egress proxy, which reuses an idle
+# upstream connection; one the server closed first resets the next call. The owned
+# server keeps an idle connection this long (scripts/serve.sh), so only a gap of over an
+# hour between two Loom calls of one attempt still resets the second.
+KEEP_ALIVE_S = 3600
 CH_IMAGE = (
     "clickhouse/clickhouse-server:26.10.4.207@sha256:"
     "4f491abc44d9f4a1747c033c35ddd5bc385521305d85ca8251ba0824ff597035"
 )
 IDENTITY = dict(agent="factory-pilot", user_id="-", session_id="-")
+
+
+def owned_server_env(*, ch_secret, jwt, sealing, gateway, commit, label):
+    """The owned Loom server's environment."""
+    return {
+        "LOOM_CH_USER": "loom",
+        "LOOM_CH_PASSWORD": ch_secret,
+        "LOOM_JWT_SECRET": jwt,
+        "LOOM_SEALING_SECRET": sealing,
+        "ANTHROPIC_API_KEY": gateway["token"],
+        "LOOM_ANTHROPIC_BASE_URL": gateway["url"],
+        "LOOM_SETTINGS_FILE": "/runtime-config/settings.json",
+        "LOOM_ENV_FILE": "/runtime-config/repos.env",
+        "LOOM_BUILD_COMMIT": commit,
+        "LOOM_INSTANCE_LABEL": label,
+        "LOOM_BIND_HOST": "127.0.0.1",
+        "LOOM_KEEP_ALIVE_S": str(KEEP_ALIVE_S),
+    }
 
 
 def save(path, value, *, private=False):
@@ -589,23 +612,14 @@ class Provisioner:
         }
         save(self.output / "runtime-config/settings.json", self.runtime_settings(alias))
         (self.output / "runtime-config/repos.env").write_text("")
-        server_env = {
-            "LOOM_CH_USER": "loom",
-            "LOOM_CH_PASSWORD": ch_secret,
-            "LOOM_JWT_SECRET": jwt,
-            "LOOM_SEALING_SECRET": sealing,
-            "ANTHROPIC_API_KEY": gateway["token"],
-            "LOOM_ANTHROPIC_BASE_URL": gateway["url"],
-            "LOOM_SETTINGS_FILE": "/runtime-config/settings.json",
-            "LOOM_ENV_FILE": "/runtime-config/repos.env",
-            "LOOM_BUILD_COMMIT": commit,
-            "LOOM_INSTANCE_LABEL": self.prefix,
-            "LOOM_BIND_HOST": "127.0.0.1",
-            # The plugin's calls reach Loom through Harbor's egress proxy, which reuses
-            # an idle upstream connection; one the server closed first resets the next
-            # call. An hour outlasts any attempt.
-            "LOOM_KEEP_ALIVE_S": "3600",
-        }
+        server_env = owned_server_env(
+            ch_secret=ch_secret,
+            jwt=jwt,
+            sealing=sealing,
+            gateway=gateway,
+            commit=commit,
+            label=self.prefix,
+        )
         volume = self._create(
             "volume",
             self.prefix + "-data",
@@ -1149,7 +1163,7 @@ class Provisioner:
                 self.runtime["loom_url"],
                 token,
                 binding,
-                origin=remote_identity(tasks[slot["task_id"]])[0],
+                remote=remote_identity(tasks[slot["task_id"]]),
                 mode=plugin_mode(slot),
             )
         loom_mcp = qualified_catalog(mcp_receipts)

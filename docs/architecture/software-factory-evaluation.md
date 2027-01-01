@@ -78,10 +78,10 @@ checkout image, resources and hidden grading contract:
 Loom arms load Loom's Claude Code plugin, which brings its MCP server, hooks and
 skills. Every arm runs one solver, Harbor's Claude Code agent with one change: it
 adds the attempt's task env to its own and, when that env holds the plugin's
-settings, loads the plugin with `--plugin-dir`. Harbor gives a task's env only to
-`docker compose` when the task uses compose files, as every factory task does, so
-the solver carries it to the agent's commands, where Harbor's secret scrub also
-covers it. The baseline's task holds no settings, so it runs Harbor's own command.
+settings, loads the plugin with `--plugin-dir`. Harbor starts the task's container
+with that env but scrubs secret values from a trial's files only by the agent's env,
+so the merge is what keeps the attempt's token out of them. The baseline's task holds
+no settings, so it runs Harbor's own command.
 Every image carries Node for the hooks; the Loom image adds two layers, the plugin
 checkout and the project instructions, because one copy of both would rewrite the
 owner of `/opt` and `/workspace`.

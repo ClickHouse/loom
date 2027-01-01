@@ -34,6 +34,8 @@ from examples.software_factory.harbor.project_guidance import guidance, stage, t
 from examples.software_factory.harbor.runtime import read, tree_sha256, write
 
 ORIGIN = "https://github.com/pallets/flask"
+# The plugin's repository id for the origin: sha256("github.com/pallets/flask")[:10].
+REMOTE = (ORIGIN, "repo:e6a2a5891b")
 FLASK_ROW = {"org": "org", "namespace": "code", "repo": "pallets/flask", "readable": True}
 PLUGIN_FLAGS = (
     "loom_plugin_loaded",
@@ -129,7 +131,7 @@ class NativeTreatment(TestCase):
         seen = []
         with plugin_server(responses, seen=seen) as client:
             receipt = qualify(
-                client, "http://mock", "mock-token", binding, origin=ORIGIN, mode="code"
+                client, "http://mock", "mock-token", binding, remote=REMOTE, mode="code"
             )
         lookup, *calls = seen
         self.assertEqual(json.loads(lookup.content), {"repos": ["github.com/pallets/flask"]})
@@ -140,6 +142,9 @@ class NativeTreatment(TestCase):
             self.assertEqual(call.headers["X-Loom-Code-Scope"], "org/code")
             self.assertEqual(call.headers["X-Loom-Tool-Loading"], "on-demand")
             self.assertEqual(call.headers["X-Loom-Client"], "claude-code")
+            self.assertEqual(call.headers["X-Loom-Repo"], "repo:e6a2a5891b")
+            self.assertEqual(call.headers["X-Loom-Call-Origin"], "tool")
+            self.assertEqual(call.headers["X-Loom-Caller-Type"], "agent")
             self.assertEqual(call.headers["Authorization"], "Bearer mock-token")
         self.assertEqual(receipt["plane"], "code")
         self.assertEqual(receipt["instructions_chars"], len(instructions))
@@ -161,6 +166,10 @@ class NativeTreatment(TestCase):
             (ORIGIN, "github.com/pallets/flask"),
             ("git@github.com:Pallets/Flask.git", "github.com/pallets/flask"),
             ("https://git.example.com/pallets/flask/", "pallets/flask"),
+            # The plugin names a github.com remote with its host only in a URL or
+            # scp form whose path is the owner and the name.
+            ("github.com/pallets/flask", "pallets/flask"),
+            ("ssh://git@ssh.github.com:443/pallets/flask.git", "github.com/pallets/flask"),
         ):
             seen = []
             with (
@@ -184,7 +193,7 @@ class NativeTreatment(TestCase):
             plugin_server({}) as client,
             self.assertRaisesRegex(PermissionError, "another code scope"),
         ):
-            qualify(client, "http://mock", "token", binding, origin=ORIGIN, mode=None)
+            qualify(client, "http://mock", "token", binding, remote=REMOTE, mode=None)
 
     def test_one_qualified_catalog_per_plugin_plane(self):
         code = {"plane": "code", "tools_sha256": "a" * 64}

@@ -39,11 +39,10 @@ def plugin_flags(settings: str | None = None) -> str:
 class FactoryClaudeCode(ClaudeCode):
     """Harbor's Claude Code with the task's own env in the agent's environment.
 
-    Harbor gives a task's `[environment.env]` only to `docker compose`, never to the
-    agent's commands, when the environment uses compose files, as every factory task
-    does (its sandbox policy). So setup adds that env to the agent's: Harbor reads the
-    agent's env for the run after setup, puts it on every agent command and scrubs its
-    secret values from the trial's files."""
+    Harbor starts the task's container with its `[environment.env]`, but scrubs secret
+    values from the trial's files only by the agent's and the verifiers' env. So setup
+    adds the task env to the agent's, which Harbor reads after setup: the attempt's
+    token is scrubbed, and the plugin's settings become the command's flags."""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -53,7 +52,7 @@ class FactoryClaudeCode(ClaudeCode):
         env = resolve_env_vars(environment.task_env_config.env)
         self.plugin_settings = env.pop(PLUGIN_SETTINGS, None)
         if overlap := sorted(set(env) & set(self._extra_env)):
-            # The solver's own env is the same for every arm; no task may change it.
+            # The solver's configured env is the same for every arm; no task replaces it.
             raise ValueError("Task env would replace the solver's: " + ", ".join(overlap))
         self._extra_env.update(env)
         await super().setup(environment)

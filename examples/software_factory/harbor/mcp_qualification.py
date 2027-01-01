@@ -23,8 +23,13 @@ def _json_bytes(value):
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-# A remote on github.com, which the plugin names to `code.repos` with its host.
-GITHUB_REMOTE = re.compile(r"^(?:[a-z+]+://)?(?:[^@/]+@)?(?:ssh\.|www\.)?github\.com[:/]", re.I)
+# A remote on github.com whose path is the owner and the name, which the plugin names to
+# `code.repos` with its host (`GITHUB_REMOTE` in its lib/repo-scope.mjs).
+GITHUB_REMOTE = re.compile(
+    r"^(?:(?:https?|ssh|git|git\+ssh)://(?:[^@/]+@)?(?:ssh\.|www\.)?github\.com(?::\d+)?/"
+    r"|(?:[^@/:]+@)?(?:ssh\.|www\.)?github\.com:)[^/:]+/[^/]+/*$",
+    re.I,
+)
 
 
 def repo_slug(repo):
@@ -44,7 +49,7 @@ def plugin_scope(client, url, token, origin):
     response = client.post(
         url.rstrip("/") + "/v1/code.repos",
         headers={"Authorization": "Bearer " + token, "Connection": "close"},
-        json={"repos": ["github.com/" + slug if GITHUB_REMOTE.match(origin) else slug]},
+        json={"repos": ["github.com/" + slug if GITHUB_REMOTE.match(origin.strip()) else slug]},
     )
     response.raise_for_status()
     wire = response.json()
@@ -58,9 +63,13 @@ def plugin_scope(client, url, token, origin):
     return {"org": rows[0]["org"], "code_namespace": rows[0]["namespace"]}
 
 
-def qualify(client, url, token, binding, *, origin, mode):
-    """Connect as the plugin does for an attempt on plane `mode`: its endpoint, the
-    code scope it finds and its headers; check the code tools serve the frozen source."""
+def qualify(client, url, token, binding, *, remote, mode):
+    """Connect as the plugin does for an attempt on plane `mode` from a checkout of
+    `remote` (its URL and repository tag): its endpoint, the code scope it finds and the
+    headers its helper sends for the connection, less the session's conversation and run
+    ids, which label calls and change nothing listed; check the code tools serve the
+    frozen source. `Connection: close` is the setup client's own."""
+    origin, repo = remote
     scope = plugin_scope(client, url, token, origin)
     if scope != {key: binding[key] for key in ("org", "code_namespace")}:
         raise PermissionError("The plugin would find another code scope than the attempt's")
@@ -68,8 +77,11 @@ def qualify(client, url, token, binding, *, origin, mode):
     headers = {
         "Authorization": "Bearer " + token,
         "X-Loom-Code-Scope": scope["org"] + "/" + scope["code_namespace"],
+        "X-Loom-Repo": repo,
         "X-Loom-Client": "claude-code",
         "X-Loom-Tool-Loading": "on-demand",
+        "X-Loom-Call-Origin": "tool",
+        "X-Loom-Caller-Type": "agent",
         "Accept": "application/json, text/event-stream",
         "Connection": "close",
     }
