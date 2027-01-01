@@ -140,12 +140,37 @@ ORG_HOST_NOTE = (
     " the deployment's own host."
 )
 
-# How a person comes to hold org_admin, for a refusal of an org's own op.
-ORG_ADMIN_HOW = (
-    "an admin of every namespace is not an org admin: make the person one in the dashboard"
-    " (Users → Make org admin) or with org.admin.add, then sign in again, or on a deployment"
-    " with no sign-in mint their token with `loom mint-token --roles org_admin`"
-)
+
+def org_admin_how() -> str:
+    """How a person comes to hold org_admin, for a refusal of an org's own op. Where the
+    deployment keeps org admin rows (`org_admins.kept`) an org admin makes them one, and
+    the deployment's operator does for an org with none yet (`loom org admin add`); the
+    row comes first, then a sign-in or a mint carries the role. With Postgres and no
+    router the operator mints it for anyone, audited in the org. Where an org's own
+    sign-in connection can serve, its admin group carries it too (`org_connections`)."""
+    from server.auth import org_connections
+    from server.core import org_admins
+
+    mint = "`loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`"
+    sso = ""
+    if not org_connections.deployment_refusal():
+        sso = (
+            "; a member of the admin group of the org's own sign-in connection carries the "
+            "role from sign-in"
+        )
+    if not org_admins.kept():
+        return (
+            "an admin of every namespace is not an org admin: this deployment keeps no org "
+            "admin rows (Postgres with no router), so the deployment's operator mints the "
+            f"role on its host, {mint}{sso}"
+        )
+    return (
+        "an admin of every namespace is not an org admin: an org admin makes the person one "
+        "(the dashboard's Users → Make org admin, or org.admin.add), and for an org with no "
+        "org admin yet the deployment's operator does on its host, `loom org admin add "
+        "--org <org> --subject <subject>`; with that row their next sign-in carries the role, "
+        f"or the operator then mints their token, {mint}{sso}"
+    )
 
 
 def is_platform_admin(auth: AuthInfo | None) -> bool:
@@ -764,7 +789,7 @@ async def _check_token(
     if org is None or namespace is None:
         if not auth.has_role(required_role):
             wielded = [r.name for r in auth.wielded_roles]
-            how = f"; {ORG_ADMIN_HOW}" if required_role is Role.ORG_ADMIN else ""
+            how = f"; {org_admin_how()}" if required_role is Role.ORG_ADMIN else ""
             noted = required_role is Role.PLATFORM_ADMIN and holds_unwielded(auth)
             raise PermissionError(
                 unwielded_note(

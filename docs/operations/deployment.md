@@ -557,12 +557,26 @@ create MergeTree-family tables with replicated engines.
    pass](../features/memory/retention-and-erasure.md#the-compaction-pass) reads each
    replica's parts and mutations, and the `patch_fold` worker and
    [`loom backup run`](./backup-and-recovery.md#native-backups) read each replica's patch
-   parts, mutations, part log, running queries and backups, and flush its part log. The
-   user on each remote replica needs `SELECT` on `system.view_refreshes`, `system.parts`,
-   `system.mutations`, `system.part_log`, `system.processes` and `system.backups`, and
+   parts, mutations, part log, running queries and backups, and flush its part log.
+   [Erasure](../features/memory/retention-and-erasure.md#the-saga) reads each replica's
+   mutations too: every step that sends a mutation or a lightweight delete waits on them,
+   and so do the wait before a saga's census, the org deletion's check for a delete still
+   running, and the retention and patch-fold workers' checks of their own. An erasure's
+   partition drop of a vector index table lists that table's partitions on each replica,
+   and the org deletion counts `loom.namespaces` on each replica. The user on each remote
+   replica needs `SELECT` on `system.view_refreshes`, `system.parts`, `system.mutations`,
+   `system.part_log`, `system.processes` and `system.backups` and on the Loom tables, and
    permission to see the tables of both Loom databases, such as `SHOW TABLES` on `loom.*`
    and `loom_telemetry.*`. Every compaction pass fails (code 497) while a remote user lacks
-   `SELECT` on `system.parts` or `system.mutations`.
+   `SELECT` on `system.parts` or `system.mutations`. So does every erasure step that reads
+   each replica: each attempt counts, and the saga ends
+   [abandoned](../features/memory/retention-and-erasure.md#abandoned-sagas) after its
+   attempts. Once the grant is in place, resume it with `loom erasure-re-verify --resume`.
+   A replica that does not answer fails the erasure's attempt without counting it, and the
+   recovery worker runs the saga again once the replica answers. A replica that never
+   comes back therefore holds every erasure, and `LoomErasureBehind` fires once a saga
+   stays failed for 15 minutes: drop the replica from the Replicated database
+   (`SYSTEM DROP DATABASE REPLICA`) or from the `LOOM_CH_CLUSTER` cluster definition.
 
 Once the refreshable views exist, run this query as the migration user. Replace both
 occurrences of `loom` with your `LOOM_CH_DATABASE` value. Expect a row for each view
