@@ -37135,7 +37135,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_list_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1393. **A moved row copies code links only into the derived shadow, and only from the
+1395. **A moved row copies code links only into the derived shadow, and only from the
       version its move left** (no migration, no setting, no stored form, no wire field;
       `code_links._copied_across`, `code_links._moved`). N's linking pass copies the links
       of a row's id in the target to a row of its derived shadow only when every row of
