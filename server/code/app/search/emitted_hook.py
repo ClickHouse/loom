@@ -1,0 +1,171 @@
+"""Find the generated method that invokes a hook named in a behavior question."""
+
+from __future__ import annotations
+
+import ast
+import re
+from itertools import chain, pairwise
+
+from server.code.app.search.failure_source import _function, _lines, _production
+from server.code.app.search.priors import is_generated_file
+from server.code.app.search.python_bindings import binding_counts
+from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
+from server.code.domain.anchor import bare_name
+from server.code.domain.extract.py_member_reads import _binding_nodes
+from server.code.domain.index.question_kind import asks_about_behavior
+from server.code.domain.units import CodeUnit
+
+
+def _hook(query: str, leader: CodeUnit) -> tuple[str, str] | None:
+    hooks = {m[0] for m in re.finditer(r"\b__\w+__\b", query)}
+    if len(hooks) != 1 or "?" not in query or "~~~" in query or "```" in query:
+        return None
+    name = hooks.pop()
+    api = re.escape(bare_name(leader.symbol))
+    owners = {m[1] for m in re.finditer(rf"(?<![\w.])([a-z]\w*)\.{api}\s*\(", query)}
+    if len(owners) != 1:
+        return None
+    owner = owners.pop()
+    if not name.startswith(f"__{owner}_"):
+        return None
+    # The answer helpers import search. A qualified call can itself be named "define".
+    from server.code.app.answer_excerpts import asks_for_named_callers
+    from server.code.app.search import function_question as question
+
+    prose = question._QUALIFIED_CALL.sub("call(", query)
+    if (
+        not asks_about_behavior(query)
+        or not question._implementation_request(query)
+        or question._LOOKUP.search(prose)
+        or question._LOCATION.search(prose)
+        or question._OTHER_SUBJECT.search(prose)
+        or question._asks_for_its_callers(query)
+        or asks_for_named_callers(query, name)
+        or asks_for_named_callers(query, "hook")
+        or re.search(r"\bexamples?\b", query, re.I)
+    ):
+        return None
+    return name, owner
+
+
+def _returns_method(fn: ast.FunctionDef, parts: str) -> bool:
+    last = fn.body[-1]
+    if not isinstance(last, ast.Return):
+        return False
+    value = last.value
+    if isinstance(value, ast.Tuple) and value.elts:
+        value = value.elts[0]
+    if not isinstance(value, ast.JoinedStr) or not value.values:
+        return False
+    first = value.values[0]
+    if not isinstance(first, ast.Constant) or not str(first.value).startswith("def "):
+        return False
+    for prefix, field in pairwise(value.values):
+        if not isinstance(prefix, ast.Constant) or not isinstance(field, ast.FormattedValue):
+            continue
+        body = field.value
+        if isinstance(body, ast.IfExp):
+            if not isinstance(body.test, ast.Name) or body.test.id != parts:
+                continue
+            body = body.body
+        match body:
+            case ast.Call(func=ast.Attribute(attr="join"), args=[ast.Name(id=name)], keywords=[]):
+                if name == parts and str(prefix.value).rstrip().endswith("):"):
+                    return True
+    return False
+
+
+def _emits(unit: CodeUnit, duplicates: list[CodeUnit], call: str) -> bool:
+    fn = _function(unit, duplicates)
+    if not fn:
+        return False
+    matches = []
+    for stmt in _binding_nodes(ast.Module(body=fn.body, type_ignores=[])):
+        match stmt:
+            case ast.Expr(
+                value=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=parts), attr="append"),
+                    args=[ast.Constant(value=literal)],
+                    keywords=[],
+                )
+            ) if literal == call:
+                matches.append((stmt, parts))
+    if len(matches) != 1:
+        return False
+    stmt, parts = matches[0]
+    start = min(
+        u.start_line
+        for u in chain([unit], duplicates)
+        if u.path == unit.path and u.symbol == unit.symbol
+    )
+    # Continuation headers take no source line. Python measures columns in UTF-8 bytes.
+    lines = _lines(unit)
+    row = start + stmt.lineno - unit.start_line - 1
+    return (
+        0 <= row < len(lines)
+        and stmt.lineno == stmt.end_lineno
+        and call.encode() in lines[row].encode()[stmt.col_offset : stmt.end_col_offset]
+        and (
+            stmt in fn.body
+            or any(
+                isinstance(s, ast.If) and isinstance(s.test, ast.Name) and stmt in s.body
+                for s in fn.body
+            )
+        )
+        and binding_counts(ast.walk(fn))[parts] == 1
+        and _returns_method(fn, parts)
+    )
+
+
+def select_emitted_hook(
+    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> tuple[int, ...]:
+    """Only a documented package hook in a visible generated call can move."""
+    if not ranked or "__" not in query or len(ranked) + len(duplicates) > 2 * _POOL:
+        return ()
+    leader = ranked[0]
+    if (
+        leader.kind != "function"
+        or leader.via != "both"
+        or not _production(leader)
+        or not _lines(leader)
+        or not (target := _hook(" ".join(query.split()), leader))
+    ):
+        return ()
+    name, owner = target
+    package = leader.path.rpartition("/")[0]
+    call = f"self.{name}()"
+    candidates = [
+        (i, u)
+        for i, u in enumerate(chain(ranked, duplicates))
+        if u.kind == "function"
+        and u.path.rpartition("/")[0] == package
+        and call in u.body
+        and _production(u)
+    ]
+    if len(candidates) != 1:
+        return ()
+    i, unit = candidates[0]
+    if (
+        not 0 < i < len(ranked)
+        or unit.via != "both"
+        or not 0 < unit.vector_rank <= _POOL_KEEP
+        or not 0 < unit.lexical_rank <= _POOL_KEEP
+        or re.search(r"(?:^|/)(?:examples?|tests?)\.py$", unit.path, re.I)
+        or is_generated_file(unit.path)
+        or not _emits(unit, duplicates, call)
+    ):
+        return ()
+    mention = re.compile(rf"\b{re.escape(name)}\b")
+    for entry in ranked[:_FIRST_PAGE]:
+        if (
+            entry.path == unit.path
+            and entry.via == "both"
+            and bare_name(entry.symbol) in {owner, bare_name(leader.symbol)}
+            and _production(entry)
+            and mention.search("".join(_lines(entry)))
+            and (fn := _function(entry, duplicates))
+            and mention.search(ast.get_docstring(fn, clean=False) or "")
+        ):
+            return (i,)
+    return ()

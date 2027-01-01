@@ -1,0 +1,171 @@
+"""A generated method can show how a named hook changes the result."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.code.app.search.emitted_hook import select_emitted_hook
+from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.units import CodeUnit
+
+_QUERY = (
+    "I use orbit.record() with a default name. In __orbit_after_load__ I change the name. "
+    "What does the next read return?"
+)
+_PATH = "src/orbit/build.py"
+_PUBLIC = 'def record():\n    """Calls __orbit_after_load__ after loading."""\n'
+_HEAD = "def render(enabled):\n    parts = []\n"
+_CALL = '    if enabled:\n        parts.append("self.__orbit_after_load__()")\n'
+_RETURN = (
+    '    sep = "\\n    "\n'
+    "    return f\"def load(self):\\n    {sep.join(parts) if parts else 'pass'}\", {}\n"
+)
+_SOURCE = _HEAD + _CALL + _RETURN
+
+
+def _unit(name: str, body: str, start: int, path: str = _PATH) -> CodeUnit:
+    return CodeUnit(
+        kind="function",
+        path=path,
+        symbol=f"{module_scope(path)}::{name}",
+        body=body,
+        start_line=start,
+        end_line=start + body.count("\n") - 1,
+        via="both",
+        lexical_rank=3,
+        vector_rank=7,
+    )
+
+
+def _part(body: str, start: int) -> CodeUnit:
+    unit = _unit("render", body, start)
+    unit.body = continuation_prefix("#") + _HEAD.splitlines()[0] + "\n" + body
+    return unit
+
+
+def test_the_selected_chunk_contains_the_literal_call() -> None:
+    public = _unit("record", _PUBLIC, 1)
+    head = _unit("render", _HEAD, 20)
+    call = _part(_CALL, 22)
+    tail = _part(_RETURN, 24)
+    ranked, duplicates = [public, call], [tail, head]
+    before = [u.model_copy(deep=True) for u in ranked + duplicates]
+    assert select_emitted_hook(ranked, _QUERY, duplicates) == (1,)
+    assert ranked + duplicates == before
+    assert select_emitted_hook([public, head], _QUERY, [tail, call]) == ()
+    assert select_emitted_hook([public, tail], _QUERY, [call, head]) == ()
+    assert select_emitted_hook(ranked, _QUERY, [tail]) == ()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("orbit.record", "other.record"),
+        _QUERY.replace("orbit.record", "orbit.read"),
+        _QUERY.replace("In __orbit_after_load__", "In my hook"),
+        _QUERY + " What does __orbit_before_load__ do?",
+        _QUERY + " Which files define it?",
+        _QUERY + " Who calls __orbit_after_load__?",
+        _QUERY + " When is it called?",
+        _QUERY + " When is the hook invoked?",
+        _QUERY + " Show me an example.",
+        _QUERY + " What tests cover this?",
+    ],
+)
+def test_only_a_behavior_question_about_one_named_hook_can_select(query: str) -> None:
+    assert (
+        select_emitted_hook([_unit("record", _PUBLIC, 1), _unit("render", _SOURCE, 20)], query, [])
+        == ()
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _SOURCE.replace("parts.append", "pass  # parts.append"),
+        _SOURCE.replace("self.", "# self."),
+        _SOURCE.replace("parts.append", "messages.append"),
+        _HEAD + _CALL * 2 + _RETURN,
+        _SOURCE.replace("if enabled:", "if False:"),
+        _SOURCE.replace("if parts else", "if False else"),
+        _SOURCE.replace("self.", 'self." "').replace('()")', '()")  # self.__orbit_after_load__()'),
+        _SOURCE.replace("def load(self):", "Example"),
+        _SOURCE.replace("sep.join(parts)", "sep.join(messages)"),
+        _SOURCE.replace("    sep =", "    parts = []\n    sep ="),
+        _SOURCE.replace("if enabled:", "def nested():"),
+    ],
+)
+def test_the_generator_must_return_the_code_it_assembles(source: str) -> None:
+    assert (
+        select_emitted_hook([_unit("record", _PUBLIC, 1), _unit("render", source, 20)], _QUERY, [])
+        == ()
+    )
+
+
+def test_another_generator_in_the_package_makes_the_call_ambiguous() -> None:
+    public = _unit("record", _PUBLIC, 1)
+    generator = _unit("render", _SOURCE, 20)
+    other = _unit("render", _SOURCE, 50, "src/orbit/other.py")
+    assert select_emitted_hook([public, generator], _QUERY, []) == (1,)
+    assert select_emitted_hook([public, generator, other], _QUERY, []) == ()
+    assert select_emitted_hook([public, generator], _QUERY, [other]) == ()
+    assert select_emitted_hook([public, generator], _QUERY, [generator]) == ()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/orbit/build.py",
+        "examples/orbit/build.py",
+        "src/orbit/test_build.py",
+        "src/orbit/examples.py",
+    ],
+)
+def test_test_and_example_files_cannot_supply_evidence(path: str) -> None:
+    assert (
+        select_emitted_hook(
+            [_unit("record", _PUBLIC, 1, path), _unit("render", _SOURCE, 20, path)], _QUERY, []
+        )
+        == ()
+    )
+
+
+def test_the_front_page_connects_the_hook_to_the_generator_file() -> None:
+    entry = _unit("record", "def record():\n    return factory()\n", 1, "src/orbit/api.py")
+    public = _unit("orbit", _PUBLIC.replace("record", "orbit"), 1)
+    generator = _unit("render", _SOURCE, 20)
+    assert select_emitted_hook([entry, public, generator], _QUERY, []) == (2,)
+    assert select_emitted_hook([entry, generator], _QUERY, []) == ()
+    assert select_emitted_hook(
+        [entry, public, generator],
+        _QUERY.replace("orbit.record()", "orbit.define() and orbit.record()"),
+        [],
+    ) == (2,)
+    unrelated = _unit("unrelated", _PUBLIC.replace("record", "unrelated"), 1)
+    assert select_emitted_hook([entry, unrelated, generator], _QUERY, []) == ()
+    comment = _unit("orbit", "def orbit():\n    pass  # __orbit_after_load__\n", 1)
+    assert select_emitted_hook([entry, comment, generator], _QUERY, []) == ()
+
+
+def test_a_topical_match_cannot_replace_source_or_ranking_evidence() -> None:
+    public = _unit("record", _PUBLIC, 1)
+    generator = _unit("render", _SOURCE, 20)
+    for change in (
+        {"elided": True},
+        {"namespace": "elsewhere"},
+        {"vector_rank": 0},
+        {"via": "vector"},
+    ):
+        assert select_emitted_hook([public, generator.model_copy(update=change)], _QUERY, []) == ()
+    moved = _unit("render", _SOURCE, 20, "src/elsewhere/build.py")
+    assert select_emitted_hook([public, moved], _QUERY, []) == ()
+
+
+def test_a_generated_api_can_identify_a_handwritten_builder() -> None:
+    entry = _unit("record", "def record():\n    return factory()\n", 1, "src/orbit/api_gen.py")
+    public = _unit("orbit", _PUBLIC.replace("record", "orbit"), 1)
+    builder = _unit("render", _SOURCE, 20)
+    assert select_emitted_hook([entry, public, builder], _QUERY, []) == (2,)
+    generated = [_unit("record", _PUBLIC, 1, entry.path), _unit("render", _SOURCE, 20, entry.path)]
+    assert select_emitted_hook(generated, _QUERY, []) == ()
