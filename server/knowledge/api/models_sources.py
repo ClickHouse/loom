@@ -5755,8 +5755,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     hold_counts_withheld: bool | None = None
     # The source's retirements and removals over the last 30 days, by mechanism and cause,
     # and its newest listing decision, for its namespace's admins; absent for other callers,
-    # for a mirrored source, and for a source whose copies carry their uploads' labels to an
-    # admin whose labels may hide a document of the namespace.
+    # for a mirrored source, and for an admin whose labels may hide a document of the
+    # namespace.
     retirements: SourceRetirements | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.

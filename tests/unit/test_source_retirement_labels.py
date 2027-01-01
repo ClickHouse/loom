@@ -8,9 +8,10 @@ the copies it retires, count and name every copy, whatever the org's label state
 lapsed removal entries of the namespace when it was written, and go to every reader of the
 namespace. So `audit.list` and an erasure export answer such a row without the count or the
 keyed hashes, and the document check matches none of them, to a reader not served the counts
-over the namespace's documents (the check says so) or that does not hold an entry the row
-names, and a snapshot's audit tail answers every caller so; an admin served every row that
-holds every entry named reads and matches them whole. A source's retirements go only to an
+over the namespace's documents (the check says so), that does not hold every entry the row
+names, or with a caller where the row's list is null, and a snapshot's audit tail answers
+every caller so; an admin served every row that holds every entry named reads and matches
+them whole. A source's retirements go only to an
 admin served those counts, and a switch preview's decisions only to a caller whose scope of
 the namespace leaves no row out, decided before any read.
 
@@ -25,13 +26,13 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth import namespace_labels
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.label_scope import LabelScope
 from server.erasure.domain import failure_reason
 from server.insights.api.models_audit import AuditListInput, AuditListOutput
@@ -387,15 +388,19 @@ async def test_a_document_check_with_listed_deletes_matches_both_forms_of_a_page
     assert await _checked("hidden", GUESS, listed_deletes=True) == ["r0", "r1"]
 
 
+# A second lapsed removal entry of the namespace, by its keyed hash.
+SECOND = served_counts.label_hmac(ORG, HOME, "legal#1:everyone")
 # A page row naming GUESS by each list of removal entries a reader is judged on: ENTRY's
 # hash, none, a null list (written where the label state could not be read), another entry,
-# a list that is not of strings (no builder writes one), and no list (an earlier build's).
+# a list that is not of strings (no builder writes one), ENTRY's and SECOND's, and no list
+# (an earlier build's).
 LISTS: dict[str, Any] = {
     "named": [NAMED],
     "none": [],
     "null": None,
     "other": ["0" * 16],
     "numbers": [1],
+    "both": [NAMED, SECOND],
 }
 
 
@@ -408,35 +413,44 @@ def _listed_rows() -> list[dict[str, Any]]:
     return [*({**page, "label_hmacs": v} for v in LISTS.values()), page]
 
 
+# The lapsed entries a reader holds, with what a document check matches for it: r1 names
+# none and r6 is an earlier build's; r0 names ENTRY and r5 ENTRY and SECOND; r2's null list,
+# r3's other entry and r4's numbers go to no reader with a caller. A request with no caller
+# (None) holds every one.
+HELD = {
+    "holds_none": ((), ["r1", "r6"]),
+    "holds_entry": ((NAMED,), ["r0", "r1", "r6"]),
+    "holds_second": ((SECOND,), ["r1", "r6"]),
+    "holds_both": ((NAMED, SECOND), ["r0", "r1", "r5", "r6"]),
+    "no_caller": (None, [f"r{i}" for i in range(7)]),
+}
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-@pytest.mark.parametrize("unnamed", [False, True])
-@pytest.mark.parametrize("held", [(), (NAMED,)], ids=["holds_none", "holds_entry"])
-async def test_a_document_check_matches_a_page_row_as_its_reader_is_served_it(
-    held: tuple[str, ...], unnamed: bool
-) -> None:
+@pytest.mark.parametrize("held", list(HELD))
+async def test_a_document_check_matches_a_page_row_as_its_reader_is_served_it(held: str) -> None:
     """Fails when the check's statement, for a reader served the counts over the namespace's
     documents who holds `held` of its lapsed entries, matches a page row the reads would
     not serve it whole (`served_counts.listed_served`), or leaves out one they would: a row
-    naming an entry it does not hold, a null list only where the org may hold no labelled
-    row (`unnamed`), and a list not of strings never."""
+    naming an entry it does not hold, of one or two, a null list and a list not of strings
+    for every reader with a caller, and no row for a request with no caller."""
     from server.knowledge.domain.served_counts import listed_served
 
+    entries, expected = HELD[held]
     subjects = _listed_rows()
     rows = await audit_store.list_page(
         ORG,
         scope_where=" AND namespace = {ns:String}",
         scope_params={"ns": HOME},
         document=audit_list._match_of(ORG, [GUESS], (HOME,), [GUESS]),
-        listed_held=frozenset(held),
-        listed_unnamed=unnamed,
+        listed_held=None if entries is None else frozenset(entries),
         limit=10,
         ch=_AuditLog(_stored(subjects)),
     )
-    shown = AuditCounts(documents=True, erasures=unnamed, labels=frozenset(held))
+    labels = None if entries is None else frozenset(entries)
+    shown = AuditCounts(documents=True, erasures=True, labels=labels)
     served = [f"r{i}" for i, subject in enumerate(subjects) if listed_served(subject, shown)]
-    assert sorted(r.request_id for r in rows) == served
-    # r1 names none; r5 is an earlier build's; r0 names ENTRY; r2 is null.
-    assert served == sorted(["r1", "r5", *(["r0"] if held else []), *(["r2"] if unnamed else [])])
+    assert sorted(r.request_id for r in rows) == served == expected
 
 
 @pytest.mark.parametrize("hides", [True, False], ids=["unheld", "every"])
@@ -548,17 +562,20 @@ def test_an_admin_served_every_row_finds_a_retired_copy_in_an_org_that_may_hold_
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("labels", [[NAMED], None], ids=["names_entry", "null"])
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
 def test_a_document_check_matches_no_page_row_naming_an_entry_the_reader_does_not_hold(
-    admin: list, monkeypatch: pytest.MonkeyPatch, copy: str
+    admin: list, monkeypatch: pytest.MonkeyPatch, copy: str, labels: list[str] | None
 ) -> None:
     """An erasure of the namespace takes its removal entries, so a reader that did not hold
-    ENTRY keeps every row of the namespace now. Fails when its check of the served copy's
-    address or of the hidden copy's matches the page row that names ENTRY: it would confirm
-    the guessed address in the world with the hidden copy, and answer both rows' counts.
-    A person's delete, which names its one address, is matched in both worlds."""
+    ENTRY keeps every row of the namespace now, in an org that may hold no labelled row
+    (the unit default). Fails when its check of the served copy's address or of the hidden
+    copy's matches the page row that names ENTRY, or names an unknown set of entries
+    (null): it would confirm the guessed address in the world with the hidden copy, and
+    answer both rows' counts. A person's delete, which names its one address, is matched
+    in both worlds."""
     _scoped(monkeypatch, hides=False)
-    log = _AuditLog(_stored(_named_subjects(copy, [NAMED])))
+    log = _AuditLog(_stored(_named_subjects(copy, labels)))
     RecordingCH(strict=False).on("FROM loom.audit_log", log.run).install(
         monkeypatch, "server.insights.app.audit"
     )
@@ -652,18 +669,73 @@ async def test_a_page_row_naming_an_entry_the_reader_holds_is_answered_as_stored
 
 
 @pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "unlabelled"])
-async def test_a_page_row_whose_entries_went_unread_goes_only_where_no_row_is_labelled(
+async def test_a_page_row_whose_entries_went_unread_goes_to_no_reader_with_a_caller(
     monkeypatch: pytest.MonkeyPatch, labelled: bool
 ) -> None:
-    """A row written while the label state could not be read names no entry (null). Fails
-    when it is answered whole to a reader served every row in an org that may hold a
-    labelled row, or withheld where the org may hold none, as a source op's row is."""
+    """A row written while the label state could not be read names an unknown set of
+    entries (null). An erasure of the namespace takes its removal entries and leaves its
+    audit rows: a reader that did not hold them keeps every row of the namespace now, and
+    where they were the org's only labelled state the org may hold no labelled row
+    (`unlabelled`). Fails when `audit.list` or an erasure export answers that reader the
+    count or hashes of the null row, in either org, or does not answer a row an earlier
+    build wrote, which names no entry and is judged by the label state now, as stored. A
+    request with no caller reads both whole."""
+    from server.erasure.app import handlers
+
     _scoped(monkeypatch, hides=False)
     _labelled(monkeypatch, labelled)
-    rows = _stored(_named_subjects("hidden", None))
+    subjects = [_named_subjects("hidden", None)[0], _page_subjects("hidden")[0]]
+    rows = _stored([*subjects, {"source_uri": DELETED}])
     with acting_as(READER):
         served = await audit_list._caller_rows(ORG, rows)
-    assert (json.loads(served[0].subject) == NAMED_WITHHELD[0]) is labelled
+        _, audited = await handlers._as_answered(ORG, [], _exported(rows))
+    expected = [NAMED_WITHHELD[0], subjects[1], NAMED_WITHHELD[1]]
+    assert [json.loads(r.subject) for r in served] == expected
+    assert [json.loads(str(r["subject"])) for r in audited] == expected
+    assert [r.row_hash for r in served] == ["", rows[1].row_hash, rows[2].row_hash]
+    unasked = await audit_list._caller_rows(ORG, rows)
+    assert [(r.subject, r.row_hash) for r in unasked] == [(r.subject, r.row_hash) for r in rows]
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["person", "listed"])
+async def test_a_page_of_a_persons_deletes_reads_no_label_state(
+    monkeypatch: pytest.MonkeyPatch, listed: bool
+) -> None:
+    """Fails when a page whose only delete rows are a person's deletes, which name one
+    `source_uri` and no count, asks the counts decision for their namespace: with a label
+    state that cannot be read it would mark `audit.list` and an erasure export answered
+    unverified for a row every reader is served. A page that also holds a listed delete
+    reads the state and, failing, marks both."""
+    from server.erasure.app import handlers
+
+    asked: list[object] = []
+
+    async def unread(org: str, targets: Any) -> LabelScope:
+        asked.append(targets)
+        raise namespace_labels.LabelStateUnavailable()
+
+    # The counts decision's scope alone: the page's own label filter is not this case's.
+    monkeypatch.setattr(
+        served_counts,
+        "label_scope",
+        SimpleNamespace(
+            scope=unread,
+            keeps_every_row=label_scope.keeps_every_row,
+            may_hold_labelled_rows=label_scope.may_hold_labelled_rows,
+        ),
+    )
+    subjects = [{"source_uri": DELETED}, *(_page_subjects("hidden")[:1] if listed else [])]
+    rows = _stored(subjects)
+    listing, export = request_work.RequestWork(), request_work.RequestWork()
+    with acting_as(READER):
+        with request_work.bind(listing):
+            served = await audit_list._caller_rows(ORG, rows)
+        with request_work.bind(export):
+            await handlers._as_answered(ORG, [], _exported(rows))
+    assert (served[0].subject, served[0].row_hash) == (rows[0].subject, rows[0].row_hash)
+    assert (len(asked), listing.answered_unverified, export.answered_unverified) == (
+        (2, True, True) if listed else (0, False, False)
+    )
 
 
 OTHER = "ops"

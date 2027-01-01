@@ -419,19 +419,15 @@ def test_a_row_a_request_with_no_caller_wrote_is_served_as_a_row_that_names_no_e
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, event: str, labelled: bool
 ) -> None:
     """Fails when the row of an op a request with no caller sent, whose scope reads no
-    removal, records its entries otherwise than null, serves its counts to a reader with a
-    caller in an org that may hold a labelled row, where no entry it counted under can be
-    judged, or withholds them in an org that may hold none. A request with no caller reads
-    them."""
+    removal, records its entries otherwise than null, or serves its counts to a reader with
+    a caller, in an org that may hold a labelled row or not: the null list names an unknown
+    set of entries, so a row written with auth off stays withheld once auth is on. A
+    request with no caller reads them."""
     _as(monkeypatch, None, writing=True, labelled=labelled)
     stored = _written(event, request, monkeypatch, True)
     assert stored["label_hmacs"] is None
     _as(monkeypatch, "whole", labelled=labelled)
-    served = _read(monkeypatch, event, stored)[0]
-    if labelled:
-        _withheld(event, served)
-    else:
-        assert served == stored
+    _withheld(event, _read(monkeypatch, event, stored)[0])
     _as(monkeypatch, None, labelled=labelled)
     assert _counts(event, _read(monkeypatch, event, stored)[0]) == WHOLE[event][1]
 
@@ -488,10 +484,12 @@ def test_a_row_that_names_no_entry_serves_its_counts_only_where_no_row_is_labell
     monkeypatch: pytest.MonkeyPatch, event: str, labelled: bool, names: str
 ) -> None:
     """Fails when a row that names no removal entry, which a build that did not record
-    them wrote (no key), or this build where the label state could not vouch for them
-    (null), serves its counts to a reader in an org that may hold a labelled row, where no
-    entry it counted under can be judged, or withholds them in an org that holds none. A
-    row that recorded a count null reads null."""
+    them wrote (no key), serves its counts to a reader in an org that may hold a labelled
+    row, where no entry it counted under can be judged, or withholds them in an org that
+    holds none; or when a row this build wrote where the label state could not vouch for
+    them (null) serves them to a reader with a caller in either org: the null list names an
+    unknown set of entries, and an org whose entries an erasure took may hold no labelled
+    row now. A row that recorded a count null reads null."""
     _as(monkeypatch, "whole")
 
     async def possible(org: str) -> bool:
@@ -500,7 +498,7 @@ def test_a_row_that_names_no_entry_serves_its_counts_only_where_no_row_is_labell
     monkeypatch.setattr(label_scope, "_labels_possible", possible)
     stored = EARLIER[event] if names == "no key" else {**EARLIER[event], "label_hmacs": None}
     served, _ = _read(monkeypatch, event, stored)
-    if labelled:
+    if labelled or names == "null":
         _withheld(event, served)
     else:
         assert served == stored
@@ -593,8 +591,7 @@ def test_a_label_state_past_the_bound_names_nothing_a_reader_can_be_judged_on(
 ) -> None:
     """Fails when a namespace with more lapsed removal entries than one row names has its
     row name some of them, which would serve the counts to a reader that holds those and
-    not the rest: it names none (null), which serves them to no reader with a caller in an
-    org that may hold a labelled row."""
+    not the rest: it names none (null), which serves them to no reader with a caller."""
     _lapsed_past_the_bound(monkeypatch, held=True)
     monkeypatch.setattr(auth_context, "current_auth", lambda: CALLER)
 
@@ -611,7 +608,7 @@ def test_an_op_whose_label_scope_cannot_be_read_names_no_entry(
     """Fails when an op whose label scope cannot be read, which answers its caller as one
     whose labels may hide a copy, has its row name entries, or keeps the entries an
     earlier decision of the request named: it names none (null), which serves its counts
-    to no reader with a caller in an org that may hold a labelled row."""
+    to no reader with a caller."""
     _as(monkeypatch, "holds the removal")
 
     async def unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:

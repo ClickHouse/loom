@@ -39242,41 +39242,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1455. **A namespace assignment's retirement rows and retirement records, and a narrowing
       preview's decisions, name nothing a reader's labels may hide** (no migration, no
       setting; one optional output field, `audit.list`'s `documents_withheld`, and one
-      subject key, `label_hmacs`, on two audit rows; `failure_reason.caller_audit_subject`,
-      `audit_repo.list_page`, `served_counts.lapsed_labels`, `decision_narrowing.preview`).
-      Both builds write the `knowledge.delete` row of a retirement page, and the one a
-      released legal hold files, with the count and the keyed hash of each document; N's
-      row also names the keyed hash of each lapsed removal entry of the namespace
-      (`label_hmacs`, null where the label state could not be read). N's `audit.list` and
-      erasure export answer a `knowledge.delete` row that lists its addresses
-      (`address_hmacs`, `address_sha256s`) with `documents` null and neither list,
-      `audit.list` with `row_hash` `''`, to a reader not served the counts over the
-      documents of the row's namespace (`served_counts.audit_counts_shown`) and, of a row
-      that names entries, to one that does not hold every entry named; N's document check
-      matches none of those rows, in the same statement, and answers
+      subject key, `label_hmacs`, on two audit rows;
+      `failure_reason.caller_audit_subject`, `audit_repo.list_page`,
+      `served_counts.lapsed_labels`, `served_counts.served`,
+      `decision_narrowing.preview`). Both builds write the `knowledge.delete` row of a
+      retirement page, and the one a released legal hold files, with the count and the
+      keyed hash of each document; N's row also names the keyed hash of each lapsed
+      removal entry of the namespace (`label_hmacs`, null where the label state could not
+      be read or past 1,000 entries). N's `audit.list` and erasure export answer a
+      `knowledge.delete` row that lists its addresses (`address_hmacs`, `address_sha256s`)
+      with `documents` null and neither list, `audit.list` with `row_hash` `''`, to a
+      reader not served the counts over the documents of the row's namespace
+      (`served_counts.audit_counts_shown`) and, of a row that names entries, to one that
+      does not hold every entry named or, of a null list, to every reader with a caller;
+      N's document check matches none of those rows, in the same statement, and answers
       `documents_withheld: true` where it left out every listed row. N judges a row N-1
       wrote, which names no entry, by the reader's label state alone, whatever source it
-      names, a native one's included. A snapshot's audit tail from N answers every caller
-      without the count and hashes. To an admin whose labels may hide a document of the
-      namespace, or could not be read (`served_counts.counts_whole`), N answers no
-      `retirements` of any source in `knowledge.source.inspect`, and to a caller whose
-      label scope leaves a row of the namespace out, a narrowing preview's `decisions` null.
-      N-1 reads a row with the `label_hmacs` key as any other: it answers every row as
-      stored, the key included, in `audit.list`, an erasure export and a snapshot's tail,
-      matches it in a document check and never sends `documents_withheld`, answers
-      `retirements` to every namespace admin and answers every preview's counts and keys.
-      While both builds serve, the same caller can be answered the rows, the records and a
-      preview's keys from N-1 and none from N, and two snapshots or exports of one
-      namespace, one from each build, can differ in those rows. N's dashboard and CLI read
-      a missing `documents_withheld` as rows not left out, which holds for N-1's answers;
-      an N-1 dashboard or CLI ignores the field and says no deletion was recorded where N
-      left the rows out. A null `decisions` shows the narrowing with no decision line, as a
-      server that sends none. A row N-1 writes after N has started names no entry, and N
-      judges it by the label state alone. Both builds retire, hold and record the same
-      copies, and a rollback needs no step: N-1 reads N's rows with the extra key as above.
-      `tests/unit/test_source_retirement_labels.py`, `tests/unit/test_knowledge_sources.py`
-      and `tests/unit/test_decision_narrowing.py` check N's side; the mixed-version gate
-      does not check this rule.
+      names, a native one's included. N also serves a source op's row whose `label_hmacs`
+      is null to no reader with a caller, where N-1 serves its counts to a reader whose
+      scope keeps every row in an org that may hold no labelled row, so while both builds
+      serve the same caller can be answered those counts from N-1 and not from N. A
+      snapshot's audit tail from N answers every caller without the count and hashes. To
+      an admin whose labels may hide a document of the namespace, or could not be read
+      (`served_counts.counts_whole`), N answers no `retirements` of any source in
+      `knowledge.source.inspect`, and to a caller whose label scope leaves a row of the
+      namespace out, a narrowing preview's `decisions` null. N-1 reads a row with the
+      `label_hmacs` key as any other: it answers every row as stored, the key included, in
+      `audit.list`, an erasure export and a snapshot's tail, matches it in a document
+      check and never sends `documents_withheld`, answers `retirements` to every namespace
+      admin and answers every preview's counts and keys. While both builds serve, the same
+      caller can be answered the rows, the records and a preview's keys from N-1 and none
+      from N, and two snapshots or exports of one namespace, one from each build, can
+      differ in those rows. N's dashboard and CLI read a missing `documents_withheld` as
+      rows not left out, which holds for N-1's answers; an N-1 dashboard or CLI ignores
+      the field and says no deletion was recorded where N left the rows out. A null
+      `decisions` shows the narrowing with no decision line, as a server that sends none.
+      A row N-1 writes after N has started names no entry, and N judges it by the label
+      state alone. Both builds retire, hold and record the same copies, and a rollback
+      needs no step: N-1 reads N's rows with the extra key as above.
+      `tests/unit/test_source_retirement_labels.py`, `tests/unit/test_source_audit_counts.py`,
+      `tests/unit/test_knowledge_sources.py` and `tests/unit/test_decision_narrowing.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

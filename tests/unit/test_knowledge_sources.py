@@ -1894,6 +1894,43 @@ def test_a_native_source_s_retirements_go_to_no_admin_whose_labels_may_hide_a_do
     assert (seen.retirements is None, reads == []) == (hides, hides)
 
 
+@pytest.mark.parametrize("hides", [True, False], ids=["unheld", "every"])
+def test_a_source_that_makes_no_other_count_withholds_its_retirements_by_the_labels(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, hides: bool
+) -> None:
+    """A source run by a worker with no subject takes no retention, stores no copy under
+    its uploads' labels and counts no turn, so inspect makes no other count of it. Fails
+    when inspect answers its retirement records, or reads them, to an admin of the
+    namespace whose labels may hide a document of it: the records alone must ask the
+    counts decision. An admin served every row is answered them."""
+    from server.core import label_scope
+    from server.knowledge.app import served_counts
+    from server.knowledge.domain.source_passes import copies_labelled
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], credential_mode="worker")
+    src = fake.rows[key]
+    assert domain.is_worker_source(src) and not domain.is_assigned(src)
+    assert not (domain.retention_governed(src) or copies_labelled(src) or domain.served(src))
+    reads, admin_of = _retirement_reads(monkeypatch)
+    admin_of[NS] = True
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        unheld = {NS: ("ops#1:everyone",)} if hides else {}
+        return LabelScope(targets=tuple(targets), unheld=unheld)
+
+    # The counts decision's scope alone: the documents' own reads are not this case's.
+    monkeypatch.setattr(
+        served_counts,
+        "label_scope",
+        SimpleNamespace(scope=scope, keeps_every_row=label_scope.keeps_every_row),
+    )
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert (seen.retirements is None, reads == []) == (hides, hides)
+
+
 @pytest.mark.parametrize("platform_admin", [False, True])
 def test_a_mirrored_source_s_retirements_are_shown_to_nobody(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, platform_admin: bool
