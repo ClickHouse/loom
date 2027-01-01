@@ -116,8 +116,6 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
         return select_go(ranked, query, duplicates)
     if root.path.endswith(_SCRIPT):
         return select_script(ranked, query)
-    if hook := select_emitted_hook(ranked, query, duplicates):
-        return hook
     return select_receiver(ranked, query, duplicates)
 
 
@@ -143,6 +141,8 @@ async def place_related(
     query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
+    if ranked[0].path.endswith(".py") and (hook := select_emitted_hook(ranked, query, duplicates)):
+        return _place(st, ranked, query, duplicates, hook, python_parts=True)
     if "@" not in query and (failure := select_failure(ranked, query, duplicates)):
         # A package can also export a function with the package name.
         # "What does pkg use?" refers to the qualifier of pkg.api here.
@@ -151,7 +151,9 @@ async def place_related(
             "it",
             query,
         )
-        return _place(st, ranked, query, duplicates, failure.helpers, entry=failure.entry)
+        return _place(
+            st, ranked, query, duplicates, failure.helpers, entry=failure.entry, python_parts=True
+        )
     selected = _select(ranked, query, duplicates)
     if not selected and "@" in query and ranked[0].path.endswith(".py"):
         selected = await select_decorator(ranked, query, duplicates, verify_factory)
@@ -182,6 +184,7 @@ def _place(
     *,
     priority: tuple[int, ...] = (),
     entry: int | None = None,
+    python_parts: bool = False,
 ) -> list[CodeUnit]:
     from server.code.app.answer_excerpts import asks_for_named_callers
     from server.code.app.search.function_question import asks_for_wrapper
@@ -191,9 +194,7 @@ def _place(
         if asks_for_named_callers(query, name) or asks_for_wrapper(query, name):
             return ranked
     if (
-        not all(
-            _one_definition(ranked[i], duplicates, python_parts=entry is not None) for i in selected
-        )
+        not all(_one_definition(ranked[i], duplicates, python_parts=python_parts) for i in selected)
         or len({u.unit_id for u in ranked}) != len(ranked)
         or any(not ranked[i].unit_id for i in selected)
     ):

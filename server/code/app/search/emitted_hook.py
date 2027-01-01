@@ -8,7 +8,7 @@ from itertools import chain
 
 from server.code.app.search.priors import is_generated_file
 from server.code.app.search.python_bindings import binding_counts
-from server.code.app.search.ranked_python import plain_function, source_lines, top_level_source
+from server.code.app.search.ranked_python import plain_function, production_source, source_lines
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
 from server.code.domain.anchor import bare_name
 from server.code.domain.extract.py_member_reads import _binding_nodes
@@ -174,7 +174,7 @@ def select_emitted_hook(
     if (
         leader.kind != "function"
         or leader.via != "both"
-        or not top_level_source(leader)
+        or not production_source(leader)
         or not source_lines(leader)
         or not (target := _hook(" ".join(query.split()), leader))
     ):
@@ -188,7 +188,7 @@ def select_emitted_hook(
         if u.kind == "function"
         and u.path.rpartition("/")[0] == package
         and call in u.body
-        and top_level_source(u)
+        and production_source(u)
     ]
     if len(candidates) != 1:
         return ()
@@ -211,7 +211,7 @@ def select_emitted_hook(
             entry.path == unit.path
             and entry.via == "both"
             and bare_name(entry.symbol) in {owner, bare_name(leader.symbol)}
-            and top_level_source(entry)
+            and production_source(entry)
             and mention.search("".join(source_lines(entry)))
             and (fn := plain_function(entry, duplicates))
             and mention.search(ast.get_docstring(fn, clean=False) or "")

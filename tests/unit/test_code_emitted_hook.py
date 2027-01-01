@@ -177,7 +177,7 @@ def test_the_front_page_connects_the_hook_to_the_generator_file() -> None:
     assert select_emitted_hook([entry, comment, generator], _QUERY, []) == ()
 
 
-def test_the_generator_cannot_push_its_documentation_off_the_page() -> None:
+async def test_the_generator_cannot_push_its_documentation_off_the_page() -> None:
     entry = _unit("record", "def record():\n    return factory()\n", 1, "src/orbit/api.py")
     public = _unit("orbit", _PUBLIC.replace("record", "orbit"), 1)
     generator = _unit("render", _SOURCE, 20)
@@ -186,7 +186,7 @@ def test_the_generator_cannot_push_its_documentation_off_the_page() -> None:
     state = _SearchState(
         CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
     )
-    assert place_related(state, ranked, _QUERY, []) == ranked
+    assert await place_related(state, ranked, _QUERY, []) == ranked
     assert not state.body_group
     retained = [entry, *others[:2], public, others[2], generator]
     assert select_emitted_hook(retained, _QUERY, []) == (5,)
@@ -216,7 +216,7 @@ def test_a_generated_api_can_identify_a_handwritten_builder() -> None:
     assert select_emitted_hook(generated, _QUERY, []) == ()
 
 
-def test_the_emitted_call_can_follow_a_decorated_setup_on_the_same_page() -> None:
+async def test_the_emitted_call_can_follow_a_decorated_setup_on_the_same_page() -> None:
     from server.code.app.search.function_question import group_subject
 
     lead = _unit("record", _PUBLIC, 1)
@@ -228,7 +228,7 @@ def test_the_emitted_call_can_follow_a_decorated_setup_on_the_same_page() -> Non
         CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
     )
     query = _QUERY.replace("orbit.record()", "@orbit.define() and orbit.record()")
-    result = place_related(state, [lead, other, call], query, [head, tail])
+    result = await place_related(state, [lead, other, call], query, [head, tail])
     assert result == [lead, call, other]
     assert state.body_group == (call.unit_id,)
     assert group_subject(query, result, state.body_group)
