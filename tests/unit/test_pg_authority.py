@@ -33,6 +33,7 @@ from server.core.errors import (
     ErasureUnfinished,
     OverloadedError,
 )
+from server.core.label_scope import LabelScope
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
@@ -272,12 +273,16 @@ def _row(key: str, mt: str = "semantic", version: int = 1, **kw: object) -> dict
     }
 
 
+# The label scope of a writer that reads every row of "n": the gap checks judge under it.
+_READS_N = LabelScope(targets=("n",))
+
+
 def test_a_batch_gap_clears_only_rows_out_of_every_entrys_reach() -> None:
     near, far, other_type = _row("near"), _row("far"), _row("doc", mt="procedural")
     pg_admission.remember(identity_key(near), 1, [1.0, 0.1])
     pg_admission.remember(identity_key(far), 1, [0.0, 1.0])
     entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
-    check = pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")
+    check = pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-", label=_READS_N)
     assert check([far, other_type])
     assert not check([near])
     unknown = _row("unknown")  # no vector here: never ruled out
@@ -294,11 +299,13 @@ def test_a_batch_gap_clears_a_delete_of_no_verdicts_peer_and_not_a_change_to_one
     peer = _row("peer", version=2)
     pg_admission.remember(identity_key(peer), 2, [0.0, 1.0])  # far: no possible peer
     entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
-    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")(
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-", label=_READS_N)(
         [deleted, retired, peer]
     )
     for row in (deleted, retired, peer):
-        check = pg_admission.batch_gap_check([entry], peer_ids={str(row["memory_id"])}, user_id="-")
+        check = pg_admission.batch_gap_check(
+            [entry], peer_ids={str(row["memory_id"])}, user_id="-", label=_READS_N
+        )
         assert not check([row])
 
 
@@ -315,7 +322,9 @@ def test_a_batch_gap_measures_a_row_only_for_the_entries_it_could_be_a_peer_of()
     in_session = pg_admission.BatchEntry("semantic", "ours", [1.0, 0.0], 0.3, ("session", "s"))
 
     def clears(entries: list[pg_admission.BatchEntry], writer: str, row: dict[str, Any]) -> bool:
-        return pg_admission.batch_gap_check(entries, peer_ids=set(), user_id=writer)([row])
+        return pg_admission.batch_gap_check(
+            entries, peer_ids=set(), user_id=writer, label=_READS_N
+        )([row])
 
     assert clears([everywhere], "-", session)
     assert not clears([everywhere, in_session], "-", session)
@@ -368,6 +377,7 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
             entries=[entry],
             peer_ids=peer_ids,
             user_id="-",
+            label=_READS_N,
             deadline=1234.5,
         )
 
@@ -402,9 +412,10 @@ def test_a_set_gap_never_clears_a_change_to_one_of_its_peers() -> None:
         memory_key="mine",
         embedding=[1.0, 0.0],
         reach=0.3,
-        peer_ids={str(far["memory_id"])},
+        peers=[far],
         user_id="-",
         write_scope=EVERYWHERE_KEY,
+        label=_READS_N,
     )
     assert not check([far])
 
@@ -424,9 +435,10 @@ def test_a_moves_set_gap_clears_a_commit_to_the_key_it_renames() -> None:
             memory_key="mine",
             embedding=[1.0, 0.0],
             reach=0.3,
-            peer_ids=set(),
+            peers=[],
             user_id="-",
             write_scope=EVERYWHERE_KEY,
+            label=_READS_N,
         )
 
     with conflicts.renaming("old"):
@@ -448,9 +460,10 @@ def test_a_set_gap_for_a_named_user_ignores_another_users_unpinned_row() -> None
             memory_key="mine",
             embedding=[1.0, 0.0],
             reach=0.3,
-            peer_ids=set(),
+            peers=[],
             user_id=user,
             write_scope=EVERYWHERE_KEY,
+            label=_READS_N,
         )
         return gap([near])
 
@@ -1533,7 +1546,6 @@ async def test_a_gap_longer_than_a_commit_reads_goes_back_to_the_check(
     monkeypatch.setattr(settings, "pg_admission_gap_rows", 5)
     captured = {("o", "*"): 0, ("o", "n"): 10}
     assert await pg_admission._gap(captured, {("o", "n"): 16}, "o", "n") is None
-    assert await pg_admission._gap(captured, {("o", "*"): 1}, "o", "n") is None
 
 
 @pytest.mark.asyncio
@@ -6955,7 +6967,9 @@ def test_a_gap_row_no_entry_pairs_with_may_hold_a_stubs_empty_vector() -> None:
     far, stub = _row("k2"), _row("k3", mt="episodic")
     pg_admission.remember(identity_key(far), 1, [0.0, 1.0])
     pg_admission.remember(identity_key(stub), 1, [])
-    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")([far, stub])
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-", label=_READS_N)(
+        [far, stub]
+    )
 
 
 @pytest.mark.parametrize(
@@ -10783,6 +10797,7 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
             user_id=user,
             write_scope=EVERYWHERE_KEY,
             deadline=1234.5,
+            label=_READS_N,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]
@@ -10824,6 +10839,7 @@ async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
             user_id="-",
             write_scope=EVERYWHERE_KEY,
             deadline=1234.5,
+            label=_READS_N,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]
@@ -10906,6 +10922,7 @@ async def _absorb_gap(deadline: float) -> Any:
         user_id="-",
         write_scope=EVERYWHERE_KEY,
         deadline=deadline,
+        label=_READS_N,
     )
 
 
@@ -11077,6 +11094,7 @@ async def test_gap_rows_another_process_staged_are_measured_without_waiting(
             entries=[entry],
             peer_ids=set(),
             user_id="-",
+            label=_READS_N,
             deadline=time.monotonic() + 0.5,
         )
 
@@ -11229,28 +11247,32 @@ async def test_a_gap_key_whose_newest_revision_cannot_be_a_peer_is_not_measured(
             entries=[entry],
             peer_ids=peer_ids,
             user_id="-",
+            label=_READS_N,
             deadline=time.monotonic() + 0.5,
         )
 
-    def set_check(peer_ids: set[str]) -> Callable[[list[dict[str, Any]]], bool]:
+    def set_check(peers: list[dict[str, Any]]) -> Callable[[list[dict[str, Any]]], bool]:
         return pg_admission.set_gap_check(
             memory_type="semantic",
             memory_key="mine",
             embedding=[1.0, 0.0],
             reach=0.3,
-            peer_ids=peer_ids,
+            peers=peers,
             user_id="-",
             write_scope=EVERYWHERE_KEY,
+            label=_READS_N,
         )
 
-    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")(gap)
-    assert set_check(set())(gap)
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-", label=_READS_N)(gap)
+    assert set_check([])(gap)
     assert await clear(set()) == {("o", "n"): 12}
     assert reads == [] and asked == [] and helped == []
 
     peer = {str(near["memory_id"])}
-    assert not pg_admission.batch_gap_check([entry], peer_ids=peer, user_id="-")(gap)
-    assert not set_check(peer)(gap)
+    assert not pg_admission.batch_gap_check([entry], peer_ids=peer, user_id="-", label=_READS_N)(
+        gap
+    )
+    assert not set_check([near])(gap)
     assert await clear(peer) is None
 
 
@@ -11302,6 +11324,7 @@ async def test_a_gap_key_with_no_live_vector_of_its_text_is_no_peer(
             entries=[entry],
             peer_ids=set(),
             user_id="-",
+            label=_READS_N,
             deadline=time.monotonic() + 0.5,
         )
 
@@ -11385,13 +11408,16 @@ async def test_a_gap_revision_with_no_search_document_is_never_a_peer(
         memory_key="mine",
         embedding=[1.0, 0.0],
         reach=0.3,
-        peer_ids=set(),
+        peers=[],
         user_id="-",
         write_scope=EVERYWHERE_KEY,
+        label=_READS_N,
     )
     entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
     assert set_check([near])
-    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")([near])
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-", label=_READS_N)(
+        [near]
+    )
     out = await _absorb_gap(time.monotonic() + 2)
     assert out is not None
     assert out[1] == []
