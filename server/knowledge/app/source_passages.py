@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 
-from server.core.diagnostics import private_work
+from server.auth.fail_closed import private_answer
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import knowledge_search
 from server.knowledge.app.knowledge_search import CheckedSearch, SearchRequest
@@ -111,12 +110,12 @@ class CheckedPassages:
 
     async def ordinary(self) -> list[_SearchHit]:
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 return await self._fallback()
 
     async def current(self) -> list[_SearchHit]:
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 if self._failed:
                     raise LostCorpus()
                 if self._ordinary_mode:
@@ -155,7 +154,7 @@ async def collect(
     request = replace(request, input=request.input.model_copy(deep=True), document_fields=False)
     agent = request_rule_agent(agent)
     top_k = request.input.top_k
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         first = await knowledge_search.run_checked_search(request, plan)
         wide = None
 

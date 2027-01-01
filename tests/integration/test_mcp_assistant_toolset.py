@@ -367,6 +367,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
         assert [(n["kind"], n["cause"]) for n in totals["not_listed"]] == [
             ("entity_suggestion", "role"),
             ("stale_term", "role"),
+            ("skill_evidence_changed", "role"),
             ("report", "role"),
             ("answer_report", "role"),
             ("decision_orphaned", "role"),

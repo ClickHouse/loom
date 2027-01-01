@@ -11,6 +11,10 @@ const STALE: Record<string, { label: string; means: string }> = {
     means:
       "A draft names evidence that no longer exists, so it cannot be published. Save it again without that evidence.",
   },
+  published_evidence_changed: {
+    label: "Published evidence changed",
+    means: "The published revision cites evidence that has changed or is gone. Revise or archive this skill.",
+  },
   unknown_operation: {
     label: "Names an unknown operation",
     means: "The published revision names an operation this server does not serve.",

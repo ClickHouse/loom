@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import ch_params, mode_steps, pg
-from server.core.ch import mutate_org
+from server.core.ch import mutate_org, uncounted_in_request
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.corrections import RESUMED_PLAN_STATES, CorrectionPage
 from server.knowledge.store import pg_corrections
@@ -157,19 +157,27 @@ async def list_corrections(
     or are not, `report_id` the ones opened on that report, and `after` the ones below
     that `(updated_at, correction_id)`. One statement over the namespace's key range, so
     the page names no `resume`; under the Postgres authority a walk of at most the scan
-    cap's rows may (`pg_corrections.list_corrections`)."""
+    cap's rows may (`pg_corrections.list_corrections`).
+
+    A page of one opener's corrections is private work (`ch.uncounted_in_request`):
+    `opened_by` is no part of the sort key, so the statement reads every correction of the
+    namespace's range, and its rows and bytes would tell in `Server-Timing` and the ledger
+    row how many corrections other people opened. Under the Postgres authority, whose page
+    walks the opener's index, it is private too, so no plan Postgres picks shows there.
+    The block holds the read alone, no check of a caller."""
     if pg.enabled():
-        return await pg_corrections.list_corrections(
-            org,
-            namespace,
-            limit=limit,
-            opener=opener,
-            states=states,
-            plan_states=plan_states,
-            interrupted=interrupted,
-            report_id=report_id,
-            after=after,
-        )
+        with uncounted_in_request(opener is not None):
+            return await pg_corrections.list_corrections(
+                org,
+                namespace,
+                limit=limit,
+                opener=opener,
+                states=states,
+                plan_states=plan_states,
+                interrupted=interrupted,
+                report_id=report_id,
+                after=after,
+            )
     where = ["org = {org:String}", "namespace = {ns:String}"]
     params: dict[str, Any] = {"org": org, "ns": namespace, "n": int(limit)}
     if opener is not None:
@@ -190,12 +198,13 @@ async def list_corrections(
     if after is not None:
         where.append("(updated_at, correction_id) < ({at:DateTime64(3)}, {id:String})")
         params["at"], params["id"] = after
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT {', '.join(LIST_COLUMNS)}, {INTERRUPTED} AS interrupted"
-        f" FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
-        " ORDER BY updated_at DESC, correction_id DESC LIMIT {n:UInt32}" + _SEQUENTIAL,
-        params=params,
-    )
+    with uncounted_in_request(opener is not None):
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {', '.join(LIST_COLUMNS)}, {INTERRUPTED} AS interrupted"
+            f" FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
+            " ORDER BY updated_at DESC, correction_id DESC LIMIT {n:UInt32}" + _SEQUENTIAL,
+            params=params,
+        )
     return CorrectionPage([dict(r) for r in rows])
 
 
@@ -212,11 +221,14 @@ async def waiting_corrections(
     in one of `RESUMED_PLAN_STATES`. Each row holds `interrupted` and `total`, the count
     of every correction that waits, so one row answers the count. `opened_by` keeps one
     opener's corrections. One statement over the namespace's key range, with no JSON
-    column and no scan cap."""
+    column and no scan cap. With `opened_by` it is private work, as a page of one
+    opener's corrections is (`list_corrections`); under the Postgres authority, too, the
+    statement reads the waiting index of the whole namespace."""
     if pg.enabled():
-        return await pg_corrections.waiting_corrections(
-            org, namespace, opened_by=opened_by, limit=limit
-        )
+        with uncounted_in_request(opened_by is not None):
+            return await pg_corrections.waiting_corrections(
+                org, namespace, opened_by=opened_by, limit=limit
+            )
     where = ["org = {org:String}", "namespace = {ns:String}"]
     params: dict[str, Any] = {
         "org": org,
@@ -228,13 +240,14 @@ async def waiting_corrections(
         where.append("opened_by = {actor:String}")
         params["actor"] = opened_by
     where.append(f"({INTERRUPTED} OR plan_state IN {{waiting:Array(String)}})")
-    rows = await (ch or _default_client()).query_all(
-        "SELECT correction_id, plan_state, plan_items, applied_items, updated_at,"
-        f" {INTERRUPTED} AS interrupted, count() OVER () AS total"
-        f" FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
-        " ORDER BY updated_at ASC, correction_id ASC LIMIT {n:UInt32}" + _SEQUENTIAL,
-        params=params,
-    )
+    with uncounted_in_request(opened_by is not None):
+        rows = await (ch or _default_client()).query_all(
+            "SELECT correction_id, plan_state, plan_items, applied_items, updated_at,"
+            f" {INTERRUPTED} AS interrupted, count() OVER () AS total"
+            f" FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
+            " ORDER BY updated_at ASC, correction_id ASC LIMIT {n:UInt32}" + _SEQUENTIAL,
+            params=params,
+        )
     return [dict(r) for r in rows]
 
 

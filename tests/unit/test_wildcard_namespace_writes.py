@@ -448,7 +448,9 @@ def test_a_revision_through_the_shared_by_id_writer_of_a_row_under_star_is_refus
     ch = RecordingCH().install(monkeypatch, "server.memory.app.update")
     inp = MemoryUpdateByIdInput(org="o", memory_id="m", tags=["t"])
     with pytest.raises(ValidationError, match="names every namespace"):
-        asyncio.run(revise_fetched_row(inp, _row("*"), op="memory.apply_everywhere"))
+        asyncio.run(
+            revise_fetched_row(inp, _row("*"), op="memory.apply_everywhere", labelled=False)
+        )
     assert ch.calls == []
 
 

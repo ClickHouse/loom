@@ -15,7 +15,6 @@ import json
 import logging
 import os
 import ssl
-import subprocess
 import sys
 import tempfile
 import threading
@@ -48,6 +47,7 @@ from server.settings.catalog import (
     LOCAL_RERANK_MODELS,
     fastembed_installed,
 )
+from tests._inner_run import run_inner
 from tests.unit.clock_fake import ManualClock
 from tests.unit.no_egress import no_sockets
 from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
@@ -767,14 +767,8 @@ def test_the_fetch_command_writes_the_line_to_stderr_and_exits_1(tmp_path: Path)
     }
     if sys.platform == "win32":
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]  # Python does not start without it
-    done = subprocess.run(
-        [sys.executable, "-c", _FETCH_COMMAND, "fetch", "bge-small"],
-        env=env,
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
+    done = run_inner(
+        [sys.executable, "-c", _FETCH_COMMAND, "fetch", "bge-small"], env=env, cwd=tmp_path
     )
     where = models / "bge-small" / PINNED["bge-small"].revision
     assert done.returncode == 1, done.stderr

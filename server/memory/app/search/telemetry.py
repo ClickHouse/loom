@@ -18,13 +18,18 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.app import after_write, private_notes
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
-from server.memory.domain.search_types import hit_row
+from server.memory.domain.search_types import hit_row, is_shared_row, trace_row
+from server.memory.store.rows import IdentityKey
 
 if TYPE_CHECKING:
     from server.memory.app.recall_credit import CreditDecision
     from server.memory.app.search.clock import StageClock
 
 log = logging.getLogger(__package__)
+
+# The key of a current-state hit: the prefix, then the key of the row it quotes
+# (`retrieval.derived.fetch_current_state_observation`, `key_holders.OBSERVATION_PREFIX`).
+_OBSERVATION_PREFIX = "observation:"
 
 # Fields that are already their own trace columns, or are the query itself.
 _SHAPE_EXCLUDE = frozenset({"query", "org", "namespace", "agent", "run_id"})
@@ -94,6 +99,10 @@ def _build_trace_row(
         "source_class": str(getattr(input, "_query_class", "") or "asserted"),
         "returned_keys": [h.memory_key for h in hits],
         "returned_scores": [float(getattr(h, "rank_score", 0.0)) for h in hits],
+        # The row each key came from, so a later read judges the key by that row, where a
+        # labelled reader is served no hit that names none (`key_holders.trace_hits_read`).
+        # A current-state hit's id is filled in before the insert (`_name_current_state`).
+        "returned_rows": [trace_row(h, input.namespace) for h in hits],
         "top_k": int(input.top_k),
         "result_count": len(hits),
         "abstain": 1 if getattr(output, "abstain", False) else 0,
@@ -236,6 +245,58 @@ def _schedule_exposure(input: MemorySearchInput, hits: list[Any]) -> None:
         log.warning("exposure-ledger schedule failed (non-fatal): %s", e)
 
 
+def _current_state_rows(input: MemorySearchInput, output: Any) -> dict[int, IdentityKey]:
+    """By its place among the trace row's keys, the identity (org, namespace, agent,
+    user_id, session_id, memory_key) of the row each current-state hit quotes, for the hits
+    whose row the search's head read named no id: the leg reads `loom.memory_embeddings`,
+    which holds none, and keeps the row's identity and the namespace it is stored in
+    (`_row_identity`, `_row_namespace`), and the wire hit names the row's key as the one
+    key it quotes (`derived_from`, `assemble._summary_hit_to_wire`). A hit missing any of
+    them is left out and stays unnamed."""
+    hits = private_notes.team_rows(getattr(output, "results", None) or (), input.namespace)
+    out: dict[int, IdentityKey] = {}
+    for i, h in enumerate(hits):
+        who = getattr(h, "_row_identity", None)
+        quoted = tuple(getattr(h, "derived_from", None) or ())
+        if (
+            not str(h.memory_key).startswith(_OBSERVATION_PREFIX)
+            or str(getattr(h, "_memory_id", None) or "")
+            or who is None
+            or len(who) != 3
+            or len(quoted) != 1
+            or is_shared_row(h)
+        ):
+            continue
+        agent, user_id, session_id = (str(v) for v in who)
+        stored = hit_row(h, input.namespace)[0]
+        out[i] = (input.org, stored, agent, user_id, session_id, str(quoted[0]))
+    return out
+
+
+async def _name_current_state(row: dict[str, Any], quoted: dict[int, IdentityKey]) -> None:
+    """Fill the `returned_rows` place of each current-state hit in `quoted` with the
+    namespace and memory id of the live head of the row it quotes, its id alone read by
+    identity in one statement for every such hit of the search
+    (`reads.live_ids_by_identity_keys`, whatever the request may read: the trace names
+    rows, and each read of it judges them). It runs after the answer, before the trace
+    row's insert. A hit whose live head is not found, or a read that fails, leaves the
+    place unnamed, which a read of the trace then judges as such."""
+    if not quoted:
+        return
+    from server.memory.store.reads import live_ids_by_identity_keys
+
+    try:
+        ids = await live_ids_by_identity_keys(sorted(set(quoted.values())))
+    except Exception as e:  # noqa: BLE001 — a ledger row, never the answer: the hit stays unnamed
+        log.warning("search trace: current-state heads unread (non-fatal): %s", e)
+        return
+    rows = list(row["returned_rows"])
+    for i, key in quoted.items():
+        if memory_id := ids.get(key, ""):
+            rows[i] = (key[1], memory_id)
+    row["returned_rows"] = rows
+
+
 def _schedule_trace_log(
     input: MemorySearchInput,
     output: Any,
@@ -250,10 +311,11 @@ def _schedule_trace_log(
     from server.settings import settings as _s
 
     writes: list[tuple[str, dict[str, Any]]] = []
+    quoted: dict[int, IdentityKey] = {}
     if _s.search_trace_log_enabled:
-        writes.append(
-            ("loom.search_trace_log", _build_trace_row(input, output, embedder, latency_ms))
-        )
+        trace = _build_trace_row(input, output, embedder, latency_ms)
+        quoted = _current_state_rows(input, output)
+        writes.append(("loom.search_trace_log", trace))
     if _s.memory_query_nodes_enabled:
         node = _build_query_node_row(input, output, embedder, query_vec)
         if node is not None:
@@ -262,6 +324,8 @@ def _schedule_trace_log(
         return
 
     async def _bg() -> None:
+        if quoted:
+            await _name_current_state(writes[0][1], quoted)
         for table, row in writes:
             try:
                 await get_client().insert(

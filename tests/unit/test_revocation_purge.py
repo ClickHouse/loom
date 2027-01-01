@@ -16,10 +16,15 @@ from typing import Any
 import pytest
 
 from server.auth import context as auth_context
+from server.auth import reach
+from server.auth.jwt import AuthInfo
 from server.core import ch, pg
 from server.core.datetimes import UNIX_EPOCH
 from server.core.principals import actor_for
+from server.erasure.app import handlers as erasure_handlers
 from server.erasure.app import receipt_markers
+from server.insights.app import audit as audit_app
+from server.insights.store.audit import AuditRow
 from server.knowledge.app import catalog, document_removals, mirrors
 from server.knowledge.app import revocation_purge as rp
 from server.knowledge.app.removal_audit import address_sha256
@@ -38,6 +43,7 @@ from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.revocation_queue import PendingPage, Revocation
 from server.knowledge.workers import source_governance as governance
 from server.observability import metrics_gauges
+from server.operations.base import Role
 from server.settings import settings
 
 ORG, NS, MIRROR = "acme", "eng", "eng-mirror"
@@ -1696,3 +1702,151 @@ async def test_copies_a_removal_with_its_documents_removed_are_purged_on_its_rec
     assert {r.state for r in world.records.values()} == {"purged"}
     assert "pass-removal" not in {r.pass_id for r in world.records.values()}
     assert len(world.receipts()) == 1
+
+
+def _principal(role: Role) -> AuthInfo:
+    return AuthInfo(
+        subject=f"{role.name.lower()}@example.com",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(role,),
+        is_service_account=False,
+    )
+
+
+# Who reads the audit log: a viewer of the namespace, an admin of it, and a caller with no
+# principal (auth off).
+READERS: dict[str, AuthInfo | None] = {
+    "viewer": _principal(Role.VIEWER),
+    "admin": _principal(Role.ADMIN),
+    "auth off": None,
+}
+
+
+async def _filed_and_served(
+    monkeypatch: pytest.MonkeyPatch, *, hidden: bool
+) -> tuple[dict[str, Any], dict[str, tuple[dict[str, Any], str]]]:
+    """The receipt a worker source's purge files, then its subject and `row_hash` as
+    `audit.list` serves the row to each of `READERS`. The source's copies are at its
+    namespace and, with `hidden`, at the namespace's mirror too, whose copy each reader
+    reads through its own access list: one a reader may not be served, and a hold defers
+    it."""
+    world = World(monkeypatch)
+    world.homes = (NS, MIRROR)
+    await _queued(world, "drive/a")
+    if hidden:
+        world.copies[MIRROR] = ["drive/m"]
+        world.held = {"drive/m"}
+    await rp.run_leg(stop_at=1000.0)
+    (filed,) = world.receipts()
+    row = AuditRow(
+        ts=datetime(2026, 4, 1, 9, 20),
+        event_type=removals.COPIES_PURGED,
+        org=ORG,
+        namespace=NS,
+        actor=rp.REVOCATION_ACTOR,
+        subject=json.dumps(filed, sort_keys=True),
+        request_id="r-1",
+        row_hash="a" * 64,
+    )
+
+    async def none_read(*_: Any, **__: Any) -> frozenset[str]:
+        return frozenset()
+
+    async def administered(*_: Any, **__: Any) -> set[str]:
+        # The namespace's admin alone administers it.
+        return {NS} if auth_context.current_auth() is READERS["admin"] else set()
+
+    monkeypatch.setattr(audit_app, "readable_names", none_read)
+    monkeypatch.setattr(audit_app, "listed_namespaces", none_read)
+    monkeypatch.setattr(audit_app, "administered_namespaces", administered)
+    served: dict[str, tuple[dict[str, Any], str]] = {}
+    for reader, auth in READERS.items():
+        auth_context.set_current_auth(auth)
+        try:
+            [answered] = await audit_app._answered(ORG, [row], notes=False)
+        finally:
+            auth_context.set_current_auth(None)
+        served[reader] = (json.loads(answered.subject), answered.row_hash)
+    return filed, served
+
+
+async def test_a_principal_reads_the_receipt_the_same_with_and_without_a_copy_they_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `audit.list` serves a caller with a principal, a viewer or an admin of
+    the namespace, a count of the receipt or a hold it names that a copy they cannot read
+    moves, or the stored `row_hash` beside the cut subject, from which the small counts
+    could be guessed: the purge counts the source's copies at every home, its namespace's
+    mirror among them. The receipt is filed whole, a compliance record, and a caller with
+    no principal, from whom no copy is hidden, reads it so with its hash."""
+    plain_filed, plain = await _filed_and_served(monkeypatch, hidden=False)
+    filed, served = await _filed_and_served(monkeypatch, hidden=True)
+    assert (plain_filed["removed"], plain_filed["purged"], plain_filed["deferred"]) == (1, 1, 0)
+    assert (filed["removed"], filed["purged"], filed["deferred"]) == (2, 1, 1)
+    assert filed["hold_ids"] == [HOLD]
+    assert served["auth off"] == (filed, "a" * 64)
+    kept = ("source", "source_id", "kind", "cause", "mechanism", "done_at", "late")
+    for reader in ("viewer", "admin"):
+        subject, row_hash = served[reader]
+        assert (subject, row_hash) == plain[reader], reader
+        assert row_hash == ""
+        assert (subject["removed"], subject["purged"], subject["deferred"]) == (None, None, None)
+        assert "hold_ids" not in subject
+        assert {k: subject[k] for k in kept} == {k: filed[k] for k in kept}
+
+
+async def test_an_erasure_export_narrowed_to_an_audience_reads_the_counts_as_a_principal_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `erasure.export` serves a source purge's counts or the holds it names, or
+    an erasure's residue count, to a read narrowed to an audience with auth off: the
+    audience may not read every copy they count, so the read is answered as a caller with a
+    principal is. The same export for the caller alone serves them as stored."""
+    receipt = removals.receipt_subject(
+        source="drive",
+        source_id="s-1",
+        kind="gdrive",
+        cause="credential_revoked",
+        mechanism="revocation",
+        removed=2,
+        deferred=1,
+        done_at="2026-04-01T09:40:00+00:00",
+        purged=1,
+        hold_ids=(HOLD,),
+    )
+    abandoned = {
+        "erasure_id": "e1",
+        "last_error": "max_attempts (5) exceeded",
+        "residue_count": 4,
+        "completed_steps": ["a"],
+    }
+    rows: list[dict[str, object]] = [
+        {"event_type": event, "namespace": NS, "subject": json.dumps(subject, sort_keys=True)}
+        for event, subject in ((removals.COPIES_PURGED, receipt), ("erasure.abandoned", abandoned))
+    ]
+
+    async def none_read(*_: Any, **__: Any) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(erasure_handlers, "readable_names", none_read)
+    monkeypatch.setattr(erasure_handlers, "listed_namespaces", none_read)
+    monkeypatch.setattr(erasure_handlers, "administered_namespaces", none_read)
+    audience = reach.Audience("group", name="g", sent="group:g")
+
+    async def exported(auth: AuthInfo | None, *, narrowed: bool) -> list[dict[str, Any]]:
+        bound = reach.bound(reach.Reach(org=ORG, audience=audience))
+        auth_context.set_current_auth(auth)
+        try:
+            with bound if narrowed else contextlib.nullcontext():
+                _, audited = await erasure_handlers._as_answered(ORG, [], rows)
+        finally:
+            auth_context.set_current_auth(None)
+        return [json.loads(str(r["subject"])) for r in audited]
+
+    alone = await exported(None, narrowed=False)
+    narrowed = await exported(None, narrowed=True)
+    assert alone[0] == receipt and alone[1]["residue_count"] == 4
+    assert narrowed == await exported(READERS["viewer"], narrowed=False)
+    assert narrowed[0] == removals.uncounted_receipt(receipt)
+    assert narrowed[1] != alone[1]

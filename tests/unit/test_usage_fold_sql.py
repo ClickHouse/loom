@@ -3,6 +3,7 @@ page through ties, resume across leaders and fold retractions into the reinforce
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,8 +37,7 @@ async def _memory(kept: KeptCH, *rows: tuple[str, str, str, str]) -> None:
 async def _reinforced(kept: KeptCH) -> dict[tuple[str, str, str], int]:
     """The folded reinforcement_count of each (org, namespace, key)."""
     rows = await kept.query_all(
-        "SELECT org, namespace, memory_key, reinforcement_count "
-        "FROM loom.memory_reinforcement FINAL"
+        "SELECT org, namespace, memory_key, reinforcement_count FROM loom.memory_folds FINAL"
     )
     return {
         (r["org"], r["namespace"], r["memory_key"]): int(r["reinforcement_count"]) for r in rows
@@ -113,7 +113,7 @@ def fold_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ddl("memory"),
         ddl("memory_usage_totals"),
         *EVENTS,
-        ddl("memory_reinforcement"),
+        ddl("memory_folds"),
     )
     yield kept
     usage_fold.reset_watermark()
@@ -157,6 +157,29 @@ async def test_late_same_second_totals_are_folded_on_the_next_pass(fold_db: Kept
     assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 4
     await usage_fold.run_pass(ch=kept)  # Absolute targets never double-count.
     assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 4
+
+
+async def test_a_labelled_memorys_credit_folds_only_under_the_namespace_it_is_stored_in(
+    fold_db: KeptCH,
+) -> None:
+    """The fold finds a memory by the org, namespace and id its row is stored under: a
+    labelled row's credit recorded under the derived shadow it is stored in folds into
+    it, and one recorded under the namespace it was labelled from finds no memory there
+    and is skipped."""
+    from server.core.naming import shadow_of
+
+    kept, shadow = fold_db, shadow_of("a")
+    await _memory(kept, ("o", shadow, "k", MID))
+    await _usage(kept, evidence=1)
+    skipped = await usage_fold.run_pass(ch=kept)
+    assert (skipped.folded, skipped.skipped_no_memory) == (0, 1)
+    assert await _reinforced(kept) == {}
+
+    await _usage(kept, evidence=1, namespace=shadow)
+    usage_fold.reset_watermark()
+    folded = await usage_fold.run_pass(ch=kept)
+    assert folded.folded == 1
+    assert await _reinforced(kept) == {("o", shadow, "k"): 1 + 1}
 
 
 @pytest.mark.parametrize("handover", [False, True], ids=["one-pass", "handover-between-batches"])
@@ -203,7 +226,7 @@ async def _supervised_fold(kept: KeptCH, cfg: Any = None) -> Any:
     try:
         result = await usage_fold.run_pass(ch=kept, cfg=cfg)
         supervisor._record_status_row(
-            "usage_fold", started=started, success=True, partial=ctx, state=state
+            "usage_fold", started=started, success=True, partial=ctx, state=state, next_wait=60.0
         )
         await status_store.flush()
         return result
@@ -294,16 +317,14 @@ async def test_a_cold_start_folds_a_retraction_the_last_leader_had_not_reached(
     status_store.reset_for_tests(client=kept)
     try:
         assert (await _supervised_fold(kept)).folded == 1
-        boosted = await kept.query_all(
-            "SELECT reinforcement_count FROM loom.memory_reinforcement FINAL"
-        )
+        boosted = await kept.query_all("SELECT reinforcement_count FROM loom.memory_folds FINAL")
         assert [int(r["reinforcement_count"]) for r in boosted] != [1]
         await _used(kept, MID, -1, SEEN + timedelta(days=1))
         await _usage(kept, mid=MID2, evidence=1, at=SEEN + timedelta(days=2))
         usage_fold.reset_watermark()  # The fold's leader moves to a new process.
         await _supervised_fold(kept)
         rows = await kept.query_all(
-            "SELECT memory_key, reinforcement_count FROM loom.memory_reinforcement FINAL"
+            "SELECT memory_key, reinforcement_count FROM loom.memory_folds FINAL"
         )
         assert {r["memory_key"]: int(r["reinforcement_count"]) for r in rows} == {
             "k1": 1,
@@ -325,9 +346,7 @@ async def test_a_full_retraction_still_folds_after_the_totals_merge(fold_db: Kep
     await _memory(kept, ("o", "a", "k1", MID))
     await _used(kept, MID, 1, SEEN)
     await usage_fold.run_pass(ch=kept)
-    boosted = await kept.query_all(
-        "SELECT reinforcement_count FROM loom.memory_reinforcement FINAL"
-    )
+    boosted = await kept.query_all("SELECT reinforcement_count FROM loom.memory_folds FINAL")
     assert [int(r["reinforcement_count"]) for r in boosted] != [1]
     retracted = SEEN + timedelta(days=1)
     await _used(kept, MID, -1, retracted)
@@ -340,7 +359,7 @@ async def test_a_full_retraction_still_folds_after_the_totals_merge(fold_db: Kep
         (0, retracted.replace(tzinfo=None))
     ]
     await usage_fold.run_pass(ch=kept)
-    rows = await kept.query_all("SELECT reinforcement_count FROM loom.memory_reinforcement FINAL")
+    rows = await kept.query_all("SELECT reinforcement_count FROM loom.memory_folds FINAL")
     assert [int(r["reinforcement_count"]) for r in rows] == [1]
 
 
@@ -425,10 +444,11 @@ async def test_the_bounded_read_uses_the_projection_and_the_key(fold_db: KeptCH)
         for r in await kept.query_all(f"EXPLAIN indexes = 1 {usage_fold.TOTALS_STATEMENT}", params)
     )
     assert "Condition: ((org, namespace, memory_id) in" in text
-    granules = [
-        line.split("Granules:")[1].strip() for line in text.splitlines() if "Granules:" in line
-    ]
-    selected, total = (int(n) for n in granules[-1].split("/"))
+    # The key's own step: a skip index's step after it reports granules too.
+    key_step = re.split(r"(?m)PrimaryKey *$", text)[-1]
+    granules = re.search(r"Granules: (\d+)/(\d+)", key_step)
+    assert granules is not None, text
+    selected, total = map(int, granules.groups())
     assert selected < total
     assert len(await kept.query_all(usage_fold.TOTALS_STATEMENT, params)) == lim
     # Without the projection the pick reads all 200,000 rows; with it, about a granule.

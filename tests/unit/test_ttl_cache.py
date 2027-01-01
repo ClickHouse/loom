@@ -509,6 +509,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/auth/keyring.py::_hmac_usable": "none: the signing secret a setting holds",
     "server/auth/keyring.py::_key_id": "none: a signing key's public PEM",
     "server/auth/keyring.py::_pem_root": "none: the signing secret a setting holds",
+    "server/cli/_client.py::_opener": "none: whether a request skips the proxy",
     "server/clients/bedrock.py::_connection": "none: a region a setting names",
     "server/clients/github_issues.py::_exist_query": (
         "none: a count of issues, at most `EXIST_BATCH`"
@@ -527,6 +528,7 @@ UNTIMED_MEMOS: dict[str, str] = {
         "none: a grammar and a query pattern the code names"
     ),
     "server/code/domain/index/repos.py::_credential_in_remote": "none: a setting's value",
+    "server/core/ch_names.py::table_pattern": "none: database names and schema table names",
     "server/core/ch_names.py::_tokens": "none: the database names the settings give",
     "server/core/credential_fields.py::_fields": "none: a model class",
     "server/core/credential_fields.py::carries_credential": "none: a model class",
@@ -534,7 +536,6 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/governance_journal.py::_ch_target": "none: a statement, values bound apart",
     "server/core/governance_journal.py::_pg_targets": "none: a statement, values bound apart",
     "server/core/object_store.py::_client_for": "none: an endpoint and timeouts the settings give",
-    "server/core/pg_mirrors.py::_table_pattern": "none: a table the code names and a database",
     "server/core/secrets_at_rest.py::_fernet": "none: a purpose the code names and a root secret",
     "server/core/secrets_at_rest.py::_mac_key": "none: a purpose the code names and a root secret",
     "server/core/vectors/code_tables.py::_parse": "none: a setting's value",

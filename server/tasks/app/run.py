@@ -20,7 +20,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -55,10 +55,12 @@ from server.memory.app import (
     run_retention,
 )
 from server.memory.app.labels import NO_LINE, Line, WriteContext, line_label, one_call
+from server.memory.app.search import pg_validation
 from server.memory.domain import labels
 from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
+from server.memory.domain.search_types import TraceHit
 from server.memory.domain.trust import subject_of
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -164,6 +166,10 @@ _KEY_FIELDS: Final = ("memories_used", "memories_misled", "memories_likely_used"
 # be taken back.
 # not a setting: only a store that is down takes longer
 _PRIVATE_WRITE_S: Final = 5.0
+# How long before a run's start the trace log is read for the run's searches: the servers
+# that stamp a run's start and a search's time each read their own clock.
+# not a setting: a bound on the clock skew between servers, not a policy
+_TRACE_CLOCK_MARGIN: Final = timedelta(seconds=60)
 # The metadata key that says who ends a run with a coding plugin's `environment`
 # (`_hook_began`): true, its agent, which began it over MCP; false, written once a begin is
 # sent again on it, the plugin, whose hook began it over HTTP.
@@ -501,28 +507,62 @@ def _merge_recalled(existing: Any, incoming: Any, cap: int = 500) -> list[str]:
     return out
 
 
-async def _recalled_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str] | None:
-    """Distinct keys memory.search returned under the run; None when the
-    trace log is off (absence of telemetry is not zero recalls)."""
+async def _recalled(
+    ch: Any, org: str, ns: str, run: RunLedgerRow, *, also: Collection[str] | None = None
+) -> tuple[list[str] | None, set[str]]:
+    """The keys memory.search returned under `run` of which the caller is served a hit
+    (`_served_hits`), at most `DERIVED_LIMIT`, None when the trace log is off (absence
+    of telemetry is not zero recalls); and those of `also`, the recalled keys the run's row
+    stores (run.get's), served, each judged as a hit that names no row, with the first page
+    of the trace's hits, or alone when the log is off, empty or not, as an empty list and
+    one of hidden keys must cost the same. With no `also` (run.complete's) and the log
+    off, nothing is judged. The log is read a page at a time in key order, each page
+    judged before the cut (`key_holders.run_keys_served`), so a key left out takes no place
+    in it, and from `_TRACE_CLOCK_MARGIN` before the run's start: a search labelled with
+    the run's id earlier than that, before its `run.begin`, is not counted."""
     if not settings.search_trace_log_enabled:
-        return None
-    return await runs_store.traced_recall_keys(ch, org, ns, run_id)
+        return None, set() if also is None else await _served_recalled(org, ns, also)
+    started = run.get("started_at")
+    served = await key_holders.run_keys_served(
+        org,
+        ns,
+        str(run["run_id"]),
+        runs_store.DERIVED_LIMIT,
+        since=to_naive_utc(started) - _TRACE_CLOCK_MARGIN if started else None,
+        judge=partial(_served_hits, org, ns),
+        also=also or (),
+        ch=ch,
+    )
+    return served.keys, served.also
 
 
-async def _hide_item_keys(runs: list[RunRow], org: str, namespace: str) -> None:
-    """Drop from the recalled keys each of `runs` stores every per-item decision's key
-    (`decision_schema.is_item_key`) at which the namespace holds no row the caller reads:
-    such a decision is in the namespace's mirror, served only to the people its item's list
-    admits. A begin and a close leave such a key out (`private_notes.split_keys`); a read
-    holds to the same rule whatever a row holds. No such key, no read."""
-    stored = [_key_list(run.metadata, RECALLED) for run in runs]
-    items = {k for keys in stored for k in keys if is_item_key(k)}
-    if not items:
-        return
-    hidden = items - await key_holders.keys_held(org, namespace, list(items))
-    for run, keys in zip(runs, stored, strict=True):
-        if hidden.intersection(keys):
-            run.metadata[RECALLED] = [k for k in keys if k not in hidden]
+def _recalled_count(recalled: list[str] | None) -> int:
+    """`recalled` as an answer counts it: -1 for None (the trace log is off, or a client's
+    close found the wait for Postgres failed)."""
+    return -1 if recalled is None else len(recalled)
+
+
+async def _served_recalled(org: str, namespace: str, keys: Collection[str]) -> set[str]:
+    """Of recalled `keys`, stripped, those the caller is served, each judged as a hit
+    that names no row (`_served_hits`): none to a caller whose labels may hide a row of the
+    namespace or its shadow, whichever rows are stored at the key; to any other caller, a
+    key while it reads every row stored there (`key_holders.trace_hits_read`)."""
+    asked = {TraceHit(k.strip()) for k in keys if k.strip()}
+    return {h.memory_key for h in await _served_hits(org, namespace, asked)}
+
+
+async def _served_hits(org: str, namespace: str, hits: Collection[TraceHit]) -> set[TraceHit]:
+    """Of recalled `hits`, those the caller is served: a hit whose row the caller's label
+    scope reads now, or, for one the trace names no row for, only to a caller whose labels
+    hide no row of the namespace (`key_holders.trace_hits_read`), and a per-item decision's
+    key (`decision_schema.is_item_key`) only while the namespace holds a live row at it the
+    caller reads as well (its `live_only`), since such a decision is in the namespace's
+    mirror, served only to the people its item's list admits. A trace row lists every key
+    its search served, whoever searched, a client's list what its session was served, and
+    a label may have lapsed since. One judgment of every hit; no hit: the label scope and
+    the wait for Postgres alone."""
+    items = [h.memory_key for h in hits if is_item_key(h.memory_key)]
+    return await key_holders.trace_hits_read(org, namespace, hits, live_only=items)
 
 
 def _run_in_scope(run: RunLedgerRow) -> bool:
@@ -1354,16 +1394,27 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     with one_call():
         line = None if report else await _close_line(input, existing, ctx)
         checks_line = await run_progress.checks_line(ctx, input.checks)
+    # Before any write: the count of the run's recalled keys the caller is served reads
+    # the trace log and judges its keys, and a read that fails closes nothing, so a retry
+    # never counts the run's usage twice.
+    try:
+        recalled, _ = await _recalled(ch, input.org, input.namespace, existing)
+    except pg_validation.UNPUBLISHED_ERRORS:
+        # The wait for Postgres failed. A session's end sends its close once, so the close
+        # is stored as the log being off would store it, counting no recalled key (-1):
+        # nothing it writes follows the count, and the wait comes before any page is read,
+        # so the answer follows the lag alone, never the keys hidden from the caller.
+        recalled = None
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
     # checks or links fail to land, closes nothing, so a retry never counts the run's
     # usage twice.
     recorded = await run_progress.record_close_checks(ch, existing, input.checks, checks_line)
     linked = await run_progress.record_close_links(ch, existing, input.commits, input.pr_number)
     if report:
-        out = await _add_report(ch, input, existing)
+        out = await _add_report(ch, input, existing, recalled=_recalled_count(recalled))
     else:
         existing.pop("version", None)  # a close takes the clock's
-        out = await _complete(ch, input, existing, line=line)
+        out = await _complete(ch, input, existing, line=line, recalled=_recalled_count(recalled))
     out = out.model_copy(update=per_item.line_answer(line, checks_line))
     out.checks_recorded = recorded
     out.commits_recorded = linked
@@ -1461,17 +1512,30 @@ async def _take_report(
     status: RunStatus,
     now: datetime,
     scope: ReadFilters | None = None,
+    recalled: int = -1,
 ) -> tuple[_UsageCredit, RunCompleteOutput]:
     """What every `run.complete` does with its report: credits the memories no earlier one
     named, records a run of each procedure among those used and writes the reflection.
     Answers with the credit and with the call's answer, `status` the run's. `scope` bounds
-    what counts as written (default: the request's read scope)."""
+    what counts as written (default: the request's read scope); `recalled` is the count of
+    the run's recalled keys the caller is served, which a client's close takes before any
+    write, and a server's close does not take (-1)."""
     outcome = _outcome(input, existing)
     later = _closed_by_client(existing)
     duration_ms = int(input.duration_ms or 0)
     started = existing.get("started_at")
     if duration_ms <= 0 and isinstance(started, datetime):
         duration_ms = max(0, int((now - started.replace(tzinfo=None)).total_seconds() * 1000))
+    # Before the credit: a count that fails fails the close with nothing credited, so a
+    # retry never counts the run's usage twice.
+    if scope is None:
+        scope = request_scope()
+    written = await runs_store.written_keys(
+        ch, input.org, input.namespace, input.run_id, scope=scope
+    )
+    observations = await runs_store.observation_count(
+        ch, input.org, input.namespace, input.run_id, scope=scope
+    )
     room = MEMORIES_USED_MAX - len(existing.get("memories_used") or [])
     credit = await _credit_used(ch, input, existing, outcome, room=room)
     counts = credit.counts
@@ -1494,15 +1558,6 @@ async def _take_report(
         said = {"status": status} if later else {}
         reflection_key = await _write_reflection(existing, input.model_copy(update=said))
 
-    if scope is None:
-        scope = request_scope()
-    written = await runs_store.written_keys(
-        ch, input.org, input.namespace, input.run_id, scope=scope
-    )
-    observations = await runs_store.observation_count(
-        ch, input.org, input.namespace, input.run_id, scope=scope
-    )
-    recalled = await _recalled_keys(ch, input.org, input.namespace, input.run_id)
     from server.memory.app.recall_credit import note_closer_from_request
 
     note_closer_from_request(input.org)  # this consumer closes the usage loop
@@ -1518,7 +1573,7 @@ async def _take_report(
         misled_applied=counts.misled,
         likely_used_applied=counts.likely_used,
         memories_written=written,
-        recalled=-1 if recalled is None else len(recalled),
+        recalled=recalled,
         observations=observations,
         reflection_key=reflection_key,
         procedure_runs_recorded=procedure_runs_recorded,
@@ -1526,13 +1581,15 @@ async def _take_report(
 
 
 async def _add_report(
-    ch: Any, input: RunCompleteInput, existing: RunLedgerRow
+    ch: Any, input: RunCompleteInput, existing: RunLedgerRow, *, recalled: int
 ) -> RunCompleteOutput:
     """Take an agent's report on a run it does not end (`_is_report`): what it names is
     credited and joins the run's row, whose every other column stays, the texts and the
     `retain` sent with the report left out. The row is written one version above the one
     read, never at the clock, so a close that landed meanwhile stands."""
-    credit, out = await _take_report(ch, input, existing, status=existing["status"], now=_now())
+    credit, out = await _take_report(
+        ch, input, existing, status=existing["status"], now=_now(), recalled=recalled
+    )
     counts = credit.counts
     if counts.used_keys or counts.misled_keys or counts.likely_keys:
         metadata = await _reported_metadata(_parse_metadata(existing.get("metadata")), counts)
@@ -1554,6 +1611,7 @@ async def _complete(
     idle_since: datetime | None = None,
     closed_by: str = "",
     line: Line | None = None,
+    recalled: int = -1,
 ) -> RunCompleteOutput:
     """Close the run from its stored row `existing`; the caller checked access.
     `closed_by` names a close the server makes (`CLOSED_BY`), "" a client's. A close after
@@ -1566,7 +1624,9 @@ async def _complete(
     `version` replaces the server's as the closed row's version; `idle_since`, the idle
     close's, is the start of the idle window it judged the run in, and a live-state row
     written since stays open (`write_close_state`); `line`, a client's close's, the line
-    its texts are stored with (None keeps the row's, as a server close does)."""
+    its texts are stored with (None keeps the row's, as a server close does); `recalled`,
+    a client's close's, the count of the run's recalled keys it is served (`_take_report`;
+    a server's close counts none)."""
     now = _now()
     started = existing.get("started_at")
     later = _closed_by_client(existing)
@@ -1575,7 +1635,9 @@ async def _complete(
     # Before the credit: a blacklist check that fails refuses the close before any usage
     # event is written, so a retry never counts the run's usage twice.
     summary = await _close_summary(input, existing)
-    credit, out = await _take_report(ch, input, existing, status=status, now=now, scope=scope)
+    credit, out = await _take_report(
+        ch, input, existing, status=status, now=now, scope=scope, recalled=recalled
+    )
 
     # The client said how the run ended: that label belongs to the session too, where the
     # contrast pass pairs on it and where it outranks anything a judge would later read
@@ -2328,20 +2390,31 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     (existing,) = await per_item.lines_as_read(input.org, [existing], per_item.RUN_TEXT)
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
-    await _hide_item_keys([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
-    written, observations, recalled, story, signals = await asyncio.gather(
+    # The traced keys and the stored ones are judged together, the stored ones kept in
+    # the metadata only while the caller is served them.
+    stored = _key_list(run.metadata, RECALLED)
+    written, observations, (recalled, served), story, signals = await asyncio.gather(
         runs_store.written_keys(
             ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
         ),
         runs_store.observation_count(
             ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
         ),
-        _recalled_keys(ch, input.org, input.namespace, input.run_id),
+        _recalled(
+            ch, input.org, input.namespace, existing, also={k.strip() for k in stored if k.strip()}
+        ),
         run_progress.run_story(ch, existing, input),
         _private_signals("run.get", input.org, input.namespace, [input.run_id]),
     )
+    # A begin and a close leave a private note's key out (`private_notes.split_keys`); a
+    # read holds to the caller's labels whatever the row holds. A run whose stored keys
+    # are all hidden answers as one that stored none: an empty list would tell of them.
+    if kept := [k for k in stored if k.strip() in served]:
+        run.metadata[RECALLED] = kept
+    else:
+        run.metadata.pop(RECALLED, None)
     # The keys the plugin's hooks saw served under this session join the trace-derived
     # set (MCP reads are ledgered under the connection's own run and never reach the
     # trace query above).
@@ -2361,7 +2434,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     out = RunGetOutput(
         found=True,
         run=run,
-        recalled=-1 if recalled is None else len(recalled),
+        recalled=_recalled_count(recalled),
         recalled_keys=recalled or [],
         observations=observations,
         turns=turns,
@@ -2631,8 +2704,10 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
     runs = [_row_to_model(r) for r in read]
     await hide_store_writes(runs, input.org, input.namespace)
-    if shown is None or "metadata" in shown:
-        await _hide_item_keys(runs, input.org, input.namespace)
+    # A row leaves out its recalled keys: judging them against the caller's labels reads
+    # the namespace's rows at every key a page stores. run.get serves a run's, judged.
+    for run in runs:
+        run.metadata.pop(RECALLED, None)
     project_rows(runs, RunRow, input.fields, always=_RUN_LIST_ALWAYS)
     out = RunListOutput(runs=runs, total=total, coverage=coverage)
     await _list_private_signals(input, out)

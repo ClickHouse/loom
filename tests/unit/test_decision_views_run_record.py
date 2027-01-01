@@ -217,8 +217,9 @@ async def test_an_unreadable_departed_key_reads_no_successor(
     """The list names D, which left superseded by LATER. D's only row is bob's, outside
     ann's scope, so its entry is withheld; LATER is ann's, in the shadow under set 41. The
     entry serves no successor of a key ann cannot read, so the record takes the document
-    alone and no view of LATER is read, though a state read with the whole namespace in
-    scope names it."""
+    alone and no view of LATER is read, even where D's state names LATER. The state is
+    faked: `reader_states` reads ann's own rows, and a reader who holds a row at a key
+    still reads it unreadable when its record's writer is outside her scope."""
     SETS[SHADOW] = ((41, ("hr#0",)),)
     rows = [
         _memory(PEER, "bob", 1, "human:bob"),
@@ -231,7 +232,7 @@ async def test_an_unreadable_departed_key_reads_no_successor(
     async def states(org: str, refs: list[Ref]) -> dict[Ref, KeyState]:
         return {r: _superseded(r[1], LATER) for r in refs}
 
-    monkeypatch.setattr(decision_mark_reads, "_key_states", states)
+    monkeypatch.setattr(decision_targets, "reader_states", states)
     page = await _get(departed=[(PEER, D)])
     assert _recorded(store) == [(NS, 0)]
     assert page.views[(PEER, D)].readable is False

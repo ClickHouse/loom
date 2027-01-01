@@ -1,10 +1,8 @@
 """Loom Lite's dependencies, set when the wheel is built: the packages its pyproject
 names (`requires`: the server release with Lite's extras, the chDB engine and Pillow), and
-the remaining packages at the versions the repository's uv.lock holds for
-those extras, so that an install runs what the release was tested with rather than
-whatever each range resolves to on the day. An extra whose packages publish wheels on
-some of Lite's platforms only (`platform_extras`: the extra and a marker naming those
-platforms) adds its pins under that marker, so an install elsewhere goes without it.
+the remaining packages at the versions uv.lock holds for those extras and `lock_extras`.
+An extra with wheels for only some platforms (`platform_extras`) adds its pins
+under the marker for those platforms, so an install elsewhere goes without it.
 
 Lite is an application installed on its own (uvx, pipx), so exact pins cost no one a
 conflict; an application that embeds Loom talks to it over HTTP (`loom.lite.start`).
@@ -26,7 +24,7 @@ def locked(root: Path, extras: list[str]) -> list[str]:
 
     argv = [find_uv_bin(), "export", "--frozen", "--no-hashes", "--no-header"]
     argv += ["--no-annotate", "--no-emit-project", "--project", str(root)]
-    # The server builds Pillow from a source URL. Lite pins its wheel in requires.
+    # Lite resolves Pillow from wheels. The server lock names a source archive.
     argv += ["--no-emit-package", "pillow"]
     for extra in extras:
         argv += ["--extra", extra]
@@ -56,6 +54,7 @@ class LockedDependencies(MetadataHookInterface):
         requires: list[str] = self.config["requires"]
         server = next(r for r in requires if r.startswith("clickhouse-loom-server["))
         extras = server.split("[", 1)[1].split("]", 1)[0].split(",")
+        extras.extend(self.config["lock_extras"])
         platform_extras: dict[str, str] = self.config.get("platform_extras", {})
         root = Path(self.root).parent
         metadata["dependencies"] = [*requires, *pinned(root, extras, platform_extras)]

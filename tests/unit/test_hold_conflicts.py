@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -17,6 +18,9 @@ from typing import Any
 
 import pytest
 
+from server.auth import context as auth_context
+from server.auth import reach
+from server.auth.jwt import AuthInfo
 from server.knowledge.api.models_legal_holds import (
     HoldConflicts,
     HoldTargetInput,
@@ -38,6 +42,7 @@ from server.knowledge.store import source_rules as store_rules
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.source_governance import DeferredRule, StoredState
 from server.observability import degradations
+from server.operations.base import Role
 from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
 
@@ -310,6 +315,43 @@ def test_revocation_purge_counts_the_revocation_deferrals_a_holds_targets_cover(
     )
     counts = [found[(NS, h)].revocation_purge for h in ("H-1", "H-2", "H-3", "H-4")]
     assert counts == [5, 5, 1, 0]
+
+
+def test_a_principal_counts_no_revocation_deferral_in_the_namespace_s_mirror(
+    reads: dict[str, Any],
+) -> None:
+    """Fails when a hold answer to a caller with a principal, a namespace admin included,
+    or to a read narrowed to an audience counts the records a mirrored source's revocation
+    purge deferred in the namespace's mirror, or reads the mirrors: each mirror copy is
+    read through its own access list, so the count would move with a copy the reader may
+    not read. A caller with no principal counts them."""
+    reads["mirrors"] = {"m-1": NS}
+    reads["revoked"] = {
+        (NS, "drive", "credential_revoked"): 2,
+        ("m-1", "drive", "credential_revoked"): 1,
+    }
+    targets = {(NS, "H-1"): [("source", "drive")]}
+    admin = AuthInfo(
+        subject="admin@example.com",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+    audience = reach.Audience("group", name="g", sent="group:g")
+    counted: dict[str, tuple[int, bool]] = {}
+    for reader in ("auth off", "admin", "narrowed"):
+        reads["sent"].clear()
+        auth_context.set_current_auth(admin if reader == "admin" else None)
+        narrowed = reach.bound(reach.Reach(org=ORG, audience=audience))
+        try:
+            with narrowed if reader == "narrowed" else contextlib.nullcontext():
+                found = asyncio.run(source_governance.hold_conflicts(ORG, targets))
+        finally:
+            auth_context.set_current_auth(None)
+        counted[reader] = (found[(NS, "H-1")].revocation_purge, "mirrors" in reads["sent"])
+    # (the count, whether the mirrors were read)
+    assert counted == {"auth off": (3, True), "admin": (2, False), "narrowed": (2, False)}
 
 
 def test_a_hold_that_names_no_source_reads_no_source_deferral(reads: dict[str, Any]) -> None:

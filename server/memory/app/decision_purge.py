@@ -312,16 +312,17 @@ async def purge_keys(
     return confirmed
 
 
-async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
+async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan, *, row: object) -> None:
     """The steps of `plan` for the extractor's decision `key` that delete nothing from the
     mutation tables (`mutations_behind`), so they run while those tables are behind, while
     a version stays (`plan.current` set); the caller holds the decision's review lease,
     then runs `purge_versions` and writes the plan's edges. The kept versions are
     restamped first, without the people fields their removed author's source gave them
-    (the erasure form, which deletes their lower rows), marked `source_gone` once no live
-    source is left, or the mark taken off one a live source supports again, and the
-    versions the remaining sources state again (`plan.rederived`) are stripped of their
-    texts and those people fields, the same way; then the settle
+    (the erasure form, which keeps a copy of the new row at each record's first version
+    and deletes their other lower rows), marked `source_gone` once no live source is
+    left, or the mark taken off one a live source supports again, and the versions the
+    remaining sources state again (`plan.rederived`) are stripped of their texts and
+    those people fields, the same way; then the settle
     (`decision_current.retire_versions`) tombstones the retired versions, gives each
     purged version an empty interval (an active one superseded), makes the latest said of
     the rest the active record, its revision above the ordinal read while the purged
@@ -330,11 +331,19 @@ async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
     hold leave it. So neither the row nor a read about any time states a version that
     goes, and each step is one a replay finds settled: the plan reads the tags off the
     row, so a replay after the restamp still finds them. A record or row moved since the
-    plan's read raises PreconditionFailedError, and the next pass plans again."""
+    plan's read raises PreconditionFailedError, and the next pass plans again. The
+    settle's audit row carries the label of `row`, the decision's head the caller read,
+    since a pass that reads heads without noting them leaves no note for it to take."""
     namespace, memory_key = key[0], key[4]
     await _restamp_kept(org, namespace, memory_key, plan)
     current = await decision_current.retire_versions(
-        org, namespace, memory_key, plan.retired, move_row=plan.move_row, purging=plan.purged
+        org,
+        namespace,
+        memory_key,
+        plan.retired,
+        move_row=plan.move_row,
+        purging=plan.purged,
+        row=row,
     )
     if current is None:
         raise PreconditionFailedError(f"decision {memory_key!r} holds no version to keep")
@@ -370,7 +379,8 @@ async def purge_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
 async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: VersionPlan) -> None:
     """The kept versions' records without the people fields their removed author's source
     gave them, and the stripped ones without their texts too (`stripped`), in the erasure
-    form, which deletes their lower rows and the conflict rows holding the emptied people
+    form, which keeps a copy of each new row at the version its record was first written
+    at and deletes their other lower rows and the conflict rows holding the emptied people
     (all that name the record when an emptied field holds a value no person key reaches: a
     due date, or a person or group named without keys, and when a record is stripped),
     and marked `source_gone` once no live source supports them, or the mark taken off one

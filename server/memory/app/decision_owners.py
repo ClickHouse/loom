@@ -32,7 +32,7 @@ from itertools import batched
 from typing import Final, NamedTuple
 
 from server.auth import revocation, scim
-from server.core import org_registry
+from server.core import org_registry, request_work
 from server.core.ch import uncounted_in_request
 from server.core.datetimes import to_naive_utc
 from server.core.single_flight import SingleFlight
@@ -217,14 +217,24 @@ async def owners_inactive(
     decisions; every caller counts the per-item decisions of the collection's live mirror
     they review (`decision_review_rights.inactive_owned`), so a person who took part in a
     private item's decision is listed its owner with read access, the caller's spellings
-    read only when there is such a mirror. A directory read that fails fails the kind."""
+    read only when there is such a mirror. No `high` decision is counted or named: an
+    entry serves its decision's owner and key, and the worklist serves no people of a
+    `high` decision. A writer's count by the tags of the people who left reports no store
+    figures. A directory read that fails fails the kind."""
     from server.memory.app import decision_review_rights  # it imports this module
     from server.memory.app.decision_trust import caller_ids
     from server.memory.app.provenance import deciding_actor
 
     inactive = await inactive_keys(org)
     writes = holds(caller, "writer")
-    counts = await store.count_by_owner(org, namespace, inactive.owner_tags) if writes else []
+    if writes and inactive.owner_tags:
+        # A read that names a person reports no store figures.
+        request_work.withhold_store_parts()
+    counts = (
+        await store.count_by_owner(org, namespace, inactive.owner_tags, with_high=False)
+        if writes
+        else []
+    )
     mirror = await decision_mirror.item_mirror(org, namespace) if inactive.owner_tags else ""
     capped = inactive.capped
     if mirror:
@@ -322,15 +332,16 @@ async def aged_open(org: str, now: datetime) -> tuple[dict[str, int], bool]:
     """The open decisions of `org` whose owner's account left longer than
     `memory_decision_owner_inactive_alert_days` before `now`, by namespace, and whether the
     count is a floor: past the people one directory read takes, the read leaves out those
-    who left longest ago. The reads `inactive_keys` makes when its answer is not kept (the
-    directory, and a key statement for each RESOLVE_CHUNK people whose keys are not), and,
-    with someone who left that long ago, one statement over their tags alone."""
+    who left longest ago. A `high` decision counts: the count names no owner and no
+    decision. The reads `inactive_keys` makes when its answer is not kept (the directory,
+    and a key statement for each RESOLVE_CHUNK people whose keys are not), and, with
+    someone who left that long ago, one statement over their tags alone."""
     inactive = await inactive_keys(org)
     cutoff = now - timedelta(days=settings.memory_decision_owner_inactive_alert_days)
     aged = owner_tags([p for p in inactive.people if p.since <= cutoff])
     if not aged:
         return {}, inactive.capped
     found: Counter[str] = Counter()
-    for c in await store.count_by_owner(org, None, aged):
+    for c in await store.count_by_owner(org, None, aged, with_high=True):
         found[c.namespace] += c.open
     return dict(found), inactive.capped
