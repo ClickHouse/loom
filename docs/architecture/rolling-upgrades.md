@@ -36585,6 +36585,73 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_unlinked.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1380. **A guarded `knowledge.update_metadata` and a guarded `knowledge.bulk_add` entry
+      below a head ClickHouse does not hold say so in their `note`** (no migration, no
+      setting, no stored form; the answer field `note` of a `knowledge.bulk_add` entry's
+      outcome; `writes._edit_under_claim`, `writes._entry_settled`,
+      `writes._bulk_entry_alone`). Under the Postgres authority, a guarded metadata edit
+      that names the revision a read serves, whose row the commit refuses over such a
+      head, answers its `conflict` on N with the `note` a guarded text write's or delete's
+      `conflict` carries over such a head, and so does a guarded `knowledge.bulk_add`
+      entry that names it, written in the batch or alone under its label. N-1 answers the
+      same `conflict` without `note`, which a client reads as ''. The note goes only where
+      the same call without `expected_revision` answers 409 `head_unpublished` for its own
+      document, decided by the same reads. An unguarded metadata edit refused so answers
+      that 409 on N, with the reason `head_unpublished`, and on N-1 the 409 of a moved
+      head, with no reason; a caller of N-1 reads a 409 that repeats after a fresh read as
+      such a head. On that refusal path of a metadata edit, guarded or not, N sends the
+      reads that choose that 409's reason (`writes.head_refusal`), which add three or more
+      statements: three Postgres reads and two ClickHouse reads over a head ClickHouse
+      does not hold; three over a moved head that ClickHouse holds, four when the first
+      ClickHouse read lands on a replica that does not show it yet; over a head whose
+      publication is still owed, one more ClickHouse read of the address's privacy removal
+      records (`document_removals.purges`), and where a `purged` record there names it,
+      the Postgres reads of that record's heads (`pg_documents.purged_heads`) and a
+      confirm read. The request counts each `head_versions` read and, under the target,
+      the head read and the first ClickHouse read of `head_columns`, and runs the rest
+      uncounted (`documents._newest`). So the ledger row's compute differs between the
+      builds; a `knowledge.bulk_add` sends the same statements on both. A
+      `knowledge.delete` refused at its tombstone's commit sends these same reads on both
+      builds, in the counts above. A `conflict` on another revision, and one over a head
+      another write moved since, carry no note on either build. The edit or entry that
+      answers that `conflict` stores and records nothing on either build, and both read
+      and write the same rows. A rollback needs no step.
+      `tests/unit/test_knowledge_write_unpublished_head.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1381. **A decision read takes an owner's or decision maker's name, person keys and group
+      from the ref only when the stored people-field match reads the same keys from the
+      ref's text** (no migration, setting or wire field; what a read serves of any other
+      ref differs by build, and nothing already stored is rewritten). The people read
+      (`decision_people.read_people`) parses a ref's text in Python and the stored
+      people-field match (`record_rewrites.ref_holds`) reads its `keys` with ClickHouse's
+      `JSONExtract`. N reads a ref only from a text the two read alike: a JSON object with
+      no member named twice, whose members are each a text or a list of texts, with no
+      unpaired surrogate in a member name or a text, parsed as stored, so with only the
+      spaces JSON allows around it. Every ref `decision.record`, a review and the
+      extractor write is such a text, as is a rewrite of one, and reads the same on both
+      builds. Any other ref, which a `memory.record.write` of the `decision` schema can
+      store, reads on N as a ref that is no JSON reads on both builds: the stored name,
+      with no person key and no group. Such a field serves no person address, a write of
+      the decision's row builds no people tag from it, and a per-item decision's owner
+      check judges no key of it. A correction in `decision.review` that writes the people
+      fields stores such a field as the build that takes it reads it: N the stored name
+      with no key and no group, N-1 the ref's own name, keys and group, with the plain
+      name the ref's. N-1 strips the text, parses it as Python's parser reads it, and
+      serves the ref's own name, the text entries of its last `keys` member and its group:
+      also of a text that names a member twice, holds a `NaN` or `Infinity` token, a
+      number, a boolean, a null, a nested value or an unpaired surrogate, or has a space
+      around it that JSON does not allow. N-1's read of a decision whose ref nests deeper
+      than the parser reads raises; N serves the stored name. While both serve, the name,
+      the address and the group served for such a field follow the build that served the
+      read, and the people tags of the decision's row follow the build that wrote it last:
+      a tag N-1 wrote stays until the decision's next write on N. N rewrites nothing
+      already stored and refuses no ref at a write; the stored match, the erasure's census
+      and its rewrite read a ref as before on both builds. A rollback needs no step.
+      `tests/unit/test_decision_people.py` and
+      `tests/unit/test_speaker_decisions_people.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1380. **A bare decision key's namespace hints walk past the holders they do not name** (no
       migration, no setting, no stored form, no wire field;
       `decision_targets.namespace_hints`, `pg_records.namespaces_holding`). N walks the

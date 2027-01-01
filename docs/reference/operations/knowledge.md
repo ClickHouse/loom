@@ -3693,7 +3693,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors, content ch
 | `protected_by` | `str` |  |
 | `protected_at` | `datetime \| None` |  |
 | `confirm_results` | `list[ConfirmResultOut]` | One result per `confirm` entry, in the order sent. |
-| `note` | `str` | On a confirm conflict: which section changed again and what to read before confirming it; '' otherwise. |
+| `note` | `str` | On a confirm conflict, which section changed again and what to read before confirming it; for a new row at the revision a read serves below a newer version no read serves, why retrying changes nothing until it is published. '' otherwise. |
 | `hidden_visible` | `list[str] \| None` | The hidden passages served after the call, when it set `hidden_visible`; else null. |
 
 ## `knowledge.upsert`
