@@ -1281,11 +1281,11 @@ async def _served_as_read(
 ) -> list[dict[str, Any]]:
     """Those of `rows`, which a report of `namespace` read in ClickHouse with each memory's
     identity, its `version` and the name it is stored under (column `stored`), that the
-    authority still serves as read: under Postgres ClickHouse's copy can trail, so a row
-    is kept only while the head of its key is served at that version under the report's
-    label scope (`pg_memory.served_versions_at`, one statement for the rows), and a memory
-    rewritten or deleted since leaves the list. A redaction keeps its head's version: a kept
-    row whose head is redacted reads as the redaction leaves it (`_as_redacted`), whether
+    authority still serves as read: under Postgres ClickHouse's copy can trail, so a row is kept
+    only while the head of its key is served at that version under the report's label scope
+    (`pg_memory.served_versions_at`, one statement for the rows), and a memory deleted since, or
+    whose head took a newer version, leaves the list. A redaction keeps its head's version: a
+    kept row whose head is redacted reads as the redaction leaves it (`_as_redacted`), whether
     or not ClickHouse has applied it. Under ClickHouse every row is kept as read."""
     if not rows or not pg.enabled():
         return rows
@@ -1310,8 +1310,8 @@ async def _served_as_read(
 
 
 class StaleLinksLeft(RuntimeError):
-    """Every stale link a read listed has left the authority's heads while ClickHouse
-    counts more memories than it listed: no row is left to carry their number."""
+    """Every stale link a read listed has left the authority's heads: no row is left to
+    carry the number of stale memories, and none of them is known to be gone."""
 
 
 async def stale_of_served(
@@ -1335,11 +1335,12 @@ async def stale_of_served(
     `tag_namespaces` it is tagged. A report of the namespace's rows: the caller's own are
     read (`own`), and no version an open publication request lets in
     (`label_scope.without_requested`). Under Postgres a link is listed only while the
-    authority serves its memory at the version read (`_served_as_read`), and `total`, which
-    rides the rows, is ClickHouse's count less the listed memories that left. A read whose
-    rows all left answers no link. With `counted`, for a caller that reports `total`, it
-    raises `StaleLinksLeft` instead where ClickHouse counts more memories than those that
-    left: an answer of no link would read as no stale memory."""
+    authority serves its memory at the version read (`_served_as_read`): any newer version
+    takes a row off the list, that of a write that changes no link input too, so a memory
+    that left can still be stale. `total` rides the rows and stays ClickHouse's count. A
+    read whose rows all left answers no link; with `counted`, for a caller that reports
+    `total`, it raises `StaleLinksLeft` instead, so the only count of none is ClickHouse's
+    own."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
     params: dict[str, Any] = {
         "org": org,
@@ -1401,13 +1402,9 @@ async def stale_of_served(
         params=params,
     )
     kept = await _served_as_read(org, namespace, rows, stored="stored_namespace")
-    left = len(rows) - len(kept)  # one row a memory (`LIMIT 1 BY`)
-    if not left:
-        return kept
-    total = int(rows[0]["total"]) - left
-    if counted and total and not kept:
-        raise StaleLinksLeft(f"{left} listed, none served as read, {total} more counted")
-    return [row | {"total": total} for row in kept]
+    if counted and rows and not kept:
+        raise StaleLinksLeft(f"{len(rows)} listed, none served as read")
+    return kept
 
 
 async def linkable_of_namespace(

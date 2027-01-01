@@ -620,9 +620,9 @@ async def test_under_postgres_a_stale_link_is_listed_while_the_authority_serves_
 ) -> None:
     """ClickHouse answers the stale links of three memories. Fails when the report lists a
     link whose memory the authority does not serve at the version ClickHouse read (a
-    memory rewritten, deleted or retired since its row was published), when `total`
-    still counts one of the two that left, when the check is more than one statement for
-    the rows or leaves the report's scope, or when the statement ClickHouse is sent
+    memory rewritten, deleted or retired since its row was published), when the kept
+    row's `total` is not ClickHouse's count, when the check is more than one statement
+    for the rows or leaves the report's scope, or when the statement ClickHouse is sent
     differs by the authority."""
     read = [_stale(r, total=3) for r in _REPORT_READ]
     alone = _Sent(read)
@@ -630,44 +630,46 @@ async def test_under_postgres_a_stale_link_is_listed_while_the_authority_serves_
     authority = _Authority(monkeypatch, _REPORT_SERVED)
     ch = _Sent(read)
     listed = await code_links.stale_of_served("o", "n", ["changed"], ch=ch, **_STALE)  # type: ignore[arg-type]
-    assert [(r["memory_key"], r["total"]) for r in listed] == [("k1", 1)]
+    assert [(r["memory_key"], r["total"]) for r in listed] == [("k1", 3)]
     assert ch.sql == alone.sql
     _checked_once(authority)
 
 
-@pytest.mark.parametrize("counted", [False, True])
-async def test_under_postgres_a_stale_read_whose_counted_memories_all_left_answers_no_link(
-    monkeypatch: pytest.MonkeyPatch, counted: bool
+@pytest.mark.parametrize("total", [1, 3])
+async def test_under_postgres_a_stale_read_whose_rows_all_left_reports_no_count_of_none(
+    monkeypatch: pytest.MonkeyPatch, total: int
 ) -> None:
-    """ClickHouse answers the stale link of the one memory it counts, and the authority
-    serves that memory at a newer version. Fails when the read lists the link, or refuses
-    a caller that reports `total`: no stale memory is left to count."""
+    """ClickHouse answers the newest checked stale link of the memories it counts, one
+    or three, and the authority serves that memory at a newer version: a rewrite, or a
+    write that changes no link input, such as a lock, after which the memory is still
+    stale. Fails when the read lists the link, or answers a row the authority does not
+    serve as read to carry the count; or when a caller that reports `total` (`counted`)
+    is answered no link, which reads as no stale memory."""
     _Authority(monkeypatch, [_REPORT_SERVED[1]])
-    ch = _Sent([_stale(_REPORT_READ[1], total=1)])
-    asked = _STALE | {"counted": counted}
-    assert await code_links.stale_of_served("o", "n", ["changed"], ch=ch, **asked) == []  # type: ignore[arg-type]
-
-
-async def test_under_postgres_a_stale_read_reports_no_zero_while_clickhouse_counts_more(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """ClickHouse answers the newest checked stale link of the three memories it counts,
-    and the authority serves that memory at a newer version. Fails when the read lists the
-    link, or answers a row the authority does not serve as read to carry the count; or
-    when a caller that reports `total` (`counted`) is answered no link, which reads as no
-    stale memory while two are counted that the read did not list."""
-    _Authority(monkeypatch, [_REPORT_SERVED[1]])
-    read = [_stale(_REPORT_READ[1], total=3)]
+    read = [_stale(_REPORT_READ[1], total=total)]
     assert await code_links.stale_of_served("o", "n", ["changed"], ch=_Sent(read), **_STALE) == []  # type: ignore[arg-type]
     with pytest.raises(code_links.StaleLinksLeft):
         await code_links.stale_of_served(
             "o",
             "n",
             ["changed"],
-            ch=_Sent(read),
+            ch=_Sent(read),  # type: ignore[arg-type]
             **_STALE,
-            counted=True,  # type: ignore[arg-type]
+            counted=True,
         )
+
+
+async def test_a_stale_read_that_lists_no_link_counts_none_for_a_caller_that_reports_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse answers no stale link. Fails when the read refuses a caller that reports
+    `total` under either authority: no row was listed, so none left, and the count of
+    none is ClickHouse's own. Under Postgres no statement is sent for no row."""
+    asked = _STALE | {"counted": True}
+    assert await code_links.stale_of_served("o", "n", ["changed"], ch=_Sent([]), **asked) == []  # type: ignore[arg-type]
+    authority = _Authority(monkeypatch, [])
+    assert await code_links.stale_of_served("o", "n", ["changed"], ch=_Sent([]), **asked) == []  # type: ignore[arg-type]
+    assert authority.sent == []
 
 
 async def test_under_postgres_a_redacted_head_is_read_as_its_redaction_leaves_it(

@@ -266,8 +266,9 @@ async def test_the_heads_at_stored_identities_are_those_postgres_holds(
     # from ClickHouse; judges a copy restored under another agent, which keeps the
     # memory's id, by the original's head; answers a head for an id another identity
     # holds; drops a deleted or rejected head a link or a mark still names; shows a hint
-    # a deleted, rejected, expired or high-sensitivity head; keeps a report's row whose
-    # head is deleted, rejected or at another version, or reads a redacted head's text;
+    # a deleted, rejected, expired or high-sensitivity head or one past its validity;
+    # keeps a report's row whose head is deleted, rejected or at another version, drops
+    # one whose head is past its validity, or reads a redacted head's text;
     # or finds a head by less than its whole identity, through another index than the
     # primary key, where the key is stored under many sessions.
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -283,6 +284,7 @@ async def test_the_heads_at_stored_identities_are_those_postgres_holds(
         "expired": {"expires_at": past},
         "high": {"sensitivity": "high"},
         "redacted": {"redacted_at": past},
+        "lapsed": {"valid_to": past},
     }
     at = {
         name: link_store.StoredAt(MEM, "a", "-", "-", f"notes/{name}", str(uuid.uuid4()))
@@ -298,6 +300,10 @@ async def test_the_heads_at_stored_identities_are_those_postgres_holds(
     elsewhere = at["reader"]._replace(memory_id=at["deleted"].memory_id)
     nowhere = at["reader"]._replace(memory_key="notes/none")
     asked = [*at.values(), copy, elsewhere, nowhere]
+    # asked alone, so that no head another identity holds can stand in for an answer
+    unheld = [elsewhere, nowhere]
+    assert await link_store.heads_by_identity(org, unheld, scope=WHOLE_NAMESPACE) == []
+    assert await link_store.path_hint_heads(org, unheld, until=time.monotonic() + 60) == []
 
     sent: list[tuple[str, tuple[Any, ...]]] = []
     fetch = pg.fetch
@@ -328,6 +334,7 @@ async def test_the_heads_at_stored_identities_are_those_postgres_holds(
         ("notes/expired", "a", text),
         ("notes/high", "a", text),
         ("notes/redacted", "a", REDACTED_VALUE),
+        ("notes/lapsed", "a", text),
         ("notes/reader", "b", text),
     ]
     by_key = [(sql, args) for sql, args in sent if pg_memory._EXACT_KEYS in sql]
@@ -346,9 +353,9 @@ async def test_the_heads_at_stored_identities_are_those_postgres_holds(
         for sql, args in by_key:
             plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {sql}", *args)
             root = (json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"]
-            (read,) = [n for n in _plan_nodes(root) if n.get("Relation Name") == "memory_current"]
-            assert (read["Node Type"], read["Index Name"]) == ("Index Scan", PRIMARY_KEY), plan
-            assert "session_id = " in read["Index Cond"], plan
+            (scan,) = [n for n in _plan_nodes(root) if n.get("Relation Name") == "memory_current"]
+            assert (scan["Node Type"], scan["Index Name"]) == ("Index Scan", PRIMARY_KEY), plan
+            assert "session_id = " in scan["Index Cond"], plan
 
 
 async def test_the_writes_of_three_orgs_are_linked_in_one_pass(world: World) -> None:

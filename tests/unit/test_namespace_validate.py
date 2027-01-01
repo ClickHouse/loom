@@ -561,15 +561,15 @@ async def test_stale_links_that_all_left_are_named_skipped_not_counted_as_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under the Postgres authority every stale link the check listed can have left the
-    authority's heads while ClickHouse counts more memories than it listed
-    (`code_links.StaleLinksLeft`). Fails when the report then counts no stale memory: the
-    check is named in `skipped`, and under `strict` the verdict does not rest on it."""
+    authority's heads (`code_links.StaleLinksLeft`), a memory that is still stale among
+    them. Fails when the report then counts no stale memory: the check is named in
+    `skipped`, and under `strict` the verdict does not rest on it."""
     from server.memory.store.code_links import StaleLinksLeft
 
     async def stale_links(org: str, namespace: str, keys: Any = None, **kw: Any) -> Any:
         if "moved" in kw.get("states", ()):
             return []  # the rename check's read
-        raise StaleLinksLeft("1 listed, none served as read, 2 more counted")
+        raise StaleLinksLeft("1 listed, none served as read")
 
     monkeypatch.setattr("server.memory.app.code_link_reads.stale_links", stale_links)
     monkeypatch.setattr(nv, "get_client", lambda: _CH({}))

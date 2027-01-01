@@ -120,8 +120,8 @@ async def stale_links(
     given) as they are now, one per memory, newest check first; each with its memory_key,
     memory_id, code_namespace, path, qualified_name, state, changed_since, checked_at and
     `total`, the number of memories they are of. With `counted`, for a caller that reports
-    `total`: `store.StaleLinksLeft` where no link is left to carry it
-    (`store.stale_of_served`)."""
+    `total`: `store.StaleLinksLeft` where every link listed has left and none is there to
+    carry it (`store.stale_of_served`)."""
     with derived_once():  # each entry is asked for its trunk, and the gate for each trunk
         trunk = code.trunk_namespace(org, namespace)
         tagged = [] if trunk else _tag_namespaces(org)

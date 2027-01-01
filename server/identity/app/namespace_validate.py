@@ -588,7 +588,7 @@ _CODE_LINKS_STALE = (
 async def _code_links_stale(params: dict[str, Any]) -> list[dict[str, Any]]:
     """`code_links_stale`'s rows, newest check first, in the shape the SQL checks give.
     The check is named in `skipped`, not counted as zero, where the links it listed have
-    all left and more are counted (`stale_links` with `counted`)."""
+    all left the authority's heads (`stale_links` with `counted`)."""
     from server.memory.app.code_link_reads import stale_links
 
     links = await stale_links(
