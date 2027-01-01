@@ -630,8 +630,8 @@ class _ShardClient:
         self.sent.append((sql, params))
         return self.newest if "backup_newest" in sql else {"now": NOW.replace(tzinfo=None)}
 
-    async def execute(self, sql: str) -> None:
-        self.sent.append((sql, None))
+    async def execute(self, sql: str, *, settings: Any) -> None:
+        self.sent.append((sql, settings))
 
 
 async def test_the_running_backups_are_named_by_their_path_under_the_destination() -> None:
@@ -668,6 +668,16 @@ async def test_the_newest_backup_reads_its_status_and_error() -> None:
     assert "'BACKUP_FAILED'" in sql and "RESTOR" not in sql and params == {"under": under}
     assert "ORDER BY start_time DESC LIMIT 1" in sql
     assert await store.newest(_ShardClient(), under) is None  # type: ignore[arg-type]
+
+
+async def test_a_backup_is_sent_without_a_time_limit() -> None:
+    """Fails when a backup is held to the client's read deadline, which ClickHouse counts
+    over the whole backup."""
+    c: Any = _ShardClient()
+    await store.start(c, "shard_a", "S3('u/full/')", None, "loom-x")
+    assert c.sent == [
+        (store.backup_sql("shard_a", "S3('u/full/')", None, "loom-x"), {"max_execution_time": 0})
+    ]
 
 
 def test_a_backup_statement_names_its_database_target_id_and_base() -> None:

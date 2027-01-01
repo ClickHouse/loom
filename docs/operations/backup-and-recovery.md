@@ -156,9 +156,14 @@ the order given. For each group it:
    waits only for the parts the connected replica has still to fetch: when a replica that
    is down alone holds one, the backup would lack it, and the sync fails the run after
    `receive_timeout`;
-7. sends `BACKUP … ASYNC` and polls `system.backups` until it ends. One still in progress
-   12 hours after the point fails the run, so no later run reads its `running` row as
-   stale while it goes on; the server goes on with the backup;
+7. sends `BACKUP … ASYNC`, with no time limit of its own, and polls `system.backups` until it
+   ends. One still in progress 12 hours after the point fails the run, so no later run
+   reads its `running` row as stale while it goes on; the server goes on with the backup.
+   With `allow_concurrent_backups` off, every later run fails until that backup ends.
+   To end one that hangs, and the run with it, read its `query_id` from `system.backups`
+   and send `KILL QUERY WHERE query_id = '<query_id>'`, both on the replica that takes it.
+   The settings profile of the user Loom connects as must allow `max_execution_time` 0, or
+   ClickHouse refuses each backup and restore;
 8. flushes the part log on every replica that answers within 30 seconds, skipping one
    that is down, and looks for a patch part written from the point until the backup
    ended. One found records the backup as failed and takes it once more with `-r1`, whose
@@ -392,9 +397,10 @@ With `--apply` it:
    refuses a set that holds no copy ([layouts](#backup-layouts)); then empties each
    group's tables of what the migration wrote into them and restores them
    (`RESTORE … ASYNC`, with the vector codec settings the migration created the coded
-   tables under), then records every `running` backup row the governance group brought
-   back as failed. Four differences come from the running deployment, not the migrations,
-   so each table they may touch first takes what it carried in the backup, from a copy of
+   tables under, and no time limit: one that hangs is ended as a backup is, by its
+   `query_id`, and the command fails), then records every `running` backup row the
+   governance group brought back as failed. Four differences come from the running
+   deployment, not the migrations, so each table they may touch first takes what it carried in the backup, from a copy of
    its definition alone there (`loom._restore_<id>_<table>`, dropped once read). A table
    the retention settings manage takes its copy's TTL, which no migration gives it. A
    table that held rows when a ClickHouse that sets the block-number columns only at
