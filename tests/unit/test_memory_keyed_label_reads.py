@@ -251,10 +251,7 @@ async def test_a_status_or_version_read_by_id_judges_each_key_that_holds_the_id(
     await memory_reads.versions_by_ids(ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch)
     assert len(ch.calls) == 2
     for statement in ch.calls:
-        grouped = " ".join(statement.sql.split()).split(" GROUP BY ", 1)[1]
-        assert grouped.startswith(
-            "namespace, agent, user_id, session_id, memory_key, memory_id HAVING "
-        )
+        assert f" {BY_KEY} HAVING " in " ".join(statement.sql.split())
 
 
 async def test_the_scope_check_of_conflict_peers_judges_each_key_that_holds_the_id(

@@ -37,7 +37,11 @@ UNHELD_SET, UNHELD_ENTRY = 8, f"{TARGET}#2"
 # agent leaves an id, and the key it was first written under is deleted since: that key's
 # tombstone is the id's newest version, and carries a removal entry its live key does not.
 # `HIDDEN`: the namespace holds it under one key, whose row carries that removal entry.
-TIED, AHEAD, GONE, UNREAD, MOVED, HIDDEN = (str(uuid.UUID(int=i)) for i in (1, 2, 3, 12, 13, 14))
+# `DROPPED`: the namespace holds it under two keys, both deleted, and the tombstone of the
+# key it was first written under alone carries that removal entry.
+TIED, AHEAD, GONE, UNREAD, MOVED, HIDDEN, DROPPED = (
+    str(uuid.UUID(int=i)) for i in (1, 2, 3, 12, 13, 14, 15)
+)
 # The removal entry, which a reader of the namespace holds or not.
 REMOVAL = "finance#0:default_label"
 # Each at one version under both names, the namespace's own a `high` row past its
@@ -52,6 +56,7 @@ _KEY = {
     UNREAD: "unread",
     MOVED: "moved",
     HIDDEN: "hidden",
+    DROPPED: "dropped",
 } | {mid: f"lapsed-{n}" for n, mid in enumerate(LAPSED)}
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
@@ -113,6 +118,8 @@ _ROWS = {
         _values(MOVED, TARGET, 9, deleted=True, removed=REMOVAL),
         _values(MOVED, TARGET, 5, agent="c"),
         _values(HIDDEN, TARGET, 4, removed=REMOVAL),
+        _values(DROPPED, TARGET, 9, deleted=True, removed=REMOVAL),
+        _values(DROPPED, TARGET, 5, agent="c", deleted=True),
         *(_values(mid, TARGET, 3, lapsed=True) for mid in LAPSED),
     ],
 }
@@ -133,8 +140,8 @@ _DOCUMENTS = {
 @pytest.fixture(scope="module", params=["shadow first", "namespace first"])
 def db(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> KeptCH:
     """The rows of each name in an insert of their own, in either order, so the two rows of
-    an id or of a source sit in two parts, except `MOVED`'s, both the namespace's, which
-    share one; the history holds the same versions."""
+    an id or of a source sit in two parts, except those of `MOVED` and of `DROPPED`, all
+    the namespace's, which share one; the history holds the same versions."""
     kept = KeptCH(
         tmp_path_factory.mktemp("version-tie"),
         ddl("memory"),
@@ -434,3 +441,36 @@ async def test_a_conflict_peer_under_two_keys_is_in_scope_by_the_key_the_scope_a
         WHOLE_NAMESPACE,
     )
     assert visible == {MOVED}
+
+
+async def test_a_deleted_conflict_peer_is_in_scope_by_a_tombstone_the_scope_admits(
+    db: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scope check of a conflict's peers tests no deleted flag. The reader does not
+    hold the removal entry, and each key of `DROPPED` is deleted: the tombstone under its
+    second key carries no entry, so the label condition admits it and the check keeps the
+    id, as it keeps `GONE`, deleted under its one key of the namespace. A read by id
+    serves no deleted row and finds neither. Fails when the check leaves a deleted row
+    out: a deleted peer is then reported as one the reader may not be named."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=(TARGET,), unheld={TARGET: (REMOVAL,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    for mid in (DROPPED, GONE):
+        row = await reads.get_by_id(
+            mid,
+            scope=WHOLE_NAMESPACE,
+            org=ORG,
+            namespace=TARGET,
+            ch=db,  # type: ignore[arg-type]
+        )
+        assert row is None
+    visible = await conflicts.ids_in_scope(
+        db,  # type: ignore[arg-type]
+        ORG,
+        TARGET,
+        [DROPPED, GONE, HIDDEN],
+        WHOLE_NAMESPACE,
+    )
+    assert visible == {DROPPED, GONE}
