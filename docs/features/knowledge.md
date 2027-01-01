@@ -2641,7 +2641,9 @@ answered a preview with no count (`counts_withheld: true`), since the change del
 those documents too. For that admin, a change that may delete, as its values alone tell
 (a retention where none was, a shorter one, one over more item types, or following the
 store), always takes the confirm and waits its hour, and the answers carry the pending
-change and the store check without their counts:
+change and the store check without their counts. In an org that may hold a labelled
+document, every admin's change that may delete waits its hour, whatever it finds, since
+every reader of the namespace sees a pending change:
 
 ```bash
 loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
@@ -4135,8 +4137,9 @@ The dry run answers what the rule matches among the stored items, with up to 20 
 the items it cannot be decided on and why, and the hash. An admin whose labels may hide a
 stored item of the namespace is answered no count or sample (`counts_withheld: true`).
 Every rule that admin adds takes the confirm, and each one except a `document` rule opens
-a pending change. The answer then leaves out the change's count, the rules' tallies and,
-for a removal, how many items come back. A rule that matches stored items deletes them
+a pending change, as it does for every admin in an org that may hold a labelled
+document. The answer then leaves out the change's count, the rules' tallies and, for a
+removal, how many items come back. A rule that matches stored items deletes them
 for good, with the decisions mined only from them, one hour after the confirm
 (`--confirm` with the source's name and `--preview-sha256`); until then the
 pending change's cancel (`loom sources rules cancel --cancel-pending <id>`, or the
@@ -4150,7 +4153,11 @@ matches in `matches`, and those it would only shorten in `partial`.
 Rules apply to Zoom, Drive, Notion, Linear and Slack sources added with a shared
 credential, and a `document` rule to a mirrored or observed source too. `knowledge.source.list` and `inspect` answer every reader
 `rule_counts` and `excluded_items` (items kept out of the store's current listing, by
-rule kind), and a namespace admin `rules` with their values and notes. A rule is deleted
+rule kind), and a namespace admin `rules` with their values and notes. A reader whose
+labels may hide a document of the namespace, or whose labels could not be read, reads
+`excluded_items` as `{}`, the rules' tallies, the pending changes' counts and the store
+check's counts and times as null, and the retention counts as 0, with
+`counts_withheld: true`. A rule is deleted
 with the namespace and never by a user erasure, since it is what keeps a person's
 meetings out; a user erasure blanks the user where they asked for a removal and writes
 `<erased>` where they added, confirmed or removed a rule. The design is in
@@ -7614,7 +7621,8 @@ Google. `knowledge.source.inspect` answers the progress in `time_precision_count
 (`turn`, `marker`, `section`, and `pending` for a transcript not reached yet) and each
 listed document's `time_precision` and `item_time`; `loom knowledge source inspect`
 prints them, and the source's details in the dashboard show a **Turn times** line. A
-mirrored source answers no counts.
+mirrored source answers no counts, and a caller whose labels may hide a document of the
+namespace reads `{}` with `counts_withheld: true`, since the counts take every document.
 
 A credential whose token answer holds any scope that is not `<resource>:read…`, or
 names no scope, is refused: `add` and `rotate` answer `CREDENTIAL_REFUSED`, `check`
