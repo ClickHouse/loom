@@ -29,8 +29,17 @@
     "statement": "-- doc_set billing: {\"tags\":[\"billing\"]}\nSELECT count() AS n FROM docs_billing",
     "coverage": {
       "complete": true,
-      "legs": [],
-      "summary": "Every matching document was read."
+      "legs": [
+        {
+          "leg": "knowledge",
+          "state": "searched",
+          "hits": 42
+        }
+      ],
+      "sources": [],
+      "withheld": {},
+      "trimmed": {},
+      "summary": "Searched documents."
     }
   }
 }

@@ -97,10 +97,14 @@
         {
           "leg": "knowledge",
           "state": "partial",
-          "reason": "cap"
+          "reason": "hits",
+          "hits": 160
         }
       ],
-      "summary": "The documents read were cut: a count is at least the one shown."
+      "sources": [],
+      "withheld": {},
+      "trimmed": {},
+      "summary": "Partly searched: documents (result cap reached). An empty result is not evidence of absence."
     }
   }
 }

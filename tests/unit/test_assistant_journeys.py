@@ -396,13 +396,32 @@ def _query_answer(args: dict[str, Any]) -> dict[str, Any]:
     return _recorded("insights.query", name)
 
 
+def _sets_coverage(reports: list[dict[str, Any]], hits: int) -> dict[str, Any]:
+    """The coverage insights.query answers for sets that resolved as `reports` say, in a
+    namespace with no source, holding `hits` distinct documents between them, a count the
+    per-set reports do not carry."""
+    sets = {
+        r["name"]: doc_set_resolve.Collected(
+            rows=dict.fromkeys((f"{r['name']}/{i}" for i in range(r["documents"])), b""),
+            more=r["cut"] == {"reason": "cap"},
+            cut_off=r["cut"] == {"reason": "deadline"},
+        )
+        for r in reports
+    }
+    resolved = doc_set_resolve.Resolved(sets=sets, sources=[], withheld={}, mirror_unread=False)
+    coverage = resolved.coverage().model_dump(mode="json")
+    (leg,) = coverage["legs"]
+    leg["hits"] = hits
+    return coverage
+
+
 @pytest.mark.parametrize("sql", list(RECORDED_QUERIES), ids=lambda sql: RECORDED_QUERIES[sql][1])
 def test_every_statement_the_journey_sends_is_one_insights_query_reads(sql: str) -> None:
     """The journey answers insights.query from recordings, so a statement the op refuses
     would pass there unseen. Each one passes the checks the op makes before it reads
     anything: it parses as a report, names exactly the document sets sent with it, and
-    each set's own fields pass. Its recording reports the statement, the digest and the
-    columns the op answers for it."""
+    each set's own fields pass. Its recording reports the statement, the digest, the
+    columns and the coverage the op answers for it."""
     sets, name = RECORDED_QUERIES[sql]
     plan = report.parse(sql)
     specs = doc_sets.checked(
@@ -414,6 +433,16 @@ def test_every_statement_the_journey_sends_is_one_insights_query_reads(sql: str)
     assert recorded["statement"] == (statement if specs else "")
     assert recorded["sql_digest"] == text_digest(statement)
     assert [c["name"] for c in recorded["columns"]] == [f.label() for f in plan.fields]
+    reports = recorded["doc_sets"]
+    if not reports:
+        assert recorded["coverage"] is None
+        return
+    # A member of one set may be another's, so the sets hold between the largest set's
+    # documents and the sum of them all.
+    (leg,) = recorded["coverage"]["legs"]
+    counts = [r["documents"] for r in reports]
+    assert max(counts) <= leg["hits"] <= sum(counts)
+    assert recorded["coverage"] == _sets_coverage(reports, leg["hits"])
 
 
 def test_an_aggregate_over_document_sets_is_charted_from_its_receipt(
