@@ -1,0 +1,247 @@
+"""Supporting script methods already in the ranked pool."""
+
+from __future__ import annotations
+
+import re
+from typing import NamedTuple
+
+from server.code.app.search.called_helpers import _SCRIPT
+from server.code.app.search.priors import _noise_path, query_names_file
+from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.idents import spelled_names
+from server.code.domain.index.question_kind import asks_about_behavior
+from server.code.domain.index.test_conventions import is_test_unit_path
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit
+
+_MAX_UNITS = 512
+_MAX_BODY = 8192
+_MAX_READS = 8
+_CALL = re.compile(r"""(?<![\w.$'"])(?:(\w*)\.)?([a-zA-Z_]\w*)\s*\(([^()]*)\)""")
+_LOOKUP = re.compile(
+    r"(?:^|[.?!]\s+)where\b|"
+    r"\b(?:where\s+\w+|find|locate|paths?|locations?|modules?|signatures?|"
+    r"usages?|examples?|files|filenames?|source file|that\s+(?:calls?|uses?|invokes?)|"
+    r"declar(?:ations?|e[ds]?)|defin(?:itions?|e[ds]?)|export(?:s|ed)?|"
+    r"(?:which|what)\s+(?:\w+\s+){0,2}(?:files?|lines?|methods?|functions?|class(?:es)?))\b",
+    re.I,
+)
+# A comment or a literal can contain a whole example of a call. Keep simple
+# quoted keys for registrations and discard the rest of the literal.
+_NON_CODE = re.compile(
+    r"""//[^\n]*|/\*.*?(?:\*/|\Z)|'(?:\\.|[^'\\])*'?|"(?:\\.|[^"\\])*"?"""
+    r"|`(?:\\.|[^`\\])*`?|/(?:\\.|[^/\\\n])+/[dgimsuvy]*",
+    re.S,
+)
+_MEMBER = r"(?<![\w.$])this\.#?(\w+)\.(\w+)\s*\("
+_RESULT = re.compile(
+    r"(?:\b(?:const|let)\s+(\w+)\s*=\s*(?:[\w.]+\s*\?\s*)?|\breturn\s+)"
+    r"(?:await\s+)?" + _MEMBER
+)
+_FIELD = re.compile(r"\bthis\.(#?\w+)\s*=\s*\w+\s*;")
+_GUARD = re.compile(r"\bif\s*\(([^;{}]{1,512})\)\s*\{\s*" + _MEMBER)
+_PASS = re.compile(_MEMBER + r"([^()]{1,512})\)")
+_REGISTRATION = re.compile(r"""\bthis\.(\w+)\.bind\(this\)\s*,\s*['"](\w+)['"]""")
+_METHOD = re.compile(r"(?:(?:public|private|protected|async|override)\s+)*(\w+|\[\w+\])\s*\(")
+
+
+def _target(ranked: list[CodeUnit], query: str) -> int | None:
+    # The question helpers import search.
+    from server.code.app.answer_excerpts import asks_for_named_callers
+    from server.code.app.search.function_question import _RESULT_QUESTION, _implementation_request
+
+    call = _CALL.search(query)
+    if not call or query.count("(") != 1 or query.count(")") != 1:
+        return None
+    owner, name, args = call.groups()
+    # A literal argument can name a document. Only the prose describes the request.
+    prose = query[: call.start()] + " " + query[call.end() :]
+    if (
+        not (asks_about_behavior(prose) or _RESULT_QUESTION.search(prose))
+        or _LOOKUP.search(prose)
+        or not _implementation_request(prose)
+        or query_names_file(query)
+        or asks_for_named_callers(query, name)
+        or asks_for_named_callers(prose, "it")
+    ):
+        return None
+    allowed = {name, *re.findall(r"\w+", args)}
+    names, _ = spelled_names(prose, 8)
+    if len(names) >= 8 or any(len(p) != 1 or p[0] not in allowed for p in names):
+        return None
+    matches = [
+        i for i, u in enumerate(ranked) if u.symbol.rpartition("::")[2] == name and _production(u)
+    ]
+    if len(matches) != 1 or matches[0] > 1:
+        return None
+    target = matches[0]
+    parts = ranked[target].symbol.split("::")
+    return target if len(parts) == 3 and (not owner or owner == parts[1]) else None
+
+
+def _production(u: CodeUnit) -> bool:
+    return (
+        u.kind == "function"
+        and u.path.endswith(_SCRIPT)
+        and not _noise_path(u.path, prose=True)
+        and not is_test_unit_path(u.path)
+    )
+
+
+def _code(u: CodeUnit) -> str:
+    if u.elided or u.granularity != "unit" or not 0 < len(u.body) <= _MAX_BODY:
+        return ""
+    lines = retained_source_lines(
+        dict(content=u.body, start_line=u.start_line, end_line=u.end_line)
+    )
+    if not lines:
+        return ""
+    return _NON_CODE.sub(
+        lambda m: m[0] if m[0][0] in "'\"" and m[0][1:-1].isidentifier() else " ",
+        "".join(lines),
+    ).strip()
+
+
+def _method(u: CodeUnit) -> str:
+    code = _code(u)
+    head = _METHOD.match(code)
+    if not head or head[1].strip("[]") != u.symbol.rpartition("::")[2]:
+        return ""
+    return code
+
+
+class _Call(NamedTuple):
+    receiver: str
+    name: str
+    via: int | None = None
+    key: tuple[int, str] | None = None
+
+
+def _implements(u: CodeUnit, site: _Call) -> bool:
+    receiver, name, _, key = site
+    parts = u.symbol.split("::")
+    if len(parts) == 3 and not key:
+        # The file, class name and method must all agree with the receiver.
+        owner = receiver[0].upper() + receiver[1:]
+        return bool(
+            parts[2] == name
+            and re.fullmatch(re.escape(owner) + r"(?:[A-Z]\w*)?", parts[1])
+            and _method(u).endswith("}")
+        )
+    if len(parts) != 2 or parts[1] != receiver:
+        return False
+    code = _code(u)
+    if not (
+        u.body.startswith(continuation_prefix("//"))
+        or re.match(rf"(?:export\s+)?function\s+{re.escape(receiver)}\s*\(", code)
+    ):
+        return False
+    # Factories often assign methods on the returned object. The chunk for
+    # one such assignment can start well past the factory's declaration.
+    matches = re.findall(
+        rf"\b(\w+)\.{re.escape(name)}\s*=\s*(?:async\s+)?function(?:\s+\w+)?"
+        r"\s*\(([^()]*)\)\s*\{",
+        code,
+    )
+    if len(matches) != 1:
+        return False
+    obj, params = matches[0]
+    if key:
+        slot, value = key
+        names = [p.partition(":")[0].strip() for p in params.split(",")]
+        if slot >= len(names) or names[slot] != value:
+            return False
+    return bool(
+        re.search(rf"\breturn\s+{obj}\s*;", code) or re.search(rf"\bconst\s+{obj}\s*=\s*{{}}", code)
+    )
+
+
+def _site(root: CodeUnit, ranked: list[CodeUnit], code: str) -> _Call | None:
+    direct = list(_RESULT.finditer(code))
+    if direct:
+        call = direct[0]
+        if len(direct) != 1 or (call[1] and not re.search(rf"\b{call[1]}\b", code[call.end() :])):
+            return None
+        # A callback may end before the result is computed. A return inside
+        # a callback belongs to that callback.
+        scopes: list[str] = []
+        for token in re.findall(r"=>\s*\{|[{}]", code[: call.start()]):
+            if token == "}" and scopes:
+                scopes.pop()
+            else:
+                scopes.append(token)
+        if any(s != "{" for s in scopes):
+            return None
+        return _Call(call[2], call[3])
+
+    # A fluent setter can defer the call until another method on the same
+    # class checks a field or passes a registered key to a factory method.
+    fields = _FIELD.findall(code)
+    keys = [key for name, key in _REGISTRATION.findall(code) if root.symbol.endswith("::" + name)]
+    if len(fields) + len(keys) != 1 or not re.search(r"\breturn\s+this\s*;", code):
+        return None
+    value = (fields or keys)[0]
+    siblings = [
+        i
+        for i, u in enumerate(ranked)
+        if u is not root
+        and u.path == root.path
+        and u.symbol.rpartition("::")[0] == root.symbol.rpartition("::")[0]
+        and len(u.body) <= _MAX_BODY
+        and value in u.body
+        and _production(u)
+    ]
+    if len(siblings) > _MAX_READS:
+        return None
+    sites = []
+    for i in siblings:
+        body = _method(ranked[i])
+        if fields:
+            for condition, receiver, method in _GUARD.findall(body):
+                if re.search(rf"\bthis\.{re.escape(value)}\b", condition):
+                    sites.append(_Call(receiver, method, i))
+        else:
+            for receiver, method, args in _PASS.findall(body):
+                for slot, arg in enumerate(args.split(",")):
+                    if arg.strip() == value:
+                        sites.append(_Call(receiver, method, i, (slot, value)))
+    return sites[0] if len(sites) == 1 else None
+
+
+def select_script(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
+    """Select one named method, one receiver implementation and any intervening guard."""
+    if (
+        not 2 <= len(ranked) <= _MAX_UNITS
+        or not any(u.path.endswith(_SCRIPT) for u in ranked[:2])
+        or len(query) > 2048
+        or not query.rstrip().endswith("?")
+        or "```" in query
+        or any(u.namespace for u in ranked)
+    ):
+        return ()
+    index = _target(ranked, " ".join(query.split()))
+    if index is None:
+        return ()
+    root = ranked[index]
+    code = _method(root)
+    if not code.endswith("}") or re.search(r"\bfunction\b", code):
+        return ()
+    site = _site(root, ranked, code)
+    if not site:
+        return ()
+    folder, separator, _ = root.path.rpartition("/")
+    stem = folder + separator + site.receiver
+    candidates = [
+        i
+        for i, u in enumerate(ranked)
+        if u.path != root.path
+        and u.path.rpartition(".")[0] == stem
+        and u.symbol.rpartition("::")[2] in (site.name, site.receiver)
+        and _production(u)
+    ]
+    if len(candidates) > _MAX_READS:
+        return ()
+    matches = [i for i in candidates if _implements(ranked[i], site)]
+    if len(matches) != 1:
+        return ()
+    return (index, matches[0]) if site.via is None else (index, matches[0], site.via)

@@ -1,0 +1,245 @@
+"""Search can select a receiver's code from the other ranked functions."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.code.app.search.script_evidence import select_script
+from server.code.domain.units import CodeUnit
+
+
+def _unit(path: str, symbol: str, body: str) -> CodeUnit:
+    return CodeUnit(
+        unit_id=symbol,
+        path=path,
+        kind="function",
+        symbol=symbol,
+        start_line=7,
+        end_line=6 + len(body.splitlines()),
+        body=body,
+    )
+
+
+_ENTRY = _unit(
+    "src/view.ts",
+    "src.view::View::render",
+    """render(data: Text): View {
+  const text = data.ready
+    ? this.#printer.formatText(data)
+    : '';
+  this.display(text);
+  return this;
+}""",
+)
+_HELPER = _unit(
+    "src/printer.ts",
+    "src.printer::PrinterService::formatText",
+    "public formatText(data: Text) { return data.value.trim(); }",
+)
+_QUESTION = "When I use .render('manual'), how does it handle surrounding whitespace?"
+
+
+def test_a_direct_call_can_reach_a_method_beyond_the_page() -> None:
+    noise = CodeUnit(path="src/view.ts", kind="class_skeleton")
+    ranked = [noise, _ENTRY, *([noise] * 100), _HELPER]
+    assert select_script(ranked, _QUESTION) == (1, len(ranked) - 1)
+    assert ranked[1] is _ENTRY and ranked[-1] is _HELPER
+
+
+def test_a_return_question_can_mention_the_callers_result() -> None:
+    root = _ENTRY.model_copy(
+        update={
+            "body": "render(cb) { const v = this.#printer.formatText(cb); return v; }",
+            "end_line": 7,
+        }
+    )
+    question = "I call render(writeText). What does render return to my caller?"
+    assert select_script([root, _HELPER], question) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Who calls View.render(data)?",
+        "What does Other.render(data) return?",
+        "What does View.render(data) return compared with openFile()?",
+        "How does the test for .render(data) work?",
+        "Which documentation explains how .render(data) works?",
+        "Where is View.render(data) defined?",
+        "What is the definition of View.render(data)?",
+        "Which file contains View.render(data)?",
+        "How does .render(data) work? What are the source files?",
+        "What is a usage example of .render(data)?",
+        "What happens in code that uses .render(data)?",
+        "How does .render(data) work? Where?",
+        "How does View.render(data) work? Which functions use it?",
+        "I call render(data). Who calls it?",
+        "How does .render(data) work in src/view.ts?",
+        "What happens when I use .render(data) and Queue.submit?",
+    ],
+)
+def test_the_question_must_ask_about_one_method(question: str) -> None:
+    assert select_script([_ENTRY, _HELPER], question) == ()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"path": "other/printer.ts"},
+        {"path": "src/printer.test.ts"},
+        {"path": "src/other.ts"},
+        {"symbol": "src.printer::Scanner::formatText"},
+        {"body": "formatImage(data) { return data; }"},
+        {"body": "formatText(data: Text): string;"},
+        {"namespace": "another"},
+        {"body": "formatText(data) {" + " " * 9000 + "return data; }"},
+        {"kind": "class_skeleton"},
+        {"elided": True},
+        {"granularity": "preview"},
+    ],
+)
+def test_a_method_name_alone_cannot_identify_the_receiver(change: dict[str, object]) -> None:
+    assert select_script([_ENTRY, _HELPER.model_copy(update=change)], _QUESTION) == ()
+
+
+def test_ambiguous_methods_keep_the_original_order() -> None:
+    other = _ENTRY.model_copy(update={"symbol": "src.view::Preview::render"})
+    assert select_script([_ENTRY, _HELPER, other], _QUESTION) == ()
+    other = _HELPER.model_copy(update={"symbol": "src.printer::Printer::formatText"})
+    assert select_script([_ENTRY, _HELPER, other], _QUESTION) == ()
+
+
+def test_no_partial_check_of_the_pool_for_collisions() -> None:
+    noise = CodeUnit(path="src/view.ts", kind="class_skeleton")
+    assert select_script([_ENTRY, _HELPER] + [noise] * 1000, _QUESTION) == ()
+
+
+def test_multiple_receiver_calls_do_not_identify_one_helper() -> None:
+    entry = _unit(
+        _ENTRY.path,
+        _ENTRY.symbol,
+        """render(data) {
+  const value = this.#printer.formatText(data);
+  return this.#logger.record(value);
+}""",
+    )
+    assert select_script([entry, _HELPER], _QUESTION) == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "// return this.#printer.formatText(data)",
+        "/* return this.#printer.formatText(data); */",
+        "const example = 'return this.#printer.formatText(data)';",
+        "const example = `placeholder\nreturn this.#printer.formatText(data)`;",
+        "const example = /return this.#printer.formatText(data)/;",
+        "function unused() { return this.#printer.formatText(data); }",
+        "const unused = () => { return this.#printer.formatText(data); };",
+        "const unused = this.#printer.formatText(data);",
+    ],
+)
+def test_inactive_text_is_not_a_call(text: str) -> None:
+    entry = _unit(_ENTRY.path, _ENTRY.symbol, f"render(data) {{\n{text}\nreturn this;\n}}")
+    assert select_script([entry, _HELPER], _QUESTION) == ()
+
+
+_TOGGLE = _unit(
+    "lib/job.js",
+    "lib.job::Job::notify",
+    "notify(on = true) { this.#notify = on; return this; }",
+)
+_GUARD = _unit(
+    "lib/job.js",
+    "lib.job::Job::run",
+    """run(job) {
+  if (!job.done && this.#notify && job.active) {
+    this.#sender.notify(job);
+  }
+}""",
+)
+_ACTION = _unit(
+    "lib/sender.js",
+    "lib.sender::sender",
+    """export function sender() {
+  const api = {};
+  api.notify = function notify(job) {
+    deliver(job, job.priority);
+  };
+  return api;
+}""",
+)
+_TOGGLE_QUERY = "I call Job.notify(true). What happens if the job is already complete?"
+
+
+def test_state_guard_and_factory_method_belong_together() -> None:
+    assert select_script([_TOGGLE, _GUARD, _ACTION], _TOGGLE_QUERY) == (0, 2, 1)
+    body = _ACTION.body.split("\n", 2)[2]
+    continued = _ACTION.model_copy(
+        update={
+            "body": "// … continued from export function sender(\n" + body,
+            "start_line": _ACTION.start_line + 2,
+        }
+    )
+    assert select_script([_TOGGLE, _GUARD, continued], _TOGGLE_QUERY) == (0, 2, 1)
+    wrong_scope = _GUARD.model_copy(update={"symbol": "lib.job::Batch::run"})
+    assert select_script([_TOGGLE, wrong_scope, continued], _TOGGLE_QUERY) == ()
+    other = _GUARD.model_copy(
+        update={"symbol": "lib.job::Job::resume", "body": _GUARD.body.replace("run(", "resume(")}
+    )
+    assert select_script([_TOGGLE, _GUARD, other, continued], _TOGGLE_QUERY) == ()
+
+
+def test_all_three_sites_must_agree() -> None:
+    for slot, before, after in [
+        (0, "#notify", "#enabled"),
+        (1, "this.#notify", "this.#debug"),
+        (1, "#sender", "#other"),
+        (1, ".notify(", ".publish("),
+        (2, "api.notify", "api.publish"),
+        (2, "api.notify", "// api.notify"),
+        (2, "api.notify", "log.notify"),
+    ]:
+        ranked = [_TOGGLE, _GUARD, _ACTION]
+        item = ranked[slot]
+        ranked[slot] = item.model_copy(update={"body": item.body.replace(before, after)})
+        assert select_script(ranked, _TOGGLE_QUERY) == ()
+
+
+def test_registered_key_reaches_the_factory_through_a_sibling_method() -> None:
+    entry = _unit(
+        "ui/panel.ts",
+        "ui.panel::Panel::highlight",
+        """highlight(tags: string[]) {
+  this[setItems](this.highlight.bind(this), 'markedRows', tags);
+  return this;
+}""",
+    )
+    reader = _unit(
+        "ui/panel.ts",
+        "ui.panel::Panel::kDraw",
+        """[kDraw](screen: Screen) {
+  const markedRows = this.getMarks();
+  return () => { this.#canvas.paint(screen, markedRows); };
+}""",
+    )
+    method = _unit(
+        "ui/canvas.ts",
+        "ui.canvas::canvas",
+        """export function canvas() {
+  const drawing = {};
+  drawing.paint = function paint(screen, markedRows: string[]) {
+    screen.color(markedRows);
+  };
+  return drawing;
+}""",
+    )
+    query = "I use .highlight(['x', 'y']). How does it affect the visible rows?"
+    assert select_script([entry, method, reader], query) == (0, 1, 2)
+    wrong = method.model_copy(update={"body": method.body.replace("markedRows", "otherRows")})
+    assert select_script([entry, wrong, reader], query) == ()
+    swapped = reader.model_copy(
+        update={"body": reader.body.replace("screen, markedRows", "markedRows, screen")}
+    )
+    assert select_script([entry, method, swapped], query) == ()
+    assert select_script([entry, method], query) == ()
