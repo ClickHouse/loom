@@ -3045,7 +3045,12 @@ memory of the namespace and of its derived shadow, the rule of the curator pass'
 [figures](../architecture/curator.md#withheld-figures). Any other caller, one whose removal
 entries could not be read included, is answered `counts_withheld: true` with no day, code
 or kind, whatever the namespace stored, and the stored rows are not read. Grants that
-cannot be read fail the call. Under auth off every caller is served the counts.
+cannot be read fail the call. Under auth off every caller is served the counts. The rule
+is about the namespace's own memories: a `knowledge.<code>` count also turns on the
+documents at link targets in other namespaces and on the marks of every namespace, which
+a caller served the counts may not read. That is accepted because a stored count is a
+number that names no target, document or mark
+([counted by the curator](../architecture/living-documents.md#the-document-check)).
 
 A namespace that named a reminder inbox is also told once a week: the
 [weekly reminder](../architecture/stewardship.md#reminders) carries the critical audit

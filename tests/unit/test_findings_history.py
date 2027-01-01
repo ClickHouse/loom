@@ -518,12 +518,15 @@ async def test_a_row_whose_maps_disagree_is_answered_and_fails_nothing(
 
 
 # Scopes that may leave out a row the pass counted: a lapsed removal the caller does not
-# hold, removals that could not be read, a set of the shadow the caller does not read, and
-# a shadow none of whose sets it reads. The pass reads no row of the shadow, yet a caller
-# who misses a set of it is withheld the counts too, by the rule of a pass's figures.
+# hold, removals that could not be read, the shadow's sets unread, a set of the shadow the
+# caller does not read, and a shadow none of whose sets it reads. Each sets one cause
+# alone, as the loader sets unread removals apart from unread sets. The pass reads no row
+# of the shadow, yet a caller who misses a set of it is withheld the counts too, by the
+# rule of a pass's figures.
 SHADOW, READ_SET = naming.shadow_of(NS), 7
 HIDES_REMOVAL = LabelScope(targets=(NS,), unheld={NS: ("finance#0:default_label",)})
-UNREAD = LabelScope(targets=(NS,), shadows_unread=True, summary_unread=True)
+REMOVALS_UNREAD = LabelScope(targets=(NS,), summary_unread=True)
+SETS_UNREAD = LabelScope(targets=(NS,), shadows_unread=True)
 MISSES_SET = LabelScope(
     targets=(NS,),
     shadows={SHADOW: (READ_SET,)},
@@ -532,8 +535,8 @@ MISSES_SET = LabelScope(
 READS_NO_SET = LabelScope(targets=(NS,), loaded={SHADOW: frozenset({READ_SET})})
 HIDING = pytest.mark.parametrize(
     "scope",
-    [HIDES_REMOVAL, UNREAD, MISSES_SET, READS_NO_SET],
-    ids=["hides_removal", "removals_unread", "misses_a_set", "reads_no_set"],
+    [HIDES_REMOVAL, REMOVALS_UNREAD, SETS_UNREAD, MISSES_SET, READS_NO_SET],
+    ids=["hides_removal", "removals_unread", "sets_unread", "misses_a_set", "reads_no_set"],
 )
 # Scopes that keep every row: the plain filter, and every set of the shadow read.
 READS_EVERY_SET = LabelScope(

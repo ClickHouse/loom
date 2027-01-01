@@ -38078,8 +38078,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       row that carries a removal entry the caller does not hold, and sends no
       `counts_withheld`, which a client reads as false. While both serve, the same call
       can answer the counts on N-1 and withhold them on N: the dashboard's audit card
-      shows the table when N-1 answered and says the counts are withheld when N did.
-      Both builds read and write the same rows, and a rollback needs no step.
+      shows the table when N-1 answered and says the counts are withheld when N did. An
+      N-1 dashboard reads no `counts_withheld`, so N's withheld answer shows there as a
+      namespace with nothing stored yet ("The first count is stored within a day.", or
+      the text on turning the curator on where `scheduled` is false) and still offers
+      the **Over time** select. Both builds read and write the same rows, and a rollback
+      needs no step.
       `tests/unit/test_findings_history.py` checks N's side; the mixed-version gate does
       not check this rule.
 
