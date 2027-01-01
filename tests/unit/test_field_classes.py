@@ -63,6 +63,14 @@ _L2 = "\u091a\u091b\u091c"
 _SIGN = "\u093e"
 _VIRAMA = "\u094d"
 _NEXT = "\u091a\u0947\u0902"
+# The first six letters of the Mongolian alphabet, in order, as two runs of three.
+_M1 = "\u1820\u1821\u1822"
+_M2 = "\u1823\u1824\u1825"
+# The characters drawn as nothing that are written between the letters of a word, as
+# code points: the soft hyphen, the combining grapheme joiner, the Mongolian free
+# variation selectors with the vowel separator between them, the zero width non-joiner
+# and joiner.
+_IN_A_WORD = (0x00AD, 0x034F, 0x180B, 0x180C, 0x180D, 0x180E, 0x180F, 0x200C, 0x200D)
 
 
 def test_a_read_for_two_parties_shows_only_the_classes_both_read() -> None:
@@ -631,6 +639,30 @@ def test_a_quote_and_a_spelling_are_found_at_one_place_beside_a_combining_mark()
     assert m.text == f"Opening words {MASKED} closing words"
 
 
+@pytest.mark.parametrize(
+    "inside", [chr(p) for p in _IN_A_WORD], ids=[f"U+{p:04X}" for p in _IN_A_WORD]
+)
+def test_a_quote_and_a_spelling_are_found_at_one_place_beside_a_character_written_inside_a_word(
+    inside: str,
+) -> None:
+    """A character drawn as nothing that is written between the letters of a word is no
+    word character of the edge a quote and a spelling are found by. Fails when a quote
+    that ends before one is not found, when a spelling there is not replaced from the
+    place the quote's token names, or when the range ends before the end of the word as
+    written."""
+    word = f"{_L1}{inside}{_L2}"
+    text = compared_text(f"Opening words {word} closing words")
+    assert inside in text
+    ((token, _),) = locate_each(text, [_L1])
+    assert token and citations.holds(text, token)
+
+    m = Terms.of([("customer_id", _L1)]).mask(text)
+
+    start = token_start(token)
+    assert m.cuts == ((start, start + len(word)),)
+    assert m.text == f"Opening words {MASKED} closing words"
+
+
 _PART_CHARS = "ab7-\u00e9\u67b6\u306f"
 
 
@@ -1126,20 +1158,60 @@ _WRITTEN_WORDS = [
     ("ACME Corp", "Plans > Re\u0301xACME Co", True, Cut.END, "Plans > masked"),
     ("ACME Corp", "ME Corp\u0301x renewal", False, Cut.START, "masked renewal"),
     ("ACME Corp", "ME Corpx\u0301y renewal", True, Cut.START, "masked renewal"),
-    # No mark of a written word: a variation selector, a keycap, a joiner, a mark of a
-    # script written without spaces, a tone mark written on an ideograph, an ideograph.
+    # A character drawn as nothing that is written between the letters of a word: a soft
+    # hyphen on each side in each read, at the end of a word and after a sign, on each cut
+    # side in each read; a joiner, a non-joiner, a grapheme joiner, a Mongolian selector
+    # and the vowel separator.
+    (
+        "ACME Corp",
+        "Renewal of ACME Corp\u00adoration now",
+        False,
+        Cut.NONE,
+        "Renewal of masked now",
+    ),
+    ("flow", "The Re\u00adflow plan", False, Cut.NONE, "The masked plan"),
+    ("ACME Corp", "Plans > ACME Corp\u00adTM renewal", True, Cut.NONE, "Plans > masked renewal"),
+    ("low", "Plans > Re\u00adflow", True, Cut.NONE, "Plans > masked"),
+    ("ACME Corp", "Renewal of ACME Corp\u00ad now", False, Cut.NONE, "Renewal of masked now"),
+    ("ACME-7", "\u26a0\u00adACME-7 down", False, Cut.NONE, "\u26a0masked down"),
+    ("ACME Corp", "Re\u00adACME Co", False, Cut.END, "masked"),
+    ("ACME Corp", "Plans > Re\u00adxACME Co", True, Cut.END, "Plans > masked"),
+    ("ACME Corp", "ME Corp\u00adx renewal", False, Cut.START, "masked renewal"),
+    ("ACME Corp", "ME Corpx\u00ady renewal", True, Cut.START, "masked renewal"),
+    ("ACME-7", "x\u200dACME-7 down", False, Cut.NONE, "masked down"),
+    ("ACME-7", "x\u200dACME-7 down", True, Cut.NONE, "masked down"),
+    (_L1, f"{_L1}\u200c{_L2} {_NEXT}", False, Cut.NONE, f"masked {_NEXT}"),
+    (_L2, f"{_L1}\u200d{_L2} {_NEXT}", False, Cut.NONE, f"masked {_NEXT}"),
+    ("ACME Corp", "ACME Corp\u034foration now", False, Cut.NONE, "masked now"),
+    (_M1, f"{_M1}\u180b{_M2} now", False, Cut.NONE, "masked now"),
+    (_M2, f"Plans > {_M1}\u180e{_M2}", True, Cut.NONE, "Plans > masked"),
+    # Two of them in a row, and one of them after a combining mark.
+    (
+        "ACME Corp",
+        "Renewal of ACME Corp\u00ad\u200doration now",
+        False,
+        Cut.NONE,
+        "Renewal of masked now",
+    ),
+    ("ACME Corp", "Renewal of ACME Corp\u0301\u00ad now", False, Cut.NONE, "Renewal of masked now"),
+    # Neither a mark nor such a character: a variation selector, a keycap, a zero width
+    # space, a word joiner, a directional mark, a mark of a script written without spaces,
+    # a tone mark written on an ideograph, an ideograph.
     ("ACME-7", "\u26a0\ufe0fACME-7 down", False, Cut.NONE, "\u26a0\ufe0fmasked down"),
     ("ACME-7", "\u26a0\ufe0fACME-7 down", True, Cut.NONE, "\u26a0\ufe0fmasked down"),
     ("ACME-7", "1\ufe0f\u20e3ACME-7 down", True, Cut.NONE, "1\ufe0f\u20e3masked down"),
-    ("ACME-7", "x\u200dACME-7 down", False, Cut.NONE, "x\u200dmasked down"),
-    ("ACME-7", "x\u200dACME-7 down", True, Cut.NONE, "x\u200dmasked down"),
+    ("ACME-7", "x\u200bACME-7 down", False, Cut.NONE, "x\u200bmasked down"),
+    ("ACME-7", "x\u2060ACME-7 down", True, Cut.NONE, "x\u2060masked down"),
+    ("ACME-7", "x\u200eACME-7 down", False, Cut.NONE, "x\u200emasked down"),
+    ("ACME-7", "x\ufe0fACME-7 down", True, Cut.NONE, "x\ufe0fmasked down"),
     ("ACME-7", "\u0e01\u0e34ACME-7", True, Cut.NONE, "\u0e01\u0e34masked"),
     ("ACME-7", "\u67b6\u302aACME-7", True, Cut.NONE, "\u67b6\u302amasked"),
     ("ACME-7", "\u67b6ACME-7", True, Cut.NONE, "\u67b6masked"),
-    # A mark beside an end of a spelling that is a sign.
+    # A mark or such a character beside an end of a spelling that is a sign.
     ("ACME-", "ACME-\u0301kg now", False, Cut.NONE, "masked\u0301kg now"),
     ("ACME-", "Plans > ACME-\u0301kg now", True, Cut.NONE, "Plans > masked\u0301kg now"),
     ("-70 plan", "ACME\u0301-70 plan", False, Cut.NONE, "ACME\u0301masked"),
+    ("ACME-", "ACME-\u00adkg now", False, Cut.NONE, "masked\u00adkg now"),
 ]
 
 
@@ -1148,9 +1220,11 @@ def test_a_range_is_widened_over_the_word_as_written(
     value: str, text: str, cleaned: bool, cut: Cut, expected: str
 ) -> None:
     """Fails when a range replaced ends inside a word as written, in a text read by whole
-    words or as one that spells cleaned headings, whole or on a cut side; or when a
-    variation selector, a keycap, a joiner, a mark of a script written without spaces or
-    an ideograph beside a spelling, or a mark beside an end of a spelling that is a sign,
+    words or as one that spells cleaned headings, whole or on a cut side, at a combining
+    mark or at a character drawn as nothing that is written between the letters of a
+    word; or when a variation selector, a keycap, a zero width space, a word joiner, a
+    directional mark, a mark of a script written without spaces or an ideograph beside a
+    spelling, or a mark or such a character beside an end of a spelling that is a sign,
     reads `masked` with it."""
     m = _terms(value).mask(text, cut=cut, cleaned=cleaned)
 
@@ -1159,14 +1233,18 @@ def test_a_range_is_widened_over_the_word_as_written(
 
 
 @pytest.mark.parametrize("cleaned", [False, True], ids=["by whole words", "cleaned"])
+@pytest.mark.parametrize(
+    "between", [_SIGN, "\u00ad", "\u200c"], ids=["a vowel sign", "a soft hyphen", "a non-joiner"]
+)
 def test_two_values_in_one_written_word_are_one_range_counted_under_the_first(
-    cleaned: bool,
+    cleaned: bool, between: str
 ) -> None:
     """Fails when two values of two classes written in one word around a combining mark
-    are not one range, or the range is not counted under the class of the first alone."""
+    or a character drawn as nothing that is written between the letters of a word are
+    not one range, or the range is not counted under the class of the first alone."""
     terms = Terms.of([("customer_id", _L1), ("contact", _L2)])
 
-    m = terms.mask(f"Plans > {_SIGN_WORD}", cleaned=cleaned)
+    m = terms.mask(f"Plans > {_L1}{between}{_L2}", cleaned=cleaned)
 
     assert (m.text, m.cuts, m.classes) == (f"Plans > {MASKED}", ((8, 15),), {"customer_id"})
 
@@ -1246,18 +1324,25 @@ def test_a_cut_text_that_holds_no_part_of_a_spelling_asks_for_no_word_as_written
 
 def test_a_word_as_written_reads_every_combining_mark_of_the_interpreter() -> None:
     """Fails when a place between a letter and a character is inside a word as written
-    for a character that is neither a word character nor a combining mark
-    (`server.core.word_edges`), or is not for one that is, over every code point."""
+    for a character that is neither a word character, a combining mark nor a character
+    drawn as nothing that is written between the letters of a word
+    (`server.core.word_edges`), or is not for one that is, over every code point; or
+    when such a character is not drawn as nothing."""
+    assert all(INVISIBLE.match(chr(point)) for point in _IN_A_WORD)
     inside, word = word_edges.inside_a_written_word(), re.compile(word_edges.WORD)
     # The marks written on a Han ideograph: four tone marks and two reading marks.
     on_an_ideograph = {0x302A, 0x302B, 0x302C, 0x302D, 0x16FF0, 0x16FF1}
 
     def written(char: str) -> bool:
-        return bool(word.match(char)) or (
-            unicodedata.category(char) in ("Mn", "Mc")
-            and not word_edges.UNSPACED.match(char)
-            and ord(char) not in on_an_ideograph
-            and not INVISIBLE.match(char)
+        return (
+            bool(word.match(char))
+            or ord(char) in _IN_A_WORD
+            or (
+                unicodedata.category(char) in ("Mn", "Mc")
+                and not word_edges.UNSPACED.match(char)
+                and ord(char) not in on_an_ideograph
+                and not INVISIBLE.match(char)
+            )
         )
 
     differs = [

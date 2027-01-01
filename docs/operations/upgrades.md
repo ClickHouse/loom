@@ -46,7 +46,8 @@ file while the old table holds rows. The deployment-moves
 gate (`scripts/gates/deployment_moves.py`) upgrades a ClickHouse deployment and a
 ClickHouse and Postgres deployment from the last release, with every kind of state, a
 volume of users, memories and documents with their original files, and an indexed
-repository, runs that rebuild, and reads them all back.
+repository, runs the table rebuild of each table that holds rows and that a migration the
+release lacks declares, and reads them all back.
 
 [Consolidating installations](./consolidation.md) joins deployments of one type and one
 version: upgrade each team's deployment in place first.

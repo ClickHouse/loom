@@ -52,7 +52,6 @@ from server.auth.passwords import (
     hash_password_off_loop,
 )
 from server.core import (
-    absorbs_here,
     governance_journal,
     grant_cache,
     leases,
@@ -293,17 +292,17 @@ async def _wait_for_absorb(org: str, limit: Attempts, address: str) -> None:
     """With no router under the ClickHouse authority (`org_admins.local`), a sign-up with no
     invitation link waits (503) while an absorb begun here brings `org` and has not landed
     it: each of the absorb's passes deletes the org's rows here as its own copies
-    (`absorbs_here`). Read before the per-address limit, so a resend after the wait spends
-    none of it, and skipped for an address this process saw over the limit, which `limit`
-    then refuses with no store read. Under the Postgres authority a pass refuses the rows of
-    its orgs it finds rather than deleting them, and a cell runs no pass. A link reads no
-    claim, so a made-up one learns nothing of its org: a live invitation is a row of its org
-    here, which an absorb's checks refuse."""
+    (`org_admins.absorb_brings`). Read before the per-address limit, so a resend after the
+    wait spends none of it, and skipped for an address this process saw over the limit,
+    which `limit` then refuses with no store read. Under the Postgres authority a pass
+    refuses the rows of its orgs it finds rather than deleting them, and a cell runs no
+    pass. A link reads no claim, so a made-up one learns nothing of its org: a live
+    invitation is a row of its org here, which an absorb's checks refuse."""
     from server.core import org_admins
 
-    if not org_admins.local() or known_over(limit, address):
+    if known_over(limit, address):
         return
-    if await absorbs_here.unlanded(get_client(), [org]):
+    if await org_admins.absorb_brings(org, get_client()):
         raise BackendUnavailableError(
             f"an absorb from another deployment brings org {quoted_name(org)} here and has "
             "not landed it: sign up once it lands",

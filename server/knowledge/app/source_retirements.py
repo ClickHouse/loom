@@ -1341,10 +1341,11 @@ async def copies_whole(
     (`email_thread.parts_of`), read in as few statements as one form field's bound allows
     (`ch_params.chunks`): a page of long threads names more addresses than one field
     holds. With `scope`, a request's label scope of `item.home`, an address whose newest
-    row it leaves out (`documents.label_hidden`) answers as one with no copy and no head:
-    it is not answered, and no parts are read from it. Each read is sent for the addresses
-    named or counted, whatever they hold, so what is read follows only what the scope
-    keeps."""
+    row it leaves out, or whose tombstone a row it leaves out in the derived shadow
+    outranks (`documents.label_hidden` with `deleted_heads`), answers as one with no copy
+    and no head: it is not answered, and no parts are read from it. Each read is sent for
+    the addresses named or counted, whatever they hold, so what is read follows only what
+    the scope keeps."""
     hidden = await _label_hidden(item.org, item.home, uris, scope)
     held = set(await copies_at(item, list(uris))) - hidden
     parts: list[str] = []
@@ -1364,12 +1365,13 @@ async def copies_whole(
 async def _label_hidden(
     org: str, home: str, uris: Sequence[str], scope: LabelScope | None
 ) -> set[str]:
-    """Those of `uris` at `home` whose newest row `scope` leaves out; none without a
-    scope."""
+    """Those of `uris` at `home` whose newest row `scope` leaves out, or whose tombstone a
+    row `scope` leaves out in the derived shadow outranks (`documents.label_hidden` with
+    `deleted_heads`); none without a scope."""
     if scope is None:
         return set()
     with sequential_reads():  # a replica behind an upload would judge an older row
-        return await documents.label_hidden(org, home, list(uris), scope=scope)
+        return await documents.label_hidden(org, home, list(uris), scope=scope, deleted_heads=True)
 
 
 def _aged(item: queue.Retirement) -> bool:
