@@ -314,6 +314,7 @@ from server.memory.app import (
     decision_orphans,
     decision_people_read,
     decision_purge,
+    decision_residue,
     decision_review_rights,
     decision_sample,
     decision_versions_read,
@@ -2856,6 +2857,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # residue a purge of the namespace's name alone left there.
     await decision_sources.shadow_keys("acme", "team", 10, after="k", ch=c)
     await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
+    # The rows under the namespace's name of the keys whose head in the shadow is a move's
+    # tombstone: whether the memory lives on there, and after a purge, whether it went.
+    await decision_residue._heads_here("acme", "team", ["k1"])
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:

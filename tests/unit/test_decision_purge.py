@@ -818,7 +818,7 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "kept_by": "",
         "pass_id": "p1",
         "recorded_label": True,
-        "kept": False,
+        "left_there": False,
     }
     assert len(written) == 3
     # The one head read records its label on its key's edges, inside the fence before any
@@ -1447,7 +1447,7 @@ async def test_an_erasure_that_keeps_the_row_there_writes_its_edges_deleted(
     )
     (written, kw) = world.edge_writes[-1]
     assert [e.state for e in written] == ["live"]
-    assert (kw["state"], kw["cause"], kw["kept_by"], kw["kept"]) == (
+    assert (kw["state"], kw["cause"], kw["kept_by"], kw["left_there"]) == (
         "deleted",
         "erasure",
         RESTORED,

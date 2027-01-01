@@ -562,7 +562,7 @@ async def purge_keys(
                             cause=cause,
                             pass_id=pass_id,
                             kept_by=kept_by,
-                            kept=not both_names,
+                            left_there=not both_names,
                         )
                     if done:
                         await _focus_resting(org, namespace, done)
@@ -1577,18 +1577,19 @@ async def _confirm(
     cause: str,
     pass_id: str,
     kept_by: str = "",
-    kept: bool = False,
+    left_there: bool = False,
 ) -> list[str]:
     """The edges of the keys with nothing left (`_clean`) written `deleted`, each with the
     label its key's edges record of its decision (`_record_labels`) and `kept_by`, why a
     person or a process stands behind the row the purge left under the key's other name
     ('' for none): no edge reads `deleted` while a row of its key is readable under the
-    name the purge took. An erasure deletes every edge of its keys instead, unless `kept`:
-    the purge left the rows under the keys' other name, which the lineage worker's residue
-    pass finds by their `deleted` edges alone (`decision_residue`). Answers the keys
-    confirmed."""
+    name the purge took. An erasure deletes every edge of its keys instead, unless
+    `left_there`: the purge left the rows under the keys' other name (a keep's, and a
+    decision move's, whose cause no erasure branch reads), which the lineage worker's
+    residue pass finds by their `deleted` edges alone (`decision_residue`). Answers the
+    keys confirmed."""
     edges = await decision_sources.edges_of_decisions(org, clean)
-    erasure = cause == ERASURE_CAUSE and not kept
+    erasure = cause == ERASURE_CAUSE and not left_there
     todo = [e for es in edges.values() for e in es if erasure or e.state != "deleted"]
     written = await decision_sources.set_edge_state(
         todo,
@@ -1597,7 +1598,7 @@ async def _confirm(
         kept_by=kept_by,
         pass_id=pass_id,
         recorded_label=True,
-        kept=kept,
+        left_there=left_there,
     )
     if written == len(todo):
         return [c[4] for c in clean]

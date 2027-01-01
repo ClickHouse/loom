@@ -13,8 +13,9 @@ are behind, goes over the head version the pass judged and leaves a key written 
 each head the purge took is audited under its row's label; the page's cursor and the leg's
 schedule; a purge of the cascade or the expiry that keeps a restored row there marks its
 edges, and the turn keeps that row while it is served and takes it once it is tombstoned,
-rejected or gone; a key whose head there is a move's tombstone, whose memory lives on
-under the namespace's name, is no residue."""
+rejected or gone; a key whose head there is a move's tombstone is judged by its row under
+the namespace's name where the memory lives on there, and otherwise as a delete's
+tombstone."""
 
 from __future__ import annotations
 
@@ -47,6 +48,7 @@ from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
     EXTRACTOR_AGENT,
+    EXTRACTOR_WRITER,
     MOVED_CAUSE,
     ORPHANED_CAUSE,
     RESTORED,
@@ -66,6 +68,8 @@ SHADOW = shadow_of(NS)
 M1, M2, M3, M4, M5, M6, M7, M9 = (f"00000000-0000-0000-0000-0000000000a{i}" for i in "12345679")
 # a version written long before any pass: the writer's clock in nanoseconds
 OLD = 1_700_000_000_000_000_000
+# when a move stored a row of the shadow under the namespace's name
+MOVED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def _version(
@@ -159,18 +163,22 @@ class _Clock:
 class _Pass:
     """One namespace's turn of the lineage worker over the shadow's history and the
     key's edges on clickhouse-local, the backfill and the cascade's candidates standing
-    in for none, and fakes of what the pass reads of the heads and authors, of the purge
-    under the key's other name, of the derived purge, of the redaction of a version and
-    of the audit it writes. `moved`: the keys whose head a write moved since the pass read
-    it, which the purge answers with HeadsMoved; `stuck`: those whose rows the purge
-    leaves (a busy fence), unconfirmed; `raising`: those whose purge raises once their
-    rows are gone; `derived_rows`: those with rows derived from them, which the derived
-    purge takes and audits, unless they are of `derived_left`, which it leaves."""
+    in for none, and fakes of what the pass reads of the heads (`heads` in the shadow,
+    `here` under the namespace's name) and authors, of the purge under the key's other
+    name and of both names, of the derived purge, of the redaction of a version and of the
+    audit it writes. `moved`: the keys whose head a write moved since the pass read it,
+    which the purge answers with HeadsMoved; `stuck`: those whose rows the purge leaves (a
+    busy fence), unconfirmed; `raising`: those whose purge raises once their rows are
+    gone; `derived_rows`: those with rows derived from them, which the derived purge takes
+    and audits, unless they are of `derived_left`, which it leaves."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *rows: str) -> None:
         self.local = LocalCH(ddl("memory_versions"), ddl("decision_sources"), *rows)
         self.clock = _Clock()
         self.heads: dict[str, SimpleNamespace] = {}
+        self.here: dict[str, SimpleNamespace] = {}
+        self.here_reads: list[list[str]] = []
+        self.purged_both: list[tuple[list[str], str, dict[str, int]]] = []
         self.authors: dict[str, str] = {}
         self.author_reads: list[list[str]] = []
         self.purged: list[list[str]] = []
@@ -206,6 +214,12 @@ class _Pass:
         async def rows_under_other_name(identities: Any) -> Any:
             return {i: self.heads[i[5]] for i in identities if i[5] in self.heads}
 
+        async def rows_here(identities: Any, **kw: Any) -> Any:
+            assert kw == {"sequential": True, "include_tombstoned": True}
+            assert {i[1] for i in identities} == {NS}
+            self.here_reads.append([i[5] for i in identities])
+            return {i: self.here[i[5]] for i in identities if i[5] in self.here}
+
         async def content_authors_of(org: str, ns: str, rows: Any) -> dict[str, str]:
             self.author_reads.append([r.memory_key for r in rows])
             if self.stop_at_authors:
@@ -240,6 +254,17 @@ class _Pass:
             if self.raising & set(names):
                 raise RuntimeError("the purge's last step failed")
             return [k for k in keys if k[4] in gone]
+
+        async def purge_keys(org: str, keys: Any, **kw: Any) -> list[Any]:
+            assert kw["both_names"] and kw["lineage"] and kw["identity"] == EXTRACTOR_WRITER
+            names = [k[4] for k in keys]
+            if moved := sorted(self.moved & set(names)):
+                raise decision_purge.HeadsMoved(moved)
+            self.purged_both.append((names, kw["cause"], dict(kw["held_at"])))
+            for name in names:
+                self.here.pop(name, None)
+                self.heads.pop(name, None)
+            return list(keys)
 
         async def purge_derived_of(batch: Any, keys: Any, **kw: Any) -> set[str]:
             heads = [k for k in keys if k in batch.heads]
@@ -280,6 +305,8 @@ class _Pass:
         monkeypatch.setattr(settings, "decision_cascade_enabled", True)
         monkeypatch.setattr(decision_purge, "rows_under_other_name", rows_under_other_name)
         monkeypatch.setattr(decision_purge, "purge_other_name", purge_other_name)
+        monkeypatch.setattr(decision_purge, "purge_keys", purge_keys)
+        monkeypatch.setattr(decision_residue, "memory_rows_by_identity_keys", rows_here)
         monkeypatch.setattr(decision_purge, "mutations_behind", mutations_behind)
         monkeypatch.setattr(decision_purge, "_redact_versions", redact_versions)
         monkeypatch.setattr(decision_cascade_acts, "purge_derived_of", purge_derived_of)
@@ -290,6 +317,13 @@ class _Pass:
         self.heads[key] = _row(key, memory_id, **over)
         self.authors.setdefault(key, SYNC_WORKER_ACTOR)
         return self.heads[key]
+
+    def moved_here(self, key: str, memory_id: str, **over: Any) -> SimpleNamespace:
+        """`key`'s head in the shadow a move's tombstone, and its row under the namespace's
+        name, where the move stored the memory with id `memory_id`."""
+        self.head(key, memory_id, tombstoned_at=MOVED_AT, source_trace=SUPERSEDED_TRACE)
+        self.here[key] = _row(key, memory_id, namespace=NS, version=OLD + 1, **over)
+        return self.here[key]
 
     async def run(self, namespace: str = NS) -> Counter[str]:
         counts: Counter[str] = Counter()
@@ -483,35 +517,73 @@ async def test_a_restored_row_stays_while_served_and_goes_once_deleted_or_reject
     assert counts["deleted"] == 2 and "decision:k3" in world.heads
 
 
-async def test_a_key_whose_head_there_is_a_move_s_tombstone_is_no_residue(
+async def test_a_key_whose_head_there_is_a_move_s_tombstone_is_judged_where_it_lives_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A row the cascade kept in the shadow beside its purge, pinned (k1) or restored and
-    marked so (k2), was later stored under the namespace's name again by a declassify, a
-    copy or a keyed write, which tombstoned its version in the shadow under
-    `superseded:label`: the memory lives on, with its id, under the namespace's name.
-    Fails when the pass takes that tombstone as a delete's: it would purge the shadow's
-    history of a served memory, the person's versions and the answers citing the key with
-    it, and audit `deleted` for a memory id still served."""
+    """Keys whose head in the shadow is a move's tombstone (`superseded:label`): a
+    declassify, a copy or a keyed write stored the row under the namespace's name. Where
+    that name holds a row with the tombstone's memory id, the memory lives on there, and
+    that row is judged: pinned (k1), or restored and marked so (k2), it stays, and with
+    nothing freezing it (k6) it goes with the key's rows under both names. Where the name
+    holds no such row, none at all (k4) or another incarnation's (k5), a purge of the name
+    alone took the memory after the move, and the tombstone is a delete's, taken with the
+    history under it, as the plain residue row k3 is. Fails when the pass leaves every
+    move's tombstone as it is: the decision's text stays in the shadow's history of k4 and
+    k5 for good, and k6 stays served though nothing freezes it; or when it takes the
+    tombstone of a memory living on, purging the shadow's history of a served memory and
+    auditing `deleted` for a memory id still served."""
     world = _Pass(
         monkeypatch,
         *_residue("decision:k1", M1),
         _version("decision:k2", M2),
         _edge("decision:k2", M2, kept_by=RESTORED),
         *_residue("decision:k3", M3),
+        *_residue("decision:k4", M4),
+        *_residue("decision:k5", M5),
+        *_residue("decision:k6", M6),
     )
-    moved_at = datetime(2026, 1, 1, tzinfo=UTC)
-    for key, memory_id in (("decision:k1", M1), ("decision:k2", M2)):
-        world.head(key, memory_id, tombstoned_at=moved_at, source_trace=SUPERSEDED_TRACE)
-        world.authors.pop(key)
+    world.moved_here("decision:k1", M1, pinned=True)
+    world.moved_here("decision:k2", M2)
     world.head("decision:k3", M3)
+    world.head("decision:k4", M4, tombstoned_at=MOVED_AT, source_trace=SUPERSEDED_TRACE)
+    world.moved_here("decision:k5", M5)
+    world.here["decision:k5"] = _row("decision:k5", M9, namespace=NS)
+    world.moved_here("decision:k6", M6)
     counts = await world.run()
-    assert world.purged == [["decision:k3"]] and world.redacted == []
-    assert world.author_reads == [["decision:k3"]]
-    assert [s["memory_id"] for s in world.audited] == [M3] and counts["deleted"] == 1
-    # The keys are not left behind: the next turn waits for the forced interval.
+    assert world.purged == [["decision:k3", "decision:k4", "decision:k5"]]
+    assert world.purged_both == [(["decision:k6"], "retention", {"decision:k6": OLD + 1})]
+    movers = ["decision:k1", "decision:k2", "decision:k4", "decision:k5", "decision:k6"]
+    # One read of the names for the page's moves, then the audit's of the group taken there.
+    assert world.here_reads == [movers, ["decision:k6"]]
+    assert world.author_reads == [["decision:k1", "decision:k3", "decision:k6"]]
+    assert sorted(s["memory_id"] for s in world.audited) == [M3, M4, M5, M6]
+    assert counts["deleted"] == 4 and world.redacted == []
+    assert set(world.here) == {"decision:k1", "decision:k2", "decision:k5"}
+    # The rows that stay leave no key behind: the next turn waits for the forced interval.
     await world.run()
     assert world.pages == [""]
+
+
+async def test_a_row_living_on_under_the_namespace_s_name_goes_once_its_pin_is_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row the cascade kept in the shadow beside its purge, pinned, was then stored
+    under the namespace's name by a move, with its id; the key's edges all read `deleted`,
+    so the cascade never judges it. Then the pin is removed. Fails when the next turn
+    leaves the row: with nothing freezing it and its document removed for privacy, the
+    cascade deletes such a row (R9)."""
+    world = _Pass(monkeypatch, *_residue("decision:k1", M1))
+    world.moved_here("decision:k1", M1, pinned=True)
+    await world.run()
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
+    world.here["decision:k1"].pinned = False
+    world.clock.wall += dc.FORCED_SWEEP_EVERY.total_seconds()
+    counts = await world.run()
+    assert world.purged_both == [(["decision:k1"], "retention", {"decision:k1": OLD + 1})]
+    assert [(s["memory_id"], s["reason"]) for s in world.audited] == [
+        (M1, "source_removed:retention")
+    ]
+    assert counts["deleted"] == 1 and world.here == {}
 
 
 async def test_each_head_the_purge_took_is_audited_under_its_row_s_label(
