@@ -203,7 +203,8 @@ async def _focus_window(
             # symbols. Only reorder that prefix, without adding or reading hits.
             if ranked is not original or not _stable_prefix(st, distinct, duplicates, query):
                 return ranked
-            related = await place_related(st, distinct, query, duplicates)
+            # A busy parser on retry must not move the boundary between pages.
+            related = await place_related(st, distinct, query, duplicates, allow_callback=False)
             return ranked if related is distinct else related + ranked[len(distinct) :]
         ranked = await place_called(repo, org, ns, st, ranked, query)
         # A deeper cursor can find a name that turns file saturation off.
