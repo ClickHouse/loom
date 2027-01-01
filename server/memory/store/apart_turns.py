@@ -16,7 +16,8 @@ turn's evidence row, which deletes only the capture's own row. The chunks go bef
 evidence rows, here and in a session erasure (`scopes.SESSION_SHADOW_ONLY_TABLES`); a turn
 whose row is gone binds its chunks to the user of each fact that links it, the call's
 unless that fact's label settled otherwise, so a census still counts a chunk stored after
-the purge. The reads decide what goes or whether it is gone, so each is sequential.
+the purge. The evidence links held for retry name turns too (`held_turns`). The reads
+decide what goes or whether it is gone, so each is sequential.
 """
 
 from __future__ import annotations
@@ -86,6 +87,17 @@ _COPYING = f"""
     LEFT JOIN (
         SELECT DISTINCT evidence_id, user_id FROM loom.memory_evidence WHERE {_TURNS_AT}
     ) AS e ON c.evidence_id = e.evidence_id
+"""
+
+# The turns the active failures of the evidence links in the namespaces and projections
+# `{held}` name, every one, each with the failure's projection and the memory ids it names:
+# a failure records its payload as JSON.
+_HELD_TURNS = """
+    SELECT eid, projection, JSONExtract(payload, 'memory_ids', 'Array(String)') AS ids
+    FROM loom.memory_projection_failures
+    ARRAY JOIN JSONExtract(payload, 'evidence_ids', 'Array(String)') AS eid
+    WHERE org = {org:String} AND (namespace, projection) IN {held:Array(Tuple(String, String))}
+      AND status = 'active'
 """
 
 
@@ -165,6 +177,19 @@ async def copied(
     return Turns(turns, sorted(copying))
 
 
+async def held_turns(
+    org: str, held: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[Any]:
+    """The evidence ids the active failures of each (namespace, projection) of `held` name,
+    a row a failure and turn with the failure's `projection` and the memory `ids` it names,
+    every failure read from `loom.memory_projection_failures`, sequentially consistent: a
+    failure resolved since may still read as active. Under the Postgres authority its
+    jobs answer instead (`pg_projection_repairs.held_turns`)."""
+    with sequential_reads():
+        params = {"org": org, "held": list(held)}
+        return list(await (ch or _default_client()).query_all(_HELD_TURNS, params))
+
+
 def scrubs(
     org: str,
     found: Mapping[str, Turns],
@@ -180,9 +205,14 @@ def scrubs(
     chunks_at = _CHUNKS_AT if reached is None else f"{_CHUNKS_AT} AND NOT ({reached[0]})"
     for ns, turns in sorted(found.items()):
         at: dict[str, Any] = {"org": org, "ns": ns}
-        kept = dict(reached[1]) if reached is not None else {}
+        reached_params = dict(reached[1]) if reached is not None else {}
         out += [
-            Scrub("loom.memory_chunks", CHUNKS_PURGE, chunks_at, kept | at | {"chunks": part})
+            Scrub(
+                "loom.memory_chunks",
+                CHUNKS_PURGE,
+                chunks_at,
+                reached_params | at | {"chunks": part},
+            )
             for part in slices(turns.chunks, limit=FIELD_BYTES)
         ]
         out += [
@@ -192,4 +222,4 @@ def scrubs(
     return out
 
 
-__all__ = ["Turns", "copied", "linked", "scrubs"]
+__all__ = ["Turns", "copied", "held_turns", "linked", "scrubs"]

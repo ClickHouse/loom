@@ -312,7 +312,6 @@ from server.memory.app import (
     labels,
     link_ends,
     person_identity,
-    projection_failures,
     records,
     run_reads,
     speaker_decisions,
@@ -743,7 +742,6 @@ async def _label_reached_step(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", _answering(client, answers, read))
         patch.setattr(labels, "label_reached_rows", reached)
         patch.setattr(label_reach.pg, "enabled", lambda: False)
-        patch.setattr(projection_failures, "get_client", lambda: client)
         with label_reach.request_scope(row), recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
             await label_reach.erase_label_reached("acme", "ops")
     assert any("loom.documents" in sql for sql in read)
@@ -768,7 +766,6 @@ async def _label_reached_residue(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", _answering(client, _TURN_ANSWERS, read))
         patch.setattr(labels, "label_reached_rows", reached)
         patch.setattr(label_reach.pg, "enabled", lambda: False)
-        patch.setattr(projection_failures, "get_client", lambda: client)
         with recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
             await label_reach.residue("acme", "ops", row)
     assert any("AS t, count() AS n FROM loom." in sql for sql, _ in client.sent)

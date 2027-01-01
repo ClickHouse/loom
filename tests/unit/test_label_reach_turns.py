@@ -1,30 +1,33 @@
-"""An erasure of a label namespace takes the turns a capture stored apart beside the facts
-it takes (`label_reach`, `steps_labels.reached_turns`), on clickhouse-local over the
-production tables: the evidence rows of a derived shadow that the links of a memory key the
-step takes name, or that a raw-turn chunk it reaches copies under its own user and agent,
-with the chunks that copy them, unless another row names them: a link of a memory the
-erasure does not take, in the shadow or in its target, a chunk the step leaves under the
-turn's own user and agent, or an evidence link held for retry of a memory that stays. Under
-the Postgres authority a memory whose head stays keeps the turns it links, whatever its
-ClickHouse copy says. Its census counts those still stored, as the step reads them.
+"""An erasure of a label namespace takes the turns a capture stored apart beside the facts it
+takes (`label_reach`, `steps_labels.reached_turns`), on clickhouse-local over the production
+tables: the evidence rows of a derived shadow that the links of a memory key the step takes,
+in the shadow or in its target, name, or that a raw-turn chunk it reaches copies under its
+own user and agent, with the chunks that copy them, unless another row names them: a link of
+a memory the erasure does not take, in the shadow or in its target, a chunk the step leaves
+under the turn's own user and agent, or an evidence link held for retry of a memory that
+stays. Under the Postgres authority a memory whose head stays keeps the turns it links,
+whatever its ClickHouse copy says. Its census counts those still stored, as the step reads
+them.
 
 A defect these fail on: a step that takes the facts and their chunks and leaves the turns
-(`loom.memory_evidence` carries no label column); a step that takes a turn a fact of
-another label, a key whose newest version stays, a memory of the target, a memory whose
-copy has not reached ClickHouse, a chunk the plan leaves or a link held for retry of a
-memory that stays still names, or a turn of the target, or of another capture that chunked
-the same text; one whose chunk of another capture at the same place keeps a turn, or that
-deletes that chunk with the turn; one that keeps a turn only a held link of a memory it
-takes, or of one no row holds, names; one that leaves a turn only a target memory the same
-erasure takes links; one that judges a memory by its id alone, so the shared row beside a
-person's kept version, which holds the kept version's id, keeps a turn only the kept
-version links, or loses one it links itself; under the Postgres authority, one that takes
-a turn a key whose head a revision moved off the reach links, or that reads the turns
-before the heads of every namespace went; a step that takes the facts before the turns, or
-the reached chunks before the turns, so a rerun no longer finds them, or the turns before
-the chunks that copy them, whose user a person erasure reads from the turn; one that binds
-every session of the turns to one parameter; a census that misses a turn beside a reached
-fact stored after the step.
+(`loom.memory_evidence` carries no label column); a step that takes a turn a fact of another
+label, a key whose newest version stays, a memory of the target, a memory whose copy has not
+reached ClickHouse, a chunk the plan leaves or a link held for retry of a memory that stays
+still names, or a turn of the target, or of another capture that chunked the same text; one
+whose chunk of another capture at the same place keeps a turn, or that deletes that chunk
+with the turn; one that keeps a turn only a held link of a memory it takes, or of one no row
+holds, names; one that leaves a turn only a target memory the same erasure takes links,
+whether a key of the shadow it takes links it too or no row of the shadow names it; one that
+judges a memory by its id alone, so the shared row beside a person's kept version, which
+holds the kept version's id, keeps a turn only the kept version links, or loses one it links
+itself; under the Postgres authority, one that takes a turn a key whose head a revision
+moved off the reach links, or that reads the turns before the heads of every namespace went;
+a step that takes the facts before the turns, or the reached chunks before the turns, so a
+rerun no longer finds them, or the turns before the chunks that copy them, whose user a
+person erasure reads from the turn; one that binds every session of the turns to one
+parameter; a census that misses a turn beside a reached fact stored after the step; a step
+or census that, under a profile that joins with nulls, misses a turn only a reached chunk
+names.
 """
 
 from __future__ import annotations
@@ -213,7 +216,6 @@ def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     monkeypatch.setattr(steps_labels, "_default_client", lambda: client)
     monkeypatch.setattr(apart_turns, "_default_client", lambda: client)
     monkeypatch.setattr(redaction, "_default_client", lambda: client)
-    monkeypatch.setattr(projection_failures, "get_client", lambda: client)
     monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
     monkeypatch.setattr(steps_labels, "APPENDED", ())
     monkeypatch.setattr(steps_labels, "FAMILIES", (family,))
@@ -577,4 +579,59 @@ async def test_a_shared_row_that_holds_a_kept_versions_id_keeps_only_the_turns_i
     await _step(row)
     turns, _chunks = await _left(ch)
     assert turns == sorted([*_KEPT, *([(SHADOW, 1)] if linked else [])], key=lambda t: (t[1], t[0]))
+    assert await _residue(row) == {}
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize("stays", [False, True], ids=["alone", "beside_a_memory_that_stays"])
+async def test_a_turn_only_a_target_key_the_erasure_takes_links_goes_with_it(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, *, postgres: bool, stays: bool
+) -> None:
+    """t2, a fact the capture stored in the target that carries a removal naming the erased
+    name, alone links turn 11, which the capture stored apart in the shadow and no chunk
+    copies (its chunk write waits for its retry). The shadow's pass, before the target's
+    pass takes t2, takes turn 11, and the census counts it before the step; t1, an
+    unlabelled memory of the target, keeps it when it links it too, under the Postgres
+    authority as under ClickHouse."""
+    entry = "r#5:everyone"
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, version, reach_removed) VALUES ('o', '{TARGET}', 'a', 'p1', 's1', 't2',"
+        f" '{_id(12)}', 1, ['{entry}'])"
+    )
+    await ch.execute(_links([(TARGET, "t2", 12, 11), *([(TARGET, "t1", 5, 11)] if stays else [])]))
+    await ch.execute(_turns([(SHADOW, 11)]))
+    reach = {SHADOW: Reached((REACHED,), ()), TARGET: Reached((), (entry,))}
+    row = _row("org")
+    if postgres:
+        _postgres(monkeypatch, reach, {(TARGET, 5)})
+    else:
+        _reach(monkeypatch, reach)
+        before = await _residue(row)
+        assert before["label_reached:loom.memory_evidence"] == (3 if stays else 4)
+    await _step(row)
+    turns, _chunks = await _left(ch)
+    kept = [*_KEPT, *([(SHADOW, 11)] if stays else [])]
+    assert turns == sorted(kept, key=lambda t: (t[1], t[0]))
+    assert await _residue(row) == {}
+
+
+async def test_a_profile_that_joins_with_nulls_still_takes_a_turn_only_a_chunk_names(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a ClickHouse profile that sets `join_use_nulls`, the join of turn 5, which no
+    fact links and a reached chunk copies, to the links of the named turns answers NULL
+    for it: the census still counts it and the step still takes it."""
+    query_all = ch.query_all
+
+    async def with_nulls(sql: str, params: Any = None, *, settings: Any = None, **kw: Any) -> Any:
+        return await query_all(
+            sql, params, settings={**(settings or {}), "join_use_nulls": 1}, **kw
+        )
+
+    monkeypatch.setattr(ch, "query_all", with_nulls)
+    row = _row("org")
+    assert (await _residue(row))["label_reached:loom.memory_evidence"] == 3
+    await _step(row)
+    assert await _left(ch) == (_KEPT, [2, 3])
     assert await _residue(row) == {}

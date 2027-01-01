@@ -72,6 +72,7 @@ from server.memory.app.projection_errors import (
 from server.memory.domain import probation
 from server.memory.domain.graph_quality import IntervalRepair
 from server.memory.domain.trust import subject_of
+from server.memory.store import apart_turns
 from server.memory.store import pg_projection_repairs as pg_repairs
 from server.memory.store.rows import IdentityKey, MemoryRow, as_uuid
 from server.observability import degradations
@@ -552,18 +553,6 @@ async def list_projection_failures(
     return [_row_from_ch(dict(row)) for row in rows]
 
 
-# The turns the active failures of the evidence links in the namespaces and projections
-# `{held}` name, every one, each with the failure's projection and the memory ids it names:
-# a failure records its payload as JSON.
-_HELD_TURNS = """
-    SELECT eid, projection, JSONExtract(payload, 'memory_ids', 'Array(String)') AS ids
-    FROM loom.memory_projection_failures
-    ARRAY JOIN JSONExtract(payload, 'evidence_ids', 'Array(String)') AS eid
-    WHERE org = {org:String} AND (namespace, projection) IN {held:Array(Tuple(String, String))}
-      AND status = 'active'
-"""
-
-
 async def held_link_turns(org: str, shadow: str) -> dict[str, frozenset[str] | None]:
     """The turns the evidence links held for retry name in the derived shadow `shadow` and
     its target, each with the memories the retry links it to, whose retry writes once no
@@ -573,14 +562,13 @@ async def held_link_turns(org: str, shadow: str) -> dict[str, frozenset[str] | N
     of the capture's own and adopted rows names (`memory_belief_sources`, under the
     target), whose retry links whatever live row each of its keys then holds. Every one,
     in one read: under the Postgres authority of their jobs (`pg_repairs.held_turns`),
-    else sequentially consistent of the ClickHouse table, where a failure resolved since
+    else of the ClickHouse table (`apart_turns.held_turns`), where a failure resolved since
     may still read as active, which keeps its turns."""
     held = [(shadow, BELIEF_SOURCES_APART), (target_of(shadow), "memory_belief_sources")]
     if pg.enabled():
         rows = await pg_repairs.held_turns(org, held)
     else:
-        with sequential_reads():
-            rows = await get_client().query_all(_HELD_TURNS, {"org": org, "held": held})
+        rows = await apart_turns.held_turns(org, held)
     out: dict[str, frozenset[str] | None] = {}
     for r in rows:
         eid, ids = str(r["eid"]), out.get(str(r["eid"]), frozenset())

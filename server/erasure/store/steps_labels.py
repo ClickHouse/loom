@@ -414,16 +414,17 @@ def _staying_ids(hit: str) -> str:
     )
 
 
-def _left_turns(at: str, hit: str, taken_keys: str, ids: str) -> str:
-    """Those of the turns `ids` that a raw-turn chunk the step leaves copies, under the
-    turn's own user and agent: one that is no hit (`hit`) and no dependent of a key it
-    takes with every row (`taken_keys`, `whole`). The chunk sources of the turns, with
-    their evidence rows' user, are matched against the shadow's chunks as they stream by,
-    so the read holds the turns, not the shadow's chunks."""
+def _left_turns(at: str, hit: str, taken_keys: str, named_ids: str) -> str:
+    """Those of the turns `named_ids` (a subquery of their evidence ids) that a raw-turn
+    chunk the step leaves copies, under the turn's own user and agent: one that is no hit
+    (`hit`) and no dependent of a key it takes with every row (`taken_keys`, `whole`). The
+    chunk sources of the turns, with their evidence rows' user, are matched against the
+    shadow's chunks as they stream by, so the read holds the turns, not the shadow's
+    chunks."""
     sources = f"""
         SELECT agent, session_id, chunk_index, content_sha256, evidence_id
         FROM loom.memory_chunk_sources
-        WHERE {at} AND evidence_id IN ({ids})
+        WHERE {at} AND evidence_id IN ({named_ids})
     """
     copies = f"""
         SELECT e.evidence_id AS evidence_id, s.agent AS agent, e.user_id AS user_id,
@@ -448,13 +449,31 @@ def _left_turns(at: str, hit: str, taken_keys: str, ids: str) -> str:
     """
 
 
+def _target_key_turns(at: str, target_hit: str) -> str:
+    """The turns of the derived shadow `at` selects that the links of a key of its target
+    (`{target_ns}`) the plan's pass there takes name (`target_hit`, `_taken_keys`), each
+    with the session and the user of its evidence row: a capture that stores turns apart
+    links the facts it stores in the target to them too."""
+    target_at = f"org = {{org:String}} AND namespace = {{{TARGET}ns:String}}"
+    keys = _taken_keys(f"{{{TARGET}ns:String}}", target_hit)
+    return f"""
+        SELECT evidence_id, session_id, user_id FROM loom.memory_evidence
+        WHERE {at} AND evidence_id IN (
+            SELECT evidence_id FROM loom.memory_belief_sources
+            WHERE {target_at}
+              AND (memory_key, memory_id) IN (SELECT memory_key, arrayJoin(ids) FROM ({keys}))
+        )
+    """
+
+
 def _reached_turns(hit: str, target_hit: str | None) -> str:
     """The turns of the derived shadow `{ns}` the step takes, each with the session and the
     user of a row that names it and the (namespace, memory id) of each memory whose link
     names it.
 
     A turn is named by the links of a memory key whose newest version is a hit (`hit`),
-    which `erase_reached` takes, through every memory id its versions hold, and by a
+    which `erase_reached` takes, through every memory id its versions hold, by the links
+    of a key of the target the plan's pass there takes (`_target_key_turns`), and by a
     raw-turn chunk that is a hit (`_chunk_turns`). A named turn stays while another row
     names it: a link of the shadow or its target (`{target_ns}`) by a memory the step does
     not take in the link's namespace (`_taken_ids`, with the target's keys that the plan's
@@ -484,6 +503,8 @@ def _reached_turns(hit: str, target_hit: str | None) -> str:
         INNER JOIN ({taken}) AS t USING (memory_key, memory_id)
         UNION ALL {_chunk_turns(at, chunks)}
     """
+    if target_hit is not None:
+        named += f" UNION ALL {_target_key_turns(at, target_hit)}"
     named_ids = f"SELECT evidence_id FROM ({named})"
     linked = f"""
         SELECT evidence_id, groupUniqArray((toString(namespace), toString(memory_id))) AS ids,
@@ -498,7 +519,8 @@ def _reached_turns(hit: str, target_hit: str | None) -> str:
             n.user_id AS user_id, l.ids AS ids
         FROM ({named}) AS n
         LEFT JOIN ({linked}) AS l USING (evidence_id)
-        WHERE NOT l.kept AND n.evidence_id NOT IN ({_left_turns(at, hit, taken_keys, named_ids)})
+        WHERE NOT ifNull(l.kept, 0)
+          AND n.evidence_id NOT IN ({_left_turns(at, hit, taken_keys, named_ids)})
     """
 
 

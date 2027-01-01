@@ -8239,13 +8239,16 @@ moved, until an erasure of its own namespace drops it.
 A capture's turns stored apart go with the facts it stored beside them. Their evidence
 rows (`loom.memory_evidence`) carry no label column, so in a derived shadow the step finds
 them through the rows it takes, before it takes them, in one statement
-(`steps_labels.reached_turns`): the turns that the links of a memory key it takes name
-(`loom.memory_belief_sources`, by every memory id the key's versions hold in its
-namespace, the taken ids), and those that a reached raw-turn chunk copies
-(`loom.memory_chunk_sources`, under the chunk's agent) whose evidence row the chunk's user
-holds. So the turn of another capture that chunked the same text under another user or
-agent stays; two captures of one user and agent in a session that chunk the same text
-share a chunk row, and a reached one names the turns of both.
+(`steps_labels.reached_turns`): the turns that the links of a memory key it takes name, in
+the shadow or in its target, since a capture links the facts it stores in the target to
+the turns it stores apart as well (`loom.memory_belief_sources`, by every memory id the
+key's versions hold in its namespace, the taken ids), and those that a reached raw-turn
+chunk copies (`loom.memory_chunk_sources`, under the chunk's agent) whose evidence row the
+chunk's user holds. A plan that admits none of the shadow's rows reads none of its turns,
+and leaves those the target's keys it takes link. So the turn of another capture that
+chunked the same text under another user or agent stays; two captures of one user and
+agent in a session that chunk the same text share a chunk row, and a reached one names the
+turns of both.
 
 A named turn stays while a row the step leaves names it, so the step takes no turn that a
 memory that stays may cite. The step tells a memory by its namespace and id: a person's
@@ -8296,16 +8299,16 @@ slice of the turns at a time with the sessions they are in. A reached raw-turn c
 for the step's delete of the reached rows, which comes next. Every row that names a turn
 so goes after it: a rerun of a run cut off part way finds each turn left again, and a
 person erasure that runs in between still finds each chunk's user through its turn. The
-census counts the turns that the shadow's reached rows the plan admits still name, read as
-the step reads them, as `label_reached:loom.memory_evidence`, and the chunks that copy
-them as `label_reached:loom.memory_chunks`, beside the reached chunks: a reached fact or
-chunk a late write stored after the step's read fails the try with its turns, and the
-step's next run takes them. A turn that no reached row names when the step reads stays:
-one of a capture whose links land after the step took its facts, which needs its label
-check and the insert of its links further apart than the bump and the step's read, and one
-that only the links of a reached head whose copy never reached ClickHouse name. Such turns
-stay until an erasure of the target's namespace, of the session or of the user they are
-stored under.
+census counts the turns that the reached rows of the shadow and its target the plan admits
+still name, read as the step reads them, as `label_reached:loom.memory_evidence`, and the
+chunks that copy them as `label_reached:loom.memory_chunks`, beside the reached chunks: a
+reached fact or chunk a late write stored after the step's read fails the try with its
+turns, and the step's next run takes them. A turn that no reached row names when the step
+reads stays: one of a capture whose links land after the step took its facts, which needs
+its label check and the insert of its links further apart than the bump and the step's
+read, and one that only the links of a reached head whose copy never reached ClickHouse
+name. Such turns stay until an erasure of the target's namespace, of the session or of the
+user they are stored under.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
