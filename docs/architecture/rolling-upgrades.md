@@ -37279,7 +37279,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_peer_judged_writes.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1395. **The scans by namespace name of documents, conversation and evidence turns and
+1398. **The scans by namespace name of documents, conversation and evidence turns and
       records, and the `loom.memory` scans of a namespace's tuning and taxonomy and of a
       run's derivations, hold the request's store figures back as rule 1169's reads do**
       (no migration, no setting, no stored form, no wire field;
