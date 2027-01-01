@@ -299,8 +299,8 @@ class NativeTreatment(TestCase):
 def audit_fixture(root, slot, *, problem, scopes, certified, task, scope):
     """What `audit_fairness` reads for one attempt in `slot`: the index snapshots holding
     `scopes`, a certificate of `certified` scopes, the history with `problem`, the staged
-    guidance and plugin tree, the trial's solver and the task folder. Returns the protocol
-    (with `task` and the attempt's `scope`), the trial and the task folder."""
+    guidance, neutral text and plugin tree, the trial's solver and the task folder. Returns
+    the protocol (with `task` and the attempt's `scope`), the trial and the task folder."""
     snapshot = [{"table": table, "scopes": scopes} for table in TABLES]
     for name in ("index-content.json", "live-index-before-00.json", "live-index-after-00.json"):
         write(root / name, snapshot)
@@ -315,6 +315,9 @@ def audit_fixture(root, slot, *, problem, scopes, certified, task, scope):
     plugin = workspace.parent / "loom-plugin"
     plugin.mkdir()
     (plugin / "plugin.json").write_text("{}\n")
+    neutral = workspace.parent / "neutral-guidance/CLAUDE.md"
+    neutral.parent.mkdir()
+    neutral.write_text("Neutral prose.\n")
     trial = root / "trial"
     (trial / "agent").mkdir(parents=True)
     write(trial / "agent/trajectory.json", {})
@@ -337,6 +340,17 @@ def audit_fixture(root, slot, *, problem, scopes, certified, task, scope):
         "solver": {"version": "pinned"},
         "attempt_budget_usd": "0.6",
         "project_guidance": instructions,
+        "neutral_guidance": {
+            "tolerance": 0.02,
+            "tasks": {
+                "task": {
+                    "baseline": {
+                        "neutral_sha256": hashlib.sha256(neutral.read_bytes()).hexdigest()
+                    },
+                    "difference": -0.015,
+                }
+            },
+        },
         "loom_plugin": {"version": "1.0.0", "tree_sha256": tree_sha256(plugin)},
         "files": {str(manifest): hashlib.sha256(manifest.read_bytes()).hexdigest()},
         "historical_manifest": str(manifest),
@@ -451,6 +465,16 @@ class PublicPromptBytes(TestCase):
             receipt = audit_fairness(protocol, loaded, billing=billing)
             self.assertIs(receipt["attempts"][0]["plugin_treatment"], False)
             self.assertIs(audit_fairness(protocol, entries, billing=billing)["passed"], True)
+            # The baseline's neutral text is the frozen one, and its measured length matched.
+            neutral = root / "builds/task/agent/neutral-guidance/CLAUDE.md"
+            neutral.write_text("Other prose.\n")
+            receipt = audit_fairness(protocol, entries, billing=billing)
+            self.assertIs(receipt["attempts"][0]["project_guidance_scope"], False)
+            neutral.write_text("Neutral prose.\n")
+            protocol["neutral_guidance"]["tasks"]["task"]["difference"] = 0.03
+            receipt = audit_fairness(protocol, entries, billing=billing)
+            self.assertIs(receipt["attempts"][0]["baseline_length_matched"], False)
+            self.assertIs(receipt["passed"], False)
 
 
 class LoomAttemptAudit(TestCase):

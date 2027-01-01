@@ -26,7 +26,8 @@ def judge(protocol, task_id, sections, schema):
     if launch["kind"] != "loom-factory-launch" or launch["output_root"] != str(output):
         raise PermissionError("The judge requires the recorded factory run")
     resources = Provisioner(Path(launch["source_root"]), output, launch["owner"])
-    image = protocol["harbor_images"][task_id]["agent"]["baseline"]
+    # The agent image without project instructions.
+    image = protocol["harbor_images"][task_id]["agent"]["common"]
     resources._owned("image", image)
     name = resources.prefix + "-judge-" + uuid.uuid4().hex[:12]
     container = resources.create_container(

@@ -847,6 +847,17 @@ class Provisioner:
                 if memory
                 else None,
             }
+        for number, group in enumerate(groups.values()):
+            if group["memory_slots"] and not self.corrections:
+                # The primary study's hook measurement gives its memory session a
+                # namespace of its own, seeded and certified like the history slots.
+                slot = group["memory_slots"][0]
+                order = f"measure-{number}"
+                group["measurement_slot"] = {**slot, "order": order}
+                group["measurement_binding"] = {
+                    **bindings[str(slot["order"])],
+                    "memory_namespace": "memory-" + order,
+                }
         return groups, bindings
 
     def _source(self, task, fixture, revision):
@@ -1119,14 +1130,29 @@ class Provisioner:
         content = snapshot(self.runtime["server_container"], code_scopes)
         content_path = self.output / "index-content.json"
         save(content_path, content)
+        measured = {
+            group["measurement_slot"]["order"]: group
+            for group in groups.values()
+            if "measurement_slot" in group
+        }
         validation = {
             "suite": {"source_roots": next(iter(tasks.values()))["source_roots"]},
-            "attempt_scopes": bindings,
+            # Each measurement namespace is checked as one more attempt's, so it shares
+            # memory with none of them.
+            "attempt_scopes": {
+                **bindings,
+                **{order: group["measurement_binding"] for order, group in measured.items()},
+            },
             "memory_histories": public_fixtures,
         }
         for slot in schedule:
             if slot["memory_enabled"]:
                 validate_history_certificate(validation, slot, bindings[str(slot["order"])])
+        for group in measured.values():
+            validate_history_certificate(
+                validation, group["measurement_slot"], group["measurement_binding"]
+            )
+        measurement_scopes = {} if self.corrections else self._measurement_scopes(groups, schedule)
         from .mcp_qualification import qualified_catalog, qualify
         from .native_environment import plugin_mode
 
@@ -1160,6 +1186,7 @@ class Provisioner:
                 task_id: {**task, "indexes": indexes[task_id]} for task_id, task in tasks.items()
             },
             "attempt_scopes": bindings,
+            "measurement_scopes": measurement_scopes,
             "memory_histories": public_fixtures,
             "index_certificate_file": str(index_certificate),
             "index_certificate_sha256": sha(index_certificate),
@@ -1225,6 +1252,10 @@ class Provisioner:
         seeded = fixture.get("kind") != "cold"
         authored = seeded and fixture.get("kind") != "historical-snapshot"
         slots = group["memory_slots"]
+        if "measurement_slot" in group:
+            measurement = group["measurement_slot"]
+            slots = [*slots, measurement]
+            bindings = {**bindings, measurement["order"]: group["measurement_binding"]}
         history_slots = [slot for slot in slots if PRIMARY[slot["arm"]].history_seeded]
         roles = {
             group["namespace"]: "admin",
@@ -1558,6 +1589,94 @@ class Provisioner:
             path = self.output / "history-certificates" / (str(slot["order"]) + ".json")
             save(path, cert)
             binding.update(history_certificate_file=str(path), history_certificate_sha256=sha(path))
+
+    def _measurement_scopes(self, groups, schedule):
+        """Each task's scope and token for the hook measurement, by Loom arm: the grants
+        of the arm's attempts, on the group's measurement namespace for a memory arm, so
+        the measurement writes to no attempt's namespace."""
+        scopes = {}
+        pairs = dict.fromkeys(
+            (slot["task_id"] + ":" + str(slot["index_tier"]), slot["arm"])
+            for slot in schedule
+            if slot["index_tier"]
+        )
+        for number, (key, arm) in enumerate(pairs):
+            group = groups[key]
+            name = f"measurement-{number}"
+            roles = {group["namespace"]: "viewer"}
+            scope = {
+                "org": group["org"],
+                "code_namespace": group["namespace"],
+                "memory_namespace": None,
+            }
+            if PRIMARY[arm].memory_enabled:
+                binding = group["measurement_binding"]
+                roles[binding["memory_namespace"]] = "writer"
+                scope.update(
+                    memory_namespace=binding["memory_namespace"],
+                    history_certificate_file=binding["history_certificate_file"],
+                    history_certificate_sha256=binding["history_certificate_sha256"],
+                )
+            token = self._mint(group["org"], roles, name)
+            scope.update(token_file=str(token), token_subject="sa:" + name)
+            scopes.setdefault(group["task_id"], {})[arm] = scope
+        return scopes
+
+    def run_measurement(self, image, variables, script, *, network, workdir, folder, timeout):
+        """Run `script` under `sh` in a container of `image` with `variables` as its env,
+        until `workdir` holds `main-0.json` or `exited` or `timeout` seconds pass, then
+        copy `workdir` into `folder` and remove the container. It refuses an env that
+        holds the provider key or the gateway token."""
+        credentials = [
+            value
+            for value in (os.environ.get("ANTHROPIC_API_KEY"), (self.gateway or {}).get("token"))
+            if value
+        ]
+        require(
+            not any(key in value for key in credentials for value in variables.values()),
+            "A measurement container must hold no provider credential",
+        )
+        name = self.prefix + "-measure-" + uuid.uuid4().hex[:12]
+        command = [
+            "docker",
+            "create",
+            "--name",
+            name,
+            "--label",
+            OWNER_LABEL + "=" + self.owner,
+            "--network",
+            network,
+            "--memory",
+            "2g",
+            "--cpus",
+            "1",
+            "--pids-limit",
+            "512",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            # The Docker client reads bare --env keys from its own environment.
+            *[arg for key in variables for arg in ("--env", key)],
+            "--entrypoint",
+            "sh",
+            image,
+            "-c",
+            script,
+        ]
+        identifier = self._create("container", name, command, env=os.environ | variables)
+        try:
+            self._cmd(["docker", "start", identifier])
+            listing = ["docker", "exec", identifier, "sh", "-c", f"ls -A {workdir} || true"]
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                names = self._cmd(listing).stdout.split()
+                if "main-0.json" in names or "exited" in names:
+                    break
+                time.sleep(1)
+            self._cmd(["docker", "cp", identifier + ":" + workdir + "/.", str(folder)])
+        finally:
+            self.remove_container(name, identifier)
 
     def _recover_intents(self, rows):
         known = {(row.get("kind"), row.get("name")) for row in rows if row["event"] == "created"}

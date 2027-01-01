@@ -94,6 +94,7 @@ class SharedPlanning(unittest.TestCase):
             ),
             tasks={"sample": dict(indexes={"treesitter": {}, "scip": {}})},
             attempt_scopes={},
+            measurement_scopes={},
             index_certificate_file=str(self.certificate),
             index_certificate_sha256=sha(self.certificate),
             index_content_file=str(content),

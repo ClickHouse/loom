@@ -51,9 +51,13 @@ All arms start from the same agent image, which carries Node for the plugin's
 hooks. The four Loom arms add two image layers: the plugin checkout and
 [project instructions](harbor/project-guidance.md) in
 `/workspace/CLAUDE.md`. The guide describes indexed definitions, callers,
-tests and linked history. Claude chooses its tools. The baseline uses the
-common image and local tools. The protocol freezes the instruction text and
-hash. Published runs retain the guidance from their serving revision.
+tests and linked history. Claude chooses its tools. The baseline adds one layer
+instead: a `/workspace/CLAUDE.md` of public-domain PEP 8 prose
+([source](harbor/neutral-guidance/source.json)) cut, per task, to the size of
+what the Loom arms' instructions and hooks add to a session's first request.
+Preparation measures that size against a stand-in for the provider, with no
+credential and no provider request. The protocol freezes the instruction texts
+and hashes. Published runs retain the guidance from their serving revision.
 
 Every arm runs one solver: the factory's subclass of Harbor's Claude Code agent, which
 loads the plugin with `--plugin-dir` when the attempt's task env holds the plugin's

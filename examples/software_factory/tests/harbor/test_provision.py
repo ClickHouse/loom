@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from examples.software_factory.harbor.arms import PRIMARY
 from examples.software_factory.harbor.build_recipe import PYTHON_IMAGE
 from examples.software_factory.harbor.provision import Provisioner
 
@@ -97,10 +98,11 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(writes, ["_backfill", "_compile", "_backfill", "_compile"])
         self.assertEqual(provision._rpc.call_args.args[1]["compiler_snapshots"], {head: snapshot})
 
-    def seed_history(self, kind, notes, reads):
-        """Run `_prepare_group` for one group with two history slots until its read-back
-        number `reads` refuses. Returns each write's operation, namespace, credential and
-        `labels`, and the roles each token was minted with."""
+    def seed_history(self, kind, notes, reads, *, measurement=False):
+        """Run `_prepare_group` for one group with two history slots, and the hook
+        measurement's with `measurement`, until its read-back number `reads` refuses.
+        Returns each write's operation, namespace, credential and `labels`, and the roles
+        each token was minted with."""
         head = "b" * 40
         provision = Mock()
         provision.output = self.root
@@ -147,6 +149,9 @@ class ProvisioningContracts(unittest.TestCase):
                 {"order": 7, "arm": "loom-treesitter-memory"},
             ],
         }
+        if measurement:
+            group["measurement_slot"] = {"order": "measure-0", "arm": "loom-treesitter-memory"}
+            group["measurement_binding"] = {"repository_tag": "repo:task"}
         with self.assertRaisesRegex(RuntimeError, "Reached the read-back"):
             Provisioner._prepare_group(
                 provision,
@@ -177,6 +182,13 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(minted["seed-code-2"], {"memory-2": "writer"})
         self.assertEqual(minted["seed-code-7"], {"memory-7": "writer"})
 
+    def test_the_measurement_namespace_is_seeded_like_a_history_slot(self):
+        note = {"revision": "B", "operation": "set", "key": "a", "value": "v", "files": []}
+        writes, minted = self.seed_history("historical-snapshot", [note], reads=1, measurement=True)
+        self.assertEqual(writes[-1], ("memory.set", "memory-measure-0", "seed-code-measure-0", []))
+        self.assertEqual(minted["seed-code-measure-0"], {"memory-measure-0": "writer"})
+        self.assertEqual(minted["setup-code"]["memory-measure-0"], "admin")
+
     def test_history_updates_go_through_the_slot_token(self):
         notes = [
             {"revision": "A", "operation": "set", "key": "a", "value": "v1", "files": []},
@@ -193,6 +205,110 @@ class ProvisioningContracts(unittest.TestCase):
                 ("memory.update", "memory-7", "seed-code-7", None),
             ],
         )
+
+    def test_measurement_tokens_carry_each_loom_arms_grants_on_its_own_namespace(self):
+        provision = Mock()
+        minted = {}
+
+        def mint(org, roles, name):
+            minted[name] = (org, roles)
+            path = self.root / (name + ".token")
+            path.write_text(name)
+            return path
+
+        provision._mint.side_effect = mint
+        groups = {
+            "task:scip": {
+                "org": "org",
+                "namespace": "code",
+                "task_id": "task",
+                "index_tier": "scip",
+                "measurement_binding": {
+                    "memory_namespace": "memory-measure-0",
+                    "history_certificate_file": "measure-0.json",
+                    "history_certificate_sha256": "c" * 64,
+                },
+            }
+        }
+        schedule = [
+            {"order": order, "task_id": "task", "arm": arm, "index_tier": PRIMARY[arm].index_tier}
+            for order, arm in enumerate(("baseline", "loom-scip", "loom-scip-memory") * 2)
+        ]
+        scopes = Provisioner._measurement_scopes(provision, groups, schedule)
+        self.assertEqual(
+            minted,
+            {
+                "measurement-0": ("org", {"code": "viewer"}),
+                "measurement-1": ("org", {"code": "viewer", "memory-measure-0": "writer"}),
+            },
+        )
+        self.assertEqual(
+            scopes["task"]["loom-scip"],
+            {
+                "org": "org",
+                "code_namespace": "code",
+                "memory_namespace": None,
+                "token_file": str(self.root / "measurement-0.token"),
+                "token_subject": "sa:measurement-0",
+            },
+        )
+        memory = scopes["task"]["loom-scip-memory"]
+        self.assertEqual(memory["memory_namespace"], "memory-measure-0")
+        self.assertEqual(memory["history_certificate_sha256"], "c" * 64)
+        self.assertEqual(memory["token_subject"], "sa:measurement-1")
+
+    def test_a_measurement_container_holds_no_provider_credential_and_is_removed(self):
+        identifier = "c" * 64
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append((command, kwargs.get("env")))
+            stdout = ""
+            if command[:2] == ["docker", "create"]:
+                stdout = identifier
+            elif command[:3] == ["docker", "container", "inspect"]:
+                labels = {"loom.factory.owner": "a" * 32}
+                stdout = json.dumps([{"Id": identifier, "Config": {"Labels": labels}}])
+            elif command[:2] == ["docker", "exec"]:
+                stdout = "claude-code.txt\nmain-0.json\n"
+            return SimpleNamespace(stdout=stdout, stderr="", returncode=0)
+
+        self.run.side_effect = run
+        folder = self.root / "measured"
+        folder.mkdir()
+        variables = {"ANTHROPIC_API_KEY": "placeholder", "LOOM_API_KEY": "loom-token"}
+
+        def measure(variables):
+            self.provision.run_measurement(
+                "sha256:image",
+                variables,
+                "true",
+                network="none",
+                workdir="/tmp/measure",
+                folder=folder,
+                timeout=5,
+            )
+
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "provider-key"}):
+            measure(variables)
+            for value in ("provider-key", "Bearer opaque-unit-token"):
+                with (
+                    self.subTest(value),
+                    self.assertRaisesRegex(PermissionError, "no provider credential"),
+                ):
+                    measure({"ANTHROPIC_CUSTOM_HEADERS": value})
+        create, env = calls[0]
+        self.assertEqual(create[-5:], ["--entrypoint", "sh", "sha256:image", "-c", "true"])
+        self.assertEqual(create[create.index("--network") + 1], "none")
+        self.assertEqual(create[create.index("--cap-drop") + 1], "ALL")
+        self.assertIn("LOOM_API_KEY", create)
+        self.assertNotIn("loom-token", create)
+        self.assertEqual(env["LOOM_API_KEY"], "loom-token")
+        commands = [command for command, _ in calls]
+        self.assertIn(["docker", "cp", identifier + ":/tmp/measure/.", str(folder)], commands)
+        self.assertEqual(commands[-1], ["docker", "rm", "-f", "-v", identifier])
+        journal = [json.loads(line) for line in self.provision.journal.read_text().splitlines()]
+        self.assertEqual([row["event"] for row in journal], ["intent", "created", "removed"])
 
     def test_namespace_installer_and_attempt_tokens_use_distinct_claim_shapes(self):
         from examples.software_factory.harbor.native_setup import external
@@ -486,8 +602,18 @@ class ProvisioningContracts(unittest.TestCase):
         ]
         self.assertEqual(len(memories), 36)
         self.assertEqual(len(set(memories)), 36)
+        measured = set()
         for group in groups.values():
             self.assertEqual(len(group["memory_slots"]), 3)
+            # The hook measurement's namespace is the group's own, in no attempt's binding.
+            slot, binding = group["measurement_slot"], group["measurement_binding"]
+            self.assertEqual(slot, {**group["memory_slots"][0], "order": slot["order"]})
+            self.assertEqual(binding["memory_namespace"], "memory-" + slot["order"])
+            self.assertEqual(binding["org"], group["org"])
+            self.assertNotIn((binding["org"], binding["memory_namespace"]), memories)
+            self.assertNotIn(slot["order"], bindings)
+            measured.add(binding["memory_namespace"])
+        self.assertEqual(len(measured), 12)
         self.run.assert_not_called()
 
     def test_native_backfill_uses_fixed_commit_real_embeddings_and_no_fetch(self):

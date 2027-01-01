@@ -47,13 +47,18 @@ class FactoryClaudeCode(ClaudeCode):
         super().__init__(*args, **kwargs)
         self.plugin_settings: str | None = None
 
-    async def setup(self, environment: BaseEnvironment) -> None:
-        env = resolve_env_vars(environment.task_env_config.env)
+    def use_task_env(self, task_env: dict[str, str]) -> None:
+        """Add a task's env to the agent's and take the plugin's settings from it. The
+        hook measurement builds a Loom arm's session the same way."""
+        env = resolve_env_vars(task_env)
         self.plugin_settings = env.pop(PLUGIN_SETTINGS, None)
         if overlap := sorted(set(env) & set(self._extra_env)):
             # The solver's configured env is the same for every arm; no task replaces it.
             raise ValueError("Task env would replace the solver's: " + ", ".join(overlap))
         self._extra_env.update(env)
+
+    async def setup(self, environment: BaseEnvironment) -> None:
+        self.use_task_env(environment.task_env_config.env)
         await super().setup(environment)
 
     def build_cli_flags(self) -> str:

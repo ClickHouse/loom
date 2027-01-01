@@ -39,6 +39,7 @@ from .cache_start import (
     wait_for_expiry,
 )
 from .fairness import audit_fairness, fairness_status
+from .hook_measurement import public_record
 from .judging import load_verdicts, run_judging
 from .launch import native_model
 from .mcp_qualification import STARTUP_COUNTS, verify_catalog
@@ -199,9 +200,22 @@ def _build_runtime(folder: Path, build_image, *, network: str, target: str = "")
     return build_image(tag, folder, receipt, flags=flags)["Id"]
 
 
+def adds_layers(base: dict, image: dict, layers: int) -> bool:
+    """Whether the inspected `image` is `base` with `layers` more layers and its config."""
+    return (
+        len(image["RootFS"]["Layers"]) == len(base["RootFS"]["Layers"]) + layers
+        and image["RootFS"]["Layers"][:-layers] == base["RootFS"]["Layers"]
+        and image["Config"] == base["Config"]
+    )
+
+
 def build_image(
-    folder: Path, dependency: str, *, project_instructions: dict, build_owned_image
+    folder: Path, dependency: str, *, project_instructions: dict, build_owned_image, match=None
 ) -> str | dict[str, str]:
+    """A task's image. For an agent build (a folder with a workspace), three: `common`
+    without project instructions, `loom` with the plugin and Loom's instructions, and
+    `baseline`: `match(images, build_baseline)` returns it, built with the neutral text
+    it sizes; with no `match` the baseline is `common`."""
     inspected = _inspect_image(dependency)
     if inspected["Id"] != dependency or not inspected.get("RepoTags"):
         raise PermissionError("Dependency image has no verified local build reference")
@@ -212,7 +226,7 @@ def build_image(
         stage_plugin(folder / "loom-plugin")
         version = read(HERE / "agent.json")["version"]
         recipe = (
-            "FROM " + reference + " AS baseline\nUSER root\n"
+            "FROM " + reference + " AS common\nUSER root\n"
             "RUN git --version && curl --version && bash --version && ps --version\n"
             # The plugin's hooks run under node; every arm's image carries the same one.
             "RUN apt-get update && apt-get install -y --no-install-recommends nodejs "
@@ -226,10 +240,12 @@ def build_image(
             "ENV PYTHONDONTWRITEBYTECODE=1\nENV PYTHONPATH=/workspace/src\n"
             "WORKDIR /workspace\nRUN test -w /workspace\n"
             # Two layers: one COPY of a staged root would rewrite the owner and mode of
-            # /opt and /workspace, which the baseline image does not have.
-            "FROM baseline AS loom\n"
+            # /opt and /workspace, which the common image does not have.
+            "FROM common AS loom\n"
             "COPY loom-plugin " + PLUGIN_DIR + "\n"
             "COPY --chown=1000:1000 loom-guidance/CLAUDE.md /workspace/CLAUDE.md\n"
+            "FROM common AS baseline\n"
+            "COPY --chown=1000:1000 neutral-guidance/CLAUDE.md /workspace/CLAUDE.md\n"
         )
     else:
         recipe = (
@@ -244,21 +260,31 @@ def build_image(
     if native:
         image = {
             target: _build_runtime(folder, build_owned_image, network="default", target=target)
-            for target in ("baseline", "loom")
+            for target in ("common", "loom")
         }
-        baseline, loom = (_inspect_image(image[target]) for target in ("baseline", "loom"))
-        if (
-            loom["RootFS"]["Layers"][:-2] != baseline["RootFS"]["Layers"]
-            or loom["Config"] != baseline["Config"]
-        ):
+        common = _inspect_image(image["common"])
+        if not adds_layers(common, _inspect_image(image["loom"]), 2):
             raise PermissionError(
                 "Loom agent image must add only the plugin and project instructions layers"
             )
-        node = node_version(image["baseline"])
+        node = node_version(image["common"])
         if int(node.lstrip("v").split(".")[0]) < NODE_MAJOR_MIN:
             raise PermissionError(
                 f"The agent image has node {node}; the Loom plugin needs Node {NODE_MAJOR_MIN}+"
             )
+
+        def build_baseline(text):
+            target = folder / "neutral-guidance" / "CLAUDE.md"
+            target.parent.mkdir(exist_ok=True)
+            target.write_text(text)
+            built = _build_runtime(folder, build_owned_image, network="default", target="baseline")
+            if not adds_layers(common, _inspect_image(built), 1):
+                raise PermissionError(
+                    "The baseline agent image must add only its project instructions layer"
+                )
+            return built
+
+        image["baseline"] = match(image, build_baseline) if match else image["common"]
     else:
         image = _build_runtime(folder, build_owned_image, network="none")
     if _inspect_image(reference)["Id"] != dependency:
@@ -292,10 +318,15 @@ def prepare(
     output: Path,
     *,
     build_owned_image,
+    measure_hooks=None,
     isolate_prompt_cache: bool = False,
     workspace_ids=(),
     disable_prompt_caching: bool = False,
 ) -> Path:
+    """Build the study's images and Harbor tasks and freeze its protocol.
+    `measure_hooks(plan, agent, folder)` makes the `hook_measurement.HookMeasurement`
+    that sizes each task's baseline instructions; without it the baseline image is the
+    common one."""
     plan = read(previous)
     if not plan.get("public_reproduction"):
         raise ValueError("A public reproduction manifest is required")
@@ -371,15 +402,32 @@ def prepare(
         plan["anthropic_workspace_ids"] = list(workspace_ids)
     elif isolate_prompt_cache:
         plan["prompt_cache_isolation"] = "provider-expiry-between-attempts"
-    builder = partial(
-        build_image,
-        project_instructions=plan["project_guidance"],
-        build_owned_image=build_owned_image,
+    plan["solver"] = read(HERE / "agent.json")
+    measurement = (
+        measure_hooks(
+            plan,
+            solver_agent(plan, disable_prompt_caching=disable_prompt_caching, workspace_ids=()),
+            output / "hook-measurement",
+        )
+        if measure_hooks
+        else None
     )
     for task_id in sorted(plan["tasks"]):
+        builder = partial(
+            build_image,
+            project_instructions=plan["project_guidance"],
+            build_owned_image=build_owned_image,
+            match=partial(measurement.match, task_id) if measurement else None,
+        )
         plan["harbor_specs"][task_id], images[task_id] = load_profile(plan).stage_task(
             plan, task_id, output, builder
         )
+    if measurement:
+        plan["neutral_guidance"] = measurement.freeze()
+        plan["public_reproduction"]["neutral_guidance"] = public_record(plan["neutral_guidance"])
+        # The measured sessions read the code scopes and wrote to their own namespace.
+        if snapshot(plan["server_container"], selected_scopes(plan)) != current:
+            raise PermissionError("The hook measurement changed the source index")
     plan["harbor_images"] = images
     write(output / "images.json", images)
     plan["loom_plugin"] = plugin_identity(output / "builds")
@@ -408,7 +456,6 @@ def prepare(
         )
         tasks.append({"path": str(task_dir)})
     protocol_path = output / "protocol.json"
-    plan["solver"] = read(HERE / "agent.json")
     agent = solver_agent(
         plan, disable_prompt_caching=disable_prompt_caching, workspace_ids=workspace_ids
     )
@@ -481,6 +528,9 @@ def prepare(
     paths += [output / "index-content.json", output / "images.json"]
     paths += list((output / "builds").rglob("Dockerfile"))
     paths += list((output / "builds").glob("*/agent/loom-guidance/CLAUDE.md"))
+    paths += list((output / "builds").glob("*/agent/neutral-guidance/CLAUDE.md"))
+    paths += list((output / "hook-measurement").glob("hook-measurement.json"))
+    paths += list((output / "hook-measurement").glob("*/*/main-*.json"))
     paths += [p for p in (output / "builds").glob("*/agent/loom-plugin/**/*") if p.is_file()]
     plan["files"] = {str(p): file_hash(p) for p in sorted(set(paths))}
     plan.pop("source_archive", None)

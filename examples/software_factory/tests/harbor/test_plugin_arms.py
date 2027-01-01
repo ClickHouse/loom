@@ -150,7 +150,16 @@ class PluginImages(TestCase):
         with self.assertRaisesRegex(PermissionError, "same Loom plugin tree"):
             study.plugin_identity(self.root / "no-builds")
 
-    def build(self, name, loom_layers, *, loom_config=None, node="v18.19.0"):
+    def build(
+        self,
+        name,
+        loom_layers,
+        *,
+        loom_config=None,
+        node="v18.19.0",
+        match=None,
+        baseline_layers=("l1", "l2", "neutral"),
+    ):
         """Run build_image for a native task with Docker stubbed; the Dockerfile and result."""
         folder = self.root / name
         (folder / "workspace").mkdir(parents=True)
@@ -158,8 +167,9 @@ class PluginImages(TestCase):
         images = {
             "sha256:dep": {"Id": "sha256:dep", "RepoTags": ["dep:1"]},
             "dep:1": {"Id": "sha256:dep"},
-            "sha256:base": {"RootFS": {"Layers": ["l1", "l2"]}, "Config": config},
+            "sha256:comm": {"RootFS": {"Layers": ["l1", "l2"]}, "Config": config},
             "sha256:loom": {"RootFS": {"Layers": loom_layers}, "Config": loom_config or config},
+            "sha256:base": {"RootFS": {"Layers": list(baseline_layers)}, "Config": config},
         }
         with (
             mock.patch.object(study, "_inspect_image", side_effect=images.__getitem__),
@@ -175,22 +185,55 @@ class PluginImages(TestCase):
                 "sha256:dep",
                 project_instructions=guidance(["src"]),
                 build_owned_image=None,
+                match=match,
             )
         return (folder / "Dockerfile").read_text(), image
 
     def test_every_arm_carries_node_and_the_loom_image_adds_the_plugin(self):
         recipe, image = self.build("ok", ["l1", "l2", "plugin", "guidance"])
-        self.assertEqual(image, {"baseline": "sha256:base", "loom": "sha256:loom"})
-        baseline, loom = recipe.split("FROM baseline AS loom\n")
+        # With no measurement the baseline runs the common image.
+        self.assertEqual(
+            image, {"common": "sha256:comm", "loom": "sha256:loom", "baseline": "sha256:comm"}
+        )
+        common, rest = recipe.split("FROM common AS loom\n")
+        loom, baseline = rest.split("FROM common AS baseline\n")
         install = "apt-get install -y --no-install-recommends nodejs"
-        self.assertLess(baseline.index(install), baseline.index("USER agent"))
+        self.assertLess(common.index(install), common.index("USER agent"))
         self.assertEqual(
             loom,
             f"COPY loom-plugin {PLUGIN_DIR}\n"
             "COPY --chown=1000:1000 loom-guidance/CLAUDE.md /workspace/CLAUDE.md\n",
         )
+        self.assertEqual(
+            baseline, "COPY --chown=1000:1000 neutral-guidance/CLAUDE.md /workspace/CLAUDE.md\n"
+        )
         self.assertTrue((self.root / "ok/loom-plugin/hooks").is_dir())
         self.assertFalse((self.root / "ok/loom-plugin/tests").exists())
+
+    def test_the_measurement_builds_the_baseline_with_its_neutral_text(self):
+        seen = []
+
+        def match(images, build_baseline):
+            seen.append(dict(images))
+            return build_baseline("Neutral prose.\n")
+
+        _, image = self.build("neutral", ["l1", "l2", "p", "g"], match=match)
+        self.assertEqual(seen, [{"common": "sha256:comm", "loom": "sha256:loom"}])
+        self.assertEqual(image["baseline"], "sha256:base")
+        text = (self.root / "neutral/neutral-guidance/CLAUDE.md").read_text()
+        self.assertEqual(text, "Neutral prose.\n")
+        for name, layers in (
+            ("none", ["l1", "l2"]),
+            ("two", ["l1", "l2", "n", "x"]),
+            ("parent", ["l1", "lX", "n"]),
+        ):
+            with (
+                self.subTest(name),
+                self.assertRaisesRegex(PermissionError, "only its project instructions"),
+            ):
+                self.build(
+                    "neutral-" + name, ["l1", "l2", "p", "g"], match=match, baseline_layers=layers
+                )
 
     def test_the_loom_image_may_add_only_the_two_layers_and_node_18(self):
         for name, layers, config, node, message in (
