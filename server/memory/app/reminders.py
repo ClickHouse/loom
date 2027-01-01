@@ -44,6 +44,7 @@ from server.core import label_scope, org_registry, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.leases import LeaseBusy, cluster_lease
+from server.core.listed_names import quoted_name
 from server.identity.app import restricted_access
 from server.knowledge.app import copy_freshness, marks_read, schema_checks
 from server.knowledge.app import drafts as draft_reads
@@ -175,7 +176,7 @@ async def _counted(
     reader who holds none of them does, and the turn counts under it."""
     if (await label_scope.scope(org, [namespace])).removals_unverified:
         raise namespace_labels.LabelStateUnavailable(
-            f"the removal entries of {namespace} could not be read"
+            f"the removal entries of {quoted_name(namespace)} could not be read"
         )
     derived = await stewardship.attention(org, namespace, now)
     if derived.too_large:
