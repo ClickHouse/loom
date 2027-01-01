@@ -861,7 +861,10 @@ async def _on_stack(
             if "statements" not in results:
                 written = total + secrets.randbelow(1 << 40)
                 gets = get_documents(layout, range(layout.groups), STATEMENT_CALLS, args.seed)
-                counted = functools.partial(initial_statements, servers)
+
+                async def counted(tag: str) -> int:
+                    return (await load.reads(servers, tag)).statements
+
                 results["statements"] = await statement_counts(
                     entries[INGEST], spec, layout, written, queries, gets, counted
                 )
@@ -955,11 +958,6 @@ def bucket_firsts(entry: content_directory.Entry, start: int) -> list[int]:
         first.setdefault(bucket, d)
         d += 1
     return sorted(first.values())
-
-
-async def initial_statements(servers: Sequence[Any], tag: str) -> int:
-    """The initial statements `servers` logged under `tag`."""
-    return (await load.reads(servers, tag)).statements
 
 
 async def statement_counts(

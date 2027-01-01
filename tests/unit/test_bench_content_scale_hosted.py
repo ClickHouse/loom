@@ -28,9 +28,10 @@ each hedge known by its query id and a figure it could not read left out; each s
 judged as its gate reads it. H1's own legs, at H1 alone: the documents the load keeps for
 them, the hourly masking run and the daily posting step timed apart, each vector timed from
 its write until its chunks are read, a write to a killed holder's bucket refused then taken
-on retry, a call's statements counted over each service once, a cached key dropped on a
-replica that holds it, and the legs in order on a settled queue. Fakes stand in for the
-services: no server and no spend."""
+on retry past its lease's take, a call's statements counted over each service once and gets
+only of documents that landed, a cached key dropped on a replica that holds it, the masking
+run starting from the erasure leg's start, and the legs in order on a settled queue. Fakes
+stand in for the services: no server and no spend."""
 
 from __future__ import annotations
 
@@ -40,10 +41,11 @@ import functools
 import json
 import math
 import time
+import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import asdict, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -58,9 +60,11 @@ from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench import content_scale_slices as slices
-from server.core import ch, content_directory, pg
+from server.core import ch, ch_params, content_directory, pg
 from server.core.read_envelope import LegCoverage
 from server.embedding import content as content_embedding
+from server.erasure.app import content_masking
+from server.erasure.store import content_passes
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import (
     content_bm25,
@@ -3048,6 +3052,26 @@ def test_the_patched_tables_the_masking_pass_deletes_a_superseded_version_from()
     assert hosted.MASKED_PATCHED == ("chunk_terms", "vectors")
 
 
+async def test_a_superseded_versions_rows_are_read_as_many_versions_as_fit_a_form_field() -> None:
+    sent: list[list[int]] = []
+
+    class Shard:
+        async def query_all(self, sql: str, params: Any, settings: Any) -> list[dict[str, Any]]:
+            sent.append(params["versions"])
+            return [{"n": len(params["versions"])}]
+
+    versions = [10**18 + i for i in range(5000)]  # the erasure leg's at H1
+    entry = SimpleNamespace(org_id=1, ns_id=2)
+
+    found = await hosted.version_rows(Shard(), entry, versions)
+
+    # Each table's read of every version, none over a form field's bound.
+    assert found == len(versions) * len(hosted.MASKED_PATCHED)
+    assert len(sent) > len(hosted.MASKED_PATCHED)
+    widths = [sum(ch_params.rendered_width(v) for v in part) for part in sent]
+    assert max(widths) <= ch_params.FIELD_BYTES
+
+
 async def test_each_documents_vector_is_timed_from_its_write_until_each_chunk_is_read(
     monkeypatch,
 ) -> None:
@@ -3118,10 +3142,20 @@ async def test_a_write_to_a_killed_holders_bucket_is_refused_then_taken_on_retry
     taken = await hosted.killed_write(SimpleNamespace(), ["write"])
     assert taken["code"] == "written" and taken["retried"] is False
 
-    monkeypatch.setattr(hosted, "HOLDER_RETRY_S", 0.0)
+    monkeypatch.setattr(cw, "operation_take_bound_s", lambda: 0.0)
+    monkeypatch.setattr(hosted, "HOLDER_RETRY_MARGIN_S", 0.0)
     answers[:] = [_starting()]
     never = await hosted.killed_write(SimpleNamespace(), ["write"])
     assert (never["code"], never["retried"]) == ("writer_starting", False)
+
+
+def test_a_killed_holders_write_is_retried_past_the_take_of_its_lease(monkeypatch) -> None:
+    # A take of a dead holder's lease runs its TTL, then the TTL and the send bound again.
+    monkeypatch.setattr(settings, "content_writer_lease_ttl_seconds", 300)
+    bound = cw.operation_take_bound_s()
+
+    assert bound >= 600
+    assert hosted.holder_retry_s() == bound + hosted.HOLDER_RETRY_MARGIN_S
 
 
 class _Replicas:
@@ -3162,7 +3196,7 @@ async def test_a_calls_statements_are_counted_over_each_service_once(monkeypatch
 
 async def test_the_statements_leg_counts_rung_ls_calls_on_the_rungs_shard(monkeypatch) -> None:
     run = _run()
-    run.gets = [0, 1]
+    run.gets = [0, 1, 2]
     ingest = SimpleNamespace(namespace=hosted.INGEST)
     called: dict[str, Any] = {}
 
@@ -3181,12 +3215,19 @@ async def test_the_statements_leg_counts_rung_ls_calls_on_the_rungs_shard(monkey
     monkeypatch.setattr(hosted, "ingest_entry", ingest_entry)
     monkeypatch.setattr(hosted, "_clients", clients)
     monkeypatch.setattr(ch, "get_client", lambda: _Replicas(["c"]))
+
+    async def live_versions(entry, indices):
+        assert entry is run.entries[hosted.FIXED] and list(indices) == [0, 1, 2]
+        return {0: 5, 2: 6}  # document 1 was refused
+
     monkeypatch.setattr(hosted, "statement_counts", statement_counts)
+    monkeypatch.setattr(load, "live_versions", live_versions)
 
     found = await hosted.statement_leg(run)
 
     assert found == {"content.get": 0}
-    assert called["entry"] is ingest and called["gets"] == [0, 1]
+    # Only the documents that landed are got: a get of a refused one finds nothing.
+    assert called["entry"] is ingest and called["gets"] == [0, 2]
     assert called["spec"] == SPEC and called["layout"] == run.layouts[hosted.FIXED]
     assert called["start"] == hosted.STATEMENT_BASE
     assert called["queries"] == [q.index for q in run.source.queries]
@@ -3242,10 +3283,12 @@ async def test_the_runs_own_legs_run_in_order_on_a_settled_queue(monkeypatch) ->
 
 class _Cache:
     """A service's client over replicas each caching `keys`, answering a drop on the
-    replica named next in `drops`: a replica that does not hold the key refuses it."""
+    replica named next in `drops`: a replica that does not hold the key refuses it. Its
+    first `empty` reads of a key land on a replica that caches none."""
 
-    def __init__(self, keys: list[str], drops: list[bool], stale: int = 0) -> None:
+    def __init__(self, keys: list[str], drops: list[bool], stale: int = 0, empty: int = 0) -> None:
         self.keys, self.drops, self.stale, self.sent = keys, drops, stale, []
+        self.empty = empty
 
     async def execute(self, sql: str) -> None:
         self.sent.append(sql)
@@ -3256,6 +3299,9 @@ class _Cache:
         if "remote_data_paths" in sql:
             assert "clusterAllReplicas('ladder', view(" in sql
             return [{"stale": self.stale}]
+        if self.empty:
+            self.empty -= 1
+            return []
         return [{"cache_name": "s3_cache", "key": k} for k in self.keys[:1]]
 
 
@@ -3266,8 +3312,61 @@ async def test_a_cached_key_is_dropped_on_a_replica_that_holds_it(monkeypatch) -
     assert await hosted.cache_keys([_Cache([], []), holding]) == (2, True)
     assert holding.sent == ["SYSTEM DROP FILESYSTEM CACHE 's3_cache' KEY `ab12`"] * 2
 
+    # A read that found no key on its replica is read again, not taken for no key cached.
+    emptied = _Cache(["ab12"], [True], empty=3)
+    assert await hosted.cache_keys([emptied]) == (0, True) and emptied.empty == 0
+
     monkeypatch.setattr(hosted, "CACHE_DROP_TRIES", 2)
     assert await hosted.cache_keys([_Cache(["ab12"], [False, False])]) == (0, False)
     assert await hosted.cache_keys([_Cache([], [])]) == (0, None)
     with pytest.raises(ValueError, match="a cache key the drop cannot name"):
         await hosted.cache_keys([_Cache(["x` KEY y"], [True])])
+
+
+async def test_the_erasure_legs_masking_run_starts_where_an_hourly_run_would_have_left_it(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 30.0)
+    now = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    fixed = SimpleNamespace(org_id=1, ns_id=2, org="o", namespace="ns0")
+    trained = SimpleNamespace(org_id=1, ns_id=3, org="o", namespace="ns6")
+    nonce = uuid.uuid4()
+    began = now - timedelta(days=3)  # when a training of the load began
+    training = content_passes.Mark(1, 3, content_passes.TRAINING, began, True, nonce, began)
+    written: list[dict[str, Any]] = []
+
+    async def placements(c, shard):
+        assert shard == 7
+        return content_masking.Placements([fixed, trained], [])
+
+    async def marks(c, passes):
+        assert set(passes) == {content_passes.MASKING, content_passes.TRAINING}
+        return {(1, 3, content_passes.TRAINING): training}
+
+    async def shard_now(c):
+        return now
+
+    async def write_marks(c, rows):
+        written.extend(rows)
+
+    monkeypatch.setattr(content_masking, "placements", placements)
+    monkeypatch.setattr(content_passes, "marks", marks)
+    monkeypatch.setattr(content_passes, "now", shard_now)
+    monkeypatch.setattr(content_passes, "write_marks", write_marks)
+
+    await hosted.masking_from_now(SimpleNamespace(), 7)
+
+    # Every active namespace's watermark at the settle time ago, not the epoch: the timed
+    # run stages only what the leg ends. A trained namespace's mark keeps its training's
+    # nonce, or the run would go back to where that training began.
+    upto = now - timedelta(seconds=30)
+    assert [(r["ns_id"], r["pass"], r["watermark"], r["nonce"]) for r in written] == [
+        (2, content_passes.MASKING, upto, content_masking.NO_NONCE),
+        (3, content_passes.MASKING, upto, nonce),
+    ]
+    masking = content_passes.Mark(1, 3, content_passes.MASKING, upto, False, nonce, now)
+    marks_after = {
+        (1, 3, content_passes.TRAINING): training,
+        (1, 3, content_passes.MASKING): masking,
+    }
+    assert content_masking.starts_from(marks_after, (1, 3)) == (upto, nonce)

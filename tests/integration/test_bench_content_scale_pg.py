@@ -818,11 +818,12 @@ async def test_h1s_own_legs_write_the_sections_their_gates_read(
     a process of its own and landed through this process's listener, each write timed; a
     write to the bucket of a holder killed in its process refused as `writer_starting`, then
     taken once the lease expires. The statements leg's calls counted once over the one
-    server. The erasure leg ending every directory document, half deleted and half
-    superseded, then the masking and compaction passes: the hourly run's and the daily
-    posting step's CPU and time apart, the patch parts written, applied and folded, no row
-    left to a read that applies none. Each gate line reads its section with no check left
-    unmeasured but the cache's, as the test's server caches no object store."""
+    server. The erasure leg, from the shard's masking watermarks moved to its start, ending
+    every directory document, half deleted and half superseded, then the masking and
+    compaction passes, a version ended before the leg left alone: the hourly run's and the
+    daily posting step's CPU and time apart, the patch parts written, applied and folded, no
+    row left to a read that applies none. Each gate line reads its section with no check
+    left unmeasured but the cache's, as the test's server caches no object store."""
     monkeypatch.setattr(load, "ORG", unique_org("ladder-h1"))
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[content_search.OP], content_search.ORG, 60_000)
     # The cluster every replica's logs are read through: the test ClickHouse's own.
@@ -859,7 +860,15 @@ async def test_h1s_own_legs_write_the_sections_their_gates_read(
         monkeypatch.setattr(settings, "content_writer_lease_ttl_seconds", 6)
         results = {"visibility": await hosted.visibility_leg(h1)}
         results["statements"] = await hosted.statement_leg(h1)
+        # A version ended before the erasure leg, as in an earlier hour, whose head is past
+        # the settle time when the leg starts: the leg's timed run starts at the leg.
+        fixed, earlier = h1.entries[hosted.FIXED], h1.gets[0]
+        assert await load.end_versions(fixed, {corpus.uri_of(earlier)}) == 1
+        await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
         results["erasure_passes"] = await hosted.erasure_leg(h1)
+        search, _ = await hosted._clients(h1)
+        kept = await hosted.coded(search, fixed, [doc_address(corpus.uri_of(earlier))])
+        assert kept, "the leg's masking run staged a version ended before the leg"
 
     seen = results["visibility"]
     assert (seen["documents"], seen["unseen"], seen["refused"]) == (12, 0, 0)

@@ -356,16 +356,22 @@ async def bounded(jobs: Iterable[Awaitable[None]], in_flight: int) -> None:
         await asyncio.gather(*running, return_exceptions=True)
 
 
+async def past_start[T](send: Callable[[], Awaitable[T]]) -> T:
+    """`send`'s answer, sent again while its writer bucket is still starting, up to
+    `WRITER_STARTS` tries."""
+    for _ in range(WRITER_STARTS - 1):
+        try:
+            return await send()
+        except WriterStarting as e:
+            await asyncio.sleep(float(e.extra.get("retry_after_s", 1)))
+    return await send()
+
+
 async def _write(
     entry: content_directory.Entry, bucket: int, entries: Sequence[Entry]
 ) -> list[Refusal | None]:
     """`entries` written by `bucket`'s writer on this process, waiting out its start."""
-    for _ in range(WRITER_STARTS - 1):
-        try:
-            return await cw.write(entry.org, entry.namespace, bucket, entries)
-        except WriterStarting as e:
-            await asyncio.sleep(float(e.extra.get("retry_after_s", 1)))
-    return await cw.write(entry.org, entry.namespace, bucket, entries)
+    return await past_start(lambda: cw.write(entry.org, entry.namespace, bucket, entries))
 
 
 def embedded(
@@ -517,6 +523,22 @@ async def end_versions(entry: content_directory.Entry, uris: Collection[str]) ->
         if deletes:
             ended += (await _write(entry, bucket, deletes)).count(None)
     return ended
+
+
+async def live_versions(entry: content_directory.Entry, indices: Iterable[int]) -> dict[int, int]:
+    """The live content version of each of `indices`' documents in `entry`'s namespace that
+    has one, from its shard's heads (`shard_writes.heads_of`, which splits its keys)."""
+    keys = {doc_address(corpus.uri_of(d)): d for d in indices}
+    by_shard: dict[int, list[bytes]] = {}
+    for k in keys:
+        bucket = content_directory.doc_bucket(k, entry.writer_buckets)
+        by_shard.setdefault(entry.shard_of_bucket(bucket), []).append(k)
+    out: dict[int, int] = {}
+    for shard_id, part in by_shard.items():
+        shard = await content_directory.writer_client(shard_id)
+        heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, part)
+        out |= {keys[bytes(h.doc_key)]: h.content_version for h in heads if h.state == "live"}
+    return out
 
 
 async def written_before(

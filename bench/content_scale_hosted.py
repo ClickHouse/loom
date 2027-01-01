@@ -105,13 +105,14 @@ The legs (`--leg`, every one of the rung's by default):
   gate reads; before the visibility or erasure leg the embedding queue the load filled is
   emptied, as the load lands its vectors itself (`settle_queue`). Their own documents go
   to the `INGEST` namespace in a group no reader is granted. Visibility: with the drain in
-  a process of its own, documents written one a synchronous write with their chunks
-  queued, each timed from its write's answer until a search reads a code row of each
-  chunk, and its write's batch timed; then a write to a bucket whose holder was killed
-  (`visibility_leg`). Statements: rung L's counter over every replica of the shard's
-  services and the cell (`statement_leg`). Erasure: one directory document in
-  `ENDED_EVERY` ended, half deleted and half superseded, then the masking and compaction
-  passes, the hourly masking run and the daily posting step timed apart (`erasure_leg`).
+  a process of its own, documents written a synchronous write each, their chunks queued,
+  each timed from its write's answer until a read of the search service finds a code row
+  of each chunk, and its write's batch timed; then a write to a bucket whose holder was
+  killed (`visibility_leg`). Statements: rung L's counter over every replica of the
+  shard's services and the cell (`statement_leg`). Erasure: the shard's masking
+  watermarks moved to the leg's start, one directory document in `ENDED_EVERY` ended,
+  half deleted and half superseded, then the masking and compaction passes, the hourly
+  masking run and the daily posting step timed apart (`erasure_leg`).
 A search's reader, the cost leg's reference reader aside, is granted groups 0 to N - 1, N
 the fixed layout's group count or `gates.NARROWEST` of a granted namespace's groups,
 whichever is larger: every group of a fixed namespace and a narrow slice of the proportional
@@ -149,6 +150,7 @@ import uuid
 from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
+from datetime import timedelta
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 from typing import Any, Protocol
@@ -175,9 +177,9 @@ from bench.content_scale_run import (
     timed_chain,
     timing,
 )
-from server.core import ch, content_directory, pg
+from server.core import ch, ch_params, content_directory, pg
 from server.embedding import content as content_embedding
-from server.erasure.app import content_compaction
+from server.erasure.app import content_compaction, content_masking
 from server.erasure.store import content_passes
 from server.erasure.store.census import CONTENT_MASKS
 from server.knowledge.app import (
@@ -517,9 +519,9 @@ class Run:
     # When the load started and ended, Unix seconds: the cost leg reads the writer's CPU over
     # it.
     load_window: tuple[float, float] | None = None
-    # The first namespace's documents the statements leg gets, the first `STATEMENT_CALLS`
-    # to land; and the directory namespace's documents the erasure leg ends, one in
-    # `ENDED_EVERY` by index, each with its directory.
+    # The first namespace's first `STATEMENT_CALLS` documents the load wrote, of which the
+    # statements leg gets those that landed; and the directory namespace's documents the
+    # erasure leg ends, one in `ENDED_EVERY` by index, each with its directory.
     gets: list[int] = field(default_factory=list)
     ended: list[tuple[int, str | None]] = field(default_factory=list)
 
@@ -1795,6 +1797,12 @@ def share(queries: Sequence[corpus.Query], i: int) -> list[corpus.Query]:
     return list(queries[i - 1 :: max(gates.NEIGHBOUR_COUNTS)])
 
 
+def configure(configured: Mapping[str, Any]) -> None:
+    """A child process's settings set to those of the process that started it."""
+    for name, value in configured.items():
+        setattr(settings, name, value)
+
+
 def neighbour_process(
     org: str,
     queries: Sequence[corpus.Query],
@@ -1811,8 +1819,7 @@ def neighbour_process(
     process that started it (`configured`): `concurrency` searches at once, each query
     drawn at random from `queries` by a generator seeded from `seed`, until `stop` is set,
     `ready` set once it searches; the searches that failed left in `failed`."""
-    for name, value in configured.items():
-        setattr(settings, name, value)
+    configure(configured)
     failed.value = asyncio.run(_neighbour(org, queries, caller, concurrency, seed, stop, ready))
 
 
@@ -1858,6 +1865,15 @@ async def neighbour_load(
     return failed
 
 
+async def _started(process: Any, ready: Flag, what: str) -> None:
+    """Back once `process` set `ready`; RuntimeError, naming it as `what`, if it exited
+    first."""
+    while not ready.is_set():
+        if not process.is_alive():
+            raise RuntimeError(f"{what}'s process exited with {process.exitcode}")
+        await asyncio.sleep(NEIGHBOUR_POLL_S)
+
+
 @contextlib.asynccontextmanager
 async def neighbours(
     run: Run, k: int, seed: int, target: Callable[..., None] = neighbour_process
@@ -1895,10 +1911,7 @@ async def neighbours(
             process.start()
             started.append((process, ready, failed))
         for process, ready, _ in started:
-            while not ready.is_set():
-                if not process.is_alive():
-                    raise RuntimeError(f"a neighbour's process exited with {process.exitcode}")
-                await asyncio.sleep(NEIGHBOUR_POLL_S)
+            await _started(process, ready, "a neighbour")
         found: list[int] = []
         yield found
         stop.set()
@@ -2225,9 +2238,9 @@ VISIBLE_DOCUMENTS = 2000
 VISIBLE_IN_FLIGHT = 8
 VISIBLE_POLL_S = 1.0
 POLL_KEYS = 1000
-# How long the write to the killed holder's bucket is sent again: past the lease's TTL and
-# the wait the next take owes.
-HOLDER_RETRY_S = 300.0
+# How long past the time a take of a dead holder's lease runs (`holder_retry_s`) the write
+# to the killed holder's bucket is sent again.
+HOLDER_RETRY_MARGIN_S = 60.0
 DRAIN_STOP_S = 120.0  # how long the drain's process is waited for once told to stop
 # The directory namespace's documents the erasure leg ends: one in this many by index.
 ENDED_EVERY = 1000
@@ -2277,12 +2290,7 @@ async def submitted(
 ) -> list[cb.Refusal | None]:
     """`entries` written as a synchronous product write (`content_writer.submit`), waiting
     out their writer's start."""
-    for _ in range(load.WRITER_STARTS - 1):
-        try:
-            return await cw.submit(entry, entries)
-        except writer_client.WriterStarting as e:
-            await asyncio.sleep(float(e.extra.get("retry_after_s", 1)))
-    return await cw.submit(entry, entries)
+    return await load.past_start(lambda: cw.submit(entry, entries))
 
 
 @dataclass
@@ -2374,8 +2382,7 @@ def drain_process(*, configured: Mapping[str, Any], stop: Flag, ready: Flag) -> 
     """The embedding drain in a process of its own, under the settings of the process that
     started it (`configured`), a pass every `content_embed_drain_interval_seconds` as its
     worker runs, until `stop` is set; `ready` set once it drains."""
-    for name, value in configured.items():
-        setattr(settings, name, value)
+    configure(configured)
     asyncio.run(_drain(stop, ready))
 
 
@@ -2394,13 +2401,6 @@ async def _drain(stop: Flag, ready: Flag) -> None:
         await pg.close_pool()
 
 
-async def _started(process: Any, ready: Flag, what: str) -> None:
-    while not ready.is_set():
-        if not process.is_alive():
-            raise RuntimeError(f"the {what}'s process exited with {process.exitcode}")
-        await asyncio.sleep(NEIGHBOUR_POLL_S)
-
-
 @contextlib.asynccontextmanager
 async def draining(target: Callable[..., None] = drain_process) -> AsyncIterator[None]:
     """The embedding drain running in a process of its own (`target`) under this
@@ -2411,7 +2411,7 @@ async def draining(target: Callable[..., None] = drain_process) -> AsyncIterator
     process = ctx.Process(target=target, kwargs=kwargs, daemon=True)
     process.start()
     try:
-        await _started(process, ready, "drain")
+        await _started(process, ready, "the drain")
         yield
     finally:
         stop.set()
@@ -2455,8 +2455,7 @@ def holder_process(
     `namespace`, which takes the lease of the document's bucket under
     `load.LOADER_ADDRESS`, where no listener answers; then sets `ready` and waits to be
     killed."""
-    for name, value in configured.items():
-        setattr(settings, name, value)
+    configure(configured)
     asyncio.run(_holder(org, namespace, spec, index, group, ready))
 
 
@@ -2481,7 +2480,7 @@ def _bucket(entry: content_directory.Entry, index: int) -> int:
 async def holder_killed(run: Run, target: Callable[..., None] = holder_process) -> dict[str, Any]:
     """A write to a bucket of the directory namespace whose holder, a process of its own
     (`target`), was killed with SIGKILL: its time to its first answer, the code that answer
-    names, and whether it was taken on retry within `HOLDER_RETRY_S`. A first answer that
+    names, and whether it was taken on retry within `holder_retry_s`. A first answer that
     took the write is `written`, not retried."""
     entry, spec = run.entries[DIRECTORY], own_spec(run)
     hidden = run.layouts[DIRECTORY].groups  # a group no reader is granted
@@ -2497,7 +2496,7 @@ async def holder_killed(run: Run, target: Callable[..., None] = holder_process) 
     )
     process.start()
     try:
-        await _started(process, ready, "holder")
+        await _started(process, ready, "the holder")
     finally:
         process.kill()
         await asyncio.to_thread(process.join)
@@ -2505,34 +2504,39 @@ async def holder_killed(run: Run, target: Callable[..., None] = holder_process) 
     return await killed_write(entry, [load.entry_of(doc, load.access_group(entry, hidden))])
 
 
+def holder_retry_s() -> float:
+    """How long the write to a killed holder's bucket is sent again: a take of a lease
+    whose holder stopped runs a TTL, then the wait it owes (`operation_take_bound_s`)."""
+    return cw.operation_take_bound_s() + HOLDER_RETRY_MARGIN_S
+
+
 async def killed_write(entry: content_directory.Entry, write: Sequence[cb.Entry]) -> dict[str, Any]:
-    started = time.monotonic()
-    try:
-        answer = await cw.submit(entry, write)
-    except writer_client.WriterStarting as e:
-        code, refused_s = str(e.extra.get("reason")), time.monotonic() - started
-        wait = float(e.extra.get("retry_after_s", 1))
-    else:
-        taken = "written" if answer == [None] else "refused"
-        return {"code": taken, "refused_s": time.monotonic() - started, "retried": False}
-    while time.monotonic() - started < HOLDER_RETRY_S:
-        await asyncio.sleep(wait)
+    """`write` sent until it is taken or `holder_retry_s` passed: the first answer's code
+    and time, and whether a retry took it."""
+    started, deadline = time.monotonic(), time.monotonic() + holder_retry_s()
+    first: tuple[str, float] | None = None  # a refused first answer's code and time
+    while True:
         try:
             answer = await cw.submit(entry, write)
         except writer_client.WriterStarting as e:
-            wait = float(e.extra.get("retry_after_s", 1))
+            first = first or (str(e.extra.get("reason")), time.monotonic() - started)
+            if time.monotonic() >= deadline:
+                return {"code": first[0], "refused_s": first[1], "retried": False}
+            await asyncio.sleep(float(e.extra.get("retry_after_s", 1)))
             continue
-        return {"code": code, "refused_s": refused_s, "retried": answer == [None]}
-    return {"code": code, "refused_s": refused_s, "retried": False}
+        if first is None:
+            code = "written" if answer == [None] else "refused"
+            return {"code": code, "refused_s": time.monotonic() - started, "retried": False}
+        return {"code": first[0], "refused_s": first[1], "retried": answer == [None]}
 
 
 async def visibility_leg(run: Run) -> dict[str, Any]:
     """The visibility section. With the embedding drain running in a process of its own,
     `VISIBLE_DOCUMENTS` documents are written into the `INGEST` namespace, in a group no
     reader is granted, with their chunks queued for embedding: each one's time from its
-    write's answer until a search reads a code row of each of its chunks, and its write's
-    time (`visible_writes`). Then the write to a bucket whose holder was killed
-    (`holder_killed`). RuntimeError when no write was timed."""
+    write's answer until a read of the search service finds a code row of each of its
+    chunks, and its write's time (`visible_writes`). Then the write to a bucket whose
+    holder was killed (`holder_killed`). RuntimeError when no write was timed."""
     entry, spec = await ingest_entry(run), own_spec(run)
     group = load.access_group(entry, run.layouts[FIXED].groups)
     docs = await asyncio.to_thread(
@@ -2592,9 +2596,8 @@ async def tagged_statements(clients: Sequence[ch.CHClient], tag: str) -> int:
     logged, read once each has flushed its logs."""
     total = 0
     for client in clients:
-        await client.execute(f"SYSTEM FLUSH LOGS ON CLUSTER '{settings.ch_cluster}'")
-        [row] = await client.query_all(
-            _TAGGED.format(log=_cluster("system.query_log")), {"tag": tag}
+        [row] = await flushed_rows(
+            client, _TAGGED.format(log=_cluster("system.query_log")), {"tag": tag}
         )
         total += int(row["statements"])
     return total
@@ -2603,11 +2606,13 @@ async def tagged_statements(clients: Sequence[ch.CHClient], tag: str) -> int:
 async def statement_leg(run: Run) -> dict[str, int]:
     """The statements section, by rung L's counter (`statement_counts`) on the rung's
     shard: its searches in the fixed layout's groups, gets of documents of the first
-    namespace the load wrote, and its writes into the `INGEST` namespace. A call's
-    statements are those every replica of the shard's services and of the cell's logged."""
+    namespace the load wrote that landed, and its writes into the `INGEST` namespace. A
+    call's statements are those every replica of the shard's services and of the cell's
+    logged."""
     entry = await ingest_entry(run)
     clients = await services([*await _clients(run), ch.get_client()])
     counted = functools.partial(tagged_statements, clients)
+    landed = await load.live_versions(run.entries[FIXED], run.gets)
     with load.generator_embeds(run.source.queries):
         return await statement_counts(
             entry,
@@ -2615,7 +2620,7 @@ async def statement_leg(run: Run) -> dict[str, int]:
             run.layouts[FIXED],
             STATEMENT_BASE,
             run.source.queries,
-            run.gets,
+            [d for d in run.gets if d in landed],
             counted,
         )
 
@@ -2792,14 +2797,18 @@ async def version_rows(
     patched: bool = True,
 ) -> int:
     """The rows of `versions` in the tables of `MASKED_PATCHED`, read applying their patch
-    parts, or with `patched` false as a read that applies none reads them."""
-    params = {"versions": sorted(versions), "org_id": entry.org_id, "ns_id": entry.ns_id}
+    parts, or with `patched` false as a read that applies none reads them; as many versions
+    a read as fit one form field."""
     total = 0
-    for table in MASKED_PATCHED:
-        [row] = await client.query_all(
-            _VERSION_ROWS.format(table=table), params, settings={"apply_patch_parts": int(patched)}
-        )
-        total += int(row["n"])
+    for part in ch_params.chunks(sorted(versions)):
+        params = {"versions": part, "org_id": entry.org_id, "ns_id": entry.ns_id}
+        for table in MASKED_PATCHED:
+            [row] = await client.query_all(
+                _VERSION_ROWS.format(table=table),
+                params,
+                settings={"apply_patch_parts": int(patched)},
+            )
+            total += int(row["n"])
     return total
 
 
@@ -2827,9 +2836,10 @@ async def parts_lifetime_s(client: ch.CHClient) -> float:
 async def cache_keys(clients: Sequence[ch.CHClient]) -> tuple[int, bool | None]:
     """The cached keys of parts gone, over every replica of each of `clients`' services,
     read before any drop; then whether a drop of a cached key is accepted, None when no
-    replica caches a key. A drop runs on the replica the endpoint sends it to, which may
-    not hold the key another replica read, and refuses a key it does not hold: it is tried
-    up to `CACHE_DROP_TRIES` times, each with a key read again."""
+    read found a cached key. A read and a drop each run on the replica the endpoint sends
+    them to: a read may find no key on one replica while another caches some, and a drop
+    refuses a key its replica does not hold. Each service is tried up to
+    `CACHE_DROP_TRIES` times, each with a key read again."""
     stale = 0
     replicas = _cluster(f"view({_STALE_ON_REPLICA})")
     for client in clients:
@@ -2840,7 +2850,7 @@ async def cache_keys(clients: Sequence[ch.CHClient]) -> tuple[int, bool | None]:
         for _ in range(CACHE_DROP_TRIES):
             found = await client.query_all(_CACHED)
             if not found:
-                break
+                continue
             cache, key = str(found[0]["cache_name"]), str(found[0]["key"])
             if not (_NAME.fullmatch(cache) and _NAME.fullmatch(key)):
                 raise ValueError(f"a cache key the drop cannot name: {cache!r} {key!r}")
@@ -2856,8 +2866,30 @@ async def cache_keys(clients: Sequence[ch.CHClient]) -> tuple[int, bool | None]:
     return stale, False
 
 
+async def masking_from_now(writer: ch.ContentShardClient, shard: int) -> None:
+    """Each active namespace of `shard` with its masking watermark at the recount's settle
+    time ago, where a masking run that had just run would leave it: the leg's timed run then
+    stages the versions written since, as an hourly run stages its hour, not every version
+    of the load. Each mark keeps the nonce a run would (`content_masking.starts_from`), so
+    the run does not go back to where a training of the load began."""
+    found = await content_masking.placements(writer, shard)
+    marks = await content_passes.marks(writer, [content_passes.MASKING, content_passes.TRAINING])
+    settle = timedelta(seconds=settings.knowledge_content_recount_settle_s)
+    upto = await content_passes.now(writer) - settle
+    rows = []
+    for e in found.active:
+        since, nonce = content_masking.starts_from(marks, (e.org_id, e.ns_id))
+        names = {"org": e.org, "namespace": e.namespace}
+        at = max(upto, since)
+        rows.append(
+            content_passes.mark_row(e.org_id, e.ns_id, names, content_passes.MASKING, at, nonce)
+        )
+    await content_passes.write_marks(writer, rows)
+
+
 async def erasure_leg(run: Run) -> dict[str, Any]:
-    """The erasure_passes section. One document in `ENDED_EVERY` of the directory
+    """The erasure_passes section. The shard's masking watermarks are moved to the leg's
+    start (`masking_from_now`), then one document in `ENDED_EVERY` of the directory
     namespace the load wrote has its live version ended, half deleted and half superseded
     by a new version; once they are past the recount's settle time, up to which the pass
     stages heads, the masking pass runs on the shard, then the compaction pass. Its figures
@@ -2872,19 +2904,25 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
     clients = await services([search, writer])
     [row] = await writer.query_all("SELECT currentDatabase() AS db")
     database = str(row["db"])
-    live = await load.written_before(entry, [d for d, _ in run.ended])
-    deleted = {d for d, _ in run.ended[::2] if d in live}
-    superseding = [
-        replace(corpus.document(spec, SUPERSEDING_BASE + d), index=d, directory=directory)
-        for d, directory in run.ended[1::2]
-        if d in live
-    ]
-    if not deleted or not superseding:
-        raise RuntimeError(f"the erasure leg found {len(live)} of its documents written")
-    ended = await load.end_versions(entry, {corpus.uri_of(d) for d in deleted})
+    live = await load.live_versions(entry, [d for d, _ in run.ended[1::2]])
+
+    def drawn() -> list[corpus.Document]:
+        return [
+            replace(corpus.document(spec, SUPERSEDING_BASE + d), index=d, directory=directory)
+            for d, directory in run.ended[1::2]
+            if d in live
+        ]
+
+    superseding = await asyncio.to_thread(drawn)
+    await masking_from_now(writer, shard)
+    ended = await load.end_versions(entry, {corpus.uri_of(d) for d, _ in run.ended[::2]})
+    if not ended or not superseding:
+        raise RuntimeError(
+            f"the erasure leg deleted {ended} versions and found {len(superseding)} to supersede"
+        )
     for part in itertools.batched(superseding, run.args.batch):
         await load.write_batch(entry, part, run.layouts[DIRECTORY], upserts=True)
-    old = [live[d.index][0] for d in superseding]
+    old = [live[d.index] for d in superseding]
     # A second past the settle time, so the servers' clock puts the heads before the cutoff.
     await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
     before = await version_rows(search, entry, old)
