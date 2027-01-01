@@ -3,7 +3,8 @@
 Every statement carries its class deadline; an INSERT is retried after a
 dropped socket only under a per-batch deduplication token; a reconnect is a
 generation change that no task can trigger twice and that never closes a
-client under a statement still running on it; the pool has a slot gate that
+client under a statement still running on it, and a disconnect cut while that
+client's close waits leaves no client open; the pool has a slot gate that
 fails fast with 503 OVERLOADED and reports its waiters, and best-effort work
 never waits for a slot.
 """
@@ -44,7 +45,7 @@ class _FakeAsync:
         self.gen = gen
         self.plan = plan or {}
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
-        self.closed = False
+        self.closed = self.forced = False
 
     async def _act(self, kind: str, key: str, settings: dict[str, Any] | None) -> None:
         self.calls.append((kind, key, dict(settings or {})))
@@ -88,6 +89,9 @@ class _FakeAsync:
 
     async def close(self) -> None:
         self.closed = True
+
+    def _force_close(self) -> None:
+        self.closed = self.forced = True
 
 
 class _Stream:
@@ -1627,6 +1631,25 @@ async def test_disconnect_closes_retired_and_current(monkeypatch: pytest.MonkeyP
     await c.query_all("SELECT fail")
     await c.disconnect()
     assert fake.closed and c.fakes[1].closed and c._client is None
+    await slow
+
+
+async def test_a_cut_in_a_retired_close_leaves_no_driver_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retired driver's close waits for the statement still running on it, so a cut
+    can land there: that driver and the current one are force-closed."""
+    fake = _FakeAsync(plan={"SELECT slow": [0.2], "SELECT fail": [OperationalError(_NET)]})
+    c = _client(monkeypatch, fake)
+    slow = asyncio.create_task(c.query_all("SELECT slow"))
+    await asyncio.sleep(0.02)
+    await c.query_all("SELECT fail")
+    current = c.fakes[1]
+    monkeypatch.setattr(fake, "close", asyncio.Event().wait)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await c.disconnect()
+    assert (fake.forced, current.forced, current.closed, c.connected) == (True, True, True, False)
     await slow
 
 

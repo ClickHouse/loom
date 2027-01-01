@@ -2226,11 +2226,19 @@ class CHClient:
             await asyncio.gather(*proofs, return_exceptions=True)
             retired = list(self._retired.values())
             self._retired.clear()
-            for old in retired:
+            for index, old in enumerate(retired):
                 try:
                     await old.close()
                 except Exception:  # noqa: BLE001 — closing is best effort
                     pass
+                except BaseException:
+                    # A retired close waits for its statement, so a cut can land here: it
+                    # leaves neither this driver, the later ones nor the current one open.
+                    for driver in [*retired[index:], self._client]:
+                        if driver is not None:
+                            driver._force_close()
+                    self._client = None
+                    raise
             if self._client is not None:
                 await self._client.close()
                 self._client = None
@@ -3591,10 +3599,10 @@ async def content_shard_client(host: str, port: int, database: str) -> ContentSh
 
 
 async def disconnect_content_shard_clients() -> None:
-    """Close every content shard client at shutdown, all at once: a close that fails or
-    hangs leaves none of the others open, and a cut cancels each close still running, which
-    closes its driver's connections without waiting for them. The first failure is raised
-    once every close ended."""
+    """Close every content shard client this process reached, all at once: a close that
+    fails or hangs leaves none of the others open, and a cut cancels each close still
+    running, which closes its drivers' connections without waiting for them. The first
+    failure is raised once every close ended."""
     clients = [client for client in _content_shards.values() if client.connected]
     _content_shards.clear()
     ended = await asyncio.gather(*(c.disconnect() for c in clients), return_exceptions=True)

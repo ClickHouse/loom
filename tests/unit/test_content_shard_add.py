@@ -15,7 +15,7 @@ import asyncio
 import dataclasses
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -305,42 +305,13 @@ def test_the_status_help_opens_with_a_sentence_the_cli_reference_prints_whole() 
         assert said in summary, f"the summary has no {said!r} for `{field}`: {summary}"
 
 
-async def test_a_command_closes_the_shard_clients_it_reached(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`run_connected`'s disconnect closes the content shard clients a run opened, before
-    its loop ends, and the cell's client even when closing them fails."""
-    from server.cli import _ch
-
-    closed: list[str] = []
-
-    class _Client:
-        def __init__(self, name: str, fails: bool = False) -> None:
-            self.name, self.fails, self.connected = name, fails, True
-
-        async def disconnect(self) -> None:
-            closed.append(self.name)
-            if self.fails:
-                raise OSError("closing failed")
-
-    monkeypatch.setattr(pg, "close_pool", AsyncMock())
-    monkeypatch.setattr(
-        ch, "_content_shards", {("w", 1, "a"): _Client("a"), ("w", 1, "b"): _Client("b")}
-    )
-    await _ch.disconnect(cast(Any, _Client("cell")))
-    assert (closed, ch._content_shards) == (["a", "b", "cell"], {})
-    closed.clear()
-    monkeypatch.setattr(ch, "_content_shards", {("w", 1, "a"): _Client("a", fails=True)})
-    with pytest.raises(OSError):
-        await _ch.disconnect(cast(Any, _Client("cell")))
-    assert closed == ["a", "cell"]
-
-
 class _ShardClose:
     """A shard client whose close records its start and its end, fails, or waits until
     it is cut."""
 
-    def __init__(self, name: str, events: list[str], how: str = "ends") -> None:
+    def __init__(
+        self, name: str, events: list[str], how: Literal["ends", "fails", "hangs"] = "ends"
+    ) -> None:
         self.name, self.events, self.how, self.connected = name, events, how, True
 
     async def disconnect(self) -> None:
@@ -356,6 +327,27 @@ class _ShardClose:
         self.events.append(f"end {self.name}")
 
 
+async def test_a_command_closes_the_shard_clients_it_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`run_connected`'s disconnect closes the content shard clients a run opened, before
+    its loop ends, and the cell's client even when closing them fails."""
+    from server.cli import _ch
+
+    events: list[str] = []
+    monkeypatch.setattr(pg, "close_pool", AsyncMock())
+    shards = {("w", 1, "a"): _ShardClose("a", events), ("w", 1, "b"): _ShardClose("b", events)}
+    monkeypatch.setattr(ch, "_content_shards", shards)
+    await _ch.disconnect(cast(Any, _ShardClose("cell", events)))
+    closed_all = ["start a", "end a", "start b", "end b", "start cell", "end cell"]
+    assert (events, ch._content_shards) == (closed_all, {})
+    events.clear()
+    monkeypatch.setattr(ch, "_content_shards", {("w", 1, "a"): _ShardClose("a", events, "fails")})
+    with pytest.raises(OSError):
+        await _ch.disconnect(cast(Any, _ShardClose("cell", events)))
+    assert events == ["start a", "start cell", "end cell"]
+
+
 async def test_a_shard_client_close_that_fails_leaves_none_of_the_others_open(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -367,7 +359,7 @@ async def test_a_shard_client_close_that_fails_leaves_none_of_the_others_open(
     monkeypatch.setattr(ch, "_content_shards", shards)
     with pytest.raises(OSError, match="closing failed"):
         await ch.disconnect_content_shard_clients()
-    assert ("start b" in events, "end b" in events, ch._content_shards) == (True, True, {})
+    assert (events, ch._content_shards) == (["start a", "start b", "end b"], {})
 
 
 async def test_a_cut_of_the_shard_clients_close_cuts_each_close_it_started(
@@ -382,7 +374,7 @@ async def test_a_cut_of_the_shard_clients_close_cuts_each_close_it_started(
     with pytest.raises(TimeoutError):
         async with asyncio.timeout(0.2):
             await ch.disconnect_content_shard_clients()
-    assert sorted(events) == ["cut a", "end b", "start a", "start b"]
+    assert events == ["start a", "start b", "end b", "cut a"]
 
 
 async def test_no_shard_client_costs_no_loop_turn(monkeypatch: pytest.MonkeyPatch) -> None:
