@@ -15,7 +15,7 @@ Pure and I/O-free.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, Final
 
 from server.code.domain.audit_names import NAMING_OPS, scoped_audit_subject
@@ -25,7 +25,10 @@ from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_S
 from server.identity.domain.label_settings_audit import scoped_label_subject
 from server.knowledge.domain import removals
 from server.knowledge.domain.legal_holds import AUDIT_EVENTS as HOLD_EVENTS
-from server.knowledge.domain.legal_holds import NO_COUNTS, AuditCounts, audit_subject
+from server.knowledge.domain.legal_holds import audit_subject as hold_audit_subject
+from server.knowledge.domain.served_counts import AUDIT_EVENTS as SOURCE_COUNT_EVENTS
+from server.knowledge.domain.served_counts import LABELS_FIELD, NO_COUNTS, AuditCounts
+from server.knowledge.domain.served_counts import audit_subject as source_audit_subject
 from server.memory.domain.audit_naming import NAMING_EVENTS, scoped_naming_subject
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -122,9 +125,13 @@ CUT_EVENTS: Final = frozenset(
         LABEL_SETTINGS_EVENT,
         *NAMING_EVENTS,
         *HOLD_EVENTS,
+        *SOURCE_COUNT_EVENTS,
         *_COUNTED_EVENTS,
     }
 )
+# The audit events whose counts `caller_audit_subject` serves as `hold_counts` says, judged
+# for the namespace the row is filed under (`served_counts.audit_counts_shown`).
+LABEL_COUNTED_EVENTS: Final = frozenset({*HOLD_EVENTS, *SOURCE_COUNT_EVENTS})
 
 
 def caller_audit_subject(
@@ -199,8 +206,13 @@ def caller_audit_subject(
     A hold op's `knowledge.legal_hold.place`, `update` and `release` subjects record their
     counts whole, over every document they cover, whoever sent the op. They keep the
     counts `hold_counts` serves the caller, judged for the namespace the row is filed under
-    (`legal_holds.audit_counts_shown`), and say `counts_withheld` beside the others, which
-    read null (`legal_holds.audit_subject`). Each default withholds."""
+    (`served_counts.audit_counts_shown`), and say `counts_withheld` beside the others,
+    which read null (`legal_holds.audit_subject`). A source removal's, a retention change's
+    and an exclusion rule's subjects (`served_counts.AUDIT_EVENTS`) record their counts
+    whole too, with the lapsed removal entries they were decided under, and keep them where
+    `hold_counts` serves the counts over the namespace's documents and holds every entry
+    the row names; otherwise each reads null beside `counts_withheld`, without those
+    entries (`served_counts.audit_subject`). Each default withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
@@ -215,7 +227,9 @@ def caller_audit_subject(
     if event_type in NAMING_EVENTS:
         return scoped_naming_subject(event_type, subject, readable_names, org)
     if event_type in HOLD_EVENTS:
-        return _hold_subject(event_type, subject, hold_counts)
+        return _label_counted_subject(event_type, subject, hold_counts, hold_audit_subject)
+    if event_type in SOURCE_COUNT_EVENTS:
+        return _label_counted_subject(event_type, subject, hold_counts, source_audit_subject)
     try:
         parsed = json.loads(subject)
     except ValueError:
@@ -247,38 +261,51 @@ def _counted_subject(
     return receipts.uncounted(parsed) if withheld else parsed
 
 
-def _hold_subject(event_type: str, subject: str, shown: AuditCounts) -> str:
-    """`caller_audit_subject` of a hold op's row. One that is no JSON object, which no
-    builder writes, is withheld whole: its counts cannot be told from the rest."""
+def _label_counted_subject(
+    event_type: str,
+    subject: str,
+    shown: AuditCounts,
+    cut: Callable[[str, Mapping[str, Any], AuditCounts], dict[str, Any]],
+) -> str:
+    """`caller_audit_subject` of a hold op's or a source op's row, as `cut` serves its
+    counts to a reader `shown` them. One that is no JSON object, which no builder writes,
+    is withheld whole: its counts cannot be told from the rest."""
     try:
         parsed = json.loads(subject)
     except ValueError:
         parsed = None
     if not isinstance(parsed, dict):
         return json.dumps({"counts_withheld": True})
-    cut = audit_subject(event_type, parsed, shown)
-    return subject if cut == parsed else json.dumps(cut, sort_keys=True)
+    answered = cut(event_type, parsed, shown)
+    return subject if answered == parsed else json.dumps(answered, sort_keys=True)
 
 
-def kept_as_stored(stored: str, answered: str) -> str:
-    """The part of an answered subject (`caller_audit_subject`) that its stored row holds
-    at the same place, a line each: the name of every field the stored object has, the
-    values the answer did not change and, of a list, the items the stored list holds. A
-    subject answered as stored is itself; one that is no JSON object and is answered
-    otherwise keeps nothing.
+def kept_as_stored(stored: str, answered: str, *, event_type: str = "") -> str:
+    """The part of an answered subject (`caller_audit_subject`) of a row of `event_type`
+    that its stored row holds at the same place, a line each: the name of every field the
+    stored object has, the values the answer did not change and, of a list, the items the
+    stored list holds. A subject answered as stored is itself; one that is no JSON object
+    and is answered otherwise keeps nothing. A source op's keyed hashes of the label state
+    its counts were decided under (`served_counts.LABELS_FIELD`) are never part of it.
 
     A user's `erasure.export` matches a user id against this text, so neither a word only
     the answer holds (`withheld` for a run's counts, a count of the names left out) nor a
-    name only the stored row holds matches one. A line is JSON text, which holds no raw
-    line break, so no id matches across two of them."""
-    if answered == stored:
+    name only the stored row holds matches one, and neither do the hashes of
+    `LABELS_FIELD`, up to a thousand keyed hashes a row holds whatever user it names, whose
+    hex text a user id of hex characters alone would match. A line is JSON text, which
+    holds no raw line break, so no id matches across two of them."""
+    hashed = event_type in SOURCE_COUNT_EVENTS
+    if answered == stored and not hashed:
         return answered
     try:
         was, now = json.loads(stored), json.loads(answered)
     except ValueError:
-        return ""
+        return answered if answered == stored else ""
     if not (isinstance(was, dict) and isinstance(now, dict)):
-        return ""
+        return answered if answered == stored else ""
+    if hashed:
+        was.pop(LABELS_FIELD, None)
+        now.pop(LABELS_FIELD, None)
     return "\n".join(_kept(was, now))
 
 
@@ -335,6 +362,7 @@ def _one_reason(reason: str) -> str:
 __all__ = [
     "ABANDONED_REASON_PREFIX",
     "CUT_EVENTS",
+    "LABEL_COUNTED_EVENTS",
     "LAST_REASON_SEP",
     "NONCURRENT_UNEXPIRED_REASON",
     "REPLAY_PENDING_REASON",

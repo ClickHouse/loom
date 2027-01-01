@@ -4735,7 +4735,7 @@ def test_a_row_the_authority_no_longer_serves_is_dropped_and_stays_in_total(
             ("o", "n", "bot", "-", "-", "k2"): {"version": 7, "redacted_at": None},
         }
 
-    async def admit(org: str, namespaces: Any) -> bool:
+    async def admit(org: str, namespaces: Any, **_: object) -> bool:
         return False
 
     monkeypatch.setattr(lifecycle.pg, "enabled", lambda: True)
@@ -4771,7 +4771,7 @@ def test_a_shadow_row_is_checked_and_counted_under_the_namespace_it_is_stored_in
         ]
         return {k: {"version": 7, "redacted_at": None} for k in keys}
 
-    async def admit(org: str, namespaces: Any) -> bool:
+    async def admit(org: str, namespaces: Any, **_: object) -> bool:
         return False
 
     monkeypatch.setattr(lifecycle.pg, "enabled", lambda: True)
@@ -4863,7 +4863,7 @@ def test_under_postgres_a_kept_version_takes_its_own_heads_kind_state(
     async def versions(keys: list[Any]) -> dict[Any, dict[str, Any]]:
         return {k: {"version": 7, "redacted_at": None} for k in keys}
 
-    async def admit(org: str, namespaces: Any) -> bool:
+    async def admit(org: str, namespaces: Any, **_: object) -> bool:
         return False
 
     monkeypatch.setattr(lifecycle.pg, "enabled", lambda: True)
@@ -4885,7 +4885,7 @@ def test_every_statement_runs_inside_the_published_barrier(
     admitted: list[tuple[str, list[str]]] = []
     inside: list[bool] = []
 
-    async def admit(org: str, namespaces: Any) -> bool:
+    async def admit(org: str, namespaces: Any, **_: object) -> bool:
         admitted.append((org, list(namespaces)))
         return False
 
@@ -4910,7 +4910,7 @@ def test_every_statement_runs_inside_the_published_barrier(
 def test_every_lister_runs_inside_the_read_barrier(monkeypatch: pytest.MonkeyPatch) -> None:
     admitted: list[tuple[str, list[str]]] = []
 
-    async def admit(org: str, namespaces: Any) -> bool:
+    async def admit(org: str, namespaces: Any, **_: object) -> bool:
         admitted.append((org, list(namespaces)))
         return False
 
@@ -4933,7 +4933,7 @@ def test_every_lister_runs_inside_the_read_barrier(monkeypatch: pytest.MonkeyPat
 def test_the_barriers_refusal_fails_the_call_before_any_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def behind(org: str, namespaces: Any) -> bool:
+    async def behind(org: str, namespaces: Any, **_: object) -> bool:
         raise ProjectionBehindError("the projection is behind")
 
     monkeypatch.setattr(pg_validation, "admit", behind)
@@ -4948,7 +4948,7 @@ def test_computed_at_is_read_once_the_barrier_let_the_reads_start(
 ) -> None:
     now = [datetime(2026, 3, 10, 23, 59, 59)]
 
-    async def admit(org: str, namespaces: Any) -> bool:
+    async def admit(org: str, namespaces: Any, **_: object) -> bool:
         # The wait for the projection crosses 00:00 UTC.
         now[0] = datetime(2026, 3, 11, 0, 0, 1)
         return False
@@ -5675,7 +5675,7 @@ def test_the_citing_read_runs_inside_the_read_barrier_before_the_ranking_stateme
     runs after the statement that needs its ids."""
     order: list[str] = []
 
-    async def admit(org: str, namespaces: Any) -> bool:
+    async def admit(org: str, namespaces: Any, **_: object) -> bool:
         return False
 
     def ranking(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

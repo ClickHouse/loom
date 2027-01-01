@@ -13,7 +13,7 @@ the source for its candidates and of the destination for the copies it answers. 
 and counts every proposal it wrote to a requester who reads the source, whatever that
 requester reads, and to any other requester only those every reader of the destination
 reads; a scheduled run has no request and reads the owner's label scope alone. Either
-judges every copy at a candidate's key, one its caller is not served included
+judges every row at a candidate's key, one its caller is not served included
 (`copy_ops.judged_as_served`), and a proposal written over a copy the requester is not
 served takes a new id. Whoever asks, the bound counts every undecided copy of the rule,
 and the run record counts the undecided copies and the proposals written that every

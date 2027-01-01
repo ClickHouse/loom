@@ -1343,6 +1343,90 @@ async def test_a_run_with_nobody_present_judges_every_copy(
     assert scheduled.target_memory_id == second["memory_id"] == mid("the-copy")
 
 
+def _not_a_copy(**over: Any) -> Any:
+    """Another memory the destination holds at the copy's identity and the source's key,
+    whose lineage names no source."""
+    fields: dict[str, Any] = {
+        "memory_id": mid("another-memory"),
+        "cross_promoted_from_memory_id": "",
+        "cross_promoted_from_namespace": "",
+    }
+    return _held(**{**fields, **over})
+
+
+@pytest.mark.parametrize(
+    "hold",
+    [{}, {"pinned": True}, {"lock_mode": "read_only"}, {"status": "proposed"}],
+    ids=["active", "pinned", "locked", "undecided"],
+)
+async def test_another_memory_the_owner_is_not_served_under_the_other_name_stays_beside(
+    one: Any, monkeypatch: pytest.MonkeyPatch, hold: dict[str, Any]
+) -> None:
+    """The destination's shadow holds another memory at the copy's identity and the
+    source's key, under label set 8, which the owner does not read, and the proposal lands
+    in the destination itself. The owner's run writes it as with nothing there: `applied`,
+    the same row and audit row, and the other memory stays live beside it, superseded by
+    nothing, whatever lock or pin it holds. Fails when a memory the owner cannot read
+    refuses the proposal, as a collision or as held, or is superseded by it."""
+    from server.core import label_scope
+
+    gone: list[Any] = []
+
+    async def supersede(rows: list[Any], op: str) -> None:
+        gone.extend(rows)
+
+    monkeypatch.setattr(label_scope, "_loader", _hides_r9)
+    monkeypatch.setattr(labels, "supersede_other_name", supersede)
+    monkeypatch.setattr(labels, "supersede_unserved", supersede)
+
+    async def call(other: Any) -> tuple[Any, ...]:
+        one.other, one.inserts, one.audits = other, [], []
+        out = await one.copy(trigger="manual")
+        written = [
+            ({k: v for k, v in row.items() if k not in ("memory_id", "version")}, head)
+            for row, head, _ in one.inserts
+        ]
+        subjects = [
+            {k: v for k, v in audit["subject"].items() if k != "to_memory_id"}
+            for audit in one.audits
+        ]
+        named = [row["memory_id"] for row, _, _ in one.inserts] == [out.target_memory_id]
+        made = (one.proposed.decided_by, one.proposed.everyone)
+        return out.status, out.reason, named, made, written, subjects
+
+    hidden = _not_a_copy(namespace=shadow_of(TEAM), label_set_id=8, input_namespaces=["r2#0"])
+    beside = await call(hidden.model_copy(update=hold))
+    assert beside == await call(None)
+    assert (beside[:3], len(beside[4]), gone) == (("applied", "", True), 1, [])
+
+
+@pytest.mark.parametrize(
+    "trigger", ["manual", "request", "schedule"], ids=["owner", "requested", "scheduled"]
+)
+async def test_another_memory_where_the_proposal_lands_is_never_written_over(
+    one: Any, monkeypatch: pytest.MonkeyPatch, trigger: str
+) -> None:
+    """The destination holds another memory at the copy's identity and the source's key,
+    under the name the proposal lands in. A run replaces only the source's copy, so it
+    refuses the proposal as a collision and writes nothing, whether its caller is served
+    that memory or it carries a removal the caller does not hold: the answer and the row
+    that decided it are the ones a run gives beside a memory written there since its
+    evaluation. Fails when a run writes over a memory that is not the source's copy because
+    its caller cannot read it."""
+    from server.core import label_scope
+
+    monkeypatch.setattr(label_scope, "_loader", _hides_r9)
+    caller = None if trigger == "schedule" else ALICE
+
+    async def call(**over: Any) -> tuple[Any, ...]:
+        one.head = _not_a_copy(**over)
+        out = await one.copy(trigger=trigger, caller=caller)
+        return out, one.proposed.decided_by, one.inserts, one.audits
+
+    assert await call(reach_removed=[_UNHELD]) == await call()
+    assert await call() == (Outcome("refused", "collision", ""), None, [], [])
+
+
 # ---------------------------------------------------------------- the copies statement
 
 
@@ -1602,6 +1686,59 @@ async def test_a_copy_the_caller_is_not_served_is_no_copy_for_its_call(
         (r["memory_key"], r["status"], r["reason"], r["target_memory_id"]) for r in answer["rows"]
     ] == [(key, status, "", ids.get(key, "")) for key in states]
     assert [key for key, _, _ in written] == ([] if dry_run else list(states))
+    assert audit_label.FIELD not in subject
+
+
+def _another_memory(key: str, **over: Any) -> dict[str, Any]:
+    """A live row of the destination at `key` that is no copy of a source, as
+    `rows_at_keys` answers it for a caller who reads it."""
+    lineage = {"cross_promoted_from_memory_id": None, "cross_promoted_from_namespace": ""}
+    fields = {"memory_id": f"another-{key}", "tombstoned_at": None, **lineage}
+    return _held_copy(key, **{**fields, **over})
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "run"])
+async def test_a_row_the_caller_is_not_served_holds_the_key_against_nothing(
+    writes: Any, dry_run: bool
+) -> None:
+    """The caller is served none of these live rows that are not the source's copy: at `a`
+    another identity's row of label set 8, at `b` a memory at the copy's identity of set 8,
+    and at `c` one under the destination's own name that carries a removal the caller does
+    not hold. At `d` it reads another identity's row. The preview and the owner's run
+    judge, answer, count, audit and record `a`, `b` and `c` as with nothing at their keys,
+    the run asking the write (a stub here) for each, and `d` as a collision either way.
+    What the write does beside such a memory at the copy's identity is the `one` tests'.
+    Fails when a row the caller is not served refuses a candidate as a collision."""
+    writes.read = [_memory(key) for key in "abcd"]
+    hidden = [
+        _another_memory("a", agent="planner", served=False, **SET_8),
+        _another_memory("b", served=False, **SET_8),
+        _another_memory("c", served=False, reach_removed=["r9#0:default_label"]),
+    ]
+    served = _another_memory("d", agent="planner")
+    asked = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=dry_run)
+
+    async def call() -> tuple[Any, ...]:
+        writes.written.clear()
+        writes.run_rows.clear()
+        out = await run(ALICE, dry_run=dry_run, revision=3)
+        subject = copy_rules.run_audit_subject(asked, out.model_dump(mode="json"))
+        return out.model_dump(), subject, list(writes.written), list(writes.run_rows)
+
+    writes.held = [*hidden, served]
+    beside = await call()
+    writes.held = [served]
+    assert beside == await call()
+    answer, subject, written, _ = beside
+    status, ids = (
+        ("would_apply", {}) if dry_run else ("applied", {k: f"copy-of-{k}" for k in "abc"})
+    )
+    assert [
+        (r["memory_key"], r["status"], r["reason"], r["target_memory_id"]) for r in answer["rows"]
+    ] == [(key, status, "", ids.get(key, "")) for key in "abc"] + [
+        ("d", "refused", "collision", "")
+    ]
+    assert [key for key, _, _ in written] == ([] if dry_run else list("abc"))
     assert audit_label.FIELD not in subject
 
 
