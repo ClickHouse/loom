@@ -278,6 +278,15 @@ _SOURCE_SUBJECT = (
     r"(?:\b(?:which|what)|(?:^|,\s*|\b(?:and|or|also|please)\s+)(?:list|identify|name|show))"
     r"\s+(?:(?:other|class|public|private|the)\s+){0,2}"
 )
+_RUNTIME_CONDITION = re.compile(
+    r"^(?:(?:if|when|once|after|before)\s+(?:(?:I|we)\s+"
+    r"(?:call|invoke|disable|enable|restart|reload|reset|send|run)\b|\w+\s*\()|"
+    r"with\s+(?:[\w-]+\s+){1,4}(?:enabled|disabled|on|off)\b)",
+    re.I,
+)
+_EVIDENCE = re.compile(
+    r"\b(?:links?|citations?|cite|call sites?|references?|lines?|locations?|sources?)\b", re.I
+)
 
 
 def _source_lookup(text: str) -> bool:
@@ -331,6 +340,30 @@ def _source_lookup(text: str) -> bool:
     )
 
 
+def _runtime_request(prefix: str, text: str) -> str:
+    # An introductory phrase can request references. Expand the caller
+    # and handler cases only for a direct question or a runtime condition.
+    condition = _RUNTIME_CONDITION.match(prefix)
+    if prefix and (
+        not condition
+        or _LOOKUP.search(prefix)
+        or _LOCATION.search(prefix)
+        or _source_lookup(prefix)
+    ):
+        return text
+    if condition:
+        text = re.sub(
+            r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
+        )
+    # Keep the qualifier in "the waiting caller receives". It can name a test.
+    return re.sub(
+        r"\b((?:a|the) [\w-]+ )caller(?= (?:gets?|receives?|sees?|observes?)\b)",
+        r"\1recipient",
+        text,
+        flags=re.I,
+    )
+
+
 def asks_for_behavior_source(query: str) -> bool:
     """Inputs can mention a test or a path. Only the requests decide the reply."""
     from server.code.app.search.command_reference import asks_for_command_producer, command_request
@@ -342,21 +375,35 @@ def asks_for_behavior_source(query: str) -> bool:
         return True
     prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
     behavior = False
+    expanded = False
     # Setup can come before or after the request. Keep imperative and
     # abbreviated requests like "Point me to the tests." and "Tests please."
     for part in re.split(r"(?<=[.?!;])\s+|\n+", prose):
         ask = _REQUEST.search(part)
         if not ask and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
             continue
-        text = part[ask.start() :].lstrip(", ") if ask else part
-        if _source_lookup(text):
+        prefix = part[: ask.start()] if ask else ""
+        request = part[len(prefix) :].lstrip(", ")
+        text = _runtime_request(prefix, request)
+        if text != request:
+            # A conditional input may already have been recognized as such.
+            # Only reconsider a request that would have returned locations.
+            if _source_lookup(request):
+                expanded = True
+            else:
+                text = request
+        if _source_lookup(text) or re.match(
+            r"including\s+(?:[\w-]+\s+){0,3}call sites?\b", prefix, re.I
+        ):
             return False
         if ask and " " in text and (text.endswith("?") or ask.start() == 0):
             behavior |= asks_about_behavior(text) or bool(
                 (_RESULT_QUESTION.match(text) or re.match(r"(?:how|is|are)\b", text, re.I))
                 and _OBSERVATION.search(text)
             )
-    return behavior
+    # Only expand new cases when the caller hasn't also asked for evidence.
+    # A link can otherwise be an input, such as a symbolic link in a directory.
+    return behavior and not (expanded and _EVIDENCE.search(prose))
 
 
 def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:
