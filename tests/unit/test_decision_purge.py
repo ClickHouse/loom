@@ -114,10 +114,11 @@ class _World:
         self.by_id_left: set[str] = set()
         self.by_id: list[bool] = []
         # The memory ids whose change requests the store a decision move carries the keys
-        # to lacks, and each read of them: the namespace, that store, the ids and the
-        # move's stamp.
+        # to lacks, each read of them (the namespace, that store, the ids and the move's
+        # stamp), and what the read raises.
         self.asks_left: set[str] = set()
         self.asks_read: list[tuple[str, str, list[str], Mapping[str, int]]] = []
+        self.asks_fail: BaseException | None = None
 
 
 @pytest.fixture
@@ -275,6 +276,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     ) -> set[str]:
         note("asks")
         w.asks_read.append((ns, held_in, sorted(ids), dict(since)))
+        if w.asks_fail is not None:
+            raise w.asks_fail
         return set(ids) & w.asks_left
 
     async def edges_of_decisions(org: str, keys: list) -> dict:
@@ -826,13 +829,15 @@ async def test_a_moves_purge_with_a_content_send_left_checks_and_deletes_nothing
     assert (announced, world.log.count("announce")) == (1, 0)
 
 
-async def test_a_moves_purge_whose_requests_are_left_announces_the_heads_it_took_once(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("stopped", ["asks left", "check failed"])
+async def test_a_moves_purge_stopped_after_the_authoritys_deletes_announces_their_heads_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch, stopped: str
 ) -> None:
     """Under Postgres a decision move's purge deletes the authority's heads before it
-    checks the change requests the target lacks. Fails when a group the check stops
-    (`AsksLeft`) does not announce the heads it took gone, or when the next call, whose
-    read finds none, announces them again: exactly one `memory.tombstoned` in all."""
+    checks the change requests the target lacks. Fails when a group the check stops, with
+    `AsksLeft` or with a read that fails, does not announce the heads it took gone, or when
+    the next call, whose read finds none, announces them again: exactly one
+    `memory.tombstoned` in all."""
 
     async def erase_purged(org: str, ns: str, keys: list[str], *_: Any, **__: Any) -> list[str]:
         return list(keys)
@@ -841,7 +846,10 @@ async def test_a_moves_purge_whose_requests_are_left_announces_the_heads_it_took
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
     world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m-a")}
     world.incarnations = {"decision:a": {"m-a"}}
-    world.asks_left = {"m-a"}
+    if stopped == "asks left":
+        world.asks_left = {"m-a"}
+    else:
+        world.asks_fail = BackendUnavailableError("the store is down")
     args: dict[str, Any] = {
         "identity": store.EXTRACTOR,
         "lineage": True,
@@ -852,11 +860,11 @@ async def test_a_moves_purge_whose_requests_are_left_announces_the_heads_it_took
         "asks_since": {"decision:a": 100},
     }
     keys = [_key("team", "decision:a")]
-    with pytest.raises(app.AsksLeft):
+    with pytest.raises(app.AsksLeft if stopped == "asks left" else BackendUnavailableError):
         await app.purge_keys(ORG, keys, **args)
     assert world.heads == {}
     announced = world.log.count("announce")
-    world.asks_left = set()
+    world.asks_left, world.asks_fail = set(), None
     world.log.clear()
     assert await app.purge_keys(ORG, keys, **args) == keys
     assert (announced, world.log.count("announce")) == (1, 0)
@@ -920,47 +928,6 @@ async def test_a_moves_stamp_is_drawn_once_no_change_request_below_it_can_still_
         assert await app.request_stamp(ORG, "team") is None
     world.fence_fails = set(fence.gates)
     assert await app.request_stamp(ORG, "team") is None
-
-
-@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
-async def test_a_copys_stamp_stands_for_every_request_the_copy_read(
-    world: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool
-) -> None:
-    """A decision move raises a key's stamp to the one a copy of its change requests draws
-    (`copied_stamp`), and its next check counts only requests newer than it. Under
-    ClickHouse alone fails when the copy runs outside the forget fence of the namespace at
-    user id '-', which holds back every request's write, or the stamp is drawn before the
-    copy: a request versioned between the two would be in the copy, and once a redaction
-    deleted it at the target, carried back. Under Postgres, where a request takes no fence,
-    fails when the stamp is not drawn and the namespace's content sends waited out before
-    the copy, which would then miss a request below it. Fails too when it copies while the
-    fence is busy or a send is left, answering a stamp."""
-    monkeypatch.setattr(app.pg, "enabled", lambda: postgres)
-
-    def next_version() -> int:
-        world.log.append(f"stamp{'@fence' if world.inside else ''}")
-        return 100
-
-    async def copy() -> None:
-        world.log.append(f"copy{'@fence' if world.inside else ''}")
-
-    monkeypatch.setattr(app, "next_version", next_version)
-    assert await app.copied_stamp(ORG, "team", copy) == 100
-    fence = app.refusals.forget_fence([{"org": ORG, "namespace": "team", "user_id": "-"}])
-    (taken,) = world.fences
-    assert (taken["names"], taken["gates"]) == (sorted(fence.names), fence.gates)
-    if postgres:
-        assert world.log == ["stamp@fence", "sends@fence", "copy"]
-        world.sends_left = [["row"]]
-        world.log.clear()
-        assert await app.copied_stamp(ORG, "team", copy) is None
-        assert "copy" not in world.log
-    else:
-        assert world.log == ["copy@fence", "stamp@fence"]
-    world.fence_fails = set(fence.gates)
-    world.log.clear()
-    assert await app.copied_stamp(ORG, "team", copy) is None
-    assert world.log == []
 
 
 async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _World) -> None:

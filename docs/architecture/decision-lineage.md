@@ -2491,19 +2491,16 @@ what an earlier one left.
   the stamp into the namespace, each labelled ask's label recorded there first, and purges
   again. A `closed` decision, which a reader of the mirror's open changes writes once the
   memory settled the change or is gone, is the mirror's verdict against its own head: it is
-  neither counted nor copied, and the namespace reaches its own. A request written before
-  the stamp was in the mirror for the copy, so the namespace lacks it only where a redaction
-  there, which takes no lease either, deleted it since, and the move does not bring it back.
-  Under ClickHouse alone the move copies the requests inside the fence a forget takes over
-  the mirror, which holds their writes back, and raises the mirror's stamp to one drawn
-  after the copy, and each carry does the same (`decision_purge.copied_stamp`): no request is versioned between a copy and
-  its stamp, so one a copy brought that a redaction in the namespace deleted since is not
-  brought back. Under the Postgres authority, where a request takes no fence, a carry draws
-  its stamp before its copy, as the move does, and a request written in the mirror between a
-  stamp and its copy, which the copy brought, is carried back once a redaction in the
-  namespace deleted it: the redaction keeps no record of the requests it deleted. A raise
-  bounds the checks of the mirror's requests alone, and the removal of a copy checks the
-  namespace's from the move's own stamp (below). The move keeps its stamp in the control
+  neither counted nor copied, and the namespace reaches its own. The move copies the
+  mirror's requests at or below the stamp alone, each of which landed before the stamp was
+  drawn, and a carry draws its own stamp the same way, copies the requests above the key's
+  stamp and at or below its own, and raises the key's stamp to its own once the copy
+  landed. So a request at or below a stamp was in the mirror for the copy that stamp
+  bounds, and the namespace lacks it only where a redaction there, which takes no lease
+  either, deleted it since: the move does not bring it back. A request versioned above a
+  copy's stamp is in no copy, and the purge's check carries it. A raise bounds the checks
+  of the mirror's requests alone, and the removal of a copy checks the namespace's from the
+  move's own stamp (below). The move keeps its stamp in the control
   state (`loom.control_state`, key `decision_move_stamp:<org>/<memory id>`, holding the
   mirror's name, the stamp and each store's raise) from before its copy until the purge is
   confirmed, the copy is removed or the key is found `gone`, and raises and deletes only the
@@ -2555,10 +2552,12 @@ what an earlier one left.
   before the removal's deletes run, as the mirror's purge carries one the other way, and
   raises the namespace's stamp as that carry raises the mirror's. This check counts from the
   move's own stamp, drawn before the copy, whatever a carry out of the mirror raised the
-  mirror's to, so an ask filed on the copy below that raise is carried too. A request
-  written in the mirror between the move's stamp and its copy, which the copy brought here
-  and a redaction in the mirror deleted since, is carried back with them. The move's stamp
-  stays stored while its copy is left, and the removal a later widening makes carries with
+  mirror's to, so an ask filed on the copy below that raise is carried too. Under
+  ClickHouse alone a write at the mirror after a carry out of it landed leaves the key
+  `busy` and stops the move: a request that carry brought here, which a redaction in the
+  mirror deleted before the removal, is carried back with them, since nothing in the rows
+  tells it from an ask filed on the copy. The move's stamp stays stored while its copy is
+  left, and the removal a later widening makes carries with
   the stamp; with none stored that removal carries none, and a copy holding a request the
   mirror lacks is left there, as is that request.
   A key that holds other decisions' history, records or edges with no row of

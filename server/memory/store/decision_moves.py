@@ -177,15 +177,17 @@ _BY_IDS: Final = tuple(
         "loom.memory_belief_sources",
     )
 )
-# Every change request of the ids: a move's copy, apart from the other reference rows, so
-# that it can run inside the fence that holds the requests' writes back.
-_ASKS: Final = _Copy("loom.memory_change_requests", _OF_IDS)
-# The change requests of the ids written since a move's stamp, which its purge found the
-# other store lacks, but a `closed` decision: one store's verdict on a change against its
-# own head, which the other store reaches from its own (`change_requests.not_held_in`).
+# The change requests of the ids at a version no newer than the move's stamp, every one of
+# which landed before the stamp was drawn: the move's copy.
+_ASKS: Final = _Copy("loom.memory_change_requests", f"{_OF_IDS} AND version <= {{until:UInt64}}")
+# The change requests of the ids written since a key's stamp, which a move's purge found
+# the other store lacks, and no later than the stamp the carry drew before it, but a
+# `closed` decision: one store's verdict on a change against its own head, which the other
+# store reaches from its own (`change_requests.not_held_in`).
 _ASKS_SINCE: Final = _Copy(
     "loom.memory_change_requests",
-    f"{_OF_IDS} AND version > {{since:UInt64}} AND state != 'closed'",
+    f"{_OF_IDS} AND version > {{since:UInt64}} AND version <= {{until:UInt64}}"
+    " AND state != 'closed'",
 )
 # Review records, a plain MergeTree: only those the target holds no copy of.
 _REVIEWS: Final = _Copy(
@@ -460,19 +462,23 @@ async def copy_change_requests(
     to_namespace: str,
     to_key: str,
     since: int | None,
+    until: int,
     ch: _CHClient | None = None,
 ) -> bool:
-    """The change requests of `memory_ids` again in `to_namespace` at `to_key`: with `since`
-    None every one, a move's copy, else those at a version newer than `since` but a
-    `closed` decision, what a decision move carries once its purge found the other store
-    lacks one written since the key's stamp (`decision_purge.AsksLeft`). Whether the insert
-    wrote at least the rows its count read, True with none to copy."""
+    """The change requests of `memory_ids` at a version no newer than `until`, a stamp
+    below which every one landed (`decision_purge.request_stamp`), again in `to_namespace`
+    at `to_key`: with `since` None every such one, a move's copy, else those at a version
+    newer than `since` but a `closed` decision, what a decision move carries once its purge
+    found the other store lacks one written since the key's stamp
+    (`decision_purge.AsksLeft`). Whether the insert wrote at least the rows its count read,
+    True with none to copy."""
     params: dict[str, Any] = {
         "org": org,
         "ns": from_namespace,
         "to": to_namespace,
         "to_key": to_key,
         "ids": sorted(set(memory_ids)),
+        "until": until,
     }
     if since is None:
         return await _whole(ch or _default_client(), _ASKS, params)

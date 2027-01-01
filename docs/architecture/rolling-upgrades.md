@@ -38341,57 +38341,56 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1433. **A decision move's purge deletes no change request the other store lacks** (no
       migration, no setting, no wire field). On N a move draws a version stamp before its
-      copy, once no change request of its source below the stamp can still land: inside the
-      fence a forget takes over the source under ClickHouse alone, and under Postgres before
-      it reads and waits out the source's content sends. The purge of its source and the
-      removal of a stopped move's copy run their ClickHouse deletes only while the store the
-      decision lands in or stays in holds every ask and decision of its memory ids written
-      since the key's stamp at a version as new, but a `closed` decision, one store's
-      verdict against its own head; one filed since the copy, at the source or on the copy,
-      is copied there first, each labelled ask's label recorded there, and a `closed`
-      decision is not. Under Postgres that check follows the wait for the purged store's
-      content sends, and a purge that finds one still on its way runs no ClickHouse delete
-      and leaves the key unconfirmed for its next call. Under ClickHouse alone the move
-      copies the requests inside the source's forget fence and raises the source's stamp to
-      one drawn after the copy, and each carry copies inside the fence of the store it
-      copies out of and raises that store's stamp the same way; under Postgres a carry draws
-      its stamp before its copy. A raise bounds the checks of that store's requests alone,
-      and the removal of a copy counts the other store's from the move's own stamp. A
-      request written before the stamp a check counts from stays deleted where a write in
-      the other store deleted it, a redaction included; under Postgres, and for a removal's
-      check in both modes, one written between a stamp and its copy that the copy brought is
+      copy, once no change request of its source at or below the stamp can still land:
+      inside the fence a forget takes over the source under ClickHouse alone, and under
+      Postgres before it reads and waits out the source's content sends. The purge of its
+      source and the removal of a stopped move's copy run their ClickHouse deletes only
+      while the store the decision lands in or stays in holds every ask and decision of its
+      memory ids written since the key's stamp at a version as new, but a `closed` decision,
+      one store's verdict against its own head; one filed since the copy, at the source or
+      on the copy, is copied there first, each labelled ask's label recorded there, and a
+      `closed` decision is not. Under Postgres that check follows the wait for the purged
+      store's content sends, and a purge that finds one still on its way runs no ClickHouse
+      delete and leaves the key unconfirmed for its next call. The move copies the requests
+      at or below its stamp alone, and each carry draws a stamp the same way, copies the
+      requests above the key's stamp and at or below its own, and raises the key's stamp to
+      its own for the checks of the store it copies out of alone; the removal of a copy
+      counts the other store's requests from the move's own stamp. A request at or below the
+      stamp a check counts from stays deleted where a write in the other store deleted it, a
+      redaction included; under ClickHouse alone, one a carry out of the source brought to
+      the copy, which a redaction at the source deleted before a stopped move's removal, is
       carried back. N keeps the stamp in `loom.control_state` (key
       `decision_move_stamp:<org>/<memory id>`, holding the source's name, the stamp and each
       store's raise) from before its copy until the purge is confirmed, the copy removed or
       the key found gone, raises and deletes only the stamp it stored, and deletes an org's
       stamps with the org, under Postgres in the ClickHouse control state too;
       `loom cell move remove` deletes them at the source cell, and the target cell holds
-      none. A later call that finishes
-      the purge or removes the copy carries with the stamp; with none stored it checks every
-      request, copies none, and leaves a key whose request the other store lacks `purging`
-      or its copy in place. On N `memory.suggest_change` and a person's decision on a change
-      read the memory's head again once the write holds its place, answer 404 when it is
-      gone, and draw the row's version then. N-1's purge and removal take every request of
-      the ids, N-1 stores no stamp, and N-1 writes an ask or a decision with no second read
-      and a version drawn before it waits for its place. So while N-1 serves, an ask filed
-      during a move an N-1 process runs, at the source after its copy or on its copy in the
-      other store, still goes with that purge or removal; a request N-1 writes can still
-      land in the store a decision left once its purge ran, where its next reader closes it;
-      one N-1 writes whose wait for its place spans an N move's stamp can be older than the
-      stamp and land after the copy, and goes with that move's purge; and N finishes the
-      purge or removes the copy of an N-1 move with no stamp. A stamp N stored whose purge
-      or removal an N-1 call finishes stays in the control state, holding the source's name
-      and a number under a key that names the org and the memory id, until a later move of
-      the decision on N stores its own or N deletes the org; an org deletion an N-1 worker
-      completes, or an N-1 `loom cell move remove`, leaves the org's stamps there. A move N
-      runs carries every other request filed since its copy, whichever build filed it. Both
-      builds hold the decision's review lease through a move, so no N-1 and N move of one
-      decision overlap. The copied requests are rows of `loom.memory_change_requests` as a
-      move's first copy writes them, which N-1 reads as its own, and a rollback needs no
-      step. `tests/unit/test_decision_purge.py`, `tests/unit/test_decision_moves.py`,
-      `tests/unit/test_change_request_labels.py`, `tests/unit/test_content_deliveries.py`,
-      `tests/unit/test_org_deletion.py` and `tests/unit/test_cell_move_remove.py` check N's
-      side; the mixed-version gate does not check this rule.
+      none. A later call that finishes the purge or removes the copy carries with the stamp;
+      with none stored it checks every request, copies none, and leaves a key whose request
+      the other store lacks `purging` or its copy in place. On N `memory.suggest_change` and
+      a person's decision on a change read the memory's head again once the write holds its
+      place, answer 404 when it is gone, and draw the row's version then. N-1's purge and
+      removal take every request of the ids, N-1 stores no stamp, and N-1 writes an ask or a
+      decision with no second read and a version drawn before it waits for its place. So
+      while N-1 serves, an ask filed during a move an N-1 process runs, at the source after
+      its copy or on its copy in the other store, still goes with that purge or removal; a
+      request N-1 writes can still land in the store a decision left once its purge ran,
+      where its next reader closes it; one N-1 writes whose wait for its place spans an N
+      move's stamp can be older than the stamp and land after the copy, and goes with that
+      move's purge; and N finishes the purge or removes the copy of an N-1 move with no
+      stamp. A stamp N stored whose purge or removal an N-1 call finishes stays in the
+      control state, holding the source's name and a number under a key that names the org
+      and the memory id, until a later move of the decision on N stores its own or N deletes
+      the org; an org deletion an N-1 worker completes, or an N-1 `loom cell move remove`,
+      leaves the org's stamps there. A move N runs carries every other request filed since
+      its copy, whichever build filed it. Both builds hold the decision's review lease
+      through a move, so no N-1 and N move of one decision overlap. The copied requests are
+      rows of `loom.memory_change_requests` as a move's first copy writes them, which N-1
+      reads as its own, and a rollback needs no step. `tests/unit/test_decision_purge.py`,
+      `tests/unit/test_decision_moves.py`, `tests/unit/test_change_request_labels.py`,
+      `tests/unit/test_content_deliveries.py`, `tests/unit/test_org_deletion.py` and
+      `tests/unit/test_cell_move_remove.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

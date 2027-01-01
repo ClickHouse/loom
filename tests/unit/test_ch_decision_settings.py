@@ -2864,12 +2864,12 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     async def unraised(*_: Any, **__: Any) -> None:
         return None
 
-    # The fence that holds the change requests' writes back admits the copies, and their
-    # stamps are raised in the control state, which `test_decision_moves.py` checks.
+    # The fence a carry draws its stamp in admits it, and the stamps are raised in the
+    # control state, which `test_decision_moves.py` checks.
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(lease_writes, "fenced_many", open_fence)
         patch.setattr(m, "_raise_stamps", unraised)
-        await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="")
+        await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="", stamp=1)
         stamps = m._Stamps.held("team-items", {mid: m._Stamp(1)}, {"k": mid})
         carried = await m._carry_asks("acme", {"k": [mid]}, **stores, renamed={}, stamps=stamps)
     assert carried == {"k"}
