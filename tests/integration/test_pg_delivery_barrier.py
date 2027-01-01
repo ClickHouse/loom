@@ -354,7 +354,13 @@ async def test_a_wait_over_the_revisions_its_caller_reads_reads_and_confirms_tho
             searched,
         )
         # The shadow's revision 1 is of a label set the caller holds, 2 of one it does not.
+        # A commit advances its namespace's generation with its deliveries.
         await _journal_rows(conn, ORG, shadow, "generate_series(1, 2)")
+        await conn.execute(
+            "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, 2)",
+            ORG,
+            shadow,
+        )
         await conn.execute(
             "UPDATE loom.memory_journal SET payload = jsonb_set(payload, '{row}', "
             "jsonb_build_object('label_set_id', seq)) WHERE org = $1 AND namespace = $2",
