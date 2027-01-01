@@ -39213,7 +39213,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_for_file_store_figures.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1451. **The audit row of a `decision.review` of a per-item decision names the decision's
+1454. **The audit row of a `decision.review` of a per-item decision names the decision's
       key and carries the entry of the item it governs from, and N serves such a row
       with no entry to nobody** (no migration, no setting, no wire field;
       `decision_review._note_per_item_audit`, `review_audit_subject`,
