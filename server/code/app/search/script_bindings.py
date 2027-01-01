@@ -13,6 +13,7 @@ from server.code.app.index import gitrepo
 from server.code.app.index.mirrors import present_dir
 from server.code.app.read import _verified_blob
 from server.code.app.search import connectivity as graph
+from server.code.app.search.public_import import callback_methods
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.lang_typescript_nodes import _FUNCTION_LIKE, _grammar_for, _parser
 from server.code.domain.extract.treesitter import ParsedFile
@@ -140,6 +141,20 @@ def _method(source: ScriptCalls, root: CodeUnit) -> bool:
 
 
 def _matches(sources: dict[str, bytes], chain: list[CodeUnit], lines: list[int]) -> bool:
+    try:
+        text = {path: data.decode() for path, data in sources.items()}
+    except UnicodeDecodeError:
+        return False
+    for u in chain:
+        excerpt = retained_source_lines(
+            dict(content=u.body, start_line=u.start_line, end_line=u.end_line)
+        )
+        actual = text[u.path].split("\n")[u.start_line - 1 : u.end_line]
+        if not excerpt or "".join(excerpt).removesuffix("\n") != "\n".join(actual):
+            return False
+    root = chain[0]
+    if root.path.endswith(".py"):
+        return callback_methods(text[root.path], chain)
     modules = {}
     for path, data in sources.items():
         if b"\\u" in data or re.search(rb"\b(?:eval|with)\s*\(", data):
@@ -149,14 +164,6 @@ def _matches(sources: dict[str, bytes], chain: list[CodeUnit], lines: list[int])
         if tree.root_node.has_error:
             return False
         modules[path] = ScriptCalls(ParsedFile(path=path, lang=lang, tree=tree, source=data))
-    for u in chain:
-        excerpt = retained_source_lines(
-            dict(content=u.body, start_line=u.start_line, end_line=u.end_line)
-        )
-        actual = sources[u.path].decode().split("\n")[u.start_line - 1 : u.end_line]
-        if not excerpt or "".join(excerpt).removesuffix("\n") != "\n".join(actual):
-            return False
-    root = chain[0]
     if root.symbol.count("::") == 1:
         if not _bound(modules[root.path], root, root, None, body=True):
             return False

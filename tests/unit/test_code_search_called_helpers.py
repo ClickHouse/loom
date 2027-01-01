@@ -59,15 +59,18 @@ class _Packets(ChunkRepo):
         self.blob_reads: list[str] = []
         self.leaders = [self.root, *self.rows]
         self.suffix = ""
+        self.owner = "class Queue:"
         self.link = "import {unwrap} from './tasks.js';"
 
     def source(self, path: str) -> bytes:
         lines = [""] * 100
+        if path == "lib/queue.py":
+            lines[: len(self.owner.splitlines())] = self.owner.splitlines()
         if path == "lib/queue.ts":
             lines[0] = self.link
             lines[19], lines[34] = "class Queue {", "}"
         for row in self.defs:
-            if row["path"] == path:
+            if row["path"] == path and row not in self.nested:
                 lines[row["start_line"] - 1 : row["end_line"]] = row["content"].splitlines()
         return ("\n".join(lines) + "\n" + self.suffix).encode()
 
@@ -272,6 +275,50 @@ async def test_nested_handler_needs_no_separate_callback_body() -> None:
     assert [u.symbol for u in result.units[:2]] == [repo.root["scope"], repo.defs[-1]["scope"]]
     assert "await self.notify" in result.units[1].body
     assert repo.reads == [repo.root["scope"], repo.nested[0]["scope"]]
+    assert repo.blob_reads == [repo.root["path"]]
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "self.report = report",
+        "self.send_later = report",
+        "setattr(self, 'report', report)",
+        "self.__dict__['report'] = report",
+        "setter = self.__setattr__; setter('report', report)",
+        "set_attr = setattr; set_attr(self, 'report', report)",
+        "object.__setattr__(self, 'report', report)",
+    ],
+)
+async def test_a_constructor_can_supply_another_callback(setup: str) -> None:
+    repo = _worker()
+    repo.owner += "\n    def __init__(self, report):\n        " + setup
+    result = await _find(repo, _WORKER)
+    assert result.units[1].symbol != repo.defs[-1]["scope"]
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "    report = other\n",
+        "    def __getattribute__(self, name): return other\n",
+        "Queue.report = other\n",
+        "class Queue: pass\n",
+        "class Broken",
+    ],
+)
+async def test_the_indexed_methods_must_belong_to_the_same_unmodified_class(suffix: str) -> None:
+    repo = _worker()
+    repo.suffix = suffix
+    result = await _find(repo, _WORKER)
+    assert result.units[1].symbol != repo.defs[-1]["scope"]
+
+
+async def test_a_constructor_can_store_an_unrelated_attribute() -> None:
+    repo = _worker()
+    repo.owner += "\n    def __init__(self, report):\n        self.name = report"
+    result = await _find(repo, _WORKER)
+    assert result.units[1].symbol == repo.defs[-1]["scope"]
 
 
 @pytest.mark.parametrize("index", [0, -1])

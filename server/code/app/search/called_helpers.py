@@ -354,7 +354,7 @@ async def _bodies(
         if not _valid_call(edge, root, caller, unit):
             return []
         caller = unit
-    if not root.path.endswith(".py") and not await script_bindings.verified(
+    if not await script_bindings.verified(
         org, ns, head, files, [root, *helpers], [edge["line"] for edge in path]
     ):
         return []
