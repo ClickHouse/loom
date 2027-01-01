@@ -1812,6 +1812,7 @@
 31c7f369a52c	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version, source_class, verified, label_set_i
 31c7fe666fcf	SELECT org, namespace, memory_id, code_namespace, ref, agent, user_id, session_id, memory_key, cue, cue_version, inputs_hash, written_at, tombstoned_at, version FROM loom.memory_event_refs FINAL WHERE
 31ca4b5270b3	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
+31cd61578b52	SELECT f.agent AS agent, f.user_id AS user_id, f.session_id AS session_id, f.memory_key AS memory_key, any(v.stamped) AS stamped FROM loom.derived_facts AS f INNER JOIN ( SELECT agent, user_id, sessio
 31dbe7f306b3	SELECT count() AS n FROM loom.agent_runs FINAL WHERE org = {org:String} AND namespace = {ns:String} AND NOT match(run_id, ?) AND agent = {agent:String} AND session_id = {sid:String} AND (positionCaseI
 31e00d2f7d71	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND status != ? AND tombstoned_at IS NULL AND user_id = {uid:String} AND session_id = {sid:String}
 31e39e75fdb1	SELECT count() AS n FROM loom.link_target_checks WHERE org = {org:String} AND relation = ? AND to_key IN {address_keys:Array(UInt64)}
@@ -5819,7 +5820,6 @@
 9f8f24625155	INSERT INTO loom.conversation_embeddings SELECT * REPLACE (false AS is_saved, NULL AS saved_at) FROM ( SELECT * FROM loom.conversation_embeddings FINAL WHERE org = {org:String} AND namespace = {ns:Str
 9f95a886e013	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occ
 9f9d09d593e0	SELECT DISTINCT namespace, embedding_model FROM loom.chunk_ivf WHERE org = {org:String} AND (user_id = {uid:String}) ORDER BY namespace, embedding_model
-9f9e4467d128	SELECT f.agent AS agent, f.user_id AS user_id, f.session_id AS session_id, f.memory_key AS memory_key, any(v.stamped) AS stamped FROM loom.derived_facts AS f INNER JOIN ( SELECT agent, user_id, sessio
 9fa3cec60f1c	SELECT count() AS n FROM loom.legal_holds WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND (namespace, hold_no) IN {nos:Array(Tuple(String, UInt32))} AND version < {v:UInt64}
 9fa961bfa87f	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
 9fa9e64f960d	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em

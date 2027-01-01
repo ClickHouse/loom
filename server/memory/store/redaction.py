@@ -133,7 +133,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import ch_params, label_scope, pg
-from server.core.ch import mutate_org, sequential_reads
+from server.core.ch import decision_reads, mutate_org, sequential_reads
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
@@ -240,6 +240,11 @@ _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:St
   AND memory_type = 'profile'
   AND startsWith(source_trace, 'profile.fold:')
   AND has(splitByRegexp('[:,]', {TRACE_BODY_SQL}), toString({{mid:UUID}}))"""
+# A profile version a builder folded, whichever memories it was built from. A redaction of
+# one of those memories stamps it (`_BUILT_FROM`) and names no operand at its key.
+_FOLDED_PROFILE = (
+    "agent = '-' AND memory_type = 'profile' AND startsWith(source_trace, 'profile.fold:')"
+)
 # A version the scrub has yet to clear: not redacted, or redacted with its rejection
 # reason left, as a build one release behind leaves it, or one an `anonymize` expiry
 # stamped, which holds the columns a redaction clears. A row an expiry stamped keeps its
@@ -1013,8 +1018,9 @@ async def next_operand_namespace(
     """The first (org, namespace) after `after`, in the table's order, that holds an
     operand; None past the last. `loom.derived_facts` sorts by them, so the read starts
     at the granule the bound is in and reads no row before it. The primary key takes the
-    bound only spelled as `org > x OR (...)`, not as a tuple."""
-    with sequential_reads():
+    bound only spelled as `org > x OR (...)`, not as a tuple. A decision read: an answer
+    of None ends the walk."""
+    with sequential_reads(), decision_reads():
         row = await (ch or _default_client()).query_one(
             "SELECT org, namespace FROM loom.derived_facts "
             "WHERE org > {org:String} OR (org = {org:String} AND namespace > {ns:String}) "
@@ -1031,11 +1037,14 @@ async def redacted_operand_keys(
     both a redacted version and an operand such a version names: one stored with no
     content hash, or with the hash of a redacted version of the key. Each comes with the
     hashes of its redacted versions. A version an `anonymize` expiry stamped is none of
-    them: the expiry's marker stamped it, not a redaction. Both tables are read by (org,
-    namespace), the prefix of their sort keys, in the columns named; a version stored
-    under the namespace's derived shadow is at another name, where no operand is
-    stored."""
-    with sequential_reads():
+    them: the expiry's marker stamped it, not a redaction. Nor is a folded profile
+    version (`_FOLDED_PROFILE`): a redaction of a memory it was built from stamps it and
+    deletes no operand at its key. Both tables are read by (org, namespace), the prefix
+    of their sort keys, in the columns named, the versions from the agent `after` names
+    on, which their sort key prunes by; a version stored under the namespace's derived
+    shadow is at another name, where no operand is stored. A decision read: a page
+    shorter than `OPERAND_PAGE` ends the namespace."""
+    with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"""
             SELECT f.agent AS agent, f.user_id AS user_id, f.session_id AS session_id,
@@ -1046,7 +1055,9 @@ async def redacted_operand_keys(
                        groupUniqArray(toStringCutToZero(content_sha256)) AS stamped
                 FROM loom.memory_versions
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND agent >= {{a:String}}
                   AND redacted_at IS NOT NULL AND NOT {_EXPIRY_STAMPED}
+                  AND NOT ({_FOLDED_PROFILE})
                 GROUP BY agent, user_id, session_id, memory_key
             ) AS v ON f.agent = v.agent AND f.user_id = v.user_id
                   AND f.session_id = v.session_id AND f.memory_key = v.memory_key
@@ -1110,10 +1121,11 @@ async def purge_operand_page(
     ch: _CHClient | None = None,
 ) -> int:
     """Delete the `operands` of one namespace (`operand_page_scrubs`); returns how many
-    the counts found. A count reads sequentially and decides whether its delete runs, as
-    in `purge_derived_facts`, so a second call for the same operands sends none."""
+    the counts found. A count reads sequentially, as a decision read, and decides whether
+    its delete runs, as in `purge_derived_facts`, so a second call for the same operands
+    sends none."""
     scrubs = operand_page_scrubs(org, namespace, operands)
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         counts = await run_scrubs(scrubs, apply=True, ch=ch)
     return counts.get("loom.derived_facts", 0)
 

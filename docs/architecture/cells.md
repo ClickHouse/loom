@@ -1921,8 +1921,10 @@ between cells](../operations/cell-move.md).
   rows (`org_registry.pg_unfenced_sql`), since the fence would fail a multi-org delete whole
   on one of them, and a walk over namespaces passes them by (`org_registry.fenced`). The
   redacted operand sweep reads each namespace once, so it passes by a `moved` org alone and
-  holds at an org listed `moving`, `sealed` or `incoming` until its move has ended. A sweep
-  that reads its rows before it deletes them (the context offloads', the upload jobs')
+  holds at an org listed `moving`, `sealed` or `incoming` until its move has ended; it
+  reads no org that arrives on the cell behind its cursor, where a `memory.redact` of a
+  version deletes that version's operands. A sweep that reads its rows before it deletes
+  them (the context offloads', the upload jobs')
   leaves those orgs out of both statements, so an org fenced between the two keeps its rows.
   The offloads sweep deletes the objects before the heads, so an org fenced inside its batch
   keeps its expired heads without their objects. No read serves an expired head, and the

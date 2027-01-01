@@ -4128,9 +4128,24 @@ async def _backlinks_evidence_links(client: _SettingsRecorder) -> None:
         assert await evidence_support.key_support_count("acme", "team", "k", ch=client) == 0  # type: ignore[arg-type]
 
 
+async def _operand_sweep_reads(client: _SettingsRecorder) -> None:
+    """The reads the redacted operand sweep decides its walk and its delete by: the next
+    namespace that holds an operand, where none ends the walk, a page of a namespace's
+    keys, where a short one ends the namespace, and the count its delete runs on."""
+    from server.memory.store import redaction
+
+    recorder: Any = client
+    await redaction.next_operand_namespace(("", ""), ch=recorder)
+    await redaction.redacted_operand_keys("acme", "ns", ("", "", "", ""), ch=recorder)
+    await redaction.purge_operand_page("acme", "ns", [("a", "-", "-", "k", "")], ch=recorder)
+    assert len(client.sent) == 3
+    assert not ch.sequential_reads_active()
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
+    "redacted operand sweep reads": _operand_sweep_reads,
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
     "decision narrowing reads": _decision_narrowing_reads,

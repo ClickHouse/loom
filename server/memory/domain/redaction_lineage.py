@@ -292,7 +292,9 @@ OperandKey = tuple[str, str, str, str]
 
 
 def operands_gone(
-    stamped: Mapping[OperandKey, Collection[str]], heads: Mapping[OperandKey, str]
+    stamped: Mapping[OperandKey, Collection[str]],
+    heads: Mapping[OperandKey, str],
+    locked: Collection[OperandKey] = (),
 ) -> list[tuple[str, str, str, str, str]]:
     """The operands a redaction of each stamped version would delete, as (agent, user_id,
     session_id, memory_key, content hash) with the empty string for the operands stored
@@ -301,15 +303,18 @@ def operands_gone(
     a key with no such head is absent. Each redacted text the head does not hold
     (`same_text`) takes the key's operands stored with no hash and, when the version
     names a text (`is_content_hash`), those stated beside it. A text the head still holds
-    keeps its operands, and a key whose every redacted text is the head's loses none.
-    Sorted, each once."""
+    keeps its operands, and a key whose every redacted text is the head's loses none. A
+    key in `locked`, whose live head a lock holds, keeps its operands stored with no
+    hash, which no column ties to a redacted text: a redaction of a locked key is
+    refused. Sorted, each once."""
     gone: set[tuple[str, str, str, str, str]] = set()
     for key, hashes in stamped.items():
         head = heads.get(key, "")
         for sha in hashes:
             if same_text(sha, head):
                 continue
-            gone.add((*key, ""))
+            if key not in locked:
+                gone.add((*key, ""))
             if is_content_hash(sha):
                 gone.add((*key, sha))
     return sorted(gone)

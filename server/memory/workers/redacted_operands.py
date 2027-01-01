@@ -20,24 +20,31 @@ deletes what a redaction of each stamped version would (`redaction_lineage.opera
 the operands stated beside a redacted text the head does not hold, and with any such text
 the key's operands stored with no hash. A text the head still holds keeps its operands. It
 writes no other table, and its delete runs on the redaction's removal path
-(`governance_journal.journalled_by`). No lock on the key refuses the delete, as none
-refuses a recorded redaction that runs again: the redaction was allowed when it was made.
+(`governance_journal.journalled_by`). No lock on the key refuses the delete of the
+operands stated beside a redacted text, as none refuses a recorded redaction that runs
+again: the redaction was allowed when it was made. A key whose live head a lock holds
+keeps its operands stored with no hash, which no column ties to a redacted text. A page's
+heads are read before its one delete, so a write that makes a redacted text a key's head
+again between the two is judged by the head the page read, as a redaction that races
+such a write judges by the head it read.
 
 On a cell the walk holds where it is while the cell gate is shut, or while a move lists
 the org it reached `moving`, `sealed` or `incoming`: the move ends with the org held here,
 whose keys the walk then reads, or moved away. It passes by the namespaces of an org
-listed `moved`: the rows it left here are residue no reader is served, and a delete of
-them is refused (`org_registry.check_mutation`).
+listed `moved`, which this cell no longer serves or changes: a delete of its rows is
+refused (`org_registry.check_mutation`).
 
 The cursor is on `loom.worker_status`, which ClickHouse holds under both authorities: it
 is left after each page, and every pass's row carries it again. It names the org, the
-namespace and the agent the walk reached, never a user, a session or a memory key, which
-would outlive an erasure. The process keeps the key it reached and goes on from it while
-the stored cursor is the one it left; a process that resumes from the stored cursor reads
-that agent's keys again. A pass goes on while it has room for a page; a page read twice
-counts nothing and sends no delete, so a lost cursor only repeats pages, and a read that
-fails in a way a retry may pass is sent once more. Once the walk has passed, a pass reads
-the newest beat of a process below the migration and the store's clock, and nothing else.
+namespace and the agent the walk reached, never a user, a session or a memory key: a
+status row names no person and no memory key. A walk that has passed names no place. The
+process keeps the key it reached and goes on from it while the stored cursor is the one it
+left; a process that resumes from the stored cursor reads that agent's keys again. A pass
+goes on while it has room for a page; a page read twice counts nothing and sends no
+delete, so a lost cursor only repeats pages, and a page that fails in a way a retry may
+pass, in its reads or in its delete, is sent once more. Once the walk has passed, a pass
+reads the newest beat of a process below the migration and the store's clock, and nothing
+else.
 """
 
 from __future__ import annotations
@@ -50,10 +57,11 @@ from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from server.core import ch_errors, governance_journal, instances, org_move, org_registry, pg
-from server.core.ch import get_client, set_query_tag
+from server.core.ch import get_client, set_query_tag, statement_timeout
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.domain import lock
 from server.memory.domain.redaction_lineage import OperandKey, operands_gone
 from server.memory.store import entity_repair, reads, records_copy, redaction
 from server.memory.store.rows import Identity
@@ -73,6 +81,10 @@ MAX_PASS_SECONDS: Final = 900.0
 # a count and a delete.
 # not a setting: room for one page, which the page's size bounds
 _PAGE_ROOM_S: Final = 120.0
+# The deadline of the page's read of a namespace's operands and redacted versions, in
+# place of a read's own, which a large namespace can pass.
+# not a setting: half of a page's room, the rest being its head reads and its delete
+_PAGE_READ_S: Final = _PAGE_ROOM_S / 2
 # The cursor of no walk: what a pass leaves when a process below the migration beat after
 # the walk began. A status row keeps a cursor only when it is not empty.
 _NO_WALK: Final = "{}"
@@ -88,7 +100,7 @@ class Cursor:
     before the walk began. `after` is empty before the first namespace, (org, namespace)
     once every key of that namespace is read, and (org, namespace, agent, user_id,
     session_id, memory_key) inside the namespace, past that key. `passed`: every
-    namespace is read."""
+    namespace is read, and `after` is empty again."""
 
     since: int
     after: tuple[str, ...] = ()
@@ -112,8 +124,8 @@ class Cursor:
 
     def text(self) -> str:
         """The cursor as the status row stores it. Inside a namespace it names the agent
-        and no more of the key: a user, a session or a memory key there would outlive an
-        erasure. One too long to keep (`pass_context.MAX_CURSOR`) is written at the start
+        and no more of the key: a status row names no user, session or memory key. One
+        too long to keep (`pass_context.MAX_CURSOR`) is written at the start
         of its namespace. A pass that resumes from the text reads that agent's keys, or
         that namespace's, again."""
         text = self._text(self.after[:3])
@@ -162,8 +174,6 @@ async def run_pass() -> dict[str, Any]:
     set_query_tag(f"worker.{WORKER}")
     with record_pass(WORKER) as rec:
         rec.outcome = await _pass(_resumed())
-    if rec.outcome.keys() <= {"waiting", "passed"}:
-        pass_context.mark_idle()
     return rec.outcome
 
 
@@ -219,7 +229,7 @@ async def _walk(cursor: Cursor) -> dict[str, Any]:
     each, and the walk marked passed once no namespace is left. The pass ends, with the
     cursor where it is, at a shut cell gate and at an org whose move has not ended; the
     namespaces of an org that moved away are passed by. Counts the namespaces begun, the
-    keys whose head it read and the operands deleted."""
+    keys whose head it read, those of them a lock holds and the operands deleted."""
     done: Counter[str] = Counter()
     while pass_context.time_left() > _PAGE_ROOM_S:
         pass_context.check_stop()
@@ -229,7 +239,7 @@ async def _walk(cursor: Cursor) -> dict[str, Any]:
         if began:
             following = await _once_more(redaction.next_operand_namespace, cursor.place())
             if following is None:
-                _leave(replace(cursor, passed=True))
+                _leave(replace(cursor, after=(), passed=True))
                 log.info(
                     "redacted operand sweep: every namespace read; %d operands deleted this pass",
                     done["operands_deleted"],
@@ -245,8 +255,10 @@ async def _walk(cursor: Cursor) -> dict[str, Any]:
             # Moved away: the walk goes past what the org left here.
             cursor = _leave(replace(cursor, after=(org, namespace)))
             continue
-        found, deleted = await _once_more(_swept, org, namespace, cursor.key())
+        found, locked, deleted = await _once_more(_swept, org, namespace, cursor.key())
         done.update(namespaces=int(began), keys_checked=len(found), operands_deleted=deleted)
+        if locked:
+            done.update(keys_locked=locked)
         # A full page may leave keys of the namespace behind it; a short one leaves none.
         full = len(found) >= redaction.OPERAND_PAGE
         after = (org, namespace, *found[-1].key) if full else (org, namespace)
@@ -254,33 +266,39 @@ async def _walk(cursor: Cursor) -> dict[str, Any]:
     return dict(done)
 
 
-async def _once_more[T](read: Callable[..., Awaitable[T]], *args: Any) -> T:
-    """`read(*args)`, sent once more after a failure a retry may pass
-    (`ch_errors.retry_may_pass`) while the pass has room for another page."""
+async def _once_more[T](step: Callable[..., Awaitable[T]], *args: Any) -> T:
+    """`step(*args)`, a read or a whole page with its delete, sent once more after a
+    failure a retry may pass (`ch_errors.retry_may_pass`) while the pass has room for
+    another page. A page sent again counts what is left and deletes no more than that."""
     try:
-        return await read(*args)
+        return await step(*args)
     except Exception as e:  # raised again unless a retry may pass it
         if not ch_errors.retry_may_pass(e) or pass_context.time_left() <= _PAGE_ROOM_S:
             raise
-        log.warning("redacted operand sweep: a read failed, sent once more: %s", error_summary(e))
-    return await read(*args)
+        log.warning("redacted operand sweep: a step failed, sent once more: %s", error_summary(e))
+    return await step(*args)
 
 
 async def _swept(
     org: str, namespace: str, after: OperandKey
-) -> tuple[list[redaction.RedactedOperands], int]:
+) -> tuple[list[redaction.RedactedOperands], int, int]:
     """One page: the next keys of the namespace past `after` that hold a redacted version
-    and an operand it names, and how many operands the page deleted: those a redaction of
-    each stamped version would delete under the key's live head
-    (`redaction_lineage.operands_gone`), on the redaction's removal path."""
-    found = await redaction.redacted_operand_keys(org, namespace, after)
+    and an operand it names, how many of them a lock holds, and how many operands the
+    page deleted: those a redaction of each stamped version would delete under the key's
+    live head (`redaction_lineage.operands_gone`), on the redaction's removal path."""
+    with statement_timeout(_PAGE_READ_S):
+        found = await redaction.redacted_operand_keys(org, namespace, after)
     heads: dict[OperandKey, str] = {}
+    locked: set[OperandKey] = set()
     for held in found:
-        if sha := await _head_sha(org, namespace, held.key):
+        sha, held_by_lock = await _head(org, namespace, held.key)
+        if sha:
             heads[held.key] = sha
-    gone = operands_gone({held.key: held.stamped for held in found}, heads)
+        if held_by_lock:
+            locked.add(held.key)
+    gone = operands_gone({held.key: held.stamped for held in found}, heads, locked)
     if not gone:
-        return found, 0
+        return found, len(locked), 0
     pass_context.check_stop()
     # The removal each redaction recorded covers its operands: the delete goes on that
     # path, as quorum writes.
@@ -294,19 +312,19 @@ async def _swept(
             log_value(org),
             log_value(namespace),
         )
-    return found, deleted
+    return found, len(locked), deleted
 
 
-async def _head_sha(org: str, namespace: str, key: OperandKey) -> str:
+async def _head(org: str, namespace: str, key: OperandKey) -> tuple[str, bool]:
     """The content hash of the key's live head stored under `namespace` that is not
     redacted, '' with none: the head a redaction judges the key's operands by
-    (`curation.live_heads`), read strong, whatever a reader may see."""
+    (`curation.live_heads`), read strong, whatever a reader may see. And whether a lock
+    holds a live head stored there (`lock.effective_mode`), redacted or not."""
     agent, user_id, session_id, memory_key = key
     identity = Identity(
         org=org, namespace=namespace, agent=agent, user_id=user_id, session_id=session_id
     )
     heads = await reads.live_heads_of_key(identity, memory_key, scope=WHOLE_NAMESPACE, strong=True)
-    for head in heads:
-        if head.namespace == namespace and head.redacted_at is None:
-            return str(head.content_sha256)
-    return ""
+    here = [head for head in heads if head.namespace == namespace]
+    sha = next((str(head.content_sha256) for head in here if head.redacted_at is None), "")
+    return sha, any(lock.effective_mode(head) for head in here)

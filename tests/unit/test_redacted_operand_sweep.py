@@ -5,14 +5,16 @@ deletes, at each key that holds a redacted version, the operands stated beside a
 text the key's live head does not hold and, with any such text, the key's operands
 stored with no hash. The operands stated beside any other text stay, and so does every
 operand of a key whose head holds the stamped text, of a key only an `anonymize` expiry
-stamped, of a key with no stamp and of a key whose stamped version is stored under its
-label's name, and so does an operand another writer stored at a stamped key. The walk
+stamped, of a key with no stamp, of a folded profile version's key and of a key whose
+stamped version is stored under its label's name, and so does an operand another writer
+stored at a stamped key and an operand stored with no hash at a key whose head a lock
+holds. The walk
 writes no other table, deletes on the redaction's removal path, waits while such a process
 may still write, starts again when one beats after it began, goes on from the cursor a
 pass left, which names no user, session or key, and a second walk deletes nothing. It
 holds at a shut cell gate and at an org whose move between cells has not ended, passes by
-an org that moved away, and sends once more a read the store could not answer. The cases
-run the statements on clickhouse-local and skip without the binary.
+an org that moved away, and sends once more a read or a delete the store could not
+answer. The cases run the statements on clickhouse-local and skip without the binary.
 """
 
 from __future__ import annotations
@@ -89,6 +91,14 @@ def _row(
         f"'{value}', '{_MID}', '{sha or sha256_value(text)}', {version}, "
         f"{'now()' if reason is not None else 'NULL'}, '{reason or ''}')"
     )
+
+
+def _with(statement: str, **columns: str) -> str:
+    """`statement`, an insert `_row` built, with each of `columns` and its value added."""
+    head, values = statement.split(") VALUES (", 1)
+    names = "".join(f", {name}" for name in columns)
+    held = "".join(f", '{value}'" for value in columns.values())
+    return f"{head}{names}) VALUES ({values[:-1]}{held})"
 
 
 def _key(
@@ -352,9 +362,8 @@ async def test_an_expirys_stamp_a_labels_version_and_no_stamp_keep_every_operand
 ) -> None:
     """`spend` carries only the stamp of an `anonymize` expiry, `gear` none, and the
     stamped version of `plan` is stored under its label's name, where no operand is.
-    Afterwards the table holds every operand, those stored with no hash and those stated
-    beside the stamped text, and the walk read no head and sent no statement that
-    writes."""
+    Afterwards the table holds every operand, and the walk read no head and sent no
+    statement that writes."""
     await store.hold(
         *_key("n", "spend", (_TEXT, f"{ANONYMIZED_REASON}:30d"), (_LIVE, None)),
         *_key("n", "gear", (_TEXT, None)),
@@ -442,7 +451,7 @@ async def test_a_beat_after_the_walk_began_starts_a_passed_walk_again(store: _St
     margin_ms = int(instances.older_build_margin_s() * 1000)
     await _erased_key(store)
     assert (await store.run_pass())["passed"] == 1
-    assert Cursor.parse(store.cursor) == Cursor(10_000_000, ("o", "n"), True)
+    assert Cursor.parse(store.cursor) == Cursor(10_000_000, (), True)
 
     await store.hold(*await _operands("n", "spend", ("bike rack", None)))
     late = [*_LEFT, ("n", "spend", "bike rack")]
@@ -458,7 +467,7 @@ async def test_a_beat_after_the_walk_began_starts_a_passed_walk_again(store: _St
     assert (await store.run_pass())["operands_deleted"] == 1
     assert await store.operands() == _LEFT
     again = Cursor.parse(store.cursor)
-    assert again == Cursor(20_000_000 + margin_ms, ("o", "n"), True)
+    assert again == Cursor(20_000_000 + margin_ms, (), True)
 
     assert await store.run_pass() == {"passed": 1}
     assert store.cursor == again.text()
@@ -475,7 +484,7 @@ async def test_the_walk_goes_on_from_the_cursor_a_pass_left(
     from that key, never from the agent's first. A process that holds no such key, as
     after a restart, reads the agent's keys again from the first, finds the one left and
     ends the namespace. The fourth pass takes the next namespace, and the fifth, with none
-    left, marks the walk passed."""
+    left, marks the walk passed, with a cursor that names no place."""
     monkeypatch.setattr(redaction, "OPERAND_PAGE", 2)
     asked: list[int] = []
 
@@ -509,7 +518,7 @@ async def test_the_walk_goes_on_from_the_cursor_a_pass_left(
     assert await left_after_a_pass() == (keys[5:], Cursor(10_000_000, ("o", "n")))
     assert store.pages() == [("o", "n", "a", "", "", "")]
     assert await left_after_a_pass() == ([], Cursor(10_000_000, ("o", "n2")))
-    assert await left_after_a_pass() == ([], Cursor(10_000_000, ("o", "n2"), True))
+    assert await left_after_a_pass() == ([], Cursor(10_000_000, (), True))
 
 
 # A stamped key under each of four writers, (agent, user, session, key), in the order the
@@ -566,8 +575,8 @@ async def test_the_walk_passes_by_what_an_org_that_moved_to_another_cell_left(
 ) -> None:
     """An org a move lists `moved` sorts before the org of the stamped key, and the rows
     it left here hold a stamped key of their own. The walk reads no key of it, sends no
-    delete for it and goes on: afterwards the table holds the operand the moved org left,
-    and the other org's stamped key has lost its operand stored with no hash. Fails when
+    delete for it and goes on: afterwards the moved org's rows are as they were, and the
+    other org's stamped key has lost its operand stored with no hash. Fails when
     the walk stops at that org, where the move's fence refuses a delete, which leaves
     every later namespace unread."""
     listed = {"gone": org_move.Listing("moved", "elsewhere", "")}
@@ -584,7 +593,7 @@ async def test_the_walk_passes_by_what_an_org_that_moved_to_another_cell_left(
     assert outcome == {"namespaces": 1, "keys_checked": 1, "operands_deleted": 1, "passed": 1}
     assert store.pages() == [("o", "n", "", "", "", "")]
     assert len(store.written) == 1
-    assert Cursor.parse(store.cursor) == Cursor(10_000_000, ("o", "n"), True)
+    assert Cursor.parse(store.cursor) == Cursor(10_000_000, (), True)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -669,6 +678,109 @@ async def test_a_read_the_store_could_not_answer_is_sent_once_more_in_the_pass(
     assert (await store.run_pass())["passed"] == 1
     assert attempts[3] == attempts[4]
     assert await store.operands() == _LEFT
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_delete_the_store_could_not_answer_leaves_its_page_to_be_sent_again(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page's delete fails. With an error a retry would not pass, the pass ends with
+    it after one attempt; with one a retry may pass, twice in a row, it ends after two,
+    each of which read the page again: the table holds every operand, and the next pass
+    reads the same page. When the second attempt answers, the stamped key loses its
+    operand stored with no hash. Fails when a failed delete moves the walk past its
+    page."""
+    purge = redaction.purge_operand_page
+    failures: list[Exception] = []
+    attempts: list[tuple[Any, ...]] = []
+
+    async def failing(*args: Any, **kw: Any) -> int:
+        attempts.append(args)
+        if failures:
+            raise failures.pop(0)
+        return await purge(*args, **kw)
+
+    monkeypatch.setattr(redaction, "purge_operand_page", failing)
+    await _erased_key(store)
+    everything = await store.operands()
+    first_page = [("o", "n", "", "", "", "")]
+
+    failures[:] = [ValueError("a statement the store refuses")]
+    with pytest.raises(ValueError, match="refuses"):
+        await store.run_pass()
+    assert len(attempts) == 1 and store.pages() == first_page
+
+    failures[:] = [ConnectionResetError("reset"), ConnectionResetError("reset again")]
+    with pytest.raises(ConnectionResetError, match="again"):
+        await store.run_pass()
+    assert len(attempts) == 3 and store.pages() == first_page * 2
+    assert (await store.operands(), store.written) == (everything, [])
+
+    failures[:] = [ConnectionResetError("reset")]
+    assert (await store.run_pass())["operands_deleted"] == 1
+    assert len(attempts) == 5 and store.pages() == first_page * 2
+    assert await store.operands() == _LEFT
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("mode", ["read_only", "no_delete"])
+async def test_a_key_whose_head_a_lock_holds_keeps_its_operands_stored_with_no_hash(
+    store: _Store, mode: str
+) -> None:
+    """`spend` holds a stamped version below a head with other text that a lock holds, in
+    either mode. Afterwards the table holds the operand stored with no hash and the one
+    the head stated, and not the operand stated beside the stamped text: a redaction of
+    a locked key is refused, so none names an operand no column ties to its text. The
+    pass counts the key. Fails when a locked head's key loses an operand stored with no
+    hash, or keeps the operand of the stamped text."""
+    *versions, head = _key("n", "spend", (_TEXT, "pii|admin"), (_LIVE, None))
+    stated = (("tyre pump", None), ("trek bike", _TEXT), ("helmet", _LIVE))
+    await store.hold(
+        *versions, _with(head, lock_mode=mode), *await _operands("n", "spend", *stated)
+    )
+
+    outcome = await store.run_pass()
+
+    assert await store.operands() == [("n", "spend", "helmet"), ("n", "spend", "tyre pump")]
+    assert outcome == {
+        "namespaces": 1,
+        "keys_checked": 1,
+        "keys_locked": 1,
+        "operands_deleted": 1,
+        "passed": 1,
+    }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_folded_profile_version_a_redaction_stamped_names_no_operand(
+    store: _Store,
+) -> None:
+    """A redaction of a memory stamps the profile versions folded from it and deletes no
+    operand at their key. `profile` is such a key, under agent `-`, with a stamped folded
+    version below its head and an operand stored with no hash. Afterwards the table holds
+    that operand, and the walk read no head and sent no statement that writes. Fails when
+    a stamp a redaction of another memory left deletes an operand at the profile's key."""
+    who = ("-", "u1", "-")
+    folded = [
+        _with(row.replace("'semantic'", "'profile'"), source_trace=f"profile.fold:all:{_MID}")
+        for row in _key("n", "profile", (_TEXT, "pii|admin"), (_LIVE, None), who=who)
+    ]
+    await store.hold(*folded, *await _operands("n", "profile", ("tyre pump", None), who=who))
+    everything = await store.operands()
+    assert everything == [("n", "profile", "tyre pump")]
+
+    outcome = await store.run_pass()
+
+    assert await store.operands() == everything
+    assert store.written == []
+    assert outcome == {"namespaces": 1, "keys_checked": 0, "operands_deleted": 0, "passed": 1}
+    assert store.tables_named() == {"derived_facts", "memory_versions"}
+
+
+def test_the_walk_runs_as_the_worker_the_registry_names() -> None:
+    """The supervisor runs the walk as `redacted_operand_sweep`: the name its status rows,
+    its query tag and its lease carry."""
+    assert redacted_operands.WORKER == "redacted_operand_sweep"
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -811,6 +923,9 @@ def test_a_key_loses_what_a_redaction_of_each_stamped_version_deletes(
     found = redaction_lineage.operands_gone({_KEY: stamped}, heads)
 
     assert found == [(*_KEY, sha) for sha in gone]
+    # A key whose live head a lock holds keeps its operands stored with no hash.
+    locked = redaction_lineage.operands_gone({_KEY: stamped}, heads, {_KEY})
+    assert locked == [(*_KEY, sha) for sha in gone if sha]
 
 
 def test_a_stored_cursor_names_the_agent_the_walk_reached_and_no_user_session_or_key() -> None:
@@ -878,7 +993,9 @@ async def test_a_keys_head_is_read_strong_and_is_the_unredacted_one_under_its_na
     """The head a key's operands are judged by is read through the read either authority
     serves, with sequential consistency and whatever a reader may see. It is the head
     stored under the namespace itself that is not redacted: a head under the namespace's
-    derived shadow and a redacted head hold no text that keeps an operand."""
+    derived shadow and a redacted head hold no text that keeps an operand. A lock in
+    force on a head stored there is read with it, whether the head is redacted or not;
+    one that lapsed, and one on the shadow's head, is none."""
     asked: list[tuple[Any, ...]] = []
     heads: list[SimpleNamespace] = []
 
@@ -887,13 +1004,29 @@ async def test_a_keys_head_is_read_strong_and_is_the_unredacted_one_under_its_na
         return heads
 
     monkeypatch.setattr(reads, "live_heads_of_key", live_heads_of_key)
-    shadow = SimpleNamespace(namespace="n~derived", redacted_at=None, content_sha256=_SHA)
     scrubbed_at = datetime.fromtimestamp(1_800_000_000, UTC)
-    stamped = SimpleNamespace(namespace="n", redacted_at=scrubbed_at, content_sha256=_SHA)
-    live = SimpleNamespace(namespace="n", redacted_at=None, content_sha256=_OTHER_SHA)
 
-    heads[:] = [shadow, stamped]
-    assert await redacted_operands._head_sha("o", "n", _KEY) == ""
-    heads[:] = [shadow, live]
-    assert await redacted_operands._head_sha("o", "n", _KEY) == _OTHER_SHA
-    assert asked == [("o", "n", "a", "spend", {"scope": WHOLE_NAMESPACE, "strong": True})] * 2
+    def head(namespace: str, sha: str, *, redacted: bool = False, **lock: Any) -> Any:
+        return SimpleNamespace(
+            namespace=namespace,
+            redacted_at=scrubbed_at if redacted else None,
+            content_sha256=sha,
+            lock_mode=lock.get("mode", ""),
+            lock_until=lock.get("until"),
+        )
+
+    shadow = head("n~derived", _SHA, mode="read_only")
+    lapsed = datetime(2001, 1, 1)
+    read = redacted_operands._head
+
+    heads[:] = [shadow, head("n", _SHA, redacted=True)]
+    assert await read("o", "n", _KEY) == ("", False)
+    heads[:] = [shadow, head("n", _OTHER_SHA)]
+    assert await read("o", "n", _KEY) == (_OTHER_SHA, False)
+    heads[:] = [head("n", _OTHER_SHA, mode="no_delete")]
+    assert await read("o", "n", _KEY) == (_OTHER_SHA, True)
+    heads[:] = [head("n", _SHA, redacted=True, mode="read_only")]
+    assert await read("o", "n", _KEY) == ("", True)
+    heads[:] = [head("n", _OTHER_SHA, mode="read_only", until=lapsed)]
+    assert await read("o", "n", _KEY) == (_OTHER_SHA, False)
+    assert asked == [("o", "n", "a", "spend", {"scope": WHOLE_NAMESPACE, "strong": True})] * 5
