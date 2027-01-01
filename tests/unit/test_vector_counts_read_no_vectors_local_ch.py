@@ -85,8 +85,9 @@ _NEWER = {
 # the zero placeholder at width 0, which only the `memory_key_embedding_dim` term leaves
 # out. No count takes a key row of them.
 _PLAIN_KEYS = {
-    "key": f"multiIf(number < {KEYED}, {_FULL}, number % 3 = 0, [], number % 3 = 1, {_HALF}, "
-    f"{_ZEROS})",
+    "key": (
+        f"multiIf(number < {KEYED}, {_FULL}, number % 3 = 0, [], number % 3 = 1, {_HALF}, {_ZEROS})"
+    ),
     "key_dim": f"if(number >= {KEYED} AND number % 3 = 2, 0, {WIDTH})",
 }
 _MISFIT = {
