@@ -34211,19 +34211,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       list; below it both builds send the same statements and list the same facts. N's
       second breadth statement counts every row under the scope's names toward the breadth
       read's bounds (`BREADTH_MAX_ROWS`, `BREADTH_MAX_SECONDS`), and where it passes them N
-      carries `breadth_unread`, as N-1 does past the cap. A scheduled pass reads under the
-      namespace's plain filter, so its `count_sections` on N-1 can store `too_large` for
-      `flagged`, or a `pin` count without the facts read widely, where a pass on N stores
-      the counts. Whether N sends a second statement follows keys the caller is not
-      served: its figures are held back wherever such a key can exist, and its time is
-      what such a key still moves. N's other reads above hold the request's store figures
+      carries `breadth_unread` with `degraded: curator.status: breadth_unread`, where
+      N-1's `breadth_unread` past the cap carries no `degraded` entry. A scheduled pass
+      reads under the namespace's plain filter, so its `count_sections` on N-1 can store
+      `too_large` for `flagged`, or a `pin` count without the facts read widely, where a
+      pass on N stores the counts. N's other reads above hold the request's store figures
       back by its scope, or, for the served-read log and the `used` labels, where the org
       may hold a labelled row, before they look at what they were asked for, an empty list
       included. On N-1 these reads hold nothing themselves and their callers decide first,
-      so both builds carry the same figures on every call: `curator.status` decides them
-      before its first read, `namespace.worklist` before its citing read, and
+      so both builds hold the figures back on the same calls: `curator.status` decides
+      them before its first read, `namespace.worklist` before its citing read, and
       `instructions.plan` on every call, and a scheduled pass's status row counts its
-      statements whatever the reads hold back. While both serve, the same call can answer
+      statements whatever the reads hold back. Where the figures are kept, in an org with
+      no label set and no removal entry, N's `ch` part counts the second statement past
+      the cap, which N-1 does not send; where they are held, whether N sends it follows
+      keys the caller is not served, and its time is what such a key still moves. While both serve, the same call can answer
       `too_large` or `breadth_unread` on one replica where the other lists, and two passes
       can store different counts for the same section. A rollback needs no step.
       `tests/unit/test_curator_status.py` and

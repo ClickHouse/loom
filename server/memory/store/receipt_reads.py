@@ -8,7 +8,8 @@ and `run_tally` joins the run labels of those receipts to the run rows of the na
 it is given, as `run_comparison` does for two revisions, by the set of them each label
 was served, and `runs_cost` joins the run rows of the two sides to the turns of their
 sessions; `broad_readers` counts the readers of every memory key of a namespace, and once
-they reach its limit, of every key a row the request is served holds. `readers_by_key`
+they reach its limit it counts a key only where the request is served a live row at it.
+`readers_by_key`
 names the readers of some memory keys at one content each for a copy rule's `served_to`
 condition, which counts every reader, whichever client made the read. `runs_behind_keys`
 counts the runs some memory keys were served to and the grades of the newest of them,
@@ -285,7 +286,11 @@ _RUNS_COST_SQL = (
 
 # The bounds of each statement of `broad_readers`, which reads every memory receipt a
 # namespace wrote in the months of its window, and, when the first returns its limit, every
-# memory row under the request's names as well. A statement past either is refused.
+# memory row under the request's names as well. A statement past either is refused. Past
+# the limit the two statements run one after the other: over a namespace at the search
+# scope ceiling (1,000,000 rows) with 2,000,000 receipts in the window, they took 555 to
+# 683 ms together on clickhouse-local under `max_threads = 8`, the second reading 3,111,078
+# rows.
 # not a setting: the op's p99 budget is 1,500 ms
 BREADTH_MAX_ROWS = 4_000_000
 # not a setting: the op's p99 budget is 1,500 ms, and this read is one part of the answer
@@ -683,9 +688,11 @@ async def broad_readers(
     the caller's read of the rows under the keys passes over. Whether the second statement
     is sent, and the rows it reads, follow rows the caller is not served, so the request's
     store figures are held back by `label` first
-    (`request_work.withhold_store_parts_under`), and its time is what such a row still
-    moves. Each statement is refused past `BREADTH_MAX_ROWS` rows or `BREADTH_MAX_SECONDS`
-    seconds."""
+    (`request_work.withhold_store_parts_under`). Each statement is refused past
+    `BREADTH_MAX_ROWS` rows or `BREADTH_MAX_SECONDS` seconds, and the second counts the
+    rows the caller is not served, and the time they take, toward both: such rows still
+    move its time and can take it past a bound, which the `pin` section answers with
+    `breadth_unread` and a `degraded` entry."""
     await request_work.withhold_store_parts_under(org, label)
     client = ch or _default_client()
     params: dict[str, Any] = {

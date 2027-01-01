@@ -18,13 +18,13 @@ the decisions people made on the proposals it names, each with the content hash 
 audit log recorded for it and the labels of its audit row, which the handler compares
 and never serves. The statements that read audit rows count, or let the handler count,
 only the rows the request is served (`audit_label.served_labels`). Once the failed-run
-keys reach their limit they count only a key a live row the request is served holds, as the
-served days count only an id of one. Every read of memory the findings make (`flagged`,
-`stale`, `pin`, `primer`, `unpin`) holds the request's store figures back where a row it
-reads can be one the request is not served (`_held_scope`), and the reads of the
-served-read log and the usage labels by id hold them back where the org may hold a
-labelled row (`request_work.withhold_store_parts_in`), each before it looks at what it was
-asked for."""
+keys reach their limit they count a key only where the request is served a live row at it,
+as the served days count an id only where the request is served the row of that id. Every
+read of memory the findings make (`flagged`, `stale`, `pin`, `primer`, `unpin`) holds the
+request's store figures back where a row it reads can be one the request is not served
+(`_held_scope`), and the reads of the served-read log and the usage labels by id hold them
+back where the org may hold a labelled row (`request_work.withhold_store_parts_in`), each
+before it looks at what it was asked for."""
 
 from __future__ import annotations
 

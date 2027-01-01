@@ -500,7 +500,7 @@ A failed statement fails the call, which gives its turn back while the statement
 
 - Harm reports and failed runs are counted over the namespace's whole history. A fact keeps its id through a revision, so a revised fact stays listed, with the hash of its current content in `apply`, until its reports are retracted or it is deleted.
 - `graded_fails` matches by key: a run records the keys it relied on, so every identity of the namespace that holds the key is listed.
-- A namespace that has passed a bound of the `flagged` section keeps answering `too_large` for it: the counts never age out.
+- The counts of the `flagged` section never age out, but each counts toward its bound only while a fact the caller reads holds its id or key: a harm report while a live fact holds its id, and a failed run, once the runs name more keys than the bound, while a live accepted fact holds its key. A namespace past a bound keeps answering `too_large` until enough of those facts are gone.
 - With `limit` or more harm reports, the `flagged` list holds no failed run, and with `limit` or more reported facts it holds neither. Ask again with a larger `limit`, up to 50.
 - A reported fact is listed while a report on it is open: `open`, `taken` or `needs_evidence`. Resolving or dismissing the report takes the fact off the list, and reopening it puts it back. Nothing else does: a revision of the fact keeps it listed.
 - The two report reads cover every report the namespace holds, closed ones included, so their cost follows the namespace's reports and not the open ones.
