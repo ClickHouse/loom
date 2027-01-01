@@ -1364,7 +1364,7 @@ async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apa
             if orphan_marked(held):
                 continue
             own = own_edges(str(row.memory_id), held)
-            edge = next((e for e in own if e.state == "kept"), None)
+            edge = restore_edge(own)
             author = authors.get(k)
             if restore_recorded(row, edge) or any(
                 e.state == "deleted" and e.kept_by == RESTORED for e in own

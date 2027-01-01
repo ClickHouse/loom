@@ -172,6 +172,8 @@ class _World:
     apart_author: str | None = SYNC_WORKER_ACTOR
     # The state, cause and `kept_by` of the key's one edge under the mirror beside it.
     apart_edge: tuple[str, str, str] = ("live", "", "")
+    # Another edge of that row, at another page, read before it (None for none).
+    apart_before: tuple[str, str, str] | None = None
     # What each purge call asked of the rows under its keys' other name: its namespaces,
     # `both_names`, `held_there` and `kept_there`, each kept key's mark.
     asked: list[tuple[list[str], bool, dict[str, int], dict[str, str]]] = field(
@@ -372,8 +374,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         if {k[0] for k in keys} == {MIRROR}:
             # The mirror's edges of a key whose row under the shadow a move judges.
             w.read.append(("edges", MIRROR, [k[4] for k in keys]))
-            state, cause, kept_by = w.apart_edge
-            return {k: [_edge(_row(), state=state, cause=cause, kept_by=kept_by)] for k in keys}
+            marks = [w.apart_edge] if w.apart_before is None else [w.apart_before, w.apart_edge]
+            apart = [
+                _edge(_row(), f"page-{i + 1}#{SOURCE_ID}", state=s, cause=c, kept_by=b)
+                for i, (s, c, b) in enumerate(marks)
+            ]
+            return {k: apart for k in keys}
         assert {k[0] for k in keys} == {COLLECTION}
         w.read.append(("edges", COLLECTION, [k[4] for k in keys]))
         there = _row(namespace=COLLECTION)
@@ -604,6 +610,21 @@ def test_a_moves_purge_takes_the_sources_rows_under_its_derived_shadow(
     held = {} if there is None else {KEY: 9}
     assert world.asked == [([MIRROR], True, held, {KEY: mark} if mark else {})]
     assert world.redacted == ([(KEY, 9)] if mark else [])
+
+
+def test_a_moves_purge_keeps_a_row_there_a_person_restored_whichever_edge_comes_first(
+    world: _World,
+) -> None:
+    """A person restored the decision's row under the mirror's derived shadow while one of
+    its documents was gone: its edge kept for the restore comes after one kept for a
+    version a person attested. Fails when the move reads the first `kept` edge alone: the
+    row shows no reason, so the purge takes the row a person restored."""
+    world.apart = _row(namespace=APART, version=9)
+    world.apart_before = ("kept", "", "attested")
+    world.apart_edge = ("kept", "", RESTORED)
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert world.asked == [([MIRROR], True, {KEY: 9}, {KEY: RESTORED})]
+    assert world.redacted == [(KEY, 9)]
 
 
 def test_a_kept_row_whose_history_still_states_the_decisions_text_holds_the_purge(
