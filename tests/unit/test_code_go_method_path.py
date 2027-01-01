@@ -62,6 +62,27 @@ async def test_two_calls_on_the_same_value_resolve_the_shared_receiver() -> None
     assert [u.lexical_rank for u in placed] == [1, 40, 30, 31, 32, 33, 41, 34]
 
 
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_a_receiver_can_belong_to_another_package(hidden: bool) -> None:
+    others = [
+        u.model_copy(
+            update={
+                "symbol": u.symbol.replace("/.pack::", "other.alt::"),
+                "path": "other/bundle.go",
+                "unit_id": "alt." + u.unit_id,
+            }
+        )
+        for u in (_GET, _SET)
+    ]
+    rows = [_GET, *([] if hidden else others), *_fill(), _SET]
+    query = (
+        "In the alt package, what does bundle.GetHandlers() return after bundle.Handlers(items...)?"
+    )
+    state = _state()
+    assert await place_related(state, rows, query, others if hidden else []) is rows
+    assert not state.body_group and not state.group_question
+
+
 @pytest.mark.parametrize(
     "query", [_PAIR, _PAIR.replace(" call", "  call"), _PAIR.replace("then ", "then\n")]
 )
