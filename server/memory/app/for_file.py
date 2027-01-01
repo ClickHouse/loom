@@ -1303,12 +1303,6 @@ async def _rows_for(
         ch.query_all(_namespace_sql(names, _naming_file(keys)), params), linked
     )
     links_of = read or {}
-    if include_source_links:
-        # A restored copy can retain an ID without owning the original link. A row of the
-        # namespace's derived shadow owns the links stored under the shadow's name.
-        links_of = {
-            at: links for at, links in links_of.items() if label_scope.present(at[0]) == namespace
-        }
     shown = _shown_at(links_of)
     # a hot file's links are bound a slice at a time; the best of the files match and
     # of each slice's own top `lim` are the namespace's
@@ -1434,28 +1428,28 @@ async def _linked(
     the memories stored under the names a read of `nss` reads rows of, read from the trunk
     links of the repository the call is about (`_request_trunks`). None named: no links.
     None when the read failed, the request's scope unloaded among the causes, before any
-    link is read. The names are `nss` and each derived shadow of them the request reads a
-    row of on loom.memory, with no version an open publication request lets in
-    (`label_scope.read_names`): a shadow row's links carry the shadow's name, and a caller
-    who reads no set of a shadow reads none of its links. The heads of the links found
-    (`current_links`) are read under the same scope, which drops a version the caller is not
-    served. The link table carries no label column and sorts by code path, then by symbol,
-    before memory namespace, so `code_links.for_paths` reads the links of every memory
-    namespace linked to the file, those of the namespaces and sets the caller cannot read
-    among them: the names prune nothing inside the path's granules. So the read counts in
-    none of the request's figures (`ch.uncounted_in_request`), in any org. Whether the heads
-    read runs follows the links too, so the request holds its store figures back by the
-    scope and the org before the links are read (`request_work.withhold_store_parts_under`),
-    as the reads of their rows beside this one do (`_held_terms`)."""
+    link is read. The names are those a symbol's lessons read links under
+    (`code_plane_reads.lesson_names`): `nss` and each derived shadow of them the request
+    reads a row of on loom.memory, with no version an open publication request lets in. A
+    shadow row's links carry the shadow's name, and a caller who reads no set of a shadow
+    reads none of its links. The heads of the links found (`current_links`) are read under
+    the same scope, which drops a version the caller is not served. The link table carries
+    no label column and sorts by code path, then by symbol, before memory namespace, so
+    `code_links.for_paths` reads the links of every memory namespace linked to the file,
+    those of the namespaces and sets the caller cannot read among them: the names prune
+    nothing inside the path's granules. So the read counts in none of the request's
+    figures (`ch.uncounted_in_request`), in any org. Whether the heads read runs follows
+    the links too, so `lesson_names` holds the request's store figures back by the scope
+    and the org before the links are read (`request_work.withhold_store_parts_under`), as
+    the reads of their rows beside this one do (`_held_terms`)."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
+    from server.memory.app.code_plane_reads import lesson_names
 
     try:
         trunks = _request_trunks(input)
         if not trunks:
             return {}
-        label = label_scope.without_requested(await label_scope.scope(input.org, nss))
-        await request_work.withhold_store_parts_under(input.org, label)
-        names = label_scope.read_names(label, table="loom.memory")
+        names = await lesson_names(input.org, nss)
         with uncounted_in_request():
             links = await code_links.for_paths(
                 input.org, trunks, [path], namespaces=names, states=list(code_change.STATE_RANK)

@@ -2598,14 +2598,18 @@ files, repository and user, the same inputs hash, and keeps links of its own.
 serve the code state of each row they read from the links stored at its name and id
 alone, a symbol's lessons and the path lessons take a served row's state and times from
 them, and a pass over a rewritten or deleted row writes or tombstones those links and
-leaves the other name's as they are. `memory.for_file` reads the links stored under the
-names it reads rows of (`label_scope.read_names`): the namespaces it addresses and each
-derived shadow of them where the caller reads a label set, with no version an open
-publication request lets in. A reader of a shadow row's set is served the row with its
-code state, and the row's links bring it into the answer when its files do not name the
-path. A caller who reads no set of a shadow reads none of its links, so the answer and
-the statements sent are those of a namespace without that shadow's rows. A relabel in
-place keeps the name, so the links stay.
+leaves the other name's as they are. `memory.for_file` reads a file's links under the
+names it reads rows of, as a symbol's lessons do (`code_plane_reads.lesson_names`): the
+namespaces it reads and each derived shadow of them where the caller reads a label set,
+with no version an open publication request lets in. Those namespaces are the ones the
+request addresses, the caller's other namespaces it reads under the `all_mine` default
+scope, and, for a code answer, the ones whose rows the listing beside it reads
+(`for_file.listing_rows`): the path lessons and the decisions and constraints of the
+files read (`code_plane_reads.decisions_for_paths`). A reader of a shadow row's set is
+served the row with its code state, and the row's links bring it into the answer when
+its files do not name the path. A caller who reads no set of a shadow reads none of its
+links, so the answer and the statements sent are those of a namespace without that
+shadow's rows. A relabel in place keeps the name, so the links stay.
 
 A row moved between the target and its derived shadow with its text, by a labelled
 restatement or a declassification, tombstones its row under the old name as it writes

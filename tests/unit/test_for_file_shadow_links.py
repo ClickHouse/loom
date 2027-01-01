@@ -36,6 +36,10 @@ from server.transport.http import server_timing_header
 
 ORG, NS, CNS, PATH = "o", "n", "code-a", "src/a.py"
 SHADOW = naming.shadow_of(NS)
+# the caller's other namespace, read beside the request's under `all_mine`
+OTHER = "notes"
+ME = "human:me"
+REPO_TAG = "repo:a"
 SHA = "a" * 64
 LABEL = 7
 SHARED_ID = "00000000-0000-0000-0000-000000000001"
@@ -51,10 +55,12 @@ def _row(namespace: str, key: str, mid: str, files: list[str], label_set: int) -
         "user_id": "u",
         "session_id": "-",
         "memory_key": key,
+        "actor": ME,
         "memory_id": mid,
         "memory_type": "semantic",
         "value": f'"{key}: Reader.read buffers the whole file"',
-        "tags": [],
+        # a row of a namespace that indexes no repository is linked by its `repo:` tag
+        "tags": [REPO_TAG],
         "files": files,
         "confidence": 1.0,
         "pinned": 0,
@@ -343,6 +349,72 @@ async def test_a_listing_gives_the_moved_row_its_own_source_links(
     shared = [] if target_elsewhere else ["src.a::Reader::open"]
     assert owned == {"k": ["src.a::Reader::read"], "k0": shared}
     assert not skipped
+
+
+@pytest.fixture
+def all_mine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's default scope is `all_mine`, and the caller (`ME`) also writes in
+    `OTHER`: a request that names its repository reads the caller's rows there too
+    (`for_file._read_own`)."""
+    from server.auth import fanout
+    from server.memory.app import provenance
+    from server.memory.app.search import trace
+    from server.settings import settings
+
+    async def fan_out(org: str, namespace: str, scope: str | None, **_: Any) -> fanout.Split:
+        return fanout.Split([namespace, OTHER], [])
+
+    async def spellings(org: str, me: str) -> list[str]:
+        return [me]
+
+    monkeypatch.setattr(fanout, "namespaces_to_search", fan_out)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(provenance, "writer_actor", lambda fallback="": ME)
+    monkeypatch.setattr(trace, "reader_actors", spellings)
+    monkeypatch.setattr(settings, "memory_search_default_namespace_scope", "all_mine")
+
+
+@pytest.mark.usefixtures("all_mine")
+@pytest.mark.parametrize("named", [True, False], ids=["files name the path", "links alone"])
+async def test_the_callers_row_moved_in_their_other_namespace_keeps_its_links_state(
+    named: bool, world: Callable[..., _Store]
+) -> None:
+    """The caller's row in their other namespace, moved into its shadow under `LABEL`, is
+    read with the links stored under that shadow's name: a reader of the label is served
+    it with its link's state, after the request's own rows, and reached through the link
+    when its files name another path. A caller who reads no set of the shadow gets the answer, the
+    statements, `Server-Timing` and the ledger row of a world without the moved row."""
+    own = _row(naming.shadow_of(OTHER), "mine", MOVED_ID, [PATH] if named else [], LABEL)
+    own_link = _link(own, "changed", "src.a::Reader::read", changed_since="c" * 40)
+    request = MemoryForFileInput(org=ORG, namespace=NS, path=PATH, tags=[REPO_TAG])
+
+    async def answer(ch: _Store) -> Answered:
+        with _request() as work:
+            out = await mff.handle_memory_for_file(request)
+            timing = server_timing_header(1, narrowed=False)
+        hits = [(h.memory_key, str(h.code_state)) for h in out.hits]
+        return hits, out.model_dump(), timing, request_work_columns(work)
+
+    ch = world(_reads_the_label, [SHARED, own], [SHARED_LINK, own_link])
+    hits, dumped, _, _ = await answer(ch)
+    assert hits == [("k0", "fresh"), ("mine", "changed")]
+    # each as stored; the transport names a shadow row by its target (`present_answer`)
+    assert [h["namespace"] for h in dumped["hits"]] == [NS, naming.shadow_of(OTHER)]
+    assert sorted(_links_asked(ch)) == [[NS, SHADOW], [OTHER, naming.shadow_of(OTHER)]]
+    worlds = {
+        "without": ([SHARED], [SHARED_LINK]),
+        "moved": ([SHARED, own], [SHARED_LINK, own_link]),
+    }
+    answered, sent = {}, {}
+    for case, (rows, links) in worlds.items():
+        ch = world(_reads_no_label, rows, links)
+        answered[case] = await answer(ch)
+        sent[case] = ch.calls
+        assert sorted(_links_asked(ch)) == [[NS], [OTHER]]
+    assert len(sent["moved"]) == len(sent["without"])
+    assert sent["moved"] == sent["without"]
+    assert answered["moved"] == answered["without"]
+    assert answered["moved"][0] == [("k0", "fresh")]
 
 
 async def test_a_scope_that_cannot_be_loaded_reads_no_link(
