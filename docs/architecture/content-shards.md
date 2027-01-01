@@ -3224,11 +3224,13 @@ The run brings the namespaces back several at once, smallest first, under one bo
 `knowledge_content_recount_now_concurrency` (8 by default) statements at a time. A
 namespace's steps hold one slot, and during its `term_df` recount the statement that plans
 its term ranges, then each of the ranges, holds one instead. No more namespaces are under
-way than the bound. A freed slot goes to the statement that has waited longest, so a
-namespace's next step can wait behind every range another has queued; the run never has
-more statements under way than the bound. The bound is at most `ch_pool_maxsize` when that
-is above 0: past the pool a statement would wait for a slot and be refused. Each namespace
-serves once its own steps end, while the others go on.
+way than the bound, nor than `pg_pool_max_size`: a namespace's steps hold one pooled
+Postgres connection at a time, and past the pool a step would wait `pg_statement_timeout_ms`
+for one and fail, leaving its namespace `restoring`. A freed slot goes to the statement that
+has waited longest, so a namespace's next step can wait behind every range another has
+queued; the run never has more statements under way than the bound. The bound is at most
+`ch_pool_maxsize` when that is above 0: past the pool a statement would wait for a slot and
+be refused. Each namespace serves once its own steps end, while the others go on.
 
 The `term_df` recount reads the term ranges of the [daily recount](#the-daily-recount) and
 writes each range's corrections once it has read them. The ranges' terms are disjoint and
@@ -3260,12 +3262,14 @@ shard restores into a service whose writer replicas are scaled so, and scaled ba
 run ends, about 192 vCPU-hours a shard restored; a split's target is scaled the same way
 before its step 4. On writer replicas of 2 × 8 vCPU each, 8 statements share 16 vCPU: at
 best about 4×10^6 postings a second, about 5 hours for a whole shard, since more statements
-on the same cores only queue. The writer replicas the recount runs on also take writes, and
-those writes slow meanwhile: an org's restore runs in place while the shard's other orgs
-write, a split's target serves its other namespaces, and in a whole shard's restore the
-namespaces already back write while the others come back. At 1 the statements run one after
-another. The commands read the setting from their own environment or settings file, not from
-the deployment's runtime overrides.
+on the same cores only queue. The writer replicas the recount runs on take the shard's other
+writes meanwhile, and those writes slow, whichever run recounts: an org's restore runs in
+place while the shard's other orgs write, a split's target serves its other namespaces, a
+whole shard's restore serves the namespaces already back while the others come back, and a
+cutover, which runs while its own cell serves nothing, slows the namespaces another cell
+serves from the shard. At 1 the statements run one after another. The commands read the
+setting from their own environment or settings file, not from the deployment's runtime
+overrides.
 
 The content scale gates judge a full shard of the layout whose recount gains only from the
 namespaces at once: 10^4 namespaces of 10^5 chunks, each one range at the default
