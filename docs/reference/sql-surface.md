@@ -65,7 +65,12 @@ One row per version of every memory, the version of a deletion included (`status
 `value` and `content_sha256` are NULL for a redacted version and for every version of a key
 that was ever labelled `high`: the version before the sensitivity sweep labelled a row holds
 the same value unlabelled. `tags` holds no people tag on any version of such a key
-([what the views never show](#what-the-views-never-show)). A key whose current version is
+([what the views never show](#what-the-views-never-show)). `value` and `content_sha256` are
+NULL too, with `value_withheld` `redacted`, for every version of a key at or below the
+newest version an `anonymize` expiry wrote, as
+[`memory.history`](../features/memory/history-and-provenance.md#versions-memoryhistory)
+lists such a version: the expiry writes one version in place of the value and rewrites none
+below it. A version written after it is served as any other. A key whose current version is
 stored in its namespace's derived shadow, with no live version left in the namespace, shows
 none of its versions
 ([rows drawn from documents with their own access lists](#rows-drawn-from-documents-with-their-own-access-lists)).
@@ -167,6 +172,9 @@ turn as `conversation.get` does, above. None of them shows:
   name a decision's owner and decision maker by their person keys), in the current view and
   in every version of its key in the history; its other tags are shown;
 - a redacted version's value and its hash;
+- in the history, the value and the hash of every version of a key at or below the newest
+  version an `anonymize` expiry wrote, each with `value_withheld` `redacted`: the expiry's
+  own version and the ones below it, which it does not rewrite;
 - a rejected memory, a deleted or erased memory, and a deleted conversation turn;
 - any row of a namespace classified `restricted` in `loom.namespaces` or `loom.code_repos`,
   whatever the grant, from the moment it is classified: Loom audits each read of a
