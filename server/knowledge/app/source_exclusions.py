@@ -274,11 +274,6 @@ async def handle_knowledge_source_exclude(
             if src.access == domain.NAMESPACE_ACCESS
             else None
         )
-        if scope is not None:
-            # The label state the copies it retires are counted under: the audit row names
-            # its lapsed removal entries, so that a reader is served `retired` only where
-            # its labels hide none of those copies (`served_counts.audit_subject`).
-            await served_counts.record_labels(src.org, src.namespace)
         try:
             before: tuple[Exclusion, ...] | None = await held(src)
         except ExclusionsUnreadable:
@@ -306,13 +301,8 @@ async def handle_knowledge_source_exclude(
             await legal_holds.assert_not_held(
                 src.org, item.home, retired, verb="delete", named=named
             )
-        if scope is not None:
-            # The audit row names the list's changes by the entries, which inspect shows
-            # every reader of the namespace: each this call lists, an email thread at its
-            # first part's address whichever part was named, and each let back in that the
-            # list held, since a remove of an address it never held names no document and
-            # keying one would hash a guess. A mirrored source's list is shown to no
-            # reader, and its row names none of it (`exclude_audit_subject`).
+        if scope is not None:  # what the audit row names (`exclude_audit_subject`)
+            served_counts.keep_labels(src.org, src.namespace, scope)
             note_list_changes(
                 src.org,
                 src.namespace,

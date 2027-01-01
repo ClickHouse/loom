@@ -51,7 +51,8 @@ EXCLUDE_EVENT: Final = "knowledge.source.exclude"
 # The subject keys each source event records its counts under. An exclusion's other fields
 # name its list's entries, which every reader of the namespace is shown
 # (`knowledge.source.inspect`), and what its caller sent; a mirrored source's row, whose
-# list no reader is shown, records neither those entries nor `retired`.
+# list no reader is shown, records neither those entries nor `retired`, and an earlier
+# build's such row is read without them (`mirrored_exclusion`).
 COUNT_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
     REMOVE_EVENT: ("documents_pending", "documents_on_hold"),
     RETENTION_EVENT: ("documents", "by_type"),
@@ -63,6 +64,36 @@ AUDIT_EVENTS: Final = frozenset(COUNT_FIELDS)
 # namespace the op's counts were decided under; null where the label state could not vouch
 # for them, which is served as a row that holds no such key.
 LABELS_FIELD: Final = "label_hmacs"
+# The fields of an exclusion row that name its list: the counts of what the call sent and
+# retired, and the hashes of the addresses it named, as this build and an earlier one
+# write them. A mirrored source's row holds none of them (`mirrored_exclusion`).
+EXCLUSION_LIST_FIELDS: Final = (
+    "add",
+    "remove",
+    "retired",
+    "address_hmacs",
+    "released_hmacs",
+    "address_sha256s",
+    "released_sha256s",
+)
+
+
+def mirrored_exclusion(subject: Mapping[str, Any]) -> bool:
+    """Whether the exclusion row `subject` is one an earlier build wrote for a mirrored
+    source, whose list is shown to no reader: it names no `LABELS_FIELD`, which this build
+    writes on every row of a source whose list is shown, lists an address (`add` 1 or
+    more) and answers a list of no entry (`excluded` 0). Such a build's row of a source
+    whose copies live in the namespace answers every entry the list holds, each address
+    the call listed among them, so it never has that shape. A row that only let entries
+    back in is not told apart: it reads like such a source's row whose list it emptied.
+    The document check leaves the same rows out (`insights.store.audit.MIRRORED_EXCLUSION`)."""
+    add = subject.get("add")
+    return (
+        LABELS_FIELD not in subject
+        and isinstance(add, int)
+        and add >= 1
+        and subject.get("excluded") == 0
+    )
 
 
 def audit_subject(
@@ -71,8 +102,13 @@ def audit_subject(
     """A source op's stored audit `subject` as a reader `shown` its counts reads it: as
     stored where it is served the counts (`served`), else each count null beside
     `counts_withheld` true and without `LABELS_FIELD`. A subject that records no count (a
-    removal that keeps its documents) is as stored."""
+    removal that keeps its documents) is as stored. An earlier build's exclusion row of a
+    mirrored source (`mirrored_exclusion`) is read without its list's fields, by every
+    reader, as this build writes such a row."""
     out = dict(subject)
+    if event_type == EXCLUDE_EVENT and mirrored_exclusion(out):
+        for key in EXCLUSION_LIST_FIELDS:
+            out.pop(key, None)
     fields = [key for key in COUNT_FIELDS[event_type] if key in out]
     if not fields or served(out, shown):
         return out

@@ -4082,7 +4082,8 @@ part the call retires only the parts you named; the source's next turn retires t
   an email thread at its first part's address whichever part you named, and its
   `retired` counts the copies your labels let you read; a reader whose labels may hide
   one of them reads it as null beside `counts_withheld: true`. A mirrored source's row
-  holds no count and no hash ([audit](observability/audit.md)).
+  holds no count and no hash, so a document check finds no exclusion of a mirrored
+  source's document ([audit](observability/audit.md)).
 
 A list Loom cannot decode is never read as empty. An assigned source with such a list is
 claimed by no turn, an upload in a running turn answers `CLAIM_LOST`, and `sync.status`

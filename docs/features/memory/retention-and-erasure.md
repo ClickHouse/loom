@@ -2834,7 +2834,12 @@ each workspace the namespace's Slack sources read) against the rows' address has
 which it computes from the forms it was given, and against the clear addresses of person
 deletes, moves, restores and source retirements. A delete by a person, a move, an
 exclusion from a source and its letting back in, a restore, the delete a released hold
-lets run and an erasure that waited for a hold are found the same way. The answer's
+lets run and an erasure that waited for a hold are found the same way. An exclusion of a
+mirrored source's document is not found: its list is shown to no reader, as each copy in
+the mirror only to the readers its access admits, so its row holds no hash and its
+retirement writes no `knowledge.delete` row. An earlier build's row of such a call holds
+the hashes: a check matches none that listed a document, and still finds one that only
+let documents back in, which reads like a namespace source's. The answer's
 `document_hmacs` names the keyed hashes the rows were matched on, `document_sha256s` the
 sha256s the rows an earlier build wrote hold, and `document_sha256_of` the sha256 of the
 address each keyed hash names (each null on a read without `document`), so a client

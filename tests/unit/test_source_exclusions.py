@@ -888,16 +888,7 @@ def test_a_remove_keys_only_the_entries_the_list_held(
     uri = library.seed(src.source_id, "page-1")
     _exclude(add=[uri])
     guess = assigned_uri(src.source_id, "page-7")
-    op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
-    input = KnowledgeSourceExcludeInput(org=ORG, namespace=HOME, name="notes", remove=[uri, guess])
-
-    async def call() -> dict[str, Any]:
-        request_work.begin()
-        with acting_as(_host()):
-            answer = await app.handle_knowledge_source_exclude(input)
-        return op.audit_subject(input, answer.model_dump(mode="json"))
-
-    subject = asyncio.run(call())
+    subject = _audited(_host(), remove=[uri, guess])[1]
     assert _stored(exclusion_rows) == ()
     assert (subject["remove"], subject["released_hmacs"]) == (2, [address_hmac(ORG, HOME, uri)])
     assert address_hmac(ORG, HOME, guess) not in json.dumps(subject)

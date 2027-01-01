@@ -672,19 +672,15 @@ def test_only_a_namespace_that_files_a_source_row_computes_the_entries_held(
     assert shown["b"].labels == {served_counts.label_hmac(ORG, "b", ENTRY)}
 
 
-@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES, EXCLUDE])
-async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_caller(
-    monkeypatch: pytest.MonkeyPatch, event: str
-) -> None:
-    """Fails when a snapshot's audit tail serves a source op's counts or its entries: the
-    tail leaves the server in a file read later by people no scope check saw, so it
-    withholds them for every caller, one whose labels hide no row included."""
+async def _tailed(
+    monkeypatch: pytest.MonkeyPatch, event: str, stored: dict[str, Any]
+) -> dict[str, Any]:
+    """The subject a snapshot's audit tail carries of the row `stored`, taken by a caller
+    whose labels hide no row."""
     import server.identity.app.namespace as namespace_registry
     import server.identity.app.namespace_snapshot as ns_handlers
     import server.memory.app.namespace_types as types
     from server.identity.api.models import NamespaceSnapshotInput
-
-    stored = {**EARLIER[event], "label_hmacs": []}
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
@@ -710,7 +706,67 @@ async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_calle
         NamespaceSnapshotInput(org=ORG, namespace=REMOVE_NS, include_audit_tail_n=5)
     )
     [tail] = out.audit_tail
-    _withheld(event, json.loads(tail.subject_json))
+    subject: dict[str, Any] = json.loads(tail.subject_json)
+    return subject
+
+
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES, EXCLUDE])
+async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_caller(
+    monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """Fails when a snapshot's audit tail serves a source op's counts or its entries: the
+    tail leaves the server in a file read later by people no scope check saw, so it
+    withholds them for every caller, one whose labels hide no row included."""
+    _withheld(event, await _tailed(monkeypatch, event, {**EARLIER[event], "label_hmacs": []}))
+
+
+# An exclusion row an earlier build wrote for a mirrored source: it lists an address,
+# answers a list of no entry and names no label state.
+MIRRORED_EARLIER = {
+    "org": ORG,
+    "namespace": NAMESPACES[EXCLUDE],
+    "name": "s",
+    "reason": "other",
+    "add": 1,
+    "remove": 0,
+    "excluded": 0,
+    "retired": 1,
+    "address_hmacs": ["a1"],
+    "released_hmacs": [],
+}
+# As this build writes a mirrored source's row, which every reader reads it as.
+MIRRORED_SHOWN = {k: MIRRORED_EARLIER[k] for k in ("org", "namespace", "name", "reason")}
+
+
+@pytest.mark.parametrize("labelled", [False, True])
+@pytest.mark.parametrize("reader", [None, "whole", "removal"])
+def test_an_earlier_exclusion_row_of_a_mirrored_source_is_read_without_its_list(
+    monkeypatch: pytest.MonkeyPatch, reader: str | None, labelled: bool
+) -> None:
+    """Fails when an exclusion row an earlier build wrote for a mirrored source, whose
+    list is shown to no reader, serves any reader a count of it or the hash of an address
+    it named, in an org that may hold a labelled row or none, a request with no caller
+    included: its served row is the one this build writes for such a source, its hash
+    blanked. That build's row of a source whose copies live in the namespace answers the
+    entries it lists and keeps them, and so does a row that only let entries back in,
+    which cannot be told from one that emptied a namespace source's list."""
+    _as(monkeypatch, reader, labelled=labelled)
+    served, row_hash = _read(monkeypatch, EXCLUDE, MIRRORED_EARLIER)
+    assert (served, row_hash) == ({**MIRRORED_SHOWN, "excluded": 0}, "")
+    listed = {**MIRRORED_EARLIER, "excluded": 1}
+    assert _read(monkeypatch, EXCLUDE, listed)[0]["address_hmacs"] == ["a1"]
+    released = {**MIRRORED_EARLIER, "add": 0, "remove": 1, "retired": 0}
+    released |= {"address_hmacs": [], "released_hmacs": ["a1"]}
+    assert _read(monkeypatch, EXCLUDE, released)[0]["released_hmacs"] == ["a1"]
+
+
+async def test_the_snapshot_tail_reads_an_earlier_mirrored_exclusion_row_without_its_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a snapshot's audit tail carries the list of an exclusion row an earlier
+    build wrote for a mirrored source."""
+    tailed = await _tailed(monkeypatch, EXCLUDE, MIRRORED_EARLIER)
+    assert tailed == {**MIRRORED_SHOWN, "excluded": 0}
 
 
 async def test_the_evidence_pack_estimate_adds_no_length_of_a_source_rows_subject() -> None:
