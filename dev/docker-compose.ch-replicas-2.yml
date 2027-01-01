@@ -8,6 +8,8 @@
 #
 # ch-1 answers HTTP on 127.0.0.1:28123 and ch-2 on 28124. LOOM_CLICKHOUSE_IMAGE picks the release,
 # as dev/ci_start_clickhouse.sh does. A dev stack: the password is the dev default.
+# A replica runs a read another sends it as the `default` cluster's login:
+# LOOM_REPLICAS_CLUSTER_USER and LOOM_REPLICAS_CLUSTER_PASSWORD, the dev user by default.
 name: loom-ch-replicas-2
 
 x-keeper: &keeper
@@ -39,6 +41,8 @@ x-replica-env: &replica-env
   CLICKHOUSE_USER: loom
   CLICKHOUSE_PASSWORD: loomdev
   CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+  CLUSTER_USER: ${LOOM_REPLICAS_CLUSTER_USER:-loom}
+  CLUSTER_PASSWORD: ${LOOM_REPLICAS_CLUSTER_PASSWORD:-loomdev}
 
 x-replica-volumes: &replica-volumes
   - ../deploy/lemmagen3:/var/lib/clickhouse/lemmagen3:ro

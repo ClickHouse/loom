@@ -38362,7 +38362,56 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_pg_delivery_barrier.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1434. **`knowledge.source.consolidate` answers its counts, and the outcomes and refusals
+1434. **A namespace erasure ends the old id's flipped content move** (no migration, no
+      setting, no wire field; `content_moves.end_renumbered`). Under the Postgres authority
+      N's namespace erasure ends a move that flipped, its drop claimed or not, `dropped` in
+      the transaction that gives the namespace a fresh id. N-1 leaves the move open until
+      its next run of `loom content move`, a restore's set-back or a whole restore of its
+      target ends it, and until then the open move refuses a change of the namespace's
+      writer buckets, a new move of it and a cell move of its org. N keeps those three ends
+      of a move whose namespace has a fresh id (`content_move.move` and `_claim_drop`,
+      `content_restore.set_back`, `content_moves.retarget`), so a move an N-1 erasure leaves
+      open, before the upgrade or while both builds serve, ends as on N-1; a run that finds
+      a move N's erasure ended answers MoveEnded. An N-1 restore whose set-back listed a
+      flipped move that an N erasure then ends fails with MoveEnded at that move's `dropped`
+      or `reverted` end; running the restore again finishes it, as the ended move is no
+      longer listed. A release that serves beside no build older than N ends such a move in
+      a migration and drops those ends. ClickHouse-only and Loom Lite have no content moves.
+      A rollback needs no step: N-1 reads a move N ended as one its run ended.
+      `tests/unit/test_content_move.py`, `tests/unit/test_content_restore.py`,
+      `tests/integration/test_content_move_pg.py` and
+      `tests/integration/test_content_restore_pg.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1435. **A copy rule's bound counts the undecided proposals every reader of the
+      destination reads, and each label holds a bound of its own** (no migration, no
+      setting, no stored form, no wire field; `copy_rules.run_outcome`,
+      `copy_rules.LabelBound`). N defers the new matches past 25 undecided proposals of
+      the rule that are stored under the destination's own name with no label set and no
+      removal entry, and records `waiting` only when the rule held 25 of those; a copy of
+      any other label waits, keeping its place, when the rule holds 25 undecided proposals
+      of that label and the copy replaces no undecided proposal every reader reads, which
+      the write judges once the copy's label is computed, and a later match whose copy the
+      run knows carries that label waits with no write. On N a refused write of such a
+      copy keeps its place unless the blacklist, which N judges first, or a kind's row
+      refused it; N-1 hands every refused write's place to the next deferred match. N's
+      record leaves out of `failed` a failed write of a memory whose name and label
+      columns the run labelled a copy of for only some readers of the destination. N-1
+      counts every undecided proposal of the rule under both names against one bound of
+      25, and counts in `failed` every failed write of a memory that carries no removal
+      entry. So N-1 defers a match, or records `waiting`, beside labelled proposals that a
+      viewer of the destination does not read, where N proposes it and records `ran`; N-1
+      can write a deferred match in a place N keeps; and the two can record another
+      `failed` for one run. Runs of one rule take turns under its claim on both builds, so
+      a run on N can leave the rule more than 25 undecided proposals in all, and N-1's
+      runs of it then propose nothing and are recorded `waiting` while N's go on. While
+      both serve, a preview, a run and its record follow the build that served them. A
+      rollback leaves the proposals as ordinary `proposed` rows, and N-1 proposes nothing
+      more for such a rule until reviewers decide enough of them.
+      `tests/unit/test_copy_rule_hidden_bound.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1436. **`knowledge.source.consolidate` answers its counts, and the outcomes and refusals
       they decide, only to a caller whose labels hide no copy in the namespaces it
       counts** (no migration, no setting, no stored form; on the wire the answer gains
       `counts_withheld`, and each retiring registration's counts, its two truncation flags
