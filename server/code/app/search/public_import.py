@@ -65,6 +65,9 @@ def _namespace_access(node: ast.AST) -> bool:
         # Storing an unbound instance setter is different from calling it.
         case ast.Call(func=ast.Attribute(attr=name) | ast.Name(id=name)):
             return name in {"__getattr__", "__getattribute__", "__setattr__", "__delattr__"}
+        # Replacing an entry in the module table replaces every export.
+        case ast.Attribute(attr="modules") | ast.alias(name="modules"):
+            return True
         case (
             ast.Name(id=name, ctx=ast.Load())
             | ast.Attribute(attr=name, ctx=ast.Load())
@@ -439,14 +442,18 @@ async def place_imported(
     if len(calls) != 1:
         return ranked
     package, name = calls.pop()
-    mentioned = set(re.findall(r"\w+", query))
+    mentioned = set(re.findall(r"\w+", query.casefold()))
+    # Only a plain module function can give up its place. A method might
+    # be the constructor selected for a named class in the preceding step.
     slots = {
         unit.path: i
         for i, unit in enumerate(ranked[1:_FIRST_PAGE], 1)
         if unit.kind == "function"
         and unit.path.endswith(".py")
         and unit.via != "definition"
-        and unit.symbol.rpartition("::")[2] not in mentioned
+        and unit.symbol.partition("::")[0] == module_scope(unit.path)
+        and (leaf := unit.symbol.partition("::")[2]).isidentifier()
+        and leaf.casefold() not in mentioned
         and not _noise_path(unit.path, prose=True)
     }
     if not slots:

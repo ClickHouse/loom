@@ -15,6 +15,7 @@ from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app.index import gitrepo
 from server.code.app.search import handler
 from server.code.app.search import public_import as lookup
+from server.code.app.search.constructors import place_constructor
 from server.code.app.search.public_import import imported_function
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
@@ -76,6 +77,8 @@ def test_a_stored_instance_setter_and_a_module_fallback_keep_the_explicit_export
         "from ._queue import message\n[None for globals()['message'] in (len,)]\n",
         "from ._queue import message\nimport sys\nsys.modules[__name__].__setattr__('message', len)\n",
         "from ._queue import message\nimport sys\nsys.modules[__name__].__delattr__('message')\n",
+        "from ._queue import message\nimport sys\nsys.modules[__name__] = other\n",
+        "from ._queue import message\nfrom sys import modules as registry\ndel registry[__name__]\n",
         "def load():\n    from ._queue import message\n",
         "from ._queue import (\n    message,\n",
     ],
@@ -144,6 +147,8 @@ def test_the_imported_function_and_its_extent_use_one_syntax_tree() -> None:
         "import sys\nsys.modules[__name__].__delattr__('message')",
         "import sys\nwrite = setattr\nwrite(sys.modules[__name__], 'message', len)",
         "module.__getattribute__('__dict__')['message'] = len",
+        "import sys\nsys.modules[__name__] = other",
+        "import sys\ndel sys.modules[__name__]",
         "exec(source)",
         "def reset(x=(message := None)): pass",
         "match value:\n    case {'message': message}: pass",
@@ -536,6 +541,8 @@ async def test_require_a_live_import_and_definition_in_scope(
         "constrained",
         "other_owner",
         "named_slot",
+        "constructor",
+        "numbered_slot",
         "reranked",
         "deadline",
         "fixed",
@@ -616,6 +623,23 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     if case == "no_room":
         slot.path = "src/widget/unused.py"
     rows = [rest[0], other, slot, *rest[1:], impl]
+    if case == "constructor":
+        slot.kind = "class_skeleton"
+        slot.symbol = "src.widget._queue::Queue"
+        slot.body = "class Queue:\n    def __init__(self, data): ...\n"
+        slot.end_line = 13
+        rows.append(
+            CodeUnit(
+                path=MODULE,
+                symbol=slot.symbol + "::__init__",
+                kind="function",
+                body="    def __init__(self, data):\n        self.items = data\n",
+                start_line=11,
+                end_line=12,
+            )
+        )
+    if case == "numbered_slot":
+        slot.symbol += "#2"
     if case == "fixed":
         rows[0], rows[2] = rows[2], rows[0]
     for i, row in enumerate(rows):
@@ -626,9 +650,14 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
         "other_owner": "What does self.client.message(data) return?",
         "two_calls": "client.message(data) before client.options.clear(True) on a failed send",
         "named_slot": "What does client.message(data) return when flush() fails?",
+        "numbered_slot": "What does client.message(data) return when flush() fails?",
+        "constructor": "How does the Queue constructor call client.message(data)?",
         "calls_method": "How does Client.message(data) handle failures?",
         "same_name": "Compare client.message(data) with widget.message(data)",
     }.get(case, "What does client.message(data) return on a failed send?")
+    if case == "constructor":
+        rows = place_constructor(st, rows, query, 5)
+        assert rows[2].symbol.endswith("::__init__")
     with degradations.scoped():
         ranked = await _order_window(
             index,
@@ -653,6 +682,8 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     assert [u.path for u in ranked] == [u.path for u in rows]
     assert [u.score for u in ranked] == [u.score for u in rows]
     expected = [str(i) for i in range(len(rows))]
+    if case == "constructor":
+        expected[2], expected[6] = expected[6], expected[2]
     if case in ("match", "two_calls", "roomy"):
         expected[2], expected[5] = expected[5], expected[2]
         assert ranked[2].symbol == OWNER and ranked[2].body == BODY
