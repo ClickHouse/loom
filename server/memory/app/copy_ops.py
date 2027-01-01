@@ -272,8 +272,8 @@ def judged_as_served(trigger: str) -> bool:
     caller is served it, so that a row the caller is not served is no row for it
     (`copy_outcome.without_hidden_rows`): a person's preview or the owner's run, which
     answers that person. A run with nobody present judges every row: a scheduled run has
-    no caller, and a requested run's service account is no writer of the run,
-    which writes on the owner's standing, so its label scope would have each requested run
+    no caller, and a requested run's service account is no writer of the run, which
+    writes on the owner's standing, so its label scope would have each requested run
     write again over every copy the account does not read, a rejected or accepted one
     included. A service account's preview judges every row too, so it predicts the
     account's run. A call with auth off has no caller to hide a row from."""
@@ -326,32 +326,32 @@ async def copy_one(
     evaluated (another id, or the same id in another namespace), is a row `source_label`
     leaves out, holds another text, is excluded or that `selects` no longer selects is
     `refused: changed`. The copy's label is computed from the source as the owner's copy
-    (`labels.label_for_copy`): a copy that names a namespace is stored in the destination's
-    derived shadow, its label entries first. The heads at the copy's identity under both
-    names are read with sequential consistency and judged again
-    (`copy_outcome.outcome_with`), the owner's run less the rows its caller is not served
-    (`judged_as_served`), and the insert holds the key to the head under the name it is
-    stored in, so two runs at once write one copy. A write replaces only the source's
-    copy: a head under that name that is another memory refuses it as a collision whether
-    or not the caller is served it, as a served one written there since the evaluation
-    does. The copy keeps the id of the source's undecided or rejected copy it replaces when
-    the caller is served that copy, and otherwise takes a new one, so no answer or audit
-    row names a copy the caller is not served. A live version of the source's copy under
-    the other name is superseded, as private work when the caller is not served it
-    (`labels.supersede_unserved`), so the run sends and counts what it does with no such
-    version; a run with no caller supersedes it as its own work. An accepted one, and
-    another memory, either of which the judgement leaves only when the caller is not
-    served it, stay live beside the copy: a proposal retires no fact and no other memory.
-    A label that cannot be stored, or that stores a kind's or a decision's
-    row apart, refuses before the destination is read. A copy stored in the shadow over a
-    deleted head, a head of another id, or a live head under a label that leaves out an
-    entry, a removal or an item of the head's, or with its copy's id from the other name
-    over no head there and wider than every live head of that id at another identity, or
-    than none (`labels.landings_wider`), has its id's links to the turns stored there
-    retired before its insert and again once it was sent. A lock or a pin on a row the copy
-    would replace or supersede answers `refused` with `held` beside that row. The
-    destination's blacklist, a retirement that fails before the insert and the fences of
-    the insert funnel refuse by raising."""
+    (`labels.label_for_copy`): a copy that names a namespace is stored in the
+    destination's derived shadow, its label entries first. The heads at the copy's
+    identity under both names are read with sequential consistency and judged again
+    (`copy_outcome.outcome_with`), the owner's run less the rows its caller is not
+    served (`judged_as_served`), and the insert holds the key to the head under the name
+    it is stored in, so two runs at once write one copy. A write replaces only the
+    source's copy: a head under that name that is another memory refuses it as a
+    collision whether or not the caller is served it, as a served one written there
+    since the evaluation does. The copy keeps the id of the source's undecided or
+    rejected copy it replaces when the caller is served that copy, and otherwise takes a
+    new one, so no answer or audit row names a copy the caller is not served. A live
+    version of the source's copy under the other name is superseded, as private work
+    when the caller is not served it (`labels.supersede_unserved`), so the run sends and
+    counts what it does with no such version; a run with no caller supersedes it as its
+    own work. An accepted one, and another memory, either of which the judgement leaves
+    only when the caller is not served it, stay live beside the copy: a proposal retires
+    no fact and no other memory. A label that cannot be stored, or that stores a kind's
+    or a decision's row apart, refuses before the destination is read. A copy stored in
+    the shadow over a deleted head, a head of another id, or a live head under a label
+    that leaves out an entry, a removal or an item of the head's, or with its copy's id
+    from the other name over no head there and wider than every live head of that id at
+    another identity, or than none (`labels.landings_wider`), has its id's links to the
+    turns stored there retired before its insert and again once it was sent. A lock or a
+    pin on a row the copy would replace or supersede answers `refused` with `held`
+    beside that row. The destination's blacklist, a retirement that fails before the
+    insert and the fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written

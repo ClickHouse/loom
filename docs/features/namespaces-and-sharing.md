@@ -980,7 +980,7 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `noop`        | `deferred`         | The rule already holds 25 undecided proposals. A run after some are decided proposes it.     |
 | `noop`        | `stopped_matching` | The destination holds a copy the rule proposed, and the rule no longer selects its source.   |
 | `noop`        | `diverged`         | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
-| `refused`     | `collision`        | Another memory in the destination, or an earlier memory of this preview, holds the same key. |
+| `refused`     | `collision`        | Another memory you read in the destination, or an earlier one of this preview, uses the key. |
 | `refused`     | `removed`          | Someone deleted the copy from the destination, and the source has not changed since.         |
 | `refused`     | `rejected`         | A reviewer rejected this text in the destination.                                            |
 | `refused`     | `pending_review`   | The source memory is itself a proposal, or a rejected one.                                   |
