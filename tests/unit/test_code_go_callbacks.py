@@ -108,7 +108,9 @@ def test_the_error_handler_and_the_function_that_can_fail_follow_the_callback() 
 
 
 @pytest.mark.parametrize("expired", [False, True])
-async def test_the_search_keeps_the_direct_call_when_callback_parsing_expires(expired: bool) -> None:
+async def test_the_search_keeps_the_direct_call_when_callback_parsing_expires(
+    expired: bool,
+) -> None:
     rows = [
         u.model_copy(update={"unit_id": str(i), "via": "both", "score": 1.0 - i / 10})
         for i, u in enumerate(_POOL)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.called_helpers import _SCRIPT
+from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.priors import query_names_file
 from server.code.app.search.receiver_methods import select_receiver
@@ -111,7 +112,7 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
     return select_receiver(ranked, query, duplicates)
 
 
-def place_related(
+async def place_related(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
@@ -129,6 +130,8 @@ def place_related(
     if _OTHER_SUBJECT.search(query):
         return ranked
     selected = _select(ranked, query, duplicates)
+    if ranked[0].path.endswith(".go"):
+        selected = await extend_callback(ranked, selected, duplicates, st.result.budget)
     if not selected:
         return ranked
     for i in selected:

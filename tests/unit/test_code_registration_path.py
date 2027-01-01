@@ -109,7 +109,7 @@ function play(track: Track, opt: Options) {
 
 
 @pytest.fixture
-def search(rows, monkeypatch: pytest.MonkeyPatch):
+async def search(rows, monkeypatch: pytest.MonkeyPatch):
     repo = Mock(spec_set=CodeRepo)
     repo.state_with_clock.return_value = ({"ns": {"git_head": {"value": _HEAD, "version": 1}}}, 1)
     repo.file_rows_for_paths.return_value = {
@@ -153,7 +153,7 @@ def search(rows, monkeypatch: pytest.MonkeyPatch):
         score=0.4,
         body="function mixer() { const m = {}; m.apply = function(quietTracks) {}; return m; }",
     )
-    ranked = place_related(st, [root, other, player, mixer], _QUERY, [])
+    ranked = await place_related(st, [root, other, player, mixer], _QUERY, [])
     assert st.body_group == ("mute", "mixer", "play")
     return repo, st, ranked
 
