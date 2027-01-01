@@ -105,9 +105,12 @@ class SearchSet:
 
 @dataclass(frozen=True, slots=True)
 class HeadsToday:
-    """What the head check judges a key's head today by (`app.past_time.head_verdict`):
-    the second it judges at, and the days of the retention window where neither the
-    namespace nor its org sets one (`app.past_time._window`)."""
+    """What the set judges a key's readable heads today by, as the head check judges
+    them (`app.past_time.head_verdict`): the second it tests the retention window at, and
+    the days of the window where neither the namespace nor its org sets one
+    (`app.past_time._window`). The guards judge at their own instant, after the legs; a
+    head only falls due as time passes, so a second no earlier than theirs keeps every key
+    they count `retention_window`, and may keep one whose head falls due after them."""
 
     now_s: int
     # None where no window applies (the Postgres authority); 0 for none.
@@ -199,7 +202,7 @@ def as_of_set(
     admits pass alone, is kept where the head check answers for it before the label check
     (`app.past_time.judge`, `judge_names`): one of its readable heads today is not a delete
     and lies above every version of its name the condition admits, or the retention window
-    removes one, judged at `today` (`_heads_today`). A namespace without the hidden versions
+    removes one by `today` (`_heads_today`). A namespace without the hidden versions
     ranks that key for its readable version and the guards count it `pending` or
     `retention_window`, so the search counts it as that namespace does, with the same
     candidates. The test reads every head today the condition admits, against the versions
@@ -281,7 +284,7 @@ def as_of_set(
                maxIf(version, {anonymized} AND /*label*/) AS anonymized_read,
                max(sensitivity = 'high' AND /*label*/) AS high_read,
                max(has(tags, 'consolidated') AND /*label*/) AS consolidated_read,
-               maxIf(version, /*label*/) AS held"""
+               maxIf(version, /*label*/) AS newest_read"""
         if among
         else ""
     )
@@ -331,14 +334,15 @@ def _heads_today(
 ) -> tuple[str, str]:
     """The scope's readable heads today, as the head check reads them
     (`app.past_time.head_verdict`), as a join onto the keys of a grouped statement, and the
-    test that one of them answers for a key before the label check, judged at `today`: a
-    live head, one that is no delete, above the readable versions the statement reads
-    under its name, or one the retention window removes (`due`). The statement names those
-    versions' newest `held`, or where `by_name` the newest under the namespace and under
-    its shadow apart (`held_ns`, `held_shadow`), as the check judges each name's head
-    against that name's history. The heads are ClickHouse's under either authority, as the
-    list's gap statement reads them (`past_time.heads_behind`), and the label condition is
-    in their aggregates alone, so no filter of the statement tests a label column."""
+    test that one of them answers for a key before the label check: a live head, one that
+    is no delete, above the readable versions the statement reads under its name, or one
+    the retention window removes by `today.now_s` (`due`). The statement names those
+    versions' newest `newest_read`, or where `by_name` the newest under the namespace and
+    under its shadow apart (`newest_ns`, `newest_shadow`), as the check judges each name's
+    head against that name's history. The heads are ClickHouse's under either authority,
+    as the list's gap statement reads them (`past_time.heads_behind`), and the label
+    condition is in their aggregates alone, so no filter of the statement tests a label
+    column."""
     days, due = "", ""
     if today.window_fallback is not None:
         params["now_s"] = int(today.now_s)
@@ -352,10 +356,10 @@ def _heads_today(
             f"{live.format(f'NOT {_IN_SHADOW}')} AS live_ns,\n"
             f"                   {live.format(_IN_SHADOW)} AS live_shadow"
         )
-        first = "live_ns > held_ns OR live_shadow > held_shadow"
+        first = "live_ns > newest_ns OR live_shadow > newest_shadow"
     else:
         heads = "maxIf(version, tombstoned_at IS NULL AND /*label*/) AS live_head"
-        first = "live_head > held"
+        first = "live_head > newest_read"
     join = f"""
         LEFT ANY JOIN ({days}
             SELECT {_KEY_COLS},
@@ -429,7 +433,9 @@ def _by_name(
     against the versions of that name the request may read, and it carries the head those
     tests pick. A key both statements' tests keep carries the head the first picks."""
     begun = "created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
-    ended = _key_delete(("ns_turns", "ns_held"), ("shadow_turns", "shadow_held"), _DELETE)
+    ended = _key_delete(
+        ("ns_turns_today", "ns_held_today"), ("shadow_turns_today", "shadow_held_today"), _DELETE
+    )
     read_at_bound = f"{_COUNTED} AND {_READ}"
     # A name counts where its newest version is one the request may read, it holds a
     # version the request may read at the bound, and the condition admits a version of it
@@ -449,9 +455,7 @@ def _by_name(
         if world is not None
         else ""
     )
-    read_ended = _key_delete(
-        ("ns_turns_read", "ns_held_read"), ("shadow_turns_read", "shadow_held_read"), _DELETE
-    )
+    read_ended = _key_delete(("ns_turns", "ns_held"), ("shadow_turns", "shadow_held"), _DELETE)
     join, first = _heads_today(today, namespace, params, where, by_name=True)
     # Every head `n_rank` orders is one the request may read, so its `flag(3)` term, that
     # the request may read it, is the same for each.
@@ -466,14 +470,14 @@ def _by_name(
                sumIf(n_counted_rows, {counts}) AS counted_rows,
                anyIf(n_today, NOT {_IN_SHADOW}) AS ns_today,
                anyIf(n_today, {_IN_SHADOW}) AS shadow_today,
-               anyIf(n_turns, NOT {_IN_SHADOW}) AS ns_turns_read,
-               anyIf(n_held, NOT {_IN_SHADOW}) AS ns_held_read,
-               anyIf(n_turns, {_IN_SHADOW}) AS shadow_turns_read,
-               anyIf(n_held, {_IN_SHADOW}) AS shadow_held_read,
-               if(ns_today, ns_turns_read, []) AS ns_turns,
-               ns_today AND ns_held_read AS ns_held,
-               if(shadow_today, shadow_turns_read, []) AS shadow_turns,
-               shadow_today AND shadow_held_read AS shadow_held,
+               anyIf(n_turns, NOT {_IN_SHADOW}) AS ns_turns,
+               anyIf(n_held, NOT {_IN_SHADOW}) AS ns_held,
+               anyIf(n_turns, {_IN_SHADOW}) AS shadow_turns,
+               anyIf(n_held, {_IN_SHADOW}) AS shadow_held,
+               if(ns_today, ns_turns, []) AS ns_turns_today,
+               ns_today AND ns_held AS ns_held_today,
+               if(shadow_today, shadow_turns, []) AS shadow_turns_today,
+               shadow_today AND shadow_held AS shadow_held_today,
                {ended} AS key_delete,
                maxIf(n_ever_high, n_today) AS ever_high,
                maxIf(n_ever_consolidated, n_today) AS ever_consolidated,
@@ -489,8 +493,8 @@ def _by_name(
                    AND NOT max(n_high_read) AND NOT max(n_consolidated_read)
                    AND (maxIf(n_head_differs, {read_counts})
                         OR argMaxIf(n_head_passes, n_rank, {read_counts})) AS readable,
-               maxIf(n_newest_read, NOT {_IN_SHADOW}) AS held_ns,
-               maxIf(n_newest_read, {_IN_SHADOW}) AS held_shadow,
+               maxIf(n_newest_read, NOT {_IN_SHADOW}) AS newest_ns,
+               maxIf(n_newest_read, {_IN_SHADOW}) AS newest_shadow,
                if(named, named_version, read_version) AS head_version,
                if(named, named_sha, read_sha) AS head_sha
             FROM (

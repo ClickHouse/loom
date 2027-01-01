@@ -521,14 +521,14 @@ def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
     before the label check, as in a namespace without the hidden version. The heads and
     the versions it reads are judged by label in their aggregates alone, so no filter of
     the statement tests a label column, and the window is tested only where one may
-    apply, at the second the search judges its candidates at. Fails when the set leaves
-    such a key out whatever its readable head today is, or judges a hidden head today."""
+    apply, at the second the search passes (`HeadsToday`). Fails when the set leaves such
+    a key out whatever its readable head today is, or judges a hidden head today."""
     labelled = _as_of(_LABELLED, window_fallback=window_fallback)
     sql, params = labelled.sql, labelled.params
     heads = sql.split("LEFT ANY JOIN (", 1)[1]
     assert "FROM loom.memory FINAL" in heads
     assert "maxIf(version, tombstoned_at IS NULL AND (" in heads
-    assert "OR live_head > held" in sql and "maxIf(version, (" in sql
+    assert "OR live_head > newest_read" in sql and "maxIf(version, (" in sql
     for gone in ("AS anonymized_read", "AS high_read", "AS consolidated_read"):
         assert gone in sql, gone
     for table in ("FROM loom.memory_versions\n", "FROM loom.memory FINAL\n"):
@@ -559,7 +559,7 @@ def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
     heads = sql.split("LEFT ANY JOIN (", 1)[1]
     assert "FROM loom.memory FINAL" in heads
     assert "AS live_ns" in heads and "AS live_shadow" in heads
-    assert "OR (readable AND (live_ns > held_ns OR live_shadow > held_shadow" in sql
+    assert "OR (readable AND (live_ns > newest_ns OR live_shadow > newest_shadow" in sql
     assert "HAVING named OR readable" in sql
     assert "if(named, named_version, read_version) AS head_version" in sql
     for read in ("n_newest_read", "n_high_read", "n_consolidated_read", "n_anonymized_read"):

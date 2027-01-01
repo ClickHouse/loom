@@ -830,13 +830,13 @@ to test whether one of them decides, and it reads the scope's heads today, one r
 and name, to find the keys the head check answers for. On clickhouse-local with eight
 threads, over 500,000 keys with four versions each, one key in ten under a removal the
 caller lacks and one in twenty with four versions in the shadow too, for a caller who
-reads no shadow it read 2,500,096 rows and 329 MB, held 406 MB and took 238 ms about the
+reads no shadow it read 2,500,096 rows and 329 MB, held 405 MB and took 231 ms about the
 record alone, where a caller with nothing to leave out read 2,000,000 rows and 281 MB,
-held 293 MB and took 154 ms; about a world time it read 329 MB, held 408 MB and took 230
-ms, against 262 MB, 284 MB and 128 ms. For a caller who reads the shadow, whose statement
-reads the version rows twice, it read 4,725,000 rows and 417 MB, held 1,477 MB and took
-1,024 ms about the record alone, and read 417 MB, held 1,478 MB and took 1,032 ms about a
-world time. The statement that reads the rows the history holds no version of runs
+held 283 MB and took 145 ms; about a world time it read 329 MB, held 407 MB and took
+231 ms, against 262 MB, 281 MB and 121 ms. For a caller who reads the shadow, whose
+statement reads the version rows twice, it read 4,725,000 rows and 417 MB, held 1,445 MB
+and took 1,008 ms about the record alone, and read 417 MB, held 1,479 MB and took 1,017 ms
+about a world time. The statement that reads the rows the history holds no version of runs
 after the hits are judged and reads the rows and the version rows of the request's scope
 once: 1,650,896 rows, 48.7 MB and 40.1 MB of memory in 456 ms on a scope of 150,000 keys
 with ten versions each, and 2,750,896 rows, 82.0 MB and 42.8 MB of memory in 625 ms on
