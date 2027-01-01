@@ -1,5 +1,5 @@
 """reflection_distill picks a failed session beside a row some reader is not served as it
-picks one beside none, and asks the proposal's fact guard before the model call.
+picks one beside none, and asks the fact and pin guards of its write before the model call.
 
 The pass runs in no request. Its pick of the failed sessions to contrast leaves out a
 session whose key (`reflection:contrast:<session>`) already holds:
@@ -19,9 +19,11 @@ no principal (`namespace_labels.unattended_loader`), before the pair's reads and
 model call. An accepted fact whose removal entry holds is read there, and the session is
 skipped; one whose entry lapsed for some reader is not, and the session gets its
 reflection, as a session beside any other row some reader is not served does: the
-reflection the pass writes is served alike to every reader. These cases run the pass's own
-statements and the guard's read on clickhouse-local, the guard inside the binding the
-write takes.
+reflection the pass writes is served alike to every reader. It also sends the pin guard's
+read (`conflict_candidates.pinned_key_holders`) in that scope, which finds a pinned row at
+the key even where the scope leaves it out: the write is refused beside such a row
+whatever it says, so the session is skipped too. These cases run the pass's own statements
+and both guards' reads on clickhouse-local, the guards inside the binding the write takes.
 """
 
 from __future__ import annotations
@@ -33,10 +35,16 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels
-from server.core import label_scope
+from server.core import label_scope, pg
+from server.core.datetimes import naive_utc_now
+from server.core.hashing import sha256_value
 from server.core.label_scope import Primitives, Removal
+from server.memory.api.models_crud import MemorySetInput
+from server.memory.app import pin_guard
 from server.memory.app import session_outcomes as so
-from server.memory.store import reads
+from server.memory.app import write as write_mod
+from server.memory.store import pg_memory, reads
+from server.memory.store.rows import build_first_version_row
 from server.settings import settings
 from tests.unit.clickhouse_local import (
     CLICKHOUSE,
@@ -46,7 +54,11 @@ from tests.unit.clickhouse_local import (
     ddl_less_vector_codec,
 )
 
-pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+# The pass's pin guard read runs on clickhouse-local too (off by default in unit).
+pytestmark = [
+    pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed"),
+    pytest.mark.pinned_holders,
+]
 
 ORG, NS, AGENT, USER = "acme", "team", "cc", "u"
 BAD, GOOD = "s-bad", "s-good"
@@ -239,6 +251,9 @@ _LEFT_OUT = {
         _row_at_key(session_id="-", status="duplicate", memory_type="semantic"),
         True,
     ),
+    # What the pass's write stores where its reflection restates an accepted row of another
+    # key: the session's own reflection, that row's duplicate.
+    "own_duplicate_of_an_accepted_row": (_row_at_key(session_id=BAD, status="duplicate"), True),
 }
 
 
@@ -310,3 +325,145 @@ async def test_an_accepted_fact_at_another_sessions_key_leaves_the_failed_sessio
     left = await _pass(monkeypatch, other)
     assert (left["written"], left["counts"], left["model_calls"]) == ([BAD], (1, 1, 0, 0), 1)
     assert not await _guard(other)
+
+
+async def _removals_unread(org: str) -> namespace_labels._Removals:
+    """The org's removals as a failed read leaves them (`namespace_labels._removals`)."""
+    return namespace_labels._Removals(None, unread=True)
+
+
+async def _pin_blocker(monkeypatch: pytest.MonkeyPatch, *rows: str) -> str | None:
+    """The row the pin guard of the pass's write names in its refusal beside `rows`, ''
+    for one it may not read; None where it refuses nothing. The pass's writer
+    (`session_outcomes.write_contrast_reflection`) sends its input, inside the binding it
+    takes, to a `memory.set` that runs the guard's read (`write._key_holder`) and its
+    verdict on that text over no served row (`pin_guard.refusing`), as
+    `write._guard_existing_row` does."""
+    ch: Any = LocalCH(*_SETUP, *rows)
+    named: list[str | None] = []
+
+    async def pin_guarded(input: MemorySetInput, **_: Any) -> None:
+        holder = await write_mod._key_holder(input, input.tags, ch, label=input._label)
+        sha = sha256_value(input.value)
+        blocking = pin_guard.refusing(holder, sha, None, valid_to=input.valid_to)
+        named.append(None if blocking is None else pin_guard.blocker_id(blocking))
+
+    monkeypatch.setattr(write_mod, "handle_memory_set", pin_guarded)
+    await so.write_contrast_reflection(
+        org=ORG,
+        namespace=NS,
+        agent=AGENT,
+        user_id=USER,
+        neg_session=BAD,
+        pos_session=GOOD,
+        lessons=["Run the tests before stopping."],
+        what_failed="Stopped.",
+        confidence=0.9,
+        pair_similarity=0.9,
+    )
+    (blocker,) = named
+    return blocker
+
+
+# Pinned `active` or `conflicted` rows at the key that the scope of no principal leaves out,
+# with whether the org's removals are unread: the pick and the write's fact guard pass each,
+# and the write's pin guard refuses beside each, naming no row.
+_HIDDEN_PINS: dict[str, tuple[dict[str, Any], bool]] = {
+    "pinned_accepted_peer_with_lapsed_removal": (
+        {"session_id": "-", "status": "active", "removed": LAPSED},
+        False,
+    ),
+    "pinned_conflicted_fact_of_another_agent_and_type_with_lapsed_removal": (
+        {
+            "session_id": "-",
+            "status": "conflicted",
+            "agent": "other",
+            "user_id": "-",
+            "memory_type": "semantic",
+            "removed": LAPSED,
+        },
+        False,
+    ),
+    "own_pinned_fact_of_another_type_with_lapsed_removal": (
+        {"session_id": BAD, "status": "active", "memory_type": "semantic", "removed": LAPSED},
+        False,
+    ),
+    "pinned_accepted_peer_with_standing_removal_while_removals_are_unread": (
+        {"session_id": "-", "status": "active", "removed": STANDING},
+        True,
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", sorted(_HIDDEN_PINS))
+async def test_a_session_whose_key_holds_a_pinned_row_the_write_may_not_read_is_skipped_before_the_model_call(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The pick and the write's fact guard, judged as no principal, pass a pinned row that
+    scope leaves out, but the write's pin guard reads it and refuses beside it whatever the
+    reflection says (409 `PINNED_CONFLICT`, naming no row). The pass asks the pin guard's
+    read before the pair's reads, so the session is skipped and counted as beside a fact,
+    with no neighbour read and no model call, and the pass sends the statements it sends
+    for a session beside nothing, less the neighbour read. The same row unpinned refuses
+    nothing, and the session gets its reflection. Fails while the pass sends such a session
+    to the model on every pass, to have its write refused each time."""
+    fields, unread = _HIDDEN_PINS[case]
+    if unread:
+        monkeypatch.setattr(namespace_labels, "_removals", _removals_unread)
+    pinned = _row_at_key(**fields, pinned=1)
+    left = await _pass(monkeypatch, pinned)
+    missing = await _pass(monkeypatch)
+    assert await _pin_blocker(monkeypatch, pinned) == "" and not await _guard(pinned)
+    assert (left["written"], left["counts"], left["model_calls"]) == ([], (1, 0, 0, 1), 0)
+    assert left["statements"] == missing["statements"][:-1]
+    unpinned = _row_at_key(**fields)
+    assert await _pin_blocker(monkeypatch, unpinned) is None
+    assert await _pass(monkeypatch, unpinned) == missing
+
+
+@pytest.mark.asyncio
+async def test_under_the_postgres_authority_the_check_before_the_model_call_reads_the_pinned_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the pin guard's read takes the authority's heads
+    (`pg_memory.pinned_key_heads`), as the write's does: a pinned head at the key whose
+    removal lapsed, which the fact guard's read of the heads does not serve, skips the
+    session before the model call."""
+    head = build_first_version_row(
+        {
+            "org": ORG,
+            "namespace": NS,
+            "agent": "other",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": KEY,
+            "memory_type": "reflection",
+            "value": "{}",
+            "value_json": "{}",
+            "content_sha256": sha256_value("{}"),
+            "actor": "",
+            "source_class": "asserted",
+            "confidence": 1.0,
+            "pinned": 1,
+            "reach_removed": [LAPSED],
+            "memory_id": "00000000-0000-0000-0000-000000000001",
+            "version": 3,
+        },
+        now=naive_utc_now().replace(microsecond=0),
+    )
+    read: list[tuple[str, ...]] = []
+
+    async def pinned_key_heads(org: str, label: Any, keys: Any) -> list[dict[str, Any]]:
+        read.append(tuple(keys))
+        return [head] if head["memory_key"] in keys else []
+
+    async def holds_readable_fact(org: str, namespace: str, key: str) -> bool:
+        return False  # the scope of no principal is served no head whose removal lapsed
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "pinned_key_heads", pinned_key_heads)
+    monkeypatch.setattr(pg_memory, "holds_readable_fact", holds_readable_fact)
+    neg = {"org": ORG, "namespace": NS, "agent": AGENT, "user_id": USER, "session_id": BAD}
+    assert await so._key_holds_fact(None, neg) is True
+    assert read == [(KEY,)]

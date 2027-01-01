@@ -30,6 +30,7 @@ from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory, reads
 from server.memory.store.instructions import RefRow
 from server.memory.store.rows import Identity
+from tests.unit._pg_selected import selected
 from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 
 NUL = "a\x00b"
@@ -40,20 +41,24 @@ _ORG_WIDE = LabelScope(targets=None)
 
 class _PG:
     """Records each statement and answers it with `rows`; with `projects`, each row holds
-    only the columns the statement selects (`c.<name>` or `AS <name>`)."""
+    only the columns the statement selects (`c.<name>` or `AS <name>`); with `selects`,
+    only those of its outer SELECT list, each of which a row must hold (`selected`)."""
 
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.rows = rows or []
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.status = "INSERT 0 0"
         self.projects = False
+        self.selects = False
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, args))
+        if self.selects:
+            return selected(sql, self.rows)
         if not self.projects:
             return self.rows
-        selected = sql.split("FROM", 1)[0]
-        names = set(re.findall(r"\bc\.(\w+)", selected)) | set(re.findall(r"\bAS (\w+)", selected))
+        listed = sql.split("FROM", 1)[0]
+        names = set(re.findall(r"\bc\.(\w+)", listed)) | set(re.findall(r"\bAS (\w+)", listed))
         return [{k: v for k, v in row.items() if k in names} for row in self.rows]
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
@@ -427,11 +432,11 @@ async def test_a_swept_head_is_read_sealed_and_opened_to_what_the_sweep_judges(
     ]
     (record,) = await pg_memory.swept_heads("o", "n", after=None, limit=10)
     sql, _ = fake.only()
-    selected = sql.split(" FROM loom.memory_current c ", 1)[0]
-    assert "::text AS row" in selected and "c.row," not in selected
+    columns = sql.split(" FROM loom.memory_current c ", 1)[0]
+    assert "::text AS row" in columns and "c.row," not in columns
     assert "memory_usage_counters" not in sql and "LATERAL" not in sql
     for field in fields:
-        assert f"'{field}', c.row->'{field}'" in selected, field
+        assert f"'{field}', c.row->'{field}'" in columns, field
     head = pg_memory.open_swept(record)
     assert (head["value"], head["pinned"], head["status"]) == ('"the secret"', 1, row["status"])
     assert {f: head[f] for f in pg_memory.SWEPT_FIELDS} == {
@@ -457,6 +462,9 @@ async def test_the_kept_heads_of_a_shadow_are_one_count(fake: _PG) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("servable", [True, False])
 async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) -> None:
+    """A writer with no head the read serves answers a row with no content; one holding a
+    head the request's label scope leaves out is reported apart, and only by the read
+    that takes that scope."""
     ident = {"namespace": "n", "agent": "a", "user_id": "u", "memory_key": "k"}
     fake.rows = [
         {
@@ -464,22 +472,42 @@ async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) 
             "content": _sealed(value='{"x": 1}'),
             "content_key": CONTENT_KEY,
             "memory_type": "semantic",
+            "hidden": False,
         },
         {
             **ident,
             "content": _sealed(value="plain text"),
             "content_key": CONTENT_KEY,
             "memory_type": None,
+            "hidden": False,
+        },
+        {
+            **ident,
+            "memory_key": "j",
+            "content": None,
+            "content_key": None,
+            "memory_type": None,
+            "hidden": servable,
         },
     ]
-    out = await pg_memory.chunk_heads("o", [("n", "a", "u", "k")], servable=servable)
-    assert out == {("n", "a", "u", "k"): [({"x": 1}, "semantic"), ("plain text", "")]}
+    # Each row holds only the columns the statement selects, as asyncpg returns it.
+    fake.selects = True
+    writers = [("n", "a", "u", "k"), ("n", "a", "u", "j")]
+    out = await pg_memory.chunk_heads("o", writers, servable=servable)
+    apart = {("n", "a", "u", "j")} if servable else set()
+    assert out == ({("n", "a", "u", "k"): [({"x": 1}, "semantic"), ("plain text", "")]}, apart)
     sql, _ = fake.only()
     # Search serves only unexpired heads it may show; the check of a writer reads them all.
     assert ("rejected" in sql) is servable
+    assert ("AND NOT coalesce(" in sql) is servable
+    # Whether a writer holds a head left out: one probe a writer, which stops at the first,
+    # run with the writers apart from their heads.
+    probe = " LIMIT 1) w ON true OFFSET 0) h LEFT JOIN LATERAL ("
+    assert (probe in sql and "coalesce(w.hidden, false) AS hidden" in sql) is servable
+    assert " OFFSET 0) h LEFT JOIN LATERAL (" in sql and "h.hidden FROM (SELECT " in sql
     # Each writer's heads by index, in a probe the planner cannot flatten into a join.
-    assert "CROSS JOIN LATERAL (" in sql and sql.endswith(" OFFSET 0) head")
-    assert await pg_memory.chunk_heads("o", []) == {}
+    assert "LEFT JOIN LATERAL (" in sql and sql.endswith(" OFFSET 0) head ON true")
+    assert await pg_memory.chunk_heads("o", []) == ({}, set())
 
 
 _DUP_ROWS = [
@@ -1592,46 +1620,55 @@ async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(
     names = "namespace agent user_id session_id memory_key memory_type version content_sha256"
     mid = uuid.uuid4()
 
-    def found(doc: tuple[Any, ...], head_version: int) -> dict[str, Any]:
+    def found(doc: tuple[Any, ...], head_version: int, admitted: bool = True) -> dict[str, Any]:
         heads = {"memory_id": mid, "head_version": head_version, "head_sha": head_sha}
-        return {**dict(zip(names.split(), doc, strict=True)), **heads}
+        return {**dict(zip(names.split(), doc, strict=True)), **heads, "admitted": admitted}
 
-    answers = [[found(hashed, 8), found(above, 9), found(bare, 5)], [{"i": 1}]]
+    hidden = ("n", "a", "u", "s", "k3", "", 2, "")
+    answers = [
+        [found(hashed, 8), found(above, 9), found(bare, 5), found(hidden, 4, admitted=False)],
+        [{"i": 1}],
+    ]
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         fake.calls.append((sql, args))
-        return answers.pop(0)
+        # Only the columns the statement selects, as asyncpg returns them.
+        return selected(sql, answers.pop(0))
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    assert await pg_memory.live_versions("o", [hashed, above, bare]) == {hashed, above, bare}
+    docs = [hashed, above, bare, hidden]
+    # A head the label scope leaves out is reported apart, and reads no journal.
+    assert await pg_memory.live_versions("o", docs) == ({hashed, above, bare}, {hidden})
     (heads, heads_args), (journal, journal_args) = fake.calls
     assert heads_args == (
         "o",
-        ["n", "n", "n"],
-        ["a", "a", "a"],
-        ["u", "u", "u"],
-        ["s", "s", "s"],
-        ["k", "k1", "k2"],
-        ["semantic", "", ""],
-        [7, 9, 3],
-        [sha, "", ""],
+        ["n", "n", "n", "n"],
+        ["a", "a", "a", "a"],
+        ["u", "u", "u", "u"],
+        ["s", "s", "s", "s"],
+        ["k", "k1", "k2", "k3"],
+        ["semantic", "", "", ""],
+        [7, 9, 3, 2],
+        [sha, "", "", ""],
         ["n"],
     )
-    # A head the request's label scope leaves out shows no document.
-    assert "AND (c.namespace = ANY($10::text[])) AND" in heads
-    assert "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256)" in heads
+    # Whether the request's label scope admits the head is read whatever the head holds.
+    assert "coalesce((c.namespace = ANY($10::text[])), false) AS admitted" in heads
+    assert "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256), false)" in heads
     assert "memory_journal" not in heads
     # One head a document, by index, in a probe the planner cannot flatten into a join.
     assert "CROSS JOIN LATERAL (SELECT c.memory_id, c.version, c.content_sha256" in heads
-    assert heads.endswith(" LIMIT 1) head WHERE h.version > 0")
+    assert heads.endswith(
+        " LIMIT 1) head WHERE h.version > 0 AND (head.shows OR NOT head.admitted)"
+    )
     # Only the document below its head reads the journal, above its namespace's floor.
     assert journal_args == ("o", ["n"], ["a"], ["u"], ["s"], ["k2"], [mid], [3], [head_sha])
     assert "AND j.version <= w.version" in journal and "memory_journal_floor" in journal
     fake.calls.clear()
     answers[:] = [[found(bare, 5)], []]
-    assert await pg_memory.live_versions("o", [bare]) == set()
+    assert await pg_memory.live_versions("o", [bare]) == (set(), set())
     fake.calls.clear()
-    assert await pg_memory.live_versions("o", []) == set()
+    assert await pg_memory.live_versions("o", []) == (set(), set())
     assert fake.calls == []
 
 

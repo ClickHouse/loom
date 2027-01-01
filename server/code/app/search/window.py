@@ -14,6 +14,7 @@ from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
+from server.code.app.search.registration_path import place_registration
 from server.code.app.search.related_methods import place_related
 from server.code.app.search.state import _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
@@ -205,7 +206,10 @@ async def _focus_window(
             route=st.result.route, path_prefix=st.result.path_prefix, query=query, head=ranked
         ):
             return ranked
-        return place_related(st, ranked, query, duplicates)
+        related = place_related(st, ranked, query, duplicates)
+        if related is ranked:
+            return ranked
+        return await place_registration(repo, org, ns, st, related, query)
     result, work = st.result, st.work
     # Explicit session context only breaks ties in a plain relevance ranking.
     # Never move a picked unit, named definition, history anchor or exact lookup.
