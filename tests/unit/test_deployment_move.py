@@ -3282,7 +3282,7 @@ def _upgraded(
         head = f"-- loom: rebuild-if-empty {table}\nCREATE TABLE loom.{table}\n" if table else ""
         path.write_text(head + "(\n    `k` String\n)\nENGINE = MergeTree\nORDER BY k;\n")
         files.append(path)
-    monkeypatch.setattr(gate, "pending", lambda base, journal="migrations": files, raising=False)
+    monkeypatch.setattr(gate, "pending_files", lambda d: files)
 
     def ch_sql(port: int, query: str) -> str:
         assert port == 8123
@@ -3336,56 +3336,113 @@ def test_an_upgrade_rebuilds_each_table_a_pending_migration_declares_that_holds_
     assert d.ran == [_STRICT, *tool, _STRICT, ("serve",)]
 
 
-def test_the_migrations_pending_from_a_release_are_those_its_tree_lacks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A release's tree lists every file of each journal but this build's two newest."""
-    import subprocess
-
+def _release_stores(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ch: list[str], pg: list[str] | None = None
+) -> Any:
+    """A deployment's stores whose ClickHouse ledger records `ch` and, with `pg`, under the
+    Postgres authority, whose Postgres ledger records `pg`."""
     from scripts.gates import deployment_moves as gate
+
+    def ch_sql(port: int, query: str) -> str:
+        assert (port, query) == (8123, "SELECT filename FROM `loom`._migrations FINAL")
+        return "\n".join(ch)
+
+    class _Ledger:
+        async def fetch(self, sql: str) -> list[dict[str, str]]:
+            assert sql == "SELECT filename FROM loom.pg_migrations"
+            return [{"filename": n} for n in pg or []]
+
+        async def close(self) -> None:
+            pass
+
+    async def connect(dsn: str, *, password: str | None = None) -> _Ledger:
+        assert dsn == "postgres://team"
+        return _Ledger()
+
+    monkeypatch.setattr(gate, "ch_sql", ch_sql)
+    monkeypatch.setattr(move_pg, "connect", connect)
+    env = {"LOOM_CH_PORT": "8123"} | ({"LOOM_PG_DSN": "postgres://team"} if pg is not None else {})
+    return gate.Deployment("team", tmp_path, env)
+
+
+def _journal(here: Path) -> list[str]:
     from server.core.schema.journal import sorted_migrations
 
-    newest: dict[str, list[str]] = {}
-    shipped: dict[str, str] = {}
-    for journal, here in (("migrations", MIGRATIONS_DIR), ("pg_migrations", PG_MIGRATIONS_DIR)):
-        names = [p.name for p in sorted_migrations(here.glob("*.sql"))]
-        newest[journal] = names[-2:]
-        shipped[f"schemas/{journal}/"] = "".join(f"schemas/{journal}/{n}\n" for n in names[:-2])
-    asked: list[list[str]] = []
+    return [p.name for p in sorted_migrations(here.glob("*.sql"))]
 
-    def run(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
-        asked.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, shipped[cmd[-1]], "")
 
-    monkeypatch.setattr(gate.subprocess, "run", run)
-    for journal, files in newest.items():
-        assert [p.name for p in gate.pending("base", journal)] == files
-        assert asked.pop()[-3:] == ["--name-only", "base", f"schemas/{journal}/"]
+def test_the_files_a_store_has_yet_to_apply_are_read_from_its_ledger_as_a_move_reads_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The files its ledger lacks, in the order they run. A baseline is not one of them
+    when the ledger holds the files it replaced, as on stores that ran them before a squash
+    added the baseline: the runner records it without running it, and a move reads the
+    stores as current."""
+    from scripts.gates import deployment_moves as gate
+    from server.core.schema import status
+
+    repo = _journal(MIGRATIONS_DIR)
+    d = _release_stores(monkeypatch, tmp_path, repo[:-2])
+    assert [f.name for f in gate.pending_files(d)] == repo[-2:]
+
+    baselines = status.repo_baselines()
+    assert baselines, "the journal holds a baseline"
+    replaced = [f"{n:03d}_replaced.sql" for n in baselines.values()]
+    d = _release_stores(
+        monkeypatch, tmp_path, [*replaced, *(n for n in repo if n not in baselines)]
+    )
+    assert gate.pending_files(d) == []
+    assert all(s.current for s in gate.standings(d))
+    gate.refused_behind(d, "base", lambda: pytest.fail("ran"), gate.UPGRADE_FIRST, "a move")
+    assert "a move: no refusal expected, base lacks no ClickHouse migration of this build" in (
+        capsys.readouterr().out
+    )
+
+
+def test_the_gate_expects_the_refusals_a_move_and_an_absorb_answer() -> None:
+    from scripts.gates import deployment_moves as gate
+    from server.identity.domain import deployment_versions
+
+    behind = [deployment_versions.Standing("ClickHouse", pending=("999_x.sql",))]
+    assert gate.UPGRADE_FIRST in str(deployment_versions.move_refusal(behind))
+    assert gate.SOURCE_OLDER in str(deployment_versions.source_refusal(behind))
 
 
 def test_a_release_at_this_build_s_version_is_not_refused_a_move_or_an_absorb(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A move and an absorb refuse a deployment a release left only while this build
-    carries a migration the release lacks: of ClickHouse, or of Postgres for a deployment
-    under the Postgres authority. With none, the gate expects no refusal and says so."""
+    """A move and an absorb refuse a deployment a release left only while its stores lack a
+    migration this build carries: of ClickHouse, or of Postgres for a deployment under the
+    Postgres authority. With none, the gate expects no refusal and says so."""
     from scripts.gates import deployment_moves as gate
+    from server.identity.domain import deployment_versions
 
-    lacking: dict[str, list[str]] = {"migrations": [], "pg_migrations": ["212_x.sql"]}
-    monkeypatch.setattr(gate, "pending", lambda base, journal="migrations": lacking[journal])
+    ch, pg = _journal(MIGRATIONS_DIR), _journal(PG_MIGRATIONS_DIR)
 
-    def move() -> None:
-        raise gate.GateFailed("... upgrade the deployment in place first ...")
+    def absorb(d: Any) -> Callable[[], None]:
+        def run() -> None:
+            raise gate.GateFailed(str(deployment_versions.source_refusal(gate.standings(d))))
 
-    gate.refused_behind("base", move, "in place first", "a move of a deployment on base")
-    assert "a move of a deployment on base: not refused" in capsys.readouterr().out
-    gate.refused_behind("base", move, "in place first", "an absorb", postgres=True)
-    assert "✓ an absorb refuses: in place first" in capsys.readouterr().out
-    lacking["migrations"] = ["999_x.sql"]
-    gate.refused_behind("base", move, "in place first", "a move")
-    assert "✓ a move refuses: in place first" in capsys.readouterr().out
+        return run
+
+    current = _release_stores(monkeypatch, tmp_path, ch)
+    gate.refused_behind(current, "base", absorb(current), gate.SOURCE_OLDER, "an absorb")
+    assert "an absorb: no refusal expected, base lacks no ClickHouse migration" in (
+        capsys.readouterr().out
+    )
+    # Only the Postgres ledger lacks a file: a deployment under the Postgres authority is
+    # refused.
+    team = _release_stores(monkeypatch, tmp_path, ch, pg[:-1])
+    gate.refused_behind(team, "base", absorb(team), gate.SOURCE_OLDER, "an absorb")
+    assert f"✓ an absorb refuses: {gate.SOURCE_OLDER}" in capsys.readouterr().out
+    team = _release_stores(monkeypatch, tmp_path, ch, pg)
+    gate.refused_behind(team, "base", absorb(team), gate.SOURCE_OLDER, "an absorb")
+    assert "no refusal expected, base lacks no ClickHouse or Postgres migration" in (
+        capsys.readouterr().out
+    )
+    behind = _release_stores(monkeypatch, tmp_path, ch[:-1])
     with pytest.raises(gate.GateFailed, match="a move ran"):
-        gate.refused_behind("base", lambda: None, "in place first", "a move")
+        gate.refused_behind(behind, "base", lambda: None, gate.UPGRADE_FIRST, "a move")
 
 
 def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(

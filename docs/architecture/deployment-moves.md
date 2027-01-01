@@ -998,8 +998,9 @@ instead of replacing:
   stopped, one org at a time from a team that keeps serving its other org, which then
   refuses the absorbed one, and a third merged in by its address under another org name;
   on ClickHouse and Postgres, a team whose queues drained before it stopped. A team that
-  started on the newest release is refused until it is upgraded in place (on ClickHouse
-  and Postgres, the upgrade of that type). The teams keep their originals in buckets of
+  started on the newest release is upgraded in place first (on ClickHouse and Postgres,
+  the upgrade of that type), and is refused until then while this build carries a
+  migration the release lacks. The teams keep their originals in buckets of
   their own or under prefixes of their own, which they empty once absorbed. Every org
   reads back on the central deployment without a restart, an absorbed one whole with its
   code index and original files, and each source left empty refuses to boot; the first
