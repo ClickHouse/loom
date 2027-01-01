@@ -6,9 +6,12 @@ import re
 from collections import Counter
 from itertools import chain
 
+from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.priors import _noise_path, asks_for_implementation
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
 from server.code.domain.anchor import unnumbered
+from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
@@ -25,6 +28,7 @@ def _body(unit: CodeUnit, name: str) -> bool:
         or unit.granularity != "unit"
         or unit.start_line < 1
         or not 0 < len(unit.body) <= 4096
+        or unit.body.startswith(continuation_prefixes())
         or not unit.body.rstrip().endswith("}")
     ):
         return False
@@ -116,9 +120,14 @@ def select_java_members(
     # A setup can mention both methods and ask about a third, even when
     # the third method did not enter the pool.
     requests = [s for s in re.split(r"(?<=[.?!])\s+", text) if s.endswith("?")]
-    if called_names(" ".join(requests) if requests else text) - {a, b}:
+    request = " ".join(requests) if requests else text
+    if re.search(r"\bconstructors?\b", request, re.I) or called_names(request) - {a, b}:
         return ()
-    # A call qualified by a different receiver need not refer to either outline.
+    # Keep the full qualifier. A package can contain another type with the
+    # same simple name. A different member can be named without parentheses.
+    names, _ = spelled_names(text, _MAX_NAMES + 1)
+    if len(names) > _MAX_NAMES or any(len(path) > 1 and path not in hits for path in names):
+        return ()
     qualified = {
         (receiver, method)
         for receiver, method in re.findall(r"\b(\w+)\s*\.\s*(\w+)\s*\(", text)

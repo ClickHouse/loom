@@ -11,6 +11,7 @@ from server.code.app.search.related_methods import place_related
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
+from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
 _QUERY = "I call weight() on TreeBranch and TreeLeaf. Is the result the same?"
@@ -193,6 +194,16 @@ async def test_the_last_visible_brace_must_close_the_method(close: str) -> None:
     assert await place_related(_state(), rows, _QUERY, []) is rows
 
 
+async def test_a_middle_chunk_can_contain_a_call_inside_a_complete_block() -> None:
+    rows = _rows()
+    body = (
+        f"{continuation_prefix('//')}public int weight() {{\n"
+        "if (item.weight() > 0) {\n    observe();\n}\n"
+    )
+    rows[6] = rows[6].model_copy(update={"body": body, "end_line": 702})
+    assert await place_related(_state(), rows, _QUERY, []) is rows
+
+
 @pytest.mark.parametrize(
     "question",
     [
@@ -208,6 +219,9 @@ async def test_the_last_visible_brace_must_close_the_method(close: str) -> None:
         "What happens after TreeBranch.measure() and TreeLeaf.weight()?",
         "I call weight() on TreeBranch and TreeLeaf. What does root.report() return?",
         "I call weight() on TreeBranch and TreeLeaf. What does new TreeBranch() do?",
+        "I call measure() then weight() on TreeBranch. What does the constructor initialize?",
+        "I call weight() on TreeBranch and TreeLeaf. What does TreeBranch.measure return?",
+        "What does other.TreeBranch.weight() return compared with other.TreeLeaf.weight()?",
         "Is weight() the same in TreeBranch.java and TreeLeaf?",
     ],
 )
