@@ -2098,8 +2098,8 @@ def line_of(gate: str, rung: str) -> Line:
 # --- the rungs ----------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Need:
-    """A capability a rung or a gate needs from the build, and the module that holds it;
-    None for one no build has yet."""
+    """A capability a rung or a gate needs from the build, and the module whose presence
+    marks it; None for one no build has yet."""
 
     label: str
     module: str | None
@@ -2117,11 +2117,14 @@ SHARD_SEARCH = Need("one candidate statement a shard", "server.knowledge.app.con
 TRAINING = Need("IVF lists trained on the shards", "server.knowledge.app.vector_training")
 MASKING = Need("the masking and compaction passes", "server.erasure.app.content_masking")
 BACKUPS = Need("content shards' backup and restore", "server.knowledge.app.content_restore")
-PERMISSION_FEEDS = Need("permission feeds with evidence", None)
-ERASURE_AT_SCALE = Need("erasure at petabyte scale", None)
-CUTOVER_COPY = Need("the content tier's migration copy", None)
+PERMISSION_FEEDS = Need("permission feeds with evidence", "server.knowledge.app.permission_feeds")
+# The compaction pass belongs to MASKING, so org deletion on content shards marks this one.
+ERASURE_AT_SCALE = Need("erasure at petabyte scale", "server.erasure.app.org_delete_content")
+CUTOVER_COPY = Need("the content tier's migration copy", "server.knowledge.app.content_cutover")
+# No op routes a search to the content shards yet; the change that routes them names its
+# module here.
 CUTOVER = Need("the content tier serving searches", None)
-MOVES = Need("dedicated shards and namespace moves", None)
+MOVES = Need("dedicated shards and namespace moves", "server.knowledge.app.content_move")
 
 
 @dataclass(frozen=True)
