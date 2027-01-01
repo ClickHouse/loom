@@ -359,6 +359,29 @@ def _runtime_request(prefix: str, text: str) -> str:
         text = re.sub(
             r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
         )
+    # A parameter named path or test supplies an input. Keep prose, argument
+    # values and any second request for evidence available to the lookup checks.
+    text = re.sub(
+        r"\b\w+\([^()\n]{1,512}\)",
+        lambda call: re.sub(r"(?<=[(,])\s*\w+\s*=(?!=)", "option=", call[0]),
+        text,
+    )
+    text = re.sub(
+        r"\b(reach(?:es)?|to) (?:my|our) caller\b(?! of\b)", r"\1 the caller", text, flags=re.I
+    )
+    text = re.sub(
+        r"\b((?:before|after|when|until) (?:I|we)) release (?=(?:a|the|my|our) \w+)",
+        r"\1 unlock ",
+        text,
+        flags=re.I,
+    )
+    if not _ASSERTION.search(text):
+        text = re.sub(
+            r"\b(?:in|for|after) (?:(?:each|either) test|both tests)\s*\?$",
+            "in each run?",
+            text,
+            flags=re.I,
+        )
     # Keep the qualifier in "the waiting caller receives". It can name a test.
     return re.sub(
         r"\b((?:a|the) [\w-]+ )caller(?= (?:gets?|receives?|sees?|observes?)\b)",
