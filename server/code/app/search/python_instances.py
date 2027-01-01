@@ -31,8 +31,11 @@ def _example(query: str, owner: str) -> tuple[str, list[ast.Call]] | None:
     if len(parts) % 2 == 0 or not 3 <= len(parts) <= 17 or not query.endswith("?"):
         return None
     prose = "value".join(parts[::2])
+    # Whitespace has been normalized. A comment can hide a later write
+    # that originally began on a new line.
     if (
         not asks_for_implementation(prose)
+        or any("#" in part for part in parts[1::2])
         or re.search(r"""[='"]\s*`|`\s*['"]|\b(?:setattr|delattr)\b""", query)
         or not (
             asks_for_behavior_source(prose)
@@ -50,6 +53,7 @@ def _example(query: str, owner: str) -> tuple[str, list[ast.Call]] | None:
     instances: set[str] = set()
     calls: list[ast.Call] = []
     names: set[str] = set()
+    separate: set[str] = set()
     for stmt in tree.body:
         match stmt:
             case ast.Assign(targets=[ast.Name(id=target)], value=value):
@@ -62,6 +66,13 @@ def _example(query: str, owner: str) -> tuple[str, list[ast.Call]] | None:
         # Only the receiver and its constructor may be calls in this expression.
         nested = [n for n in ast.walk(value) if isinstance(n, ast.Call)]
         if not nested:
+            # A standalone name can be the target of a replacement described
+            # in the surrounding prose, outside the code span.
+            for node in ast.walk(value):
+                if isinstance(node, ast.Name):
+                    separate.add(node.id)
+                elif isinstance(node, ast.Attribute):
+                    separate.add(node.attr)
             continue
         if isinstance(value, ast.Compare):
             value = value.left
@@ -78,7 +89,11 @@ def _example(query: str, owner: str) -> tuple[str, list[ast.Call]] | None:
             return None
         names.add(value.func.attr)
         calls.append(value)
-    if len(names) != 1 or any(re.search(rf"\b{name}\b", prose) for name in instances):
+    if (
+        len(names) != 1
+        or separate & (names | instances | {owner})
+        or any(re.search(rf"\b{name}\b", prose) for name in instances)
+    ):
         return None
     return names.pop(), calls
 
