@@ -527,7 +527,7 @@ def _index(
         doc_key=doc_key,
         content_version=cv,
         group_index=index,
-        found=found,
+        segments=found,
         contexts=contexts,
     )
     out.rows["postings"] += [p._asdict() for p in postings]

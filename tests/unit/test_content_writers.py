@@ -487,7 +487,7 @@ def test_a_batch_that_did_not_land_is_withdrawn_only_for_versions_with_no_head()
 
 
 def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
-    found = cp.postings(
+    postings, _ = cp.posting_rows(
         org_id=7,
         ns_id=NS_ID,
         doc_key=KEY,
@@ -495,7 +495,7 @@ def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
         group_index=0,
         chunks=[cp.Chunk(0, "alpha beta alpha")],
     )
-    [row] = cb.chunk_terms(KEY, found)
+    [row] = cb.chunk_terms(KEY, postings)
     assert row["doc_key"] == KEY and row["chunk_length"] == 3
     counts = dict(zip(row["terms"], row["tfs"], strict=True))
     assert counts == {cp.term_id("alpha") & 0xFFFFFFFF: 2, cp.term_id("beta") & 0xFFFFFFFF: 1}
@@ -504,7 +504,7 @@ def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
 def test_a_versions_segments_give_its_postings_and_pairs_with_their_passages() -> None:
     """The writer's and the cutover's rows of a version: each chunk's text is its window's,
     and a hidden chunk takes its segment's passage, not the 0 of a mark built without one."""
-    found = [
+    segments = [
         Segment(chunk=0, chunk_count=2, window_start=0, window_end=11, text="alpha beta "),
         Segment(
             chunk=1,
@@ -517,13 +517,13 @@ def test_a_versions_segments_give_its_postings_and_pairs_with_their_passages() -
             hidden_passage=77,
         ),
     ]
-    words, pairs = cb.postings_and_pairs(
+    postings, pairs = cb.postings_and_pairs(
         org_id=1,
         ns_id=2,
         doc_key=KEY,
         content_version=3,
         group_index=4,
-        found=found,
+        segments=segments,
         contexts=["ctx", ""],
     )
     assert {(p.term, p.chunk, p.group_index, p.hidden, p.hidden_passage) for p in pairs} == {
@@ -531,15 +531,16 @@ def test_a_versions_segments_give_its_postings_and_pairs_with_their_passages() -
         (cp.term_id("alpha beta"), 0, 4, 0, 0),
         (cp.term_id("gamma delta"), 1, 4, 1, 77),
     }
-    # The postings are the words' of the same chunks, with the same passages.
+    # Both are the rows of the same chunks, with the segments' passages.
     chunks = [
         cp.Chunk(0, "alpha beta ", "ctx"),
         cp.Chunk(1, "gamma delta", mark=ChunkMark("screen", hidden=1)),
     ]
-    alone = cp.postings(
+    alone, paired = cp.posting_rows(
         org_id=1, ns_id=2, doc_key=KEY, content_version=3, group_index=4, chunks=chunks
     )
-    assert words == [p._replace(hidden_passage=77 if p.chunk else 0) for p in alone]
+    assert postings == [p._replace(hidden_passage=77 if p.chunk else 0) for p in alone]
+    assert pairs == [p._replace(hidden_passage=77 if p.chunk else 0) for p in paired]
 
 
 # -- the batch, on fakes ---------------------------------------------------------------------

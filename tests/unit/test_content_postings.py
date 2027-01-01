@@ -59,10 +59,16 @@ TEXTS = [
 ]
 
 
-def _rows(chunks: list[Chunk], *, group_index: int = 0) -> list[postings.Posting]:
-    return postings.postings(
+def _both(
+    chunks: list[Chunk], *, group_index: int = 0
+) -> tuple[list[postings.Posting], list[postings.Posting]]:
+    return postings.posting_rows(
         org_id=1, ns_id=2, doc_key=KEY, content_version=3, group_index=group_index, chunks=chunks
     )
+
+
+def _rows(chunks: list[Chunk], *, group_index: int = 0) -> list[postings.Posting]:
+    return _both(chunks, group_index=group_index)[0]
 
 
 def _terms(rows: list[postings.Posting]) -> list[postings.Posting]:
@@ -197,9 +203,7 @@ def test_a_postings_level_comes_from_its_own_chunk_alone() -> None:
 
 
 def _pairs(chunks: list[Chunk], *, group_index: int = 0) -> list[postings.Posting]:
-    return postings.pairs(
-        org_id=1, ns_id=2, doc_key=KEY, content_version=3, group_index=group_index, chunks=chunks
-    )
+    return _both(chunks, group_index=group_index)[1]
 
 
 def _paired(rows: list[postings.Posting]) -> dict[int, tuple[int, int, int]]:

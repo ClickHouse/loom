@@ -246,7 +246,7 @@ def test_probe_records_stop_where_the_mean_recall_reaches_the_reach() -> None:
 
 def test_term_counts_and_weights_are_the_writers_postings() -> None:
     doc = corpus.document(SPEC, 5)
-    rows = content_postings.postings(
+    rows, _ = content_postings.posting_rows(
         org_id=1,
         ns_id=2,
         doc_key=bytes(16),

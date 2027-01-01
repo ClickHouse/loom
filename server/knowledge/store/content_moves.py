@@ -801,8 +801,8 @@ def _range(
 
 
 # A range's copy inserts every source row: by default a replacing table's insert keeps one
-# row a key, and the range's check (`check_sql`) then finds the source's other rows of that
-# key missing however often the range is copied again.
+# row a key, so each copy of the range adds one more of a key's rows, and a range holding
+# more than `content_move_check_attempts` + 1 rows of one key never passes its check.
 _EVERY_ROW: Final = {"optimize_on_insert": 0}
 
 

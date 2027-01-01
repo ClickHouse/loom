@@ -97,8 +97,9 @@ def test_a_ranges_copy_inserts_the_rows_the_target_lacks_in_the_same_range() -> 
 
 
 async def test_a_ranges_copy_keeps_every_row_of_a_key() -> None:
-    """A replacing table's insert keeps one row a key unless told not to: the range's check
-    would then find the others missing however often the range was copied again."""
+    """A replacing table's insert keeps one row a key unless told not to: each copy of a
+    range would then add one more of a key's rows, and a range holding more than the check's
+    attempts + 1 rows of one key would never pass."""
     seen: list[Any] = []
 
     class Client:

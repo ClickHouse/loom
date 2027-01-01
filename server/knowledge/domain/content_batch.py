@@ -31,9 +31,8 @@ from uuid import UUID
 
 from server.core.vectors.prefix import CONTENT_DIMS, parse_prefix_label
 from server.erasure.domain import scopes
-from server.knowledge.domain import content_postings
 from server.knowledge.domain.access_groups import GROUP_ZERO, Group, Member
-from server.knowledge.domain.content_postings import CORPUS_TERM, Posting
+from server.knowledge.domain.content_postings import CORPUS_TERM, Chunk, Posting, posting_rows
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
@@ -109,7 +108,7 @@ class Op(StrEnum):
     WRITE = "write"  # a new content version, live; the one it replaces superseded
     METADATA = "metadata"  # a new head row for the same content version
     DELETE = "delete"  # `deleted`, which a restore undoes
-    RESTORE = "restore"  # `live` again, with its postings and term counts
+    RESTORE = "restore"  # `live` again, with its postings, pairs and term counts
     TAKE_BACK = "take_back"  # a writer's take-back of its own version, `taken_back`
     ERASE = "erase"  # an erasure step's `erased` head, deletion evidence
     SCRUB = "scrub"  # an erasure step's head row naming no erased person, its state kept
@@ -603,34 +602,33 @@ def postings_and_pairs(
     doc_key: bytes,
     content_version: int,
     group_index: int,
-    found: Sequence[Segment],
+    segments: Sequence[Segment],
     contexts: Sequence[str],
 ) -> tuple[list[Posting], list[Posting]]:
-    """The postings and the pairs (`content_postings`) of a version from its segments, in
-    chunk order, and their contexts, as a write, a restore and the cutover copy index it: a
-    chunk's text is its window's, and its hidden mark and passage are its segment's."""
+    """The postings and the pairs (`content_postings.posting_rows`) of a version from its
+    segments, in chunk order, and their contexts, as a write, a restore and the cutover copy
+    index it: a chunk's text is its window's, and its hidden mark and passage are its
+    segment's."""
     chunks = [
-        content_postings.Chunk(
+        Chunk(
             s.chunk,
-            window_text(found, i),
+            window_text(segments, i),
             contexts[i],
             ChunkMark(reason=s.hidden_reason, hidden=s.hidden),
         )
-        for i, s in enumerate(found)
+        for i, s in enumerate(segments)
     ]
-    version: dict[str, Any] = {
-        "org_id": org_id,
-        "ns_id": ns_id,
-        "doc_key": doc_key,
-        "content_version": content_version,
-        "group_index": group_index,
-        "chunks": chunks,
-    }
-    words = content_postings.postings(**version)
-    pairs = content_postings.pairs(**version)
-    passages = {s.chunk: s.hidden_passage for s in found}
+    postings, pairs = posting_rows(
+        org_id=org_id,
+        ns_id=ns_id,
+        doc_key=doc_key,
+        content_version=content_version,
+        group_index=group_index,
+        chunks=chunks,
+    )
+    passages = {s.chunk: s.hidden_passage for s in segments}
     return (
-        [p._replace(hidden_passage=passages[p.chunk]) for p in words],
+        [p._replace(hidden_passage=passages[p.chunk]) for p in postings],
         [p._replace(hidden_passage=passages[p.chunk]) for p in pairs],
     )
 

@@ -407,6 +407,41 @@ async def test_a_write_between_the_postings_ranges_copies_reaches_the_target(
         assert (await _current(target, after, uri)).state == "live"
 
 
+async def test_a_range_with_more_rows_of_a_key_than_the_checks_attempts_copies_them_all(
+    shards: Shards, backed_up: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each batch inserts its group's `access_groups` row again under one key. With no merge
+    on either shard, one range holds three of them, more than the check's one attempt + 1:
+    the range's first copy takes them all, where a copy that kept one a key never passed."""
+    org = unique_org("cm-key")
+    source, target = shards.pooled
+    entry = await directory_cases.place(org, "docs", source)
+    monkeypatch.setattr(settings, "content_move_check_attempts", 1)
+    monkeypatch.setattr(settings, "content_move_range_seconds", 86_400)
+    params = {"org_id": entry.org_id, "ns_id": entry.ns_id}
+    clients = [await content_directory.writer_client(s) for s in (source, target)]
+    for c in clients:
+        await c.execute("SYSTEM STOP MERGES access_groups")
+    try:
+        # A document a batch, all in one writer bucket: the key holds the bucket.
+        for i, uri in enumerate(_in_bucket(0, entry.writer_buckets, "key", 3)):
+            assert await cw.submit(entry, [_write(entry, uri, f"notes {i}")]) == [None]
+        held = await clients[0].query_all(f"SELECT * FROM access_groups WHERE {_NS}", params)
+        assert len(held) == 3
+        assert len({(r["access_group"], r["bucket"]) for r in held}) == 1
+        spans = await content_moves.spans(
+            clients[0], "access_groups", entry.org_id, entry.ns_id, 86_400, None, None
+        )
+        assert len(spans) == 1
+        report = await content_move.move(org, "docs", target)
+        assert report.step == "dropping"
+        moved = await clients[1].query_all(f"SELECT * FROM access_groups WHERE {_NS}", params)
+        assert sorted(moved, key=repr) == sorted(held, key=repr)
+    finally:
+        for c in clients:
+            await c.execute("SYSTEM START MERGES access_groups")
+
+
 @pytest.mark.parametrize("split", [False, True])
 async def test_a_move_reads_a_source_on_another_service_through_remote(
     shards: Shards, backed_up: None, split: bool

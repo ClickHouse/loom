@@ -513,7 +513,7 @@ start with those bytes (`content_postings.full_keys`), and a range of posting ke
 range of full keys between them.
 
 `pair_postings` holds a chunk's kept-term pairs, with the columns and key of `postings`
-(`content_postings.pairs`). A pair is two terms next to each other in the chunk's words,
+(`content_postings.posting_rows`). A pair is two adjacent terms in the chunk's words,
 context then text, once the words that are no term are dropped: "the season of america"
 pairs "the season" and "season america". Its id is the term id of the two terms joined by
 one space, which no word holds, so no pair's id is a word's. A pair row is one distinct pair

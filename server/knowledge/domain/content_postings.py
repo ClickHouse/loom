@@ -146,7 +146,7 @@ class TermCount(NamedTuple):
     postings: int
 
 
-def postings(
+def posting_rows(
     *,
     org_id: int,
     ns_id: int,
@@ -154,59 +154,35 @@ def postings(
     content_version: int,
     group_index: int,
     chunks: Iterable[Chunk],
-) -> list[Posting]:
-    """The postings of one version's chunks under its access group's index, the version's
-    16-byte `doc_key` cut to its posting key: a posting a distinct term, and a `CORPUS_TERM`
-    posting, at level 0 with a count of 0, for each chunk that has a term. A chunk that
-    holds a held value's placeholder writes none, as the cell never embeds or indexes it,
-    and so does one with no text."""
-    version = (org_id, ns_id, doc_key8(doc_key), content_version, group_index)
-    return _rows(version, chunks, paired=False)
+) -> tuple[list[Posting], list[Posting]]:
+    """The `postings` and the `pair_postings` rows of one version's chunks under its access
+    group's index, the version's 16-byte `doc_key` cut to its posting key.
 
-
-def pairs(
-    *,
-    org_id: int,
-    ns_id: int,
-    doc_key: bytes,
-    content_version: int,
-    group_index: int,
-    chunks: Iterable[Chunk],
-) -> list[Posting]:
-    """The `pair_postings` rows of one version's chunks, from the chunks and words
-    `postings` takes: a row a distinct pair of adjacent terms, context then text, with the
-    words that are no term dropped first. A pair's id is the `term_id` of its two terms
-    joined by one space, which no word holds, so no pair's id is a word's; its count, level
-    and chunk length are as a term's. No corpus row."""
-    version = (org_id, ns_id, doc_key8(doc_key), content_version, group_index)
-    return _rows(version, chunks, paired=True)
-
-
-def _rows(
-    version: tuple[int, int, int, int, int], chunks: Iterable[Chunk], *, paired: bool
-) -> list[Posting]:
-    """The postings or, `paired`, the pairs of the chunks of `version`, its (org_id, ns_id,
-    doc_key8, content_version, group_index)."""
-    org_id, ns_id, key, content_version, group_index = version
-    rows: list[Posting] = []
+    A posting is a distinct term, and each chunk that has a term also has a `CORPUS_TERM`
+    posting, at level 0 with a count of 0. A pair row is a distinct pair of adjacent terms,
+    context then text, with the words that are no term dropped first; its id is the
+    `term_id` of its two terms joined by one space, which no word holds, so no pair's id is
+    a word's, and no corpus row goes with it. A row's level comes from its count in the
+    chunk and the chunk's length. A chunk that holds a held value's placeholder writes
+    neither, as the cell never embeds or indexes it, and so does one with no text."""
+    key = doc_key8(doc_key)
+    postings: list[Posting] = []
+    pairs: list[Posting] = []
     for c in chunks:
         if c.mark.reason == HELD or not c.content:
             continue
-        found = [*words(c.context), *words(c.content)]
-        length = len(found)
-        kept = [w for w in found if is_term(w)]
-        tokens = [f"{a} {b}" for a, b in itertools.pairwise(kept)] if paired else kept
-        counts = Counter(tokens)
-        if not counts:
+        every = [*words(c.context), *words(c.content)]
+        terms = [w for w in every if is_term(w)]
+        if not terms:
             continue
+        length = len(every)
         hidden, passage = int(c.mark.hidden), passage_id(c.mark.passage)
-        terms = [] if paired else [(CORPUS_TERM, 0, 0)]
-        terms += [
-            (term_id(token), level(n, length), min(n, _TERM_COUNT_MAX))
-            for token, n in counts.items()
-        ]
-        for term, lv, count in terms:
-            rows.append(
+        adjacent = [f"{a} {b}" for a, b in itertools.pairwise(terms)]
+        for out, counted in (
+            (postings, [(CORPUS_TERM, 0, 0), *_counted(terms, length)]),
+            (pairs, _counted(adjacent, length)),
+        ):
+            out.extend(
                 Posting(
                     org_id,
                     ns_id,
@@ -221,8 +197,18 @@ def _rows(
                     hidden,
                     passage,
                 )
+                for term, lv, count in counted
             )
-    return rows
+    return postings, pairs
+
+
+def _counted(tokens: list[str], length: int) -> list[tuple[int, int, int]]:
+    """Each distinct token of a chunk of `length` words as its id, its level and its count,
+    capped at the column's largest."""
+    return [
+        (term_id(token), level(n, length), min(n, _TERM_COUNT_MAX))
+        for token, n in Counter(tokens).items()
+    ]
 
 
 def term_counts(rows: Iterable[Posting], *, chunk_sign: int, posting_sign: int) -> list[TermCount]:
@@ -583,10 +569,9 @@ __all__ = [
     "key_slices",
     "level",
     "merged",
-    "pairs",
     "passage_id",
     "plan",
-    "postings",
+    "posting_rows",
     "recount_steps",
     "summed",
     "term_counts",
