@@ -36221,7 +36221,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mcp_worker_setup_link.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1347. **A tombstone a labelled write left under the namespace is judged by the row it
+1367. **A tombstone a labelled write left under the namespace is judged by the row it
       moved into the derived shadow** (no migration, no setting, no wire field; no
       stored row changes shape; `documents.label_hidden` with `deleted_heads`). On N the
       reads of a namespace that answer from a deleted head (a `document` rule's address,
