@@ -36811,7 +36811,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_restore_local_ch.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1369. **A read that keeps deleted documents judges a moved tombstone by the row in the
+1385. **A read that keeps deleted documents judges a moved tombstone by the row in the
       derived shadow** (no migration, no setting, no wire field; no stored row changes
       shape; `source_claims.served_document`, `served_heads`,
       `documents.list_with_chunk_counts`, `directory_entries`, `admitted_at`). On N,
