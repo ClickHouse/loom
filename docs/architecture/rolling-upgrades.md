@@ -37075,6 +37075,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_key_holders.py` check N's side, and the `integration-postgres` job
       runs N's statements (`tests/integration/test_pg_delivery_barrier.py`); the
       mixed-version gate does not check this rule.
+1393. **A person preview counts the decisions it does not list in `decisions_more`** (no
+      migration, no stored form; wire change): N's `erasure.speaker_preview` lists a
+      decision in `decisions_quoting` or `decisions_naming` where the caller's label scope
+      admits its row, answers `decisions_more` in each namespace block, the decisions that
+      quote or name the person in namespaces the caller administers that the block does
+      not list (those past the 500 of a list, and those whose row the caller's label scope
+      leaves out), and sets `truncated` when a block counts any. N-1 answers no
+      `decisions_more`, and N's CLI, dashboard and SDKs read its absence as none. A
+      `preview_derived` row N writes for a decision its caller's label scope leaves out
+      carries the state `hidden`, which N-1 writes for a derived row; neither build reads
+      the state of a decision's row, so the record either build wrote is read by the other
+      as its own. Nothing else is stored, and a rollback needs no step.
+      `tests/unit/test_speaker_preview.py` and `tests/unit/test_cli_erasure.py` check N's
+      side; the mixed-version gate does not check this rule
+      ([speaker erasure](speaker-erasure.md#who-may-preview)).
 
 ## What checks them
 
