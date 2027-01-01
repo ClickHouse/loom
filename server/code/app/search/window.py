@@ -17,6 +17,7 @@ from server.code.app.search.command_reference import place_command_reference
 from server.code.app.search.factory_export import binds_factory
 from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.go_effect import place_go_effect
+from server.code.app.search.go_registrations import place_go_registrations
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
@@ -341,6 +342,10 @@ async def _focus_window(
             ),
         )
         if related is ranked:
+            if ranked and ranked[0].path.endswith(".go"):
+                choices = await place_go_registrations(repo, org, ns, st, ranked, query, duplicates)
+                if choices is not ranked:
+                    return choices
             calls = await place_ranked_calls(repo, org, ns, st, ranked, query, duplicates)
             return place_command_reference(st, calls, query) if calls is original else calls
         if related[0].path.endswith(".go"):
