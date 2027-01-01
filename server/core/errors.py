@@ -3230,6 +3230,16 @@ class ErasureUnfinished(BackendUnavailableError):
         self.whole_namespace = whole_namespace
 
 
+class NamespaceRestoring(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE` with `reason: "namespace_restoring"` and a 30 s wait: a
+    content namespace is being restored. Retry once the restore ends."""
+
+    def __init__(
+        self, message: str = "this namespace is being restored: retry once the restore ends"
+    ) -> None:
+        super().__init__(message, reason="namespace_restoring", retry_after_s=30)
+
+
 class GovernanceOutboxUnavailable(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE` with `reason: "governance_outbox_unavailable"`: a removal's
     governance record could not be written before the removal, so nothing was removed.

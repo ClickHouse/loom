@@ -1967,11 +1967,12 @@ each namespace of the scope that has a directory row, its shadow and mirrors amo
 
 The old id's rows, sealed and unsealed, stay under its `dropping` row until the masking pass
 drops them ([the masking pass](#the-masking-pass)), and so do its lease rows. A namespace
-being moved or restored fails the step, which runs again; a restore's refusal does not
-count the erasure's attempt. The step marks itself in the ledger row in the transaction that
+being moved or restored fails the step, which runs again; a restore's refusal does not count
+the erasure's attempt. The step marks itself in the ledger row in the transaction that
 deletes the last namespace's keys, or alone when no namespace of the scope is on a shard, so
 a Postgres restore that keeps the mark keeps every namespace's drop, and its replay runs the
 step again only for an erasure whose mark the restore lost.
+
 Under an active hold the namespace step keeps the namespace's `ns_id` in place of steps 3
 and 4: its directory row turns `dropping`, so reads leave it out and writes answer
 `ERASURE_RUNNING`; the step re-wraps under the holds' keys what they keep, deletes the
@@ -2951,11 +2952,12 @@ Each namespace, under its writer leases:
   bytes read the backup's, and their bytes written in the hour and the day's spend count
   only the rows the backup and the new shard hold.
 - A user erasure that ran after a batch of unknown outcome may have found none of its heads.
-  For each such bucket the run reads the org's user erasures that are not failed and did not
-  complete more than an hour before the batch was logged, the margin of the writer's clock
-  against the service's, and writes over the batch's versions what the erasure's step would
-  have: an `erased` head for a version whose head is an erased user's, and `<erased>` in
-  each person column that names an erased user.
+  For each such bucket the run reads the org's user erasures that did not complete or fail
+  more than an hour before the batch was logged, the margin of the writer's clock against
+  the service's, and writes over the batch's versions what the erasure's step would have: an
+  `erased` head for a version whose head is an erased user's, and `<erased>` in each person
+  column that names an erased user. A failed erasure counts: a step it completed does not
+  run again when it resumes.
 - Each bucket gets a `writer_epochs` row above every epoch the shard holds of the namespace
   and every replayed head's, and the heads the run writes for user erasures go in that
   epoch, so the next holder's heads outrank every replayed one.

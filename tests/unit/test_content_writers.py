@@ -47,6 +47,7 @@ from server.core.errors import (
     BackendUnavailableError,
     ErasureRunningError,
     LoomServerError,
+    NamespaceRestoring,
     OverloadedError,
 )
 from server.core.vectors.prefix import CONTENT_DIMS
@@ -3867,7 +3868,7 @@ async def test_an_unexpected_failure_before_the_batch_log_on_the_holder_answers_
     [
         (None, writer_client.NamespaceMoved),
         (ErasureRunningError("this namespace is being deleted"), ErasureRunningError),
-        (content_directory.NamespaceRestoring(), content_directory.NamespaceRestoring),
+        (NamespaceRestoring(), NamespaceRestoring),
     ],
     ids=["moved", "dropping", "restoring"],
 )

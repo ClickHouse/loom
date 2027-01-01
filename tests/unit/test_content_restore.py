@@ -1,16 +1,17 @@
 """A content shard's restore (server/knowledge/app/content_restore.py,
 server/knowledge/store/content_restores.py) without stores: the replay's pages and its order
 across writer buckets, the flip it reads from once a move was set back after the backup, the
-erasures a batch of unknown outcome is read against, the queue rows the drain has nothing to
-send for, deleted a page at a time, the leases of buckets a change of count added, the name
-a refusal gives a namespace a move or a drop runs on, the target a whole shard's run
-restores into and what it drops there, the moves onto the lost shard whose drop was claimed
-it points at the new one, the lost shard's database it drops, told from every serving
-shard's by its UUID, clears of this cell's rows where another cell's namespaces serve from
-it, or keeps whole where its `placement` does not read, a run on a replaced shard that does
-that step again, a per-org run's scratch database, the tables it leaves and the namespaces
-it hands the org lists, its refusal of an org with no namespace on the shard, the backups a
-run refuses, what the runs mean for the backups, and a restore whose status row is gone.
+erasures a batch of unknown outcome is read against, failed ones among them, the ledger read
+on clickhouse-local, the queue rows the drain has nothing to send for, deleted a page at a
+time, the leases of buckets a change of count added, the name a refusal gives a namespace a
+move or a drop runs on, the target a whole shard's run restores into and what it drops
+there, the moves onto the lost shard whose drop was claimed it points at the new one, the
+lost shard's database it drops, told from every serving shard's by its UUID, clears of this
+cell's rows where another cell's namespaces serve from it, or keeps whole where its
+`placement` does not read, a run on a replaced shard that does that step again, a per-org
+run's scratch database, the tables it leaves and the namespaces it hands the org lists, its
+refusal of an org with no namespace on the shard, the backups a run refuses, what the runs
+mean for the backups, and a restore whose status row is gone.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_restores as store
 from server.knowledge.store.batch_logs import Log
 from server.settings import settings
+from tests.unit import clickhouse_local
 
 AT = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SECOND = timedelta(seconds=1)
@@ -335,6 +337,37 @@ async def test_a_batch_of_unknown_outcome_is_read_against_erasures_from_a_margin
     assert (ended["state"], ended["head_version"]) == ("erased", cb.head_version(3, 0))
     # The erased head counts as a row, not as a batch.
     assert out.rows == 5 and out.batches == 4
+
+
+# The ledger read itself, kept before the `replayed` fixture replaces it.
+_ERASURES_SINCE = store.erasures_since
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_batch_of_unknown_outcome_ends_under_a_failed_erasure_that_ran_its_content_step(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bob's erasure ran its content step before his batch landed and then failed: resumed,
+    it skips that step, so only the restore ends his version. An erasure that failed or
+    completed more than the margin before the batch was logged is not read. Fails when the
+    read leaves out failed erasures."""
+    ledger = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("erasure_requests"),
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, status, "
+        "steps_completed, completed_at, version) VALUES "
+        "(generateUUIDv4(), 'acme', 'user_id', 'bob', 'failed', "
+        "['content_shards.erase_by_user'], '2026-06-01 12:00:10', 1), "
+        "(generateUUIDv4(), 'acme', 'user_id', 'cy', 'failed', [], '2026-06-01 10:00:00', 1), "
+        "(generateUUIDv4(), 'acme', 'user_id', 'dee', 'completed', "
+        "['content_shards.erase_by_user'], '2026-06-01 10:00:00', 1)",
+    )
+    monkeypatch.setattr(store, "erasures_since", _ERASURES_SINCE)
+    monkeypatch.setattr(ch, "get_client", lambda: ledger)
+    await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
+    ended = replayed.inserted[-1][1][0]
+    assert (ended["state"], ended["head_version"]) == ("erased", cb.head_version(3, 0))
+    since = AT + 5 * SECOND - restore.LOG_MARGIN
+    assert await store.erasures_since(ledger, "acme", since) == ["bob"]  # type: ignore[arg-type]
 
 
 async def test_a_replay_reads_from_the_flip_of_a_move_set_back_after_the_backup(

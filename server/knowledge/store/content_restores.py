@@ -321,12 +321,12 @@ async def group_indexes(c: ch.ContentShardClient, org_id: int, ns_id: int) -> li
     return sorted(int(r["group_index"]) for r in rows)
 
 
-# The user erasures of an org that may have run since a time: not failed, and not
-# completed before it. On the cell's own service, where every erasure is recorded.
+# The user erasures of an org that may have run since a time: not completed or failed before
+# it. A failed one counts: a step it completed does not run again when it resumes. On the
+# cell's own service, where every erasure is recorded.
 _ERASURES = (
     "/* content:restore_erasures */ SELECT DISTINCT scope_value "
-    "FROM loom.erasure_requests FINAL WHERE org = {org:String} "
-    "AND scope_type = 'user_id' AND status != 'failed' "
+    "FROM loom.erasure_requests FINAL WHERE org = {org:String} AND scope_type = 'user_id' "
     "AND (completed_at IS NULL OR completed_at >= {since:DateTime})"
 )
 

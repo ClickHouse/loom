@@ -45,7 +45,7 @@ from uuid import UUID
 from server.auth.grant_claims import account_change
 from server.core import ch, content_directory, content_placement, org_registry, pg
 from server.core.content_directory import Entry, ShardRefused
-from server.core.errors import BackendUnavailableError, HoldsUnreadableError
+from server.core.errors import BackendUnavailableError, HoldsUnreadableError, NamespaceRestoring
 from server.core.leases import RowLease
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -194,11 +194,9 @@ async def _check_still_placed(entry: Entry) -> None:
             )
 
 
-def _restoring(what: str) -> BackendUnavailableError:
-    return BackendUnavailableError(
-        f"{what} is being restored: the erasure runs again once the restore ends",
-        reason="namespace_restoring",
-        retry_after_s=30,
+def _restoring(what: str) -> NamespaceRestoring:
+    return NamespaceRestoring(
+        f"{what} is being restored: the erasure runs again once the restore ends"
     )
 
 

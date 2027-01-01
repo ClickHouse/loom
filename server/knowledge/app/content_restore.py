@@ -440,8 +440,8 @@ async def _insert_missing(
 
 
 async def _erasures(org: str, since: datetime) -> content_replay.Erased:
-    """The user erasures of `org` that may have run after `since`: not failed, and not
-    completed before it. Each user's spellings as the erasure's step folds them."""
+    """The user erasures of `org` that may have run after `since`: not completed or failed
+    before it. Each user's spellings as the erasure's step folds them."""
     from server.erasure.app.saga_steps import folded_spellings
 
     users: set[str] = set()
@@ -654,9 +654,9 @@ async def _end_erased(
 ) -> int:
     """The heads a user erasure would have written over the batches `unknown` of one
     bucket, whose outcome no record names, at the first head version of `epoch`. The
-    erasures read are those not completed before the earliest of them was logged, less the
-    margin of the writers' clocks against the service's, which `completed_at` is on. The
-    rows inserted."""
+    erasures read are those not completed or failed before the earliest of them was logged,
+    less the margin of the writers' clocks against the service's, which `completed_at` is
+    on. The rows inserted."""
     logged = content_replay.unknown_since(unknown)
     if logged is None:
         return 0
