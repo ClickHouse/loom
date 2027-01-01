@@ -21,15 +21,17 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   rung L's load and searches on a stack of the ladder's own
                                   (`content_scale_load`), its corpus drawn from the
                                   generator the rig calibrated, as load whether its check
-                                  passed or not; the generator section, the end-to-end and
-                                  cold sections of its results, saved after each row, the
-                                  get section, and with --ingest-rate the write-chain
+                                  passed or not; the load_generator section, the end-to-end
+                                  and cold sections of its results, saved after each row,
+                                  the get section, and with --ingest-rate the write-chain
                                   section
-    run    --rung H1 --out F --writer W --search S --approve-spend ...
+    run    --rung H1 --out F --writer W --search S --approve-spend --rung-l F... ...
                                   rung H1's load and legs on services of the ladder's own
                                   (`content_scale_hosted`): the filtered-rows, latency and
                                   spend sections, and the growth points in F's .npz, each
-                                  saved as it is measured
+                                  saved as it is measured. It starts only on rung L's
+                                  results files (--rung-l) and sections read whole
+                                  (--rung-l-section NAME=F) that pass as judge judges them
     run    --rung H2 ... --peak-rate R
                                   rung H2's, a shard a namespace and neighbour orgs beside
                                   its own: the filtered-rows, whole-org, latency at the 3x
@@ -51,11 +53,13 @@ H2, H3), fits each figure's growth and judges every gate against its line.
     judge  --rung R --results F... --model M [--section NAME=F...]
                                   every gate of R on the recorded sections (merged from
                                   each file, and each NAME read whole from its F), exit 1 on
-                                  a fail; rung L's answers section is
-                                  `content_scale_answers`'s results
+                                  a fail, and exit 2, refused, on two files that hold one
+                                  section with different values, a list's rows aside; rung
+                                  L's answers section is `content_scale_answers`'s results
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
-and what its spend and its services' drop need, and creates nothing. This harness runs rungs
+and what its spend and its services' drop need, and creates nothing; rung H1 also refuses
+until rung L passes, so a fault rung L can find costs nothing. This harness runs rungs
 L, H1 and H2. The generator is load, not evidence: rung L and H1's generator run, on its
 growth leg alone, take it whether its check passed or not, and rung L records the figures
 that read its neighbourhoods without judging them. The harness judges rung H3, which runs on
@@ -109,6 +113,9 @@ RIG_QUERIES = 400
 # are 2.6 x 10^6 rows on that namespace's shard, so the eight neighbours' copies add about
 # 2% of a full shard to the one the ladder fills.
 NEIGHBOUR_DOCUMENTS = 10**6
+# A run's record of itself, which no gate reads, so the judge leaves it out: H1's runs on
+# the real corpus and on the generator each record their own corpus and load.
+RUN_RECORD = frozenset({"rung", "corpus", "shards", "loaded", "drawn", "kept"})
 TARGET_RECALLS = (0.95, 0.90)
 # The figures a size's records give, by name, with the records each reads: the IVF path's
 # rows scanned for each target recall, and the codes' recall at each top N.
@@ -478,25 +485,49 @@ def generator_slope(points: Sequence[fits.Point], stat: fits.Statistic) -> fits.
 
 
 def merged(paths: Sequence[str]) -> dict[str, Any]:
-    """The sections of several results files as one: a list section's rows are joined, any
-    other section is taken from the last file that holds it."""
+    """The sections of several results files as one: a list section's rows are joined, and
+    any other section is taken from the file that holds it. ValueError when two files hold
+    one such section with different values: no gate's verdict rests on which file came
+    last. A run's own record (`RUN_RECORD`) is left out."""
     out: dict[str, Any] = {}
+    held: dict[str, str] = {}  # the file each section came from
     for path in paths:
         for key, value in json.loads(Path(path).read_text()).items():
+            if key in RUN_RECORD:
+                continue
             if isinstance(value, list) and isinstance(out.get(key), list):
                 out[key] = [*out[key], *value]
+            elif key in out and out[key] != value:
+                raise ValueError(f"{held[key]} and {path} hold different {key} sections")
             else:
                 out[key] = value
+                held[key] = path
     return out
+
+
+def read_model(path: str | None) -> gates.Model:
+    """The model file's lines, none without one."""
+    return gates.Model.from_json(json.loads(Path(path).read_text()) if path else {})
+
+
+def judged(paths: Sequence[str], sections: Sequence[str] = ()) -> dict[str, Any]:
+    """What a rung is judged on: the results files `merged`, and each NAME=FILE of
+    `sections` read whole as the section NAME, whatever the files hold of it."""
+    results = merged(paths)
+    for named in sections:
+        name, _, path = named.partition("=")
+        results[name] = json.loads(Path(path).read_text())
+    return results
 
 
 def judge(args: argparse.Namespace) -> int:
     rung = gates.RUNGS[args.rung]
-    model = gates.Model.from_json(json.loads(Path(args.model).read_text()) if args.model else {})
-    results = merged(args.results)
-    for named in args.section or ():
-        name, _, path = named.partition("=")
-        results[name] = json.loads(Path(path).read_text())
+    model = read_model(args.model)
+    try:
+        results = judged(args.results, args.section or ())
+    except ValueError as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 2
     found = gates.judge(rung, results, model)
     for r in found:
         print(f"{r.gate}: {r.verdict}" + (f" -> {r.then}" if r.then else ""))
@@ -546,12 +577,33 @@ def generator_refusal(args: argparse.Namespace) -> str | None:
     return None
 
 
+def rung_l_refusal(args: argparse.Namespace) -> str | None:
+    """Why rung H1 may not start: no rung L results (`--rung-l`), or a gate of rung L that
+    fails on them, with the sections read whole (`--rung-l-section`), judged as `judge
+    --rung L` judges them with the run's model. A fault found at rung L costs nothing;
+    found at H1, it costs hosted days."""
+    if not args.rung_l:
+        return "rung H1 starts once rung L passes: --rung-l names rung L's results files"
+    try:
+        results = judged(args.rung_l, args.rung_l_section or ())
+    except (OSError, ValueError) as e:
+        return str(e)
+    failed = [
+        f"{r.gate} ({'; '.join(c.name for c in r.checks if c.verdict == 'fail')})"
+        for r in gates.judge(gates.RUNGS["L"], results, read_model(args.model))
+        if r.verdict == "fail"
+    ]
+    return f"rung H1 starts once rung L passes: it fails {', '.join(failed)}" if failed else None
+
+
 def _refused(args: argparse.Namespace) -> str | None:
     rung = gates.RUNGS[args.rung]
     endpoints = (
         {"writer": args.writer, "search": args.search} if args.writer and args.search else {}
     )
     why = gates.hosted_refusal(rung, endpoints, args.approve_spend)
+    if why is None and rung.name == "H1":
+        why = rung_l_refusal(args)
     if why is None and rung.name == "H3":
         why = generator_refusal(args)
     if why is None and rung.hosted and rung.name not in gates.LEGS:
@@ -614,7 +666,7 @@ def _rung_l(args: argparse.Namespace) -> int:
         # readers, queries, writer rate or lexical weight are not one run with the new ones.
         # No flag sets the weight, so a file saved at another one needs a fresh run.
         earlier = json.loads(out.read_text()) if out.exists() else {}
-        if (earlier.get("generator") or {}).get("spec") != generator["spec"]:
+        if (earlier.get("load_generator") or {}).get("spec") != generator["spec"]:
             print(f"refused: {args.out} holds no run of this rig's generator", file=sys.stderr)
             return 2
         draw = content_scale_run.drawn(args)
@@ -721,6 +773,16 @@ def parser() -> argparse.ArgumentParser:
         "--texts", help='the real corpus: a JSONL file of {"text": ..., "path": ...} documents'
     )
     h.add_argument("--growth", help="H3: H1's growth file, whose generator section it rests on")
+    h.add_argument(
+        "--rung-l",
+        action="append",
+        help="H1: a results file of rung L, which must pass before H1 starts",
+    )
+    h.add_argument(
+        "--rung-l-section",
+        action="append",
+        help="H1: NAME=FILE, a section of rung L read whole, as judge's --section",
+    )
     h.add_argument(
         "--leg",
         action="append",

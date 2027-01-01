@@ -14,10 +14,13 @@ has its line there (`RUNG_LINES`), and a hosted rung's spend, summed over its ru
 recorded beside its line. A figure a line needs and no section holds fails as not measured.
 Rung L's corpus is the generator's, which is load, not evidence: a gate whose figures read
 a recall, the rows scanned for one, scan work or term statistics is load there
-(`Gate.load`), and those figures' checks are recorded, never judged. Its checks that read
-no neighbourhood (`Gate.judged`) judge as written, and so do the other gates; a figure no
-section holds fails as not measured there too. A gate that judges a recall at rung L,
-`transitions`, reads a section measured on real vectors.
+(`Gate.load`), and those figures' checks are recorded, never judged, measured or not; a
+load gate whose line gives no check is recorded as not measured. Its checks that read no
+neighbourhood (`Gate.judged`) judge as written, and a figure no section holds fails them
+as not measured, as it fails the other gates. The load gates' figures are judged on the
+hosted rungs, on real vectors, where a missing section fails: exhaustive at H1, latency at
+H1 and H2, lexical and cost at H2. A gate that judges a recall at rung L, `transitions`,
+reads a section measured on real vectors.
 The lines that rest on figures measured or priced before this harness, the lexical leg's
 cost fit, the statement counts per op, the vector leg's scoped p99, the scanned bytes a
 chunk, the planning line, the cost model's other lines, the reference ingest rate, the
@@ -2248,16 +2251,16 @@ def judge(rung: Rung, results: Results, model: Model) -> list[GateResult]:
 
 def as_load(found: GateResult, judged: Collection[str] = ()) -> GateResult:
     """A load gate's line. Every check is recorded with the verdict its line gave, after
-    `LOAD`, so its figures never fail the rung; the checks `judged` names, which read no
-    neighbourhood, and checks not measured keep their verdict. The line's remedies follow
-    its figures' fails, so none follows here."""
-    checks = [
-        c if c.name in judged or c == _missing(c.name) else _load_check(c) for c in found.checks
-    ]
-    return outcome(found.gate, checks)
+    `LOAD`, so its figures never fail the rung, measured or not; the checks `judged` names,
+    which read no neighbourhood, keep their verdict. A line that gives no check is recorded
+    as not measured. The line's remedies follow its figures' fails, so none follows here."""
+    checks = [c if c.name in judged else _load_check(c) for c in found.checks]
+    return outcome(found.gate, checks or [_load_check(_missing(found.gate))])
 
 
 def _load_check(c: Check) -> Check:
+    if c == _missing(c.name):
+        return Check(c.name, "recorded", f"{LOAD}; not measured")
     detail = f"{LOAD}; {c.verdict}" + (f": {c.detail}" if c.detail else "")
     return Check(c.name, "recorded", detail)
 
