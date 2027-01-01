@@ -97,7 +97,7 @@ from tests.unit._field_class_world import (
     parties_world,
     requests_with_another_party,
 )
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, principal
 from tests.unit.switch_state import switch_off, switch_stale
@@ -6904,7 +6904,8 @@ def _past_the_cap(cap: str) -> LocalCH:
     """Facts 1 and 2 at keys `k1` and `k2`, named under the namespace's name by what reaches
     the `cap`: a failed run, three days of the served-read log or three readers in the read
     record. Fact 1 is the namespace's own, and fact 2 is only held by a person's kept
-    version in the shadow under `_READ_SET`."""
+    version in the shadow under `_READ_SET`. The search documents' table is there, empty,
+    for the read of each row's readers."""
     named = {
         "failed keys": [_run("r1", "fail", ["k1", "k2"])],
         "served days": [_served_on(n, day) for n in (1, 2) for day in range(3)],
@@ -6917,6 +6918,7 @@ def _past_the_cap(cap: str) -> LocalCH:
         ddl("namespaces"),
         ddl("memory_served_daily"),
         ddl("read_receipts"),
+        *EMBEDDINGS,
         _fact(1, "k1"),
         _fact(2, "k2", ns=_SHADOW, label=_READ_SET),
         *named,

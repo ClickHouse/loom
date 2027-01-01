@@ -297,10 +297,11 @@ BREADTH_MAX_ROWS = 4_000_000
 # not a setting: the op's p99 budget is 1,500 ms, and this read is one part of the answer
 BREADTH_MAX_SECONDS = 1
 # The row bound of `row_readers`, which reads the receipts of the keys `broad_readers`
-# named, up to as many as that read may, and the rows and versions of the namespace's names
-# the lookup of those keys takes: at the search scope ceiling, 2,000,000 receipts beside
-# 1,000,000 rows and their versions, it read 4,008,863 rows in 395 to 414 ms and 84 MB on
-# clickhouse-local under `max_threads = 8`. It shares `BREADTH_MAX_SECONDS`.
+# named, up to as many as that read may, and the rows, versions and search documents of the
+# namespace's names the lookup of those keys takes: at the search scope ceiling, 2,000,000
+# receipts beside 1,000,000 rows with their versions and search documents, it read
+# 5,010,366 rows in 607 to 660 ms and 74 MB on clickhouse-local under `max_threads = 8`.
+# It shares `BREADTH_MAX_SECONDS`.
 # not a setting: the op's p99 budget is 1,500 ms
 ROWS_MAX_ROWS = 2 * BREADTH_MAX_ROWS
 
