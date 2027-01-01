@@ -305,11 +305,12 @@ async def _pooled_dropped(
 
 @asynccontextmanager
 async def _reaching(org: str, what: str) -> AsyncIterator[None]:
-    """Calls to `what` whose failure raises `_Waits`, logged as the org's wait, where `what`
-    cannot answer now (`ch_errors.store_wide`) or the lease store does not answer. A pooled
-    shard lost for good waits until a whole restore replaces it, which `_pooled` then leaves
-    out. Any other failure raises as it is, logged with `what` and what failed under it: the
-    step's round records the error's own text, which names neither."""
+    """Run calls to `what`: a failure that shows `what` or the lease store cannot answer now
+    (`ch_errors.store_wide`, `leases.LeaseUnavailable`) is logged as the org's wait and
+    raised as `_Waits`. A pooled shard lost for good waits until a whole restore replaces
+    it, which `_pooled` then leaves out. Any other failure, a bucket's among them, is logged
+    with `what` and what failed under it, and raised as it is: the step's round records the
+    error's own text, which names neither."""
     try:
         yield
     except Exception as e:
@@ -319,7 +320,7 @@ async def _reaching(org: str, what: str) -> AsyncIterator[None]:
         # waits on, though `store_wide` reads some of its errors as a dropped connection:
         # its TLS, proxy and timeout errors are OSErrors.
         if isinstance(e, leases.LeaseUnavailable) or (
-            ch_errors.store_wide(cause) and not object_store.is_store_error(cause)
+            ch_errors.store_wide(cause) and not object_store.is_bucket_error(cause)
         ):
             log.warning(
                 "org_delete: org %r waits for %s, which cannot answer now: %s", org, what, cause

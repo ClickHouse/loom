@@ -421,7 +421,7 @@ def _store_errors() -> tuple[type[Exception], ...]:
     return (BotoCoreError, ClientError)
 
 
-def is_store_error(e: BaseException) -> bool:
+def is_bucket_error(e: BaseException) -> bool:
     """Whether `e` is what a boto3 call raises for a refused or failed request. Without
     boto3 no call raised one."""
     try:
