@@ -246,11 +246,13 @@ def _nested(
         or asks_for_wrapper(query, name)
     ):
         return None
-    declaration = re.compile(rf"\bfunction\s+{re.escape(name)}\b")
+    # Another factory can expose an arrow, object method or property under
+    # the same name. Its spelling alone makes the receiver uncertain.
+    spelling = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
     for unit in [*ranked, *duplicates]:
         if unit is impl or unit.kind != "function":
             continue
-        if bare_name(unit.symbol) == name or (name in unit.body and declaration.search(unit.body)):
+        if bare_name(unit.symbol) == name or (name in unit.body and spelling.search(unit.body)):
             if _production(unit):
                 return None
     return owner, name

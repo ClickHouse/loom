@@ -192,21 +192,25 @@ def _canvas(tail: str = _METHOD) -> tuple[list[CodeUnit], list[CodeUnit]]:
 
 
 @pytest.mark.parametrize(
-    ("following", "prefer"),
+    ("following", "rival", "prefer"),
     [
-        ("", True),
-        (", zoom: paint", True),
-        (", [actions.REFRESH]: noop", False),
-        (", [actions.REFRESH]() {}", False),
-        (", get [actions.REFRESH]() { return noop }", False),
-        (", [eventName]: noop", False),
-        (", 'refresh\\x56iew': noop", False),
-        (", 'refreshView': noop", False),
-        (", ...defaults", False),
+        ("", "", True),
+        (", zoom: paint", "", True),
+        (", [actions.REFRESH]: noop", "", False),
+        (", [actions.REFRESH]() {}", "", False),
+        (", get [actions.REFRESH]() { return noop }", "", False),
+        (", [eventName]: noop", "", False),
+        (", 'refresh\\x56iew': noop", "", False),
+        (", 'refreshView': noop", "", False),
+        (", ...defaults", "", False),
+        ("", "const refreshView = x => save(x); return { refreshView };", False),
+        ("", "return { refreshView(frame) { save(frame) } };", False),
+        ("", "return { refreshView: save };", False),
     ],
 )
 async def test_an_overwritten_property_cannot_take_the_space_of_the_interface(
     following: str,
+    rival: str,
     prefer: bool,
 ) -> None:
     rows, first = _canvas(_METHOD.replace("{ refreshView }", "{ refreshView" + following + " }"))
@@ -215,6 +219,8 @@ async def test_an_overwritten_property_cannot_take_the_space_of_the_interface(
         _unit(f"item{i}", "function item() {}", path="lib/other.ts")
         for i in range(_POOL_KEEP - len(rows))
     ]
+    if rival:
+        tail[0] = _unit("other", "function other() {" + rival + "}", path="src/other.ts")
     pool = rows + tail + first
     for i, row in enumerate(pool):
         row.score = 1 / (i + 1)
