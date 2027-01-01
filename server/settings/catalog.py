@@ -4689,8 +4689,8 @@ class KnowledgeSettings(BaseModel):
     # 0: no limit.
     content_org_max_bytes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Text bytes one org's content writers may write in a UTC hour: a write that adds text
-    # is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's own
-    # bytes pass it. 0: no limit.
+    # is refused with RATE_LIMITED, until the hour turns, once what the org wrote in the
+    # hour and the write's own bytes pass it. 0: no limit.
     content_org_max_written_bytes_per_hour: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Seconds between passes of the recount that corrects the term counts of each content
     # namespace marked after a retried or lost count write

@@ -1,22 +1,27 @@
 """Knowledge writes as batches of their namespace's content writers (`content_documents`) on
 a Postgres database and content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*)
-(docs/architecture/content-writers.md#knowledge-writes): a write, a head change and a delete
-each read back through the shard read and the content search, and a write over a head its
-writer did not read sends nothing; a restore is found by both legs again, its term counts
-equal to a recount; a move killed between its batches leaves two copies and its rerun one,
-and one whose source was erased takes its copy back; an upload's original opens to bytes of
-its SHA-256; a write's per-document rows and a carry's read back at their version, sealed
-columns opened under its document key; a held tombstone and a dropped held source tag answer
-423 and unreadable holds 503, each writing nothing; a shared copy's list reads back as its
-main row stored it; and a turn's sync entries land with its batch, read through its head."""
+(docs/architecture/content-writers.md#knowledge-writes): a write reads back every field of
+its document, sealed ones opened under its key, and its hidden passages as a read serves
+them; a head change and a delete read back through the shard read and the content search,
+and a write over a head its writer did not read sends nothing; a restore is found by both
+legs again, its term counts equal to a recount; a move killed between its batches leaves
+two copies and its rerun one, and one whose tombstone is refused takes its copy back, an
+erased source's erased so the masking pass deletes its rows; an upload's original opens to
+bytes of its SHA-256; a write's per-document rows and a carry's read back at their version,
+sealed columns opened under its document key, and a carry onto an erased version is
+refused; a held tombstone and a dropped held source tag answer 423 by row beside the rows
+written, and unreadable holds 503; a shared copy's list and parts metadata read back as its
+row stored them; and a turn's sync entries land with its batch, a refused row's too, or
+alone, read through its head."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -25,6 +30,7 @@ from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import content_directory, pg
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.pg_cursors import Row
+from server.erasure.app import content_masking
 from server.knowledge.app import (
     content_documents,
     content_erasure,
@@ -35,18 +41,29 @@ from server.knowledge.app import (
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app.content_documents import Text
 from server.knowledge.app.legal_holds import hold_row
+from server.knowledge.app.shard_reads import ContentDocument
 from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_seal
 from server.knowledge.domain.access_groups import principals
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_batch import Embedded, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
-from server.knowledge.domain.legal_holds import Hold, Target
+from server.knowledge.domain.hidden_text import (
+    HiddenSpan,
+    ServedPassage,
+    label,
+    passage_sha256,
+    spans_json,
+)
+from server.knowledge.domain.legal_holds import PRESERVED, Hold, Target
+from server.knowledge.domain.source_fields import PARTS_INLINE_KEY
 from server.knowledge.domain.sources import source_tag
 from server.knowledge.store import (
     pg_legal_holds,
     shard_heads,
+    shard_segments,
     shard_sync,
     shard_writes,
     source_keys,
@@ -121,9 +138,10 @@ async def _write(
     entry: content_directory.Entry, text: str = TEXT, over: int = 0, **fields: Any
 ) -> int:
     """Write `text` at URI over version `over`; the version it wrote."""
-    await content_documents.commit(
+    refused = await content_documents.commit(
         [_row(entry, text, **fields)], over={URI: over}, texts={URI: _cut(text)}
     )
+    assert refused == {}
     head = await _head(entry)
     assert head is not None and head.state == "live"
     return head.content_version
@@ -172,34 +190,160 @@ async def _document_key(
     return content_seal.unwrap(wrap, bytes(head.row["wrapped_key"]))
 
 
-async def test_a_write_a_head_change_and_a_delete_read_back_through_the_read_and_the_search(
+async def _place_hold(org: str, hold_no: int, *targets: Target) -> None:
+    now = datetime.now(UTC).replace(tzinfo=None)
+    hold = Hold(
+        org=org,
+        namespace="docs",
+        hold_no=hold_no,
+        state="active",
+        reason="matter",
+        targets=targets,
+        placed_by="human:ann",
+        placed_at=now,
+        updated_by="human:ann",
+        updated_at=now,
+        released_by="",
+        released_at=None,
+        erased_at=None,
+        version=time.time_ns(),
+    )
+    await pg_legal_holds.record([hold_row(hold)])
+
+
+async def _segment_count(entry: content_directory.Entry, version: int) -> int:
+    [row] = await _shard_rows(
+        entry,
+        "SELECT count() AS n FROM segments WHERE org_id = {org_id:UInt64} "
+        "AND ns_id = {ns_id:UInt64} AND doc_key = {k:FixedString(16)} "
+        "AND content_version = {v:UInt64}",
+        {"k": doc_address(URI), "v": version},
+    )
+    return int(row["n"])
+
+
+async def test_a_write_reads_back_every_field_of_its_document_sealed_ones_opened(
+    shards: Shards,
+) -> None:
+    entry = await _namespace(shards, "kd-fields")
+    metadata = json.dumps({"team": "planning", PARTS_INLINE_KEY: "appendix"})
+    written = _row(
+        entry,
+        TEXT,
+        tags=["kb"],
+        agent="planner",
+        user_id="ann",
+        actor="user:ann",
+        session_id="s-1",
+        source_class="imported",
+        author_kind="agent",
+        description="the plan for the crossing",
+        change_note="first draft",
+        metadata=metadata,
+        format="markdown",
+    )
+    before = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=5)
+    assert await content_documents.commit([written], over={URI: 0}, texts={URI: _cut(TEXT)}) == {}
+    head = await _head(entry)
+    assert head is not None and head.state == "live"
+    got = await _read(entry)
+    assert got is not None
+    assert before <= got.ins_time.replace(tzinfo=None) <= before + timedelta(minutes=10)
+    assert got == ContentDocument(
+        namespace=entry.namespace,
+        source_uri=URI,
+        title="plan",
+        tags=("kb",),
+        revision=1,
+        content_version=head.content_version,
+        content_sha256=written["content_sha256"],
+        state="live",
+        # A column main materializes from the metadata, which its rows never hold.
+        source_link="",
+        source_class="imported",
+        author_kind="agent",
+        actor="user:ann",
+        user_id="ann",
+        agent="planner",
+        session_id="s-1",
+        ins_time=got.ins_time,
+        text=TEXT,
+        passages=(),
+        omitted=0,
+    )
+    # What no plain column holds is sealed into the head, opened under its document key.
+    at = {URI: (head.content_version, False)}
+    [version] = (
+        await shard_segments.versions_at(entry.org, entry.namespace, at, sealed=True)
+    ).values()
+    assert version.sealed == cc.sealed_fields(written)
+    assert (version.sealed["description"], version.sealed["change_note"]) == (
+        "the plan for the crossing",
+        "first draft",
+    )
+    assert (version.sealed["metadata"], version.sealed["format"]) == (metadata, "markdown")
+    assert version.sealed["doc_id"] == written["doc_id"]
+    assert [s.text for s in version.segments] == [TEXT]
+    # A list refresh reads the parts the metadata names beside the list.
+    assert await shard_heads.head_lists_with_metadata(entry.org, entry.namespace, [URI]) == {
+        URI: ("", metadata)
+    }
+
+
+async def test_a_writes_hidden_passages_read_back_as_a_read_serves_them(shards: Shards) -> None:
+    entry = await _namespace(shards, "kd-hidden")
+    secret, slide = "the secret route", "the slide notes"
+    text = f"{TEXT}\n\n{secret}\n\n{slide}"
+    spans = [
+        HiddenSpan(passage_sha256(p), reason, "", text.index(p), text.index(p) + len(p))
+        for p, reason in ((secret, "vanish"), (slide, "hidden_slide"))
+    ]
+    row = _row(entry, text, hidden_json=spans_json(spans, checked=True), hidden_checked=1)
+    assert await content_documents.commit([row], over={URI: 0}, texts={URI: _cut(text)}) == {}
+    head = await _head(entry)
+    assert head is not None
+    got = await _read(entry)
+    # The hidden passage left out with its separator; the hidden slide kept and listed.
+    served = f"{TEXT}\n\n{slide}"
+    assert got is not None and (got.text, got.omitted) == (served, 1)
+    start = served.index(slide)
+    passage = ServedPassage(
+        passage_sha256(slide),
+        "hidden_slide",
+        label("hidden_slide"),
+        "",
+        start,
+        start + len(slide),
+        False,
+    )
+    assert got.passages == (passage,)
+    at = {URI: (head.content_version, False)}
+    [version] = (await shard_segments.versions_at(entry.org, entry.namespace, at)).values()
+    assert version.hidden_checked
+    assert [h for s in version.segments for h in s.spans] == spans
+
+
+async def test_a_head_change_and_a_delete_read_back_through_the_read_and_the_search(
     shards: Shards,
 ) -> None:
     entry = await _namespace(shards, "kd-kinds")
-    written = _row(entry, TEXT, agent="planner", user_id="ann", actor="user:ann")
-    await content_documents.commit([written], over={URI: 0}, texts={URI: _cut(TEXT)})
-    head = await _head(entry)
-    assert head is not None and head.state == "live"
-    version = head.content_version
-    got = await _read(entry)
-    assert got is not None
-    assert (got.text, got.title, got.tags, got.revision) == (TEXT, "plan", (), 1)
-    assert (got.agent, got.user_id, got.actor) == ("planner", "ann", "user:ann")
-    assert (got.content_sha256, got.content_version) == (written["content_sha256"], version)
+    version = await _write(entry, agent="planner")
     assert [(h.source_uri, h.text) for h in await _found(entry)] == [(URI, TEXT)]
+    head = await _head(entry)
 
     # A write over no head, where one is, sends nothing.
     with pytest.raises(HeadMoved):
         await _write(entry, "a stale draft")
     assert await _head(entry) == head
 
-    kept = _row(entry, TEXT, title="plan, renamed", tags=["kb"])
-    await content_documents.commit([kept], over={URI: version})
+    kept = _row(entry, TEXT, title="plan, renamed", tags=["kb"], agent="planner")
+    assert await content_documents.commit([kept], over={URI: version}) == {}
     got = await _read(entry)
-    assert got is not None and (got.title, got.tags, got.text) == ("plan, renamed", ("kb",), TEXT)
+    assert got is not None
+    assert (got.title, got.tags, got.text, got.agent) == ("plan, renamed", ("kb",), TEXT, "planner")
     assert got.content_version == version
 
-    await content_documents.commit([_tombstone(entry)], over={URI: version})
+    assert await content_documents.commit([_tombstone(entry)], over={URI: version}) == {}
     assert await _read(entry) is None
     assert await _found(entry) == []
 
@@ -221,7 +365,7 @@ async def test_a_restore_is_found_by_both_legs_with_the_term_counts_of_a_recount
         hidden_passage=0,
     )
     assert await cw.submit_vectors(entry, [vector]) == [True]
-    await content_documents.commit([_tombstone(entry)], over={URI: version})
+    assert await content_documents.commit([_tombstone(entry)], over={URI: version}) == {}
     _embeds(monkeypatch, entry)
     assert await _found(entry) == []
 
@@ -246,11 +390,11 @@ async def test_a_move_killed_between_its_batches_leaves_two_copies_and_its_rerun
     submit = content_documents._submit
     sent: list[int] = []
 
-    async def killed(entry: content_directory.Entry, entries: Any) -> None:
+    async def killed(entry: content_directory.Entry, entries: Any) -> dict[str, Exception]:
         sent.append(len(entries))
         if len(sent) == 2:
             raise RuntimeError("killed between the batches")
-        await submit(entry, entries)
+        return await submit(entry, entries)
 
     monkeypatch.setattr(content_documents, "_submit", killed)
     with pytest.raises(RuntimeError):
@@ -271,7 +415,9 @@ async def test_a_move_killed_between_its_batches_leaves_two_copies_and_its_rerun
     assert await _read(source) is None
 
 
-async def test_a_move_whose_source_was_erased_takes_its_copy_back(shards: Shards) -> None:
+async def test_a_move_whose_source_was_erased_erases_its_copy_whose_rows_the_masking_deletes(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
     source = await _namespace(shards, "kd-move-erased")
     target = await directory_cases.place(source.org, "archive", shards.pooled[0])
     version = await _write(source, user_id="ann")
@@ -286,14 +432,45 @@ async def test_a_move_whose_source_was_erased_takes_its_copy_back(shards: Shards
         )
     assert await _head(target) is None
     assert await _read(target) is None
+    shard_id = target.shard_of(doc_address(URI))
+    shard = await content_directory.writer_client(shard_id)
+    [copy] = await shard_writes.heads_of(shard, target.org_id, target.ns_id, [doc_address(URI)])
+    assert copy.state == "erased"
+    assert await _segment_count(target, copy.content_version) == 1
+
+    # The masking pass deletes the erased copy's rows, which hold the erased text.
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
+    await content_masking.mask_shard(shard_id, content_masking.Result())
+    assert await _segment_count(target, copy.content_version) == 0
+
+
+async def test_a_move_whose_source_is_held_takes_its_copy_back(shards: Shards) -> None:
+    source = await _namespace(shards, "kd-move-held")
+    target = await directory_cases.place(source.org, "archive", shards.pooled[0])
+    version = await _write(source, tags=[source_tag("drive")])
+    await _place_hold(source.org, 1, Target("source", "drive"))
+    with pytest.raises(LegalHoldError) as held:
+        await content_documents.move(
+            _row(target, TEXT),
+            _tombstone(source),
+            copy_over=0,
+            source_over=version,
+            text=_cut(TEXT),
+        )
+    assert str(held.value) == PRESERVED["delete"]
+    assert await _head(target) is None
+    assert await _read(target) is None
+    got = await _read(source)
+    assert got is not None and got.content_version == version
 
 
 async def test_an_uploads_original_opens_to_bytes_of_its_sha256(shards: Shards) -> None:
     entry = await _namespace(shards, "kd-original")
     data = b"%PDF-1.7 the plan\n" * 100
-    await content_documents.commit(
+    refused = await content_documents.commit(
         [_row(entry, TEXT)], over={URI: 0}, texts={URI: _cut(TEXT)}, originals={URI: data}
     )
+    assert refused == {}
     [row] = await _shard_rows(
         entry,
         "SELECT toString(sha256) AS sha256, hold_no, part, hex(data) AS data, size "
@@ -323,12 +500,13 @@ async def test_per_document_rows_read_back_at_their_version_opened_under_its_key
         "version": 1,
         "name": "quarterly sales",
     }
-    await content_documents.commit(
+    refused = await content_documents.commit(
         [_row(entry, TEXT)],
         over={URI: 0},
         texts={URI: _cut(TEXT)},
         carried={URI: {"document_parses": [parse], "datasets": [dataset]}},
     )
+    assert refused == {}
     head = await _head(entry)
     assert head is not None
     version = head.content_version
@@ -360,42 +538,70 @@ async def test_per_document_rows_read_back_at_their_version_opened_under_its_key
     assert content_seal.unseal(stored["sections_enc"], key, at) == ["Intro", "Plan"]
 
 
-async def _place_hold(org: str, hold_no: int, *targets: Target) -> None:
-    now = datetime.now(UTC).replace(tzinfo=None)
-    hold = Hold(
-        org=org,
-        namespace="docs",
-        hold_no=hold_no,
-        state="active",
-        reason="matter",
-        targets=targets,
-        placed_by="human:ann",
-        placed_at=now,
-        updated_by="human:ann",
-        updated_at=now,
-        released_by="",
-        released_at=None,
-        erased_at=None,
-        version=time.time_ns(),
-    )
-    await pg_legal_holds.record([hold_row(hold)])
+async def test_a_carry_onto_an_erased_version_is_refused_and_writes_nothing(
+    shards: Shards,
+) -> None:
+    entry = await _namespace(shards, "kd-carry-erased")
+    version = await _write(entry, user_id="ann")
+    assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 1
+    # A row with no sealed column, which would still name the erased user's document.
+    dataset = {
+        "source_uri": URI,
+        "dataset_id": "sales",
+        "doc_version": 1,
+        "snapshot_id": 1,
+        "version": 1,
+        "name": "ann's sales",
+    }
+    with pytest.raises(DocumentErased):
+        await content_documents.carry(
+            entry.org, entry.namespace, URI, version, {"datasets": [dataset]}
+        )
+    datasets = "SELECT count() AS n FROM datasets WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
+    assert await _shard_rows(entry, datasets) == [{"n": 0}]
 
 
-async def test_a_held_delete_and_a_dropped_held_tag_answer_423_and_unread_holds_503(
+FREE = "doc://kb/free"
+
+
+async def test_a_held_delete_and_a_dropped_held_tag_answer_423_by_row_and_unread_holds_503(
     shards: Shards,
 ) -> None:
     entry = await _namespace(shards, "kd-held")
     version = await _write(entry, tags=[source_tag("drive")])
+    free = _row(entry, "free notes", uri=FREE)
+    assert (
+        await content_documents.commit([free], over={FREE: 0}, texts={FREE: _cut("free notes")})
+        == {}
+    )
+    freed = await _head(entry, FREE)
+    assert freed is not None
     await _place_hold(entry.org, 1, Target("source", "drive"))
     before = await _head(entry)
 
-    with pytest.raises(LegalHoldError) as held:
-        await content_documents.commit([_tombstone(entry)], over={URI: version})
-    assert held.value.status_code == 423
-    untagged = _row(entry, TEXT, tags=[])
-    with pytest.raises(LegalHoldError):
-        await content_documents.commit([untagged], over={URI: version})
+    # The held row is refused, the other row of the call written.
+    tombstones = [_tombstone(entry), _tombstone(entry, FREE)]
+    refused = await content_documents.commit(
+        tombstones, over={URI: version, FREE: freed.content_version}
+    )
+    assert list(refused) == [URI]
+    held = refused[URI]
+    assert isinstance(held, LegalHoldError) and held.status_code == 423
+    assert (str(held), held.extra["source_uri"]) == (PRESERVED["delete"], URI)
     assert await _head(entry) == before
+    assert await _read(entry, FREE) is None
+
+    # A dropped source tag is refused with the retag wording; the turn's sync entries land.
+    source = uuid.uuid4()
+    turn = shard_sync.entry_rows(source, "it-held", "drive", {"files": {"file-1": URI}})
+    untagged = _row(entry, TEXT, tags=[])
+    refused = await content_documents.commit([untagged], over={URI: version}, sync=turn)
+    assert list(refused) == [URI] and str(refused[URI]) == PRESERVED["retag"]
+    assert await _head(entry) == before
+    await shard_sync.put(entry.org, "it-held", entry.namespace, "drive", Row(str(source), "p2"))
+    assert await shard_sync.members("it-held", entry.org, entry.namespace, "drive") == [
+        ("files", URI)
+    ]
 
     await pg.execute(
         "INSERT INTO loom.legal_holds (org, namespace, hold_no, state, targets, placed_at, "
@@ -403,32 +609,54 @@ async def test_a_held_delete_and_a_dropped_held_tag_answer_423_and_unread_holds_
         entry.org,
         '[["namespace", "docs", ""]]',
     )
-    with pytest.raises(HoldsUnreadableError) as unread:
-        await content_documents.commit([_tombstone(entry)], over={URI: version})
-    assert unread.value.status_code == 503
+    refused = await content_documents.commit([_tombstone(entry)], over={URI: version})
+    unread = refused[URI]
+    assert isinstance(unread, HoldsUnreadableError) and unread.status_code == 503
     assert await _head(entry) == before
 
 
-async def test_a_shared_copys_list_reads_back_as_its_row_stored_it(shards: Shards) -> None:
+async def test_a_shared_copys_list_and_parts_read_back_as_its_row_stored_them(
+    shards: Shards,
+) -> None:
     entry = await _namespace(shards, "kd-lists")
     access = to_json(
         AccessList(emails=("ann@example.com",), checked_at="2026-01-02T03:04:05+00:00")
     )
     row = {**_row(entry, TEXT), "access_json": access}
-    await content_documents.commit([row], over={URI: 0}, texts={URI: _cut(TEXT)})
-    assert await shard_heads.head_lists(entry.org, entry.namespace, [URI]) == {URI: access}
+    plain = {**_row(entry, TEXT, uri=FREE, metadata=json.dumps({"team": "planning"}))}
+    texts = {URI: _cut(TEXT), FREE: _cut(TEXT)}
+    assert await content_documents.commit([row, plain], over={}, texts=texts) == {}
+    assert await shard_heads.head_lists(entry.org, entry.namespace, [URI, FREE]) == {
+        URI: access,
+        FREE: "",
+    }
+    # Metadata that names no embedded parts is left out, as the Postgres twin leaves it.
+    assert await shard_heads.head_lists_with_metadata(entry.org, entry.namespace, [URI, FREE]) == {
+        URI: (access, ""),
+        FREE: ("", ""),
+    }
 
 
-async def test_a_turns_sync_entries_land_with_its_batch_and_read_through_its_head(
+async def test_a_turns_sync_entries_land_with_its_batch_or_alone_and_read_through_its_head(
     shards: Shards,
 ) -> None:
     entry = await _namespace(shards, "kd-sync")
     source = uuid.uuid4()
     turn = shard_sync.entry_rows(source, "it-sync", "drive", {"files": {"file-1": URI}})
-    await content_documents.commit(
+    refused = await content_documents.commit(
         [_row(entry, TEXT)], over={URI: 0}, texts={URI: _cut(TEXT)}, sync=turn
     )
+    assert refused == {}
     await shard_sync.put(entry.org, "it-sync", entry.namespace, "drive", Row(str(source), "p2"))
     assert await shard_sync.members("it-sync", entry.org, entry.namespace, "drive") == [
         ("files", URI)
+    ]
+
+    # A turn that changed only its maps sends its entries alone.
+    maps = {"files": {"file-2": FREE}}
+    moved = shard_sync.entry_rows(source, "it-sync", "drive", maps, gone={"files": ["file-1"]})
+    await content_documents.sync_turn(entry.org, entry.namespace, moved)
+    await shard_sync.put(entry.org, "it-sync", entry.namespace, "drive", Row(str(source), "p3"))
+    assert await shard_sync.members("it-sync", entry.org, entry.namespace, "drive") == [
+        ("files", FREE)
     ]

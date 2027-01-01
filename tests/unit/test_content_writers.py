@@ -401,9 +401,9 @@ def _hold_row(*targets: tuple[str, str], namespace: str = "team") -> dict[str, A
 
 
 def test_a_carry_writes_rows_alone_for_a_version_with_any_head_row() -> None:
-    """A carry names a stored version whatever its newest head's state, a withdrawn one
-    included, moves no head and deletes nothing, so neither step refuses it but for a
-    version with no head row; it carries rows, and nothing else."""
+    """A carry of a hold's rows names a stored version whatever its newest head's state, a
+    withdrawn one included, moves no head and deletes nothing, so neither step refuses it
+    but for a version with no head row; it carries rows, and nothing else."""
     rows = {"hold_waits": ({"hold": 1},)}
     carry = Entry(URI, Op.CARRY, content_version=100, rows=rows)
     withdrawn = [_head(100, cb.head_version(1, 1), cb.WITHDRAWN)]
@@ -885,9 +885,11 @@ async def test_a_write_seals_its_carried_rows_under_its_new_versions_key(fakes: 
     assert unseal(stored["topic_enc"], document, at) == "standup"
 
 
-async def test_a_carry_of_sealed_rows_whose_key_is_gone_is_refused_as_erased(
+async def test_a_carry_of_per_document_rows_whose_key_is_gone_is_refused_as_erased(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Per-document rows belong to their version's text, sealed columns or not: with its
+    key gone they go nowhere, while a legal hold's rows still go onto the version."""
     fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=b"w")]
 
     async def keys_without_reads(_c: Any, _org: str, addresses: Any, refs: Any, _ns: str) -> Any:
@@ -898,10 +900,50 @@ async def test_a_carry_of_sealed_rows_whose_key_is_gone_is_refused_as_erased(
         URI, Op.CARRY, content_version=100, rows={"document_parses": ({"sections_enc": "s"},)}
     )
     plain = Entry(URI, Op.CARRY, content_version=100, rows={"datasets": ({"dataset_id": "d"},)})
-    assert await cw.run(_bucket(), [sealed, plain]) == [Refusal.ERASED, None]
-    assert "document_parses" not in _inserted(fakes)
-    [dataset] = _inserted(fakes)["datasets"]
-    assert (dataset["doc_key"], dataset["content_version"]) == (KEY, 100)
+    wait = Entry(URI, Op.CARRY, content_version=100, rows={"hold_waits": ({"hold": 1},)})
+    assert await cw.run(_bucket(), [sealed, plain, wait]) == [Refusal.ERASED, Refusal.ERASED, None]
+    inserted = _inserted(fakes)
+    assert "document_parses" not in inserted and "datasets" not in inserted
+    assert [r["hold"] for r in inserted["hold_waits"]] == [1]
+
+
+@pytest.mark.parametrize(
+    ("state", "refusal"),
+    [
+        ("erased", Refusal.ERASED),
+        (cb.WITHDRAWN, Refusal.ABSENT),
+        (cb.TAKEN_BACK, Refusal.ABSENT),
+        ("deleted", None),
+        ("superseded", None),
+    ],
+)
+def test_per_document_rows_go_onto_no_ended_version_that_no_head_row_of_theirs_masks(
+    state: str, refusal: Refusal | None
+) -> None:
+    """A carry writes no head row, so the masking pass never stages its rows: per-document
+    rows go onto no erased, withdrawn or taken-back version. A deleted version keeps them
+    for a restore and a superseded one for history reads; a hold's rows go onto any."""
+    heads = [_head(100, cb.head_version(1, 1)), _head(100, cb.head_version(1, 2), state)]
+    links = Entry(URI, Op.CARRY, content_version=100, rows={"document_links": ({"kind": "k"},)})
+    kept = Entry(URI, Op.CARRY, content_version=100, rows={"held_keys": ({"hold_no": 1},)})
+    assert cb.check([links, kept], heads) == [refusal, None]
+
+
+async def test_a_turns_sync_entries_alone_land_in_a_batch_with_no_head(fakes: _Fakes) -> None:
+    turn = ({"source_id": DIRECT, "entry": "e", "member": "m"},)
+    alone = Entry("sync:s", Op.SYNC, sync=turn)
+    assert cb.check([alone], []) == [None]
+    assert cb.held(alone, [], None) is None
+    assert await cw.run(_bucket(), [alone]) == [None]
+    inserted = _inserted(fakes)
+    assert "heads" not in inserted
+    [row] = inserted["sync_entries"]
+    assert (row["entry"], row["namespace"]) == ("e", "team")
+    assert cb.entry_from_wire(cb.entry_to_wire(alone)) == alone
+    with pytest.raises(ValueError, match="a sync entry carries"):
+        Entry("sync:s", Op.SYNC)
+    with pytest.raises(ValueError, match="a sync entry carries"):
+        Entry("sync:s", Op.SYNC, sync=turn, content_version=5)
 
 
 async def test_an_operation_writes_a_batch_in_an_epoch_it_opens_under_its_own_lease(

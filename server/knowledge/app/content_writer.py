@@ -1388,18 +1388,18 @@ async def _keys(
 ) -> tuple[source_keys.BatchKeys, HeldSet | None]:
     """Step 2: the key that seals each write's new version, the keys of the stored versions
     the batch opens (the live version a write reuses vectors from, the version a sealed
-    metadata change or a carry of sealed rows seals under) and the namespace's active holds,
-    in one statement; a new address's key, made by Postgres, in one more. A stored version
-    whose source key is gone opens through a legal hold's `held_keys` row on the shard, read
-    only when there is one. Holds None: more were active than a build takes, or one did not
-    parse, so every document is held."""
+    metadata change or a carry of per-document rows seals under) and the namespace's active
+    holds, in one statement; a new address's key, made by Postgres, in one more. A stored
+    version whose source key is gone opens through a legal hold's `held_keys` row on the
+    shard, read only when there is one. Holds None: more were active than a build takes, or
+    one did not parse, so every document is held."""
     addresses = {_address(b, e) for e in entries if e.op is Op.WRITE}
     opened: list[StoredHead] = []
     for e in entries:
         own = docs.get(e.doc_key, [])
         if e.op is Op.WRITE and (live := _live(own)) is not None:
             opened.append(live)
-        elif e.op is not Op.WRITE and (e.sealed or _carry_seals(e)):
+        elif e.op is not Op.WRITE and (e.sealed or cb.carries_document_rows(e)):
             opened.append(_version(own, e.content_version))
     if not entries:
         return source_keys.BatchKeys({}, {}, []), None
@@ -1448,17 +1448,13 @@ def _document_key(
 def _key_gone(b: Bucket, e: Entry, own: Sequence[StoredHead], keys: source_keys.BatchKeys) -> bool:
     """Whether a key `e` needs was not read, its source's keys deleted: the key that seals a
     write's new version, or the key of the stored version a sealed head change or a carry of
-    sealed rows seals under. An erasure step needs none."""
+    per-document rows seals under. A carry's per-document rows go onto a version whose key
+    opens, sealed columns or not: they belong to its text. An erasure step needs none."""
     if e.op is Op.WRITE:
         return _address(b, e) not in keys.sealing
-    if e.erasure or not (e.sealed or _carry_seals(e)):
+    if e.erasure or not (e.sealed or cb.carries_document_rows(e)):
         return False
     return _document_key(b, _version(own, e.content_version), keys) is None
-
-
-def _carry_seals(e: Entry) -> bool:
-    """Whether a row `e` carries holds a column sealed under its version's document key."""
-    return any(cb.seals(table, r) for table, found in e.rows.items() for r in found)
 
 
 def _sealed_head(b: Bucket, e: Entry, key: content_seal.DocumentKey, content_version: int) -> str:
@@ -1547,7 +1543,7 @@ async def _build(
             own = docs.get(e.doc_key, [])
             key = _document_key(b, _version(own, e.content_version), keys)
             _carry(b, built, e, e.content_version, key)
-        else:
+        elif e.op is not Op.SYNC:
             _head_change(b, built, e, docs.get(e.doc_key, []), keys, indexes, version)
         built.rows["sync_entries"] += [{**r, **b.ids(), **b.names()} for r in e.sync]
     return built

@@ -68,7 +68,7 @@ from server.knowledge.domain.assigned_source import outside_copies_sql
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.document_heads import TEXT_FIELDS
-from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
+from server.knowledge.domain.legal_holds import PRESERVED, source_names_of, unreadable_message
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES
@@ -4377,7 +4377,7 @@ async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) 
     ]
     if hit:
         raise LegalHoldError(
-            "A namespace admin has preserved this document, so it can't be deleted or moved now.",
+            PRESERVED["delete"],
             namespace=target,
             source_uri=hit[0],
             held=hit,

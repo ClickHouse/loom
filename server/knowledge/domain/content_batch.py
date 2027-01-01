@@ -3,13 +3,14 @@ Pure: no I/O.
 
 A batch is a list of entries, each a change to one document of the writer's bucket: a new
 content version, a head change that keeps its content (a narrowing, `hidden_visible`, a
-label), a deletion, a restore, a take-back, an erasure, or rows of the per-document tables
+label), a deletion, a restore, a take-back, an erasure, rows of the per-document tables
 for a stored version alone (a carry), whose sealed columns the writer seals under the
-version's document key (`seal_carried`). Each entry names the head it was built on (`over`)
-and the versions it carries columns from (`built_from`), and the batch checks both against
-the heads it reads before it writes anything (`check`), as main's commit checks its writer's
-read. It also inserts the vectors the embedder returned for the bucket's documents
-(`Embedded`), each only while its version's head is `live` (`landing`). Its rows are
+version's document key (`seal_carried`), or a source turn's sync entries alone. Each entry
+names the head it was built on (`over`) and the versions it carries columns from
+(`built_from`), and the batch checks both against the heads it reads before it writes
+anything (`check`), as main's commit checks its writer's read. It also inserts the vectors
+the embedder returned for the bucket's documents (`Embedded`), each only while its
+version's head is `live` (`landing`). Its rows are
 inserted in a fixed order (`INSERT_ORDER`): the batch log first, every row a version needs,
 then the heads, its commit point, then the sync entries. A head row's `head_version` is the
 writer's epoch above its batch number within the epoch (`head_version`), so every holder's
@@ -132,6 +133,7 @@ class Op(StrEnum):
     ERASE = "erase"  # an erasure step's `erased` head, deletion evidence
     SCRUB = "scrub"  # an erasure step's head row naming no erased person, its state kept
     CARRY = "carry"  # rows of the `CARRIED` tables for a stored version, and no head row
+    SYNC = "sync"  # a source turn's sync entries alone, and no head row
 
 
 # The head states an op writes for the version it acts on.
@@ -145,6 +147,7 @@ STATE_OF: Final = MappingProxyType(
         Op.ERASE: "erased",
         Op.SCRUB: "",
         Op.CARRY: "",  # writes no head row
+        Op.SYNC: "",  # writes no head row
     }
 )
 # The ops an erasure step sends, which the writer runs ahead of its queued batches.
@@ -377,9 +380,11 @@ class Entry:
     `CARRIED` tables it writes. `erasure`: an erasure step's entry (`ERASURE_OPS`), which
     the writer runs ahead of its queued batches; a `SCRUB` sets person columns alone. A
     `CARRY` writes its rows for `content_version` and nothing else, so they reach the batch
-    log, which a restore replays. `changed_at`: when the upstream last changed a write's
-    document, which its org's embedding cap reads (`embed_controls`); None for a direct
-    write, changed when it is written."""
+    log, which a restore replays. `sync`: a source turn's sync entries, which the batch
+    inserts after its heads; a `SYNC` carries them alone, its `source_uri` only choosing its
+    writer bucket. `changed_at`: when the upstream last changed a write's document, which
+    its org's embedding cap reads (`embed_controls`); None for a direct write, changed when
+    it is written."""
 
     source_uri: str
     op: Op
@@ -414,6 +419,9 @@ class Entry:
                 raise ValueError("a write carries its segments")
             if self.group is None:
                 raise ValueError("a write carries its access group")
+        elif self.op is Op.SYNC:
+            if not self.sync or self.content_version or self.head or self.rows or self.segments:
+                raise ValueError("a sync entry carries a turn's sync entries, and only them")
         elif self.content_version <= 0:
             raise ValueError(f"a {self.op} names the content version it acts on")
         elif self.segments and self.op is not Op.RESTORE:
@@ -588,16 +596,18 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
     Any other op treats a withdrawn or taken-back version as one with none, and a head
     change acts only on the head it read: a row it wrote for another version would sort
     above the head and replace it. Of two entries of one document in a batch, both built on
-    its head, the second is refused as moved: the first commits. A carry changes no head:
-    it is refused only for a version with no head row, whatever its newest head's state."""
+    its head, the second is refused as moved: the first commits. A carry changes no head
+    (`_carry_refusal`), and a turn's sync entries alone are never refused."""
     docs = by_document(heads)
     out: list[Refusal | None] = []
     taken: set[bytes] = set()
     for e in entries:
         own = docs.get(e.doc_key, [])
+        if e.op is Op.SYNC:
+            out.append(None)
+            continue
         if e.op is Op.CARRY:
-            known = any(h.content_version == e.content_version for h in own)
-            out.append(None if known else Refusal.ABSENT)
+            out.append(_carry_refusal(e, own))
             continue
         # A withdrawn version was never acknowledged, and a taken-back one has no head:
         # only an erasure step acts on either.
@@ -629,14 +639,37 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
     return out
 
 
+def carries_document_rows(entry: Entry) -> bool:
+    """Whether `entry` carries rows of a per-document table (`PER_DOCUMENT`)."""
+    return any(t in PER_DOCUMENT for t in entry.rows)
+
+
+def _carry_refusal(entry: Entry, own: Sequence[StoredHead]) -> Refusal | None:
+    """A carry's refusal: ABSENT for a version with no head row. A legal hold's rows go onto
+    a version whatever its newest head's state. Per-document rows do not go onto an erased
+    version (ERASED), nor onto a withdrawn or taken-back one, which has no head (ABSENT): a
+    carry writes no head row, so the masking pass, which takes an ended version's rows by
+    the head rows that end it, would never take them."""
+    found = [h for h in own if h.content_version == entry.content_version]
+    if not found:
+        return Refusal.ABSENT
+    if not carries_document_rows(entry):
+        return None
+    state = max(found, key=lambda h: h.head_version).state
+    if state == "erased":
+        return Refusal.ERASED
+    return Refusal.ABSENT if state in (WITHDRAWN, TAKEN_BACK) else None
+
+
 def held(entry: Entry, heads: Sequence[StoredHead], holds: HeldSet | None) -> Refusal | None:
     """Step 2: an entry that deletes a held document, or writes a head without a
     `source:<name>` tag a hold keeps it by, is refused as held. A write's head carries the
     tags it names, none when it names none; a head change keeps the stored tags unless it
     names others. `holds` None: they could not be read, or more were active than a build
     takes, so every document is held. An erasure step and a take-back are not a caller's
-    deletion, and a carry writes no head: they are never refused here."""
-    if entry.op in (*ERASURE_OPS, Op.TAKE_BACK, Op.RESTORE, Op.CARRY):
+    deletion, and a carry and a turn's sync entries write no head: they are never refused
+    here."""
+    if entry.op in (*ERASURE_OPS, Op.TAKE_BACK, Op.RESTORE, Op.CARRY, Op.SYNC):
         return None
     head = current(heads)
     if head is None:

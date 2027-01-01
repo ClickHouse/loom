@@ -3608,7 +3608,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Text bytes one org's content writers may write in a UTC hour: a write that adds text is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's own bytes pass it. 0: no limit."
+          "description": "Text bytes one org's content writers may write in a UTC hour: a write that adds text is refused with RATE_LIMITED, until the hour turns, once what the org wrote in the hour and the write's own bytes pass it. 0: no limit."
         },
         "content_org_tree_beam": {
           "default": 4,

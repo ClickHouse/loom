@@ -32,15 +32,14 @@ versions by insert time it inserts each key's newest logged row of a page, pages
 order: the log carries no insert time, which the shard sets, and every row of those tables
 comes from a logged batch, so a key's newest logged row is the newest the shard took, and
 inserted after a copy in the backup or an older page's row it replaces them. A run started
-again inserts the same rows in the same order, which leaves each key's newest. The
-per-document tables that keep a key's row of the highest `version` take the same rule: a
-key's newest logged row is its latest batch's, at its highest version, and a copy in the
-backup at that version is the same row. `access_principal_groups` rows go in whole, since
-their bitmaps only union, and the restore then rebuilds each holder's row with its count
-of code rows (`vector_codes.rebuild_bitmaps`), which a row inserted twice would have summed
-twice.
+again inserts the same rows in the same order, which leaves each key's newest.
+`access_principal_groups` rows go in whole, since their bitmaps only union, and the restore
+then rebuilds each holder's row with its count of code rows
+(`vector_codes.rebuild_bitmaps`), which a row inserted twice would have summed twice.
 `embed_queue` rows go in whole too: the writer sets their `ins_time`, which their key holds,
-so a copy in the backup is the same row and the table folds the two.
+so a copy in the backup is the same row and the table folds the two. So do the rows of the
+per-document tables a ReplacingMergeTree keeps by their own `version`: the table keeps each
+key's row of the highest version, whatever order they arrive in.
 `term_df` and `metering` deltas are not replayed: a backup copies a sum and the rows it
 counts at different times, and a sum has no key to cut by, so the restore recounts each
 namespace's `term_df` from its postings and its counts of chunks without a vector from its
@@ -71,7 +70,8 @@ CLOSING: Final = "closing"
 KEY: Final = "key"  # a MergeTree table: a row whose key the table does not hold
 HEAD: Final = "head"  # `heads`: a row whose key and head version the table does not hold
 NEWEST: Final = "newest"  # versioned by insert time: each key's newest logged row
-WHOLE: Final = "whole"  # every row: bitmaps that only union, rows keyed by their own time
+# every row: bitmaps that only union, rows keyed by their own time or replaced by version
+WHOLE: Final = "whole"
 
 
 @dataclass(frozen=True)
@@ -118,10 +118,9 @@ TABLES: Final[Mapping[str, Table]] = {
         _table("chunk_terms", ("content_version", *_IDS, "doc_key", "chunk"), KEY, _VERSION),
         *(_table(t, _POSTING_KEY, KEY, _POSTING) for t in POSTING_TABLES),
         _table("dataset_rows", (*_IDS, *cb.PER_DOCUMENT["dataset_rows"]), KEY, _DOC),
-        # The per-document tables a ReplacingMergeTree keeps by their row's `version`: a
-        # key's newest logged row is its newest version, from the latest batch.
+        # The per-document tables a ReplacingMergeTree keeps by their row's `version`.
         *(
-            _table(t, (*_IDS, *key), NEWEST)
+            _table(t, (*_IDS, *key), WHOLE)
             for t, key in cb.PER_DOCUMENT.items()
             if t not in ("dataset_rows", "document_mark_events")
         ),

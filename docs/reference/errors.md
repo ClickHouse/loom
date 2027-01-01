@@ -1724,7 +1724,7 @@ HTTP 409, raised as `server.core.errors.QuestionLimitError`. 409 — the run alr
 
 #### `QUOTA_EXCEEDED`
 
-HTTP 409, raised as `server.core.errors.QuotaExceededError`. 409 — the write would take its org past its limit on what it holds, under the Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's `usage` as counted at `measured_at`… Category `capacity`, retryable: no.
+HTTP 409, raised as `server.core.errors.QuotaExceededError`. 409 — the write would take its org past its limit on what it holds, under the Postgres memory authority: `unit` (`memories`, `documents`, or `stored_bytes`, the bytes its content namespaces store)… Category `capacity`, retryable: no.
 
 #### `RATE_LIMITED`
 

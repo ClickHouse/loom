@@ -63,7 +63,6 @@ from server.knowledge.domain.access_groups import (
     bitmap_rows,
     intern,
 )
-from server.knowledge.domain.access_list import from_json
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.content_cutover import CHECKED_STATES
 from server.knowledge.domain.content_seal import DocumentKey, SourceKey
@@ -557,9 +556,6 @@ def _head(
     if metadata:
         at = content_seal.place("heads", "enc", out.entry.org_id, out.entry.ns_id, doc_key, cv)
         enc = content_seal.seal(metadata, document, at)
-    checked = ""
-    if doc.group.access_json:
-        checked = from_json(str(doc.row.get("access_json") or "")).checked_at
     head = cb.head_row(
         {
             **plain,
@@ -578,7 +574,7 @@ def _head(
             "wrapped_key": content_seal.wrap(wrap_key, document),
             "key_no": key_no,
             "enc": enc,
-            "access_checked_at": checked,
+            "access_checked_at": cc.checked_at(doc.group, doc.row),
         }
     )
     head["ins_time"] = written

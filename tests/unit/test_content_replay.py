@@ -272,6 +272,21 @@ def test_a_per_document_tables_sealed_columns_hold_the_text_a_seal_gives() -> No
                 assert not sealed or re.search(rf"`{column}` String", m[2]), column
 
 
+def test_a_per_document_table_replaced_by_version_gets_every_logged_row() -> None:
+    """The table keeps each key's row of the highest `version`, whatever the order the rows
+    arrive in: a later batch's lower version goes in beside the higher one, which stays."""
+    table = replay.TABLES["document_parses"]
+    higher = {"org_id": 7, "ns_id": 9, "doc_key": DOC_A, "version": 5, "parser": "new"}
+    lower = {**higher, "version": 3, "parser": "old"}
+    batches = [
+        replay.Batch(1, {"document_parses": [higher]}),
+        replay.Batch(2, {table.name: [lower]}),
+    ]
+    rows = replay.candidates(table, batches)
+    assert rows == [higher, lower]
+    assert replay.missing(table, rows, set()) == [higher, lower]
+
+
 def test_a_mark_events_row_is_found_by_its_day() -> None:
     table = replay.TABLES["document_mark_events"]
     row = {

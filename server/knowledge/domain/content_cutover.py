@@ -125,6 +125,12 @@ def document_group(ns_id: int, source_id: UUID, row: Mapping[str, Any], classifi
     return list_group(ns_id, source_id, from_json(access), classified=classified)
 
 
+def checked_at(group: Group, row: Mapping[str, Any]) -> str:
+    """When the list of `group`, the access group of a document whose main row is `row`, was
+    read, which its head keeps beside the group: '' for a namespace-wide group."""
+    return from_json(str(row.get("access_json") or "")).checked_at if group.access_json else ""
+
+
 @dataclass(frozen=True)
 class OldChunk:
     """One chunk row main keeps of a version: its index, text and context, where its
