@@ -23,6 +23,8 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
 from server.memory.domain.expire_reasons import ANONYMIZED_SHA
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE
+from server.memory.domain.sealed_memory import SCRUBBED
 from server.memory.store import MemoryRow, build_memory_version_row, identity_key
 from tests.unit.memory_store import one_holder
 
@@ -136,7 +138,7 @@ async def test_a_restatement_cannot_restore_an_old_timer(
                 existing=read,
                 memory_row=repeated,
                 inserted=False,
-                input=SimpleNamespace(if_match_sha256=""),
+                input=SimpleNamespace(if_match_sha256="", _revises=None),
             )
             await set_commit._land_plain_clickhouse(point, ch, high=False)
     insert.assert_not_awaited()
@@ -295,6 +297,32 @@ def test_plans() -> None:
     assert a["content_sha256"] and a["on_expire"] == ""
 
 
+def test_an_anonymized_shell_clears_the_columns_a_redaction_clears() -> None:
+    """The shell an `anonymize` expiry writes replaces the row's value with the marker and
+    clears the columns a redaction clears with a value (`sealed_memory.SCRUBBED`, and the
+    set-aside note among the tags); the row's other tags and the reason its writer gave
+    the timer stay. Fails when the version row built from the plan still holds one of
+    them."""
+    row = _row(
+        on_expire="anonymize",
+        expire_reason="gdpr",
+        evidence="said so in the incident call",
+        rejection_reason="contradicts the runbook",
+        concepts=["churn", "outage"],
+        tags=["team:support", f"{SET_ASIDE_NOTE}call them first", "priority"],
+    )
+    shell = build_memory_version_row(
+        row, version=101, **X.plan(row, now=_NOW, cfg=X.ExpiryConfig())
+    )
+    cleared = {column: value for column, value in SCRUBBED.items() if column != "value"}
+    assert {column: shell[column] for column in cleared} == cleared
+    assert shell["value"] == '"[EXPIRED]"' and shell["content_sha256"] == ANONYMIZED_SHA
+    assert shell["tags"] == ["team:support", "priority"]
+    assert shell["expire_reason"] == "gdpr" and shell["memory_key"] == row.memory_key
+    # Each shell gets lists of its own.
+    assert shell["concepts"] is not SCRUBBED["concepts"]
+
+
 class _CH:
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
@@ -396,7 +424,13 @@ async def test_sweep_writes_one_batched_insert_and_mirrors(monkeypatch: pytest.M
     rows = [
         _row(memory_key="a"),
         _row(memory_key="b", on_expire="demote", confidence=0.9),
-        _row(memory_key="c", on_expire="anonymize"),
+        _row(
+            memory_key="c",
+            on_expire="anonymize",
+            evidence="said so",
+            concepts=["churn"],
+            tags=["team:support", f"{SET_ASIDE_NOTE}call them first"],
+        ),
         _row(memory_key="d", lock_mode="read_only", lock_reason="hold"),  # tombstone refused
         _row(memory_key="e", lock_mode="no_delete", on_expire="demote"),  # value write allowed
     ]
@@ -415,6 +449,9 @@ async def test_sweep_writes_one_batched_insert_and_mirrors(monkeypatch: pytest.M
     assert written["a"]["tombstoned_at"] is not None
     assert written["b"]["expires_at"] is None and written["b"]["confidence"] == 0.45
     assert written["c"]["value"] == '"[EXPIRED]"' and written["c"]["redacted_at"] is not None
+    # The shell the sweep inserts holds no column a redaction clears.
+    assert (written["c"]["evidence"], written["c"]["concepts"]) == ("", [])
+    assert written["c"]["tags"] == ["team:support"]
     assert written["e"]["lock_mode"] == "no_delete"  # the lock rides the version row
     assert all(r["version"] > 100 for r in written.values())
     assert sorted(tomb_keys) == ["a", "c"]  # tombstone + anonymize drop the embeddings
@@ -881,7 +918,7 @@ async def test_a_candidate_is_expired_from_the_authoritys_head(
     async def _authority(found: list[MemoryRow]) -> list[MemoryRow | None]:
         return [heads[r.memory_key] for r in found]
 
-    monkeypatch.setattr("server.memory.store.lifecycle.authority_heads", _authority)
+    monkeypatch.setattr("server.memory.store.authority_heads", _authority)
     res = await X.run_pass(X.ExpiryConfig(dry_run=True))
     assert (res.scanned, res.moved_skipped, res.tombstoned) == (4, 2, 2)
     assert sorted(s["memory_key"] for s in res.sample) == ["rewritten", "same"]

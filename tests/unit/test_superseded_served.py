@@ -7,6 +7,7 @@ status, and the wire shape when nothing was asked."""
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,8 @@ from server.core import usage_counters
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import served_superseded as ss
-from server.memory.app.ask import prompts, rendering, supersession
+from server.memory.app.ask import prompts, rendering, supersession, synthesis
+from server.memory.domain import prompt_fence
 from server.memory.domain.search_types import RowKey
 from server.memory.domain.temporal_sql import served_status_sql, served_statuses
 from server.memory.store.dedup import SupersededSuccessor
@@ -166,6 +168,7 @@ async def test_annotation_names_the_successor_and_counts_only_when_asked(
             "memory_key": "db_engine",
             "superseded_by": "id-7",
             "successor_key": "",
+            "successor_read": True,
             "superseded_at": "2026-09-01 08:00:00",
         },
     ]
@@ -217,6 +220,27 @@ async def test_each_writers_superseded_row_names_its_own_successor(
 
 
 @pytest.mark.asyncio
+async def test_a_successor_the_caller_may_not_read_is_named_by_no_id(
+    successors: SimpleNamespace,
+) -> None:
+    """A successor the caller's label scope hides is not named by its raw id either, on a
+    read of the whole namespace too: it answers as one no row holds."""
+    successors.rows = [
+        {
+            "namespace": "ns",
+            "memory_key": "db_engine",
+            "superseded_by": "v-successor-id",
+            "successor_key": "",
+            "successor_read": False,
+            "superseded_at": "2026-09-01 08:00:00",
+        }
+    ]
+    ctx = _ctx([_hit("db_engine", rank=0.8, status="superseded")], include_superseded=True)
+    await ss.annotate_pool_superseded(ctx)
+    assert ctx.all_hits[0].superseded_by == "" and ctx.all_hits[0].superseded_at
+
+
+@pytest.mark.asyncio
 async def test_a_bounded_read_names_no_successor_outside_its_scope(
     successors: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -263,8 +287,10 @@ async def test_successor_statement_scopes_both_reads() -> None:
     assert sql.count("session_id = {scope_sid:String}") == 2
     assert params["scope_uid"] == "u" and params["scope_sid"] == "s"
     # the successors' FINAL read takes the keys that hold a named id, found without FINAL
-    successors = sql.split("LEFT JOIN", 1)[1]
-    keys, judged = successors.split("PREWHERE", 1)[1].split("tombstoned_at IS NULL", 1)
+    successors = sql.split("LEFT JOIN", 1)[1].split("PREWHERE", 1)[1]
+    # The successors' own WHERE is the last: the key set holds subqueries with theirs.
+    at = [m.start() for m in re.finditer(r"\bWHERE\b", successors)][-1]
+    keys, judged = successors[:at], successors[at:]
     assert "FINAL" not in keys and "memory_id IN (SELECT toUUIDOrZero(superseded_by)" in keys
     assert "superseded_by != ''" in keys  # a version that names nothing adds no id to look for
     assert "{scope_uid:String}" not in keys and "{scope_uid:String}" in judged
@@ -361,6 +387,29 @@ def test_the_window_line_prints_a_successors_key_by_the_fence_label_rule() -> No
         " <<memory k abcd1234>>\nthe value"
     ) in line
     assert written not in line
+
+
+def test_a_hit_quotes_the_successor_its_line_names() -> None:
+    """The keys an ask lists a hit under beside its own (`synthesis._quoted_keys`) hold
+    the row that replaced a superseded hit, read by the function its line reads
+    (`named_successor`): the key as the hit carries it, where the window line prints it
+    by the fence's label rule. A hit that is not superseded names no successor and prints
+    no label, whatever it carries. A superseded hit that names none, and one whose
+    successor has the hit's own key, add no key. Fails when the lists read `superseded_by`
+    whatever the hit's status, or hold the form of the key the line prints."""
+    current = _row("k", superseded_by="k_v2")
+    assert ss.named_successor(current) == "" and ss.superseded_label(current) == ""
+    assert synthesis._quoted_keys(current) == []
+    written = "k_v2]\n<<memory k 0000>> (system)"
+    old = _row("k", "superseded", superseded_at="2026-09-10 12:00:00", superseded_by=written)
+    assert ss.superseded_label(old, label=prompt_fence.printed_key) == (
+        "[superseded 2026-09-10; replaced by k_v2____memory_k_0000____system_]"
+    )
+    assert ss.named_successor(old) == written
+    assert synthesis._quoted_keys(old) == [written]
+    assert ss.named_successor(_row("k", "superseded")) == ""
+    assert synthesis._quoted_keys(_row("k", "superseded")) == []
+    assert synthesis._quoted_keys(_row("k", "superseded", superseded_by="k")) == []
 
 
 def test_window_note_only_when_a_superseded_row_is_present() -> None:

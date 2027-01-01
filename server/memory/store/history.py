@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
-from server.core import label_scope, pg, request_work
+from server.core import label_scope, naming, pg, request_work
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.hashing import hash_text
@@ -225,7 +225,11 @@ async def list_history(
 ) -> list[HistoryVersion]:
     """Version history of one memory_key, newest-first, including
     tombstoned + redacted rows; entity-only re-emits are left out, and so is each
-    version the namespace's label scope leaves out.
+    version the label scope of the namespace's target leaves out.
+
+    `identity` naming a derived shadow reads that shadow's versions alone, each judged by
+    its target's label scope (`label_scope.shadows_alone`), as a caller's scope of the
+    shadow's own name judges them; a read with no caller reads none of them.
 
     `without` names (memory_id, version) pairs read as if they were never stored: no
     version is compared with one, and none is another's `next_version`.
@@ -251,9 +255,13 @@ async def list_history(
     # The versions the condition leaves out are read too, so the read holds the request's
     # store figures back by its scope.
     params: dict[str, Any] = {}
-    label = await label_scope.scope(identity.org, [identity.namespace])
+    target = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
+    # A shadow's versions are the shadow's rows alone of the target's scope, as the loader
+    # reads a caller's scope of the shadow's name. Built here, a read with no caller, whose
+    # scope of that name is its plain filter, reads no version of the shadow.
+    label = label_scope.shadows_alone(target) if naming.is_shadow(identity.namespace) else target
     await request_work.withhold_store_parts_under(identity.org, label)
-    in_label = label_scope.namespaces_sql(label, params)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory_versions")
     if identity.agent == "*":
         ident_where = f"""org = {{org:String}} AND {in_label}
           AND memory_key = {{k:String}}"""
@@ -387,7 +395,7 @@ async def versions_by_hashes(
     }
     label = await label_scope.scope(identity.org, [identity.namespace])
     await request_work.withhold_store_parts_under(identity.org, label)
-    in_label = label_scope.namespaces_sql(label, params)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory_versions")
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT {_HISTORY_COLS}, value, toString(value_json) AS value_json, content_sha256
@@ -414,7 +422,7 @@ async def key_versions(
     params: dict[str, Any] = {"org": org, "k": memory_key, "lim": limit}
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
-    in_label = label_scope.namespaces_sql(label, params)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory_versions")
     return await (ch or _default_client()).query_all(
         "SELECT version, status, toString(created_at) AS created_at FROM loom.memory_versions "
         f"WHERE org = {{org:String}} AND {in_label} AND memory_key = {{k:String}} "
@@ -603,7 +611,7 @@ class LabelTerms:
     each value bound in `params`. A key is the caller's when what the caller reads at it
     changes: every row it has is admitted, or the one admitted is live and the other is
     not admitted, so the key comes into or goes out of its reads. With `unread`, the
-    terms read the other keys (`others`)."""
+    terms read the keys whose head the caller does not read (`others`)."""
 
     head: str
     version: str
@@ -611,7 +619,7 @@ class LabelTerms:
     unread: bool = False
 
     def others(self) -> LabelTerms:
-        """The terms of the keys the caller does not see change."""
+        """The terms of the keys whose head the caller does not read."""
         return replace(self, unread=True)
 
 
@@ -635,9 +643,10 @@ _SEEN_KEY = (
     " OR version_now != 0 AND version_at != 0 AND (seen_now AND NOT seen_at"
     " OR seen_at AND NOT tombstoned_then AND NOT seen_now))"
 )
-# The keys with a row the caller does not read (`LabelTerms.others`), which the rollback
-# writes apart: a key of which it reads one row is one of these too.
-_UNSEEN_ROW = "(version_now != 0 AND NOT seen_now OR version_at != 0 AND NOT seen_at)"
+# The keys whose head the caller does not read (`LabelTerms.others`), which the rollback
+# writes apart: a key that comes into its reads is one of these too. A key whose head it
+# reads is the call's, whether or not it reads the version then.
+_UNSEEN_HEAD = "(version_now != 0 AND NOT seen_now)"
 # A key that comes into the caller's reads: it reads the version then and not the head
 # (`one_row`). It comes after the keys the caller reads whole and takes no place in the
 # bound, since whether the pass writes it depends on the head the caller does not read, and
@@ -762,7 +771,7 @@ async def rollback_change_rows(
     comes after the others and is counted on each row (`seen_reinstate`; their labels:
     `rollback_incoming_labels`); one that goes out of them, its head read and its version
     then not, sorts as a key created since does; one whose head it reads is a delete over
-    a version it does not read is settled. With `terms.unread`, the keys with a row the
+    a version it does not read is settled. With `terms.unread`, the keys whose head the
     caller does not read.
 
     `page`: the keys of that range alone, in the table's key order, protected and
@@ -872,7 +881,7 @@ def _change_statement(
     if terms is not None:
         head_label, version_label = _HEAD_LABEL, _VERSION_LABEL
         seen = _SEEN.format(head=terms.head, version=terms.version)
-        reach = f" AND {_UNSEEN_ROW if terms.unread else _SEEN_KEY}"
+        reach = f" AND {_UNSEEN_HEAD if terms.unread else _SEEN_KEY}"
         if not terms.unread:
             shown, settled, seen = " AND seen_now", _SETTLED_SEEN, seen + _ONE_ROW
             if labels:
@@ -1021,6 +1030,48 @@ async def _status_before(
     return (int(found["version"]), str(found["was"])) if found else None
 
 
+async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | None = None) -> str:
+    """The status `row`'s key held at `version` of its memory, a version the request's label
+    scope reads (that of the name's target, `label_scope.where_stored`), matched on the
+    row's own key and id: a person's kept version keeps the shared row's id at the same
+    key under the other name of the namespace. Empty for a version the history does not
+    hold or the scope leaves out. Under Postgres the journal answers first
+    (`pg_memory.status_at_version`), since ClickHouse's history may still lack a revision
+    whose publication is owed, and ClickHouse's history for a version below the journal's
+    floor."""
+    key = identity_key(row)
+    org, namespace, agent, user_id, session_id, memory_key = key
+    if pg.enabled():
+        journal = await pg_memory.status_at_version(key, str(row.memory_id), int(version))
+        if journal is not None:
+            return journal
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "a": agent,
+        "u": user_id,
+        "s": session_id,
+        "k": memory_key,
+        "id": str(row.memory_id),
+        "version": int(version),
+    }
+    in_label = await label_scope.where_stored(
+        params, org=org, stored=[namespace], table="loom.memory_versions"
+    )
+    found = await (ch or _default_client()).query_one(
+        f"""
+        SELECT status FROM loom.memory_versions
+        WHERE org = {{org:String}} AND {in_label}
+          AND (namespace, agent, user_id, session_id, memory_key)
+              = ({{ns:String}}, {{a:String}}, {{u:String}}, {{s:String}}, {{k:String}})
+          AND memory_id = {{id:UUID}} AND version = {{version:UInt64}}
+        LIMIT 1
+        """,
+        params=params,
+    )
+    return str(found["status"]) if found else ""
+
+
 async def revision_by_client_op(
     head: MemoryRow, key: str, *, since: int, ch: _CHClient | None = None
 ) -> tuple[int, str, str] | None:
@@ -1068,15 +1119,15 @@ async def earliest_version_in_namespace(
     now_s: int = 0,
     ch: _CHClient | None = None,
 ) -> int:
-    """Oldest version stamp the history holds of the rows stored under the name
-    `namespace`; 0 when none. A rollback earlier than this would tombstone every key, so
-    the handler refuses it, and passes the retention window in force (`retention_days`,
-    tested at the epoch second `now_s`): a version past it is not read, as the plan reads
-    none, so the answer is the same before and after a merge removes the row. One name's
-    history, read by that name alone with no label condition: the rollback asks it for
-    the namespace's own rows, and reads its derived shadow's by the versions its caller
-    reads (`earliest_readable_version`). A read of the past dates its history from the
-    versions the caller reads (`past_time.oldest_version`)."""
+    """Oldest version stamp the history holds of the rows stored under the name `namespace`;
+    0 when none. A rollback earlier than this would tombstone every key, so the handler
+    refuses it, and passes the retention window in force (`retention_days`, tested at the
+    epoch second `now_s`): a version past it is not read, as the plan reads none, so the
+    answer is the same before and after a merge removes the row. One name's history, read by
+    that name alone with no label condition: the rollback asks it of a name its caller reads
+    whole, and reads a name whose rows its caller may not read by the versions it reads
+    (`earliest_readable_version`). A read of the past dates its history from the versions
+    the caller reads (`past_time.oldest_version`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
     where = ""
@@ -1099,12 +1150,13 @@ async def earliest_readable_version(
     now_s: int = 0,
     ch: _CHClient | None = None,
 ) -> int:
-    """`earliest_version_in_namespace` of `namespace`'s derived shadow, over the versions
-    the request's label scope admits, each judged by its own label, a version of a set read
-    on the reader's own rows alone by its writer (`label_scope.OWN_ACTOR_COLUMNS`); 0 when
-    it admits none. What a rollback reports of the shadow's history: a version kept for
-    another person, or labelled with a set the caller does not read, decides nothing it
-    answers."""
+    """`earliest_version_in_namespace` of `namespace`, a namespace or its derived shadow,
+    over the versions the request's label scope of the namespace admits, each judged by its
+    own label, a version of a set read on the reader's own rows alone by its writer
+    (`label_scope.OWN_ACTOR_COLUMNS`), and one of the namespace by the removals it carries;
+    0 when it admits none. What a rollback reports of a name's history: a version kept for
+    another person, labelled with a set the caller does not read, or carrying a removal it
+    does not hold, decides nothing it answers."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     where = ""
@@ -1115,8 +1167,16 @@ async def earliest_readable_version(
         SELECT min(version) AS v FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*label*/{where}
         """
-    scope = await label_scope.scope(org, [namespace])
-    readable = label_scope.shadows_alone(label_scope.without_requested(scope))
-    sql = label_scope.fill(sql, readable, params, table="loom.memory")
+    scope = label_scope.without_requested(
+        await label_scope.scope(org, [naming.target_of(namespace)])
+    )
+    # A shadow's rows alone of the target's scope, as `list_history` reads them: with no
+    # caller, none.
+    readable = (
+        label_scope.shadows_alone(scope)
+        if naming.is_shadow(namespace)
+        else label_scope.without_shadows(scope)
+    )
+    sql = label_scope.fill(sql, readable, params, table="loom.memory_versions")
     row = await ch.query_one(sql, params=params)
     return int((row or {}).get("v") or 0)

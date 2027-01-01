@@ -4,11 +4,11 @@ with its upload's label, which can carry a removal entry: once the entry's rule 
 reader of the namespace who does not hold it is not served the copy. So the counts kept
 once for every copy (the mining worker's counts in the sync block and the mining view, with
 the day's spend and the discovery state, and the catalogue card's copy counts) go only to a
-caller whose scope of the namespace leaves no row out, a namespace admin included, and the
-count a request makes again (the copies a consolidation's offered grant opens) counts only
-the copies the caller is served. A mirrored source's mining counts, an assignment's or a
-shared one's, like its turn counts, go to no reader: its copies are each read by the
-readers its list admits.
+caller whose scope of the namespace keeps every row, a namespace admin included, and the
+count a request makes again (the copies a consolidation's offered grant opens) goes only to
+a caller served every copy. A mirrored source's mining counts, an assignment's or a shared
+one's, like its turn counts, go to no reader: its copies are each read by the readers its
+list admits.
 
 Each case runs two worlds that differ only in a copy the caller cannot read: the stored
 counts differ between them, and the answers do not. A defect these fail on: a count, a
@@ -44,7 +44,6 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import decision_mining as mining_store
-from server.knowledge.store import sources as source_store
 from tests.unit import test_catalog_cards as cards
 from tests.unit import test_consolidate as consolidation
 from tests.unit import test_knowledge_sources as native
@@ -294,36 +293,23 @@ def _scoped(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> list[tuple[st
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
-def test_a_grants_opened_copies_are_those_its_caller_is_served(
+def test_a_grants_opened_copies_are_counted_only_for_a_caller_served_every_copy(
     world: consolidation.World, monkeypatch: pytest.MonkeyPatch, copy: str
 ) -> None:
     """Fails when a consolidation's offered grant counts, for an assigned source it opens,
-    a copy the caller's labels hide: 1 in one world and 2 in the other. A caller whose
-    scope hides none is answered every copy."""
+    the items of a caller whose labels may hide one of its copies: it is answered no count
+    in either world (`served_counts.copies_served_apart`), and a caller whose scope hides
+    none every copy."""
     team = consolidation.TEAM
     pages = _assigned(team, PAGES)
     world.rows[(team, PAGES)] = pages
-    # The copies by address, and those carrying ENTRY, as the store counts them.
     stored = [f"{assigned_prefix(pages.source_id)}a"]
-    removed = {f"{assigned_prefix(pages.source_id)}b"} if copy == "hidden" else set()
-    stored += sorted(removed)
+    if copy == "hidden":
+        stored.append(f"{assigned_prefix(pages.source_id)}b")
     world.held[f"source:{PAGES}@{team}"] = set(stored)
-
-    async def count(
-        org: str, namespace: str, source_id: str, *, labels: LabelScope | None = None, **_: Any
-    ) -> int:
-        assert (namespace, source_id) == (team, pages.source_id)
-        return sum(
-            1
-            for uri in stored
-            if labels is None
-            or label_scope.removals_admit(labels, namespace, (ENTRY,) if uri in removed else ())
-        )
-
-    monkeypatch.setattr(source_store, "count_assigned_copies", count)
     _scoped(monkeypatch, LabelScope(targets=(team,), unheld={team: (ENTRY,)}))
     [offer] = consolidation._call().offers
-    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(team, PAGES, 1)]
+    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(team, PAGES, None)]
     _scoped(monkeypatch, LabelScope(targets=(team,)))
     [offer] = consolidation._call().offers
     assert [o.items for o in offer.opens] == [len(stored)]

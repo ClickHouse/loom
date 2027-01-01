@@ -20,6 +20,9 @@ from server.core.errors import OrgMovingError, PreconditionFailedError
 from server.core.schema.staging_tables import SOURCE_SQL
 from server.core.schema.vector_codec_ddl import CODEC_SETTINGS_SQL
 
+# The content leg, which `test_cell_move_content.py` tests, finds no content.
+pytestmark = pytest.mark.usefixtures("no_cell_move_content")
+
 MOVE = cell_move_copy.Move("m" * 32, "o" * 32, "x")
 TABLE = cell_move_copy.ChTable(
     name="loom.t",
@@ -466,12 +469,14 @@ class _Killer:
 
     def __init__(self, servers: int, left: int = 0, refusal: str = "") -> None:
         self.servers, self.left, self.refusal, self.sent = servers, left, refusal, []
+        self.settings: list[Any] = []
 
     async def query_all(self, sql: str, params: Any) -> list[dict[str, Any]]:
         return [{"host_name": f"h{i}", "port": 9000, "shard_num": 1} for i in range(self.servers)]
 
     async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> int:
         self.sent.append(sql.split(" WHERE ")[0])
+        self.settings.append(settings)
         if self.refusal:
             raise RuntimeError(self.refusal)
         return 0
@@ -528,9 +533,12 @@ async def test_a_takeover_ends_a_replaced_runs_statements_on_every_server_of_the
         "KILL QUERY ON CLUSTER default",
         "SELECT count() AS n FROM clusterAllReplicas('default', system.processes)",
     ]
+    # `execute` gives an ON CLUSTER statement its output mode.
+    assert several.settings == [None]
     one = _Killer(servers=1)
     await cell_move.end_statements(one, "tag", "default")
     assert one.sent == ["KILL QUERY", "SELECT count() AS n FROM system.processes"]
+    assert one.settings == [None]
     with pytest.raises(RuntimeError, match="still run"):
         await cell_move.end_statements(_Killer(servers=1, left=1), "tag", "default")
 

@@ -754,6 +754,8 @@ async def test_the_agno_database_reads_back_a_memory_kept_for_its_person(
 
         kept_in = await asyncio.to_thread(save, "x", KEPT, "seat")
         assert kept_in == {"namespace": KEPT, "user_id": "x"}
+        # The org's first labelled row: another server process reads none until its next poll.
+        await acl_change_adopted_async()
         assert [await asyncio.to_thread(read, KEPT, s) for s in SETTINGS] == [
             ["seat"],
             [],

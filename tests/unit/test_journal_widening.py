@@ -1356,6 +1356,7 @@ def test_the_report_names_the_members_of_every_set_but_the_sets_of_values() -> N
     assert journal_widening._VALUES <= sets
     assert sets - journal_widening._VALUES == {
         ("loom.namespaces", "released_aliases"),
+        ("loom.namespaces", "embedding_route_host"),
         ("loom.namespace_label_settings", "default_label"),
         ("loom.namespace_label_settings", "working_for"),
         ("loom.namespace_grants", "field_classes"),

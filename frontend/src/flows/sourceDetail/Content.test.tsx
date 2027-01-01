@@ -13,7 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { axeViolations } from "../../test/axe";
 import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import { SourceDetailsDialog } from "../SourceDetailsDialog";
-import { EXTRACTORS_SINCE } from "./Content";
+import { CONTENT_EMPTY, CONTENT_HELD_MIRRORED, CONTENT_HELD_WITHHELD, EXTRACTORS_SINCE } from "./Content";
 
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
@@ -192,6 +192,34 @@ describe("Content", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
+  it("says the held files are not shown where the counts are withheld, and for a mirrored source", async () => {
+    const assigned: KnowledgeSourceDetail = {
+      ...DETAIL,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:rows",
+      managed_by: "admin",
+    };
+    // Neither is sent a held file: the empty list and its zero are no count.
+    const none = { ...assigned.sync, checks_held: [], checks_held_total: 0 };
+    const cases: [KnowledgeSourceDetail, string][] = [
+      [{ ...assigned, sync: none, counts_withheld: true }, CONTENT_HELD_WITHHELD],
+      [{ ...assigned, access: "mirrored", sync: none }, CONTENT_HELD_MIRRORED],
+      // A native mirrored source's are never sent either.
+      [{ ...DETAIL, access: "mirrored", sync: none }, CONTENT_HELD_MIRRORED],
+      // Where its counts are shown, no held file is none.
+      [{ ...assigned, sync: none }, CONTENT_EMPTY],
+    ];
+    for (const [detail, words] of cases) {
+      const { baseElement } = render(dialog(CALLERS.admin, detail));
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      for (const other of [CONTENT_EMPTY, CONTENT_HELD_WITHHELD, CONTENT_HELD_MIRRORED].filter((w) => w !== words))
+        expect(screen.queryByText(other)).not.toBeInTheDocument();
+      expect(await axeViolations(baseElement)).toEqual([]);
+      cleanup();
+    }
+  });
+
   it("lists each extractor's version, origin and counters since that version first ran", async () => {
     const { baseElement } = render(dialog(CALLERS.admin));
     const list = await screen.findByRole("list", { name: EXTRACTORS_SINCE });
@@ -254,9 +282,10 @@ describe("Content", () => {
     expect(single).toContain("matched 1,204, linked 1,180; 1 item read in part");
   });
 
-  // Fails when an extractor's audit is left out or worded wrongly, when Audit links opens
-  // anything but the Link audits tab with this source's extractor picked, or when an entry
-  // the list answers no audit for shows one.
+  // Fails when an extractor's serving state is left out or worded wrongly, when a count the
+  // list does not answer shows, when Audit links opens anything but the Link audits tab
+  // with this source's extractor picked, or when an entry the list answers no audit for
+  // shows one.
   it("shows each extractor's audit with a link to label its samples", async () => {
     const [source] = LIST.sources;
     const [closing, tickets] = source.extractors ?? [];
@@ -266,8 +295,8 @@ describe("Content", () => {
         {
           ...source,
           extractors: [
-            { ...closing, serving: "lead", labels: 12, lower_bound: 0.7354, labels_to_promote: 61 },
-            { ...tickets, serving: "strong", labels: 1, lower_bound: 0.951 },
+            { ...closing, serving: "lead" },
+            { ...tickets, serving: "strong" },
           ],
         },
       ],
@@ -275,11 +304,9 @@ describe("Content", () => {
     const { baseElement } = render(dialog(CALLERS.admin));
     const list = await screen.findByRole("list", { name: EXTRACTORS_SINCE });
     const [lead, strong] = within(list).getAllByRole("listitem");
-    expect(lead).toHaveTextContent(
-      "links are leads, 12 labels, precision at least 73.5%, 61 more correct labels to promote",
-    );
-    expect(strong).toHaveTextContent("links are strong, 1 label, precision at least 95.1%");
-    expect(strong).not.toHaveTextContent("to promote");
+    expect(lead).toHaveTextContent("links are leads");
+    expect(lead).not.toHaveTextContent(/label|precision/);
+    expect(strong).toHaveTextContent("links are strong");
     const link = within(lead).getByRole("link", { name: "Audit links of closing_references" });
     const href = new URL(link.getAttribute("href") ?? "", window.location.origin);
     expect(href.searchParams.get("tab")).toBe("link_audits");

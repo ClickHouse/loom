@@ -121,13 +121,13 @@ It can add:
 
 Every match carries a trust `status`:
 
-| Status        | Meaning                                                                                                                   |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `template`    | Promoted: at least 5 successful runs, a success rate of at least 0.8, and a topology `evolve` no longer changes.          |
-| `exercised`   | Has at least one recorded run.                                                                                            |
-| `authored`    | Registered and never run.                                                                                                 |
-| `candidate`   | Machine-mined and never run: listed last, labelled `(unproven)` in `context.pack`, dropped by `include_candidates=false`. |
-| `quarantined` | Its last `strike_limit` runs all failed; dropped unless `include_quarantined=true`. The next success lifts it.            |
+| Status        | Meaning                                                                                                                                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `template`    | Promoted: at least 5 successful runs, a success rate of at least 0.8, and a topology `evolve` no longer changes.                                                                                        |
+| `exercised`   | Authored procedure with at least one recorded run, or machine-mined procedure with at least 2 successful runs and a Beta posterior failure lower confidence bound (mean − sd, floored at 0) below 0.25. |
+| `authored`    | Registered and never run.                                                                                                                                                                               |
+| `candidate`   | Machine-mined and not yet proven by positive run evidence: listed last, labelled `(unproven)` in `context.pack`, dropped by `include_candidates=false`.                                                 |
+| `quarantined` | Its last `strike_limit` runs all failed; dropped unless `include_quarantined=true`. The next success lifts it.                                                                                          |
 
 `templates_only=true` returns templates alone. `for_agent` shows the calling agent's own
 runs; `run_stats_by_agent` breaks them down per agent, and holds the calling agent's
@@ -329,7 +329,58 @@ with `memory.search(memory_type="reflection")`.
   the pass reads past it, at most `reflection_distill_max_pages_per_pass` pages of that
   many sessions. Keep the wait shorter than `reflection_distill_lookback_days`: a session
   still waiting when its digest leaves the lookback is never labelled. It pairs confidently
-  failed sessions with their nearest successful ones and distils the difference.
+  failed sessions with their nearest successful ones and distils the difference. The
+  reflection it writes is a proposal, or the `duplicate` of an accepted row that holds its
+  text (below), and the conflict check judges it as any write, in the
+  [label scope](../../architecture/labels.md#reading-labelled-rows) of no principal: beside
+  only the rows every reader of the namespace reads, so a stored reflection that carries a
+  lapsed removal entry neither takes it in nor refuses it as a close pinned peer.
+
+The contrast pass leaves out a failed session whose key, `reflection:contrast:<session_id>`,
+already holds one of these rows in the namespace itself:
+
+- the session's own reflection, whatever removal entries it carries, since the pass would
+  rewrite that row;
+- a reflection of another session of the same agent and user that carries no removal
+  entry, which every reader of the namespace reads whatever lapses later;
+- an accepted fact (`active`, `conflicted` or `duplicate`) of any agent, user, session or
+  type that carries no removal entry, since the fact guard of the pass's write, a proposal,
+  refuses it beside one (409 `KEY_HOLDS_FACT`).
+
+For each session it picks, before it reads the nearest success or calls the model, the pass
+asks two guards of its write, each through the guard's own read, in the label scope the
+write is judged in: that of no principal, which reads the rows every reader of the
+namespace reads.
+
+- The fact guard finds an accepted fact at the key that this scope reads, such as one whose
+  removal entry still holds.
+- The pin guard finds a pinned `active` or `conflicted` row at the key, of the session's
+  user or shared, in the reflection's scope. It reads such a row even where the scope leaves
+  it out, such as one whose removal entry lapsed, or any that carries an entry while the
+  org's removals are unread. Beside such a row it refuses the write whatever the reflection
+  says, naming no row (409 `PINNED_CONFLICT`).
+
+When either finds a row, the session is skipped with no model call and counted in the
+pass's `keys_holding_facts`, one count for both, which does not tell a fact every reader
+reads from a pinned row that some reader is not served. That is two point reads for each
+picked session, both sent whatever the first finds, at most twice
+`reflection_distill_max_contrasts_per_pass` a pass. A skipped session is picked again on
+each pass while it stays in the lookback window, and takes one of those places each time.
+
+Any other row at the key does not stop the pass, such as a proposal of another session that
+carries a removal entry, an unpinned accepted fact whose removal entry lapsed for some
+reader, or a row in the namespace's derived shadow. What the pass writes is served alike to
+every reader, so a row some of them are not served must not decide whether it exists. The pass writes the
+session's own reflection beside such a row once; after that, its own reflection leaves the
+session out.
+
+The pass writes every reflection under the run `process:session_contrast`, the name of its
+actor, an id the server [reserves](../runs.md#ids-the-server-reserves) so that no caller's
+run takes these reflections as its own. A reflection whose text matches word for word an
+accepted row at another key that every reader reads, such as the session's earlier
+reflection moved to that key, is then stored at the session's own key as that row's
+`duplicate`, as any run's write is ([writing](./writing.md)). Merged into that row, it would store nothing at the key, and
+the pass would call the model for the session again on every pass.
 
 ## Learnings review queue
 

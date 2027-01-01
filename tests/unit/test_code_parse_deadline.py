@@ -18,6 +18,7 @@ import pytest
 from server.code.app.index.ingest_chunks import _chunks_for
 from server.code.app.index.ingest_parse import parse_for_ingest, parse_with_outcome
 from server.settings import settings
+from tests._inner_run import run_inner
 
 _SERVER = pathlib.Path(__file__).resolve().parents[2] / "server"
 _EXTRACT = _SERVER / "code" / "domain" / "extract"
@@ -77,10 +78,12 @@ def test_a_slow_parse_stops_at_the_deadline_and_the_file_is_chunked(
 # from another thread, as the event loop reads a tree a worker thread parsed.
 _READ_AFTER_DEADLINE = """
 import faulthandler, threading, time
-faulthandler.dump_traceback_later(30, exit=True)  # a read that spins: dump where, and fail
 import tree_sitter_python
 from tree_sitter import Language, Parser
 from server.code.domain.extract.bounded_parse import parse
+# A read that spins: dump where, and fail. Armed below the imports, which alone take
+# longer than this on a loaded host.
+faulthandler.dump_traceback_later(30, exit=True)
 tree = parse(Parser(Language(tree_sitter_python.language())), b"x = 'a'.format(1)\\n")
 time.thread_time = lambda: float("inf")
 texts = []
@@ -93,13 +96,7 @@ print(texts[0].decode())
 
 def test_a_node_reads_its_text_after_the_deadline_has_passed() -> None:
     # In a child process: a read that spins is killed with it, not left running here.
-    done = subprocess.run(
-        [sys.executable, "-c", _READ_AFTER_DEADLINE],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=_SERVER.parent,
-    )
+    done = run_inner([sys.executable, "-c", _READ_AFTER_DEADLINE], cwd=_SERVER.parent)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "x = 'a'.format(1)"
 
@@ -114,7 +111,7 @@ def test_a_file_parsed_in_time_keeps_its_symbols() -> None:
 
 
 def test_worker_parses_two_files_with_an_address_space_budget() -> None:
-    from server.code.domain.extract.parse_child import DONE, HEADER
+    from server.code.domain.extract.parse_child import DONE, HEADER, RESIDENT_LIMIT
 
     grammar = b"tree_sitter_python:language"
     source = b"def sample():\n    return 1\n"
@@ -126,7 +123,14 @@ def test_worker_parses_two_files_with_an_address_space_budget() -> None:
         timeout=30,
     )
     assert result.returncode == 0, result.stderr.decode()
-    assert result.stdout.lower() == DONE * 2
+    replies = result.stdout
+    if sys.platform == "darwin":
+        size = RESIDENT_LIMIT.size
+        assert len(replies) == 2 * (size + 1)
+        for offset in (0, size + 1):
+            assert RESIDENT_LIMIT.unpack_from(replies, offset)[0] > 512 << 20
+        replies = replies[size :: size + 1]
+    assert replies.lower() == DONE * 2
 
 
 def test_a_host_file_whose_shell_parse_stops_keeps_its_chunks(
@@ -452,10 +456,12 @@ def test_the_round_does_not_parse_a_timed_out_host_shell_again(
 
 def test_callee_targets_run_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
+    from unittest.mock import AsyncMock
 
     from server.code.app.index import ingest_edges
     from server.code.domain.extract import edges_treesitter
     from server.code.domain.extract.treesitter import ParsedFile
+    from server.code.store.index import CodeRepo
 
     threads: list[bool] = []
 
@@ -463,15 +469,20 @@ def test_callee_targets_run_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) 
         threads.append(threading.current_thread() is threading.main_thread())
         return {"f": "m::f"}
 
-    class Repo:
-        async def return_types_for_qualified(self, org: str, ns: str, names: list[str]) -> dict:
-            return {"m::f": "m::T"}
-
+    repo = CodeRepo()
+    monkeypatch.setattr(
+        repo, "return_types_for_qualified", AsyncMock(return_value={"m::f": "m::T"})
+    )
     monkeypatch.setattr(edges_treesitter, "callee_targets", targets)
     pf = ParsedFile(path="a.py", lang="python", source=b"")
-    asyncio.run(ingest_edges._ts_callee_returns(Repo(), "o", "ns", pf, {}, None))
+    asyncio.run(ingest_edges._ts_callee_returns(repo, "o", "ns", pf, {}, None))
     assert threads == [False, False]  # both rounds, and neither on the loop's thread
 
+
+_MEMORY_GUARD = """
+from tests.unit.code_fixtures import set_parse_memory_guard
+set_parse_memory_guard(1 << 30)
+"""
 
 # Inputs some grammars parse in quadratic memory: each needs gigabytes unbounded
 _COSTLY = [
@@ -485,11 +496,11 @@ _COSTLY = [
 def test_a_parse_past_the_memory_limit_is_refused_and_the_server_stays_small(
     path: str, source: bytes
 ) -> None:
-    """Run in a process held to 1 GB of address space, so an unbounded parse fails the
+    """Run in a process with at most 1 GiB of address space left, so an unbounded parse fails the
     test (a crash) instead of taking the host's memory."""
-    script = f"""
-import resource
-resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    script = (
+        _MEMORY_GUARD
+        + f"""
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.settings import settings
 settings.code_parse_memory_mb = 256
@@ -500,13 +511,8 @@ pf, err = parse_for_ingest("Ok.java", b"class Ok {{ void f() {{}} }}")  # a new 
 assert err == "" and pf is not None and pf.symbols, err
 print("refused")
 """
-    done = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=_SERVER.parent,
-        capture_output=True,
-        text=True,
-        timeout=60,
     )
+    done = run_inner([sys.executable, "-c", script], cwd=_SERVER.parent)
     assert done.returncode == 0 and "refused" in done.stdout, done.stderr[-2000:]
     assert "ended by signal" in done.stderr  # logged: the limit ended its process
 
@@ -585,9 +591,7 @@ from server.code.app.index.ingest_parse import parse_for_ingest
 pf, err = parse_for_ingest("a.go", b"package x\\nfunc f() {}\\n")
 assert err == "" and pf is not None and len(pf.symbols) == 1, err
 """
-    done = subprocess.run(
-        [sys.executable, "-c", script], cwd=_SERVER.parent, capture_output=True, timeout=60
-    )
+    done = run_inner([sys.executable, "-c", script], cwd=_SERVER.parent)
     assert done.returncode == 0, done.stderr[-2000:]
 
 
@@ -612,11 +616,11 @@ def test_a_child_that_does_not_answer_is_ended(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_the_memory_setting_decides_the_refusal() -> None:
-    """An input of about 200 MB: refused at 128 MB, parsed at 512 MB. In a process held
-    to 1 GB, which the child inherits but does not reach either way."""
-    script = """
-import resource
-resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    """An input of about 200 MB: refused at 128 MB, parsed at 512 MB. The child inherits
+    the outer guard, which it does not reach either way."""
+    script = (
+        _MEMORY_GUARD
+        + """
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.settings import settings
 settings.code_parse_timeout_s = 30.0
@@ -627,12 +631,11 @@ settings.code_parse_memory_mb = 512
 assert parse_for_ingest("a.cpp", source)[1] == ""
 from server.code.domain.extract import bounded_parse
 assert bounded_parse._idle is None  # it grew past 64 MB and retired
-settings.code_parse_memory_mb = 2048  # past the inherited 1 GB: lowered to it
+settings.code_parse_memory_mb = 2048  # past the inherited guard: lowered to it
 assert parse_for_ingest("b.cpp", b"int f();\\n")[1] == ""
 """
-    done = subprocess.run(
-        [sys.executable, "-c", script], cwd=_SERVER.parent, capture_output=True, timeout=60
     )
+    done = run_inner([sys.executable, "-c", script], cwd=_SERVER.parent)
     assert done.returncode == 0, done.stderr[-2000:]
 
 
@@ -667,10 +670,10 @@ def test_a_parse_whose_child_the_kernel_killed_runs_again(
 def test_a_parse_whose_work_after_its_last_read_is_long_is_refused() -> None:
     """The server would repeat that work holding the GIL: in the child it is refused past
     a tenth of the deadline, here a run read in full in about 0.15 s, nearly all of it
-    after the last read. In a process held to 1 GB."""
-    script = """
-import resource
-resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    after the last read. The outer memory guard still applies."""
+    script = (
+        _MEMORY_GUARD
+        + """
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.settings import settings
 settings.code_parse_timeout_s = 0.5
@@ -680,10 +683,66 @@ more = b"a<" * 4_000 + b";\\n" + b"class B { void f() {} }\\n" * 50  # content a
 assert "ParseTimeout" in parse_for_ingest("C.java", more)[1]
 assert parse_for_ingest("B.java", b"class B { void f() {} }")[1] == ""
 """
-    done = subprocess.run(
-        [sys.executable, "-c", script], cwd=_SERVER.parent, capture_output=True, timeout=60
     )
+    done = run_inner([sys.executable, "-c", script], cwd=_SERVER.parent)
     assert done.returncode == 0, done.stderr[-2000:]
+
+
+@pytest.mark.parametrize("during_read", [True, False])
+def test_resident_growth_is_counted_during_and_after_reads(
+    monkeypatch: pytest.MonkeyPatch, during_read: bool
+) -> None:
+    from server.code.domain.extract import parse_child
+
+    peak = 100
+    monkeypatch.setattr(parse_child, "_peak_bytes", lambda: peak)
+
+    class Grows:
+        def parse(self, read: Any) -> None:
+            nonlocal peak
+            assert read(0, None) == b"ab"
+            if during_read:
+                peak += 1
+            assert read(1, None) == (b"" if during_read else b"b")
+            peak += 1
+
+    with pytest.raises(MemoryError):
+        parse_child._parse(Grows(), b"ab", 1.0, peak_limit=100)
+
+
+@pytest.mark.usefixtures("fresh_child")
+def test_a_child_that_grows_without_another_read_is_ended_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import signal
+    from types import SimpleNamespace
+
+    from server.code.domain.extract import bounded_parse, parse_child
+
+    started: list[Any] = []
+    budget = 128 << 20
+    sizes = iter([budget + 100, budget + 101])
+
+    def start() -> Any:
+        # Advertise a limit, then block until EOF without answering.
+        header = parse_child.RESIDENT_LIMIT.pack(budget + 100)
+        child = _ended_child(f"import os, sys\nos.write(1, {header!r})\nsys.stdin.buffer.read()")
+        started.append(child)
+        return child
+
+    def info(pid: int) -> Any:
+        assert pid == started[0].pid
+        return SimpleNamespace(resident_size=next(sizes))
+
+    monkeypatch.setattr(bounded_parse, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(bounded_parse, "_start", start)
+    monkeypatch.setattr(parse_child, "task_info", info)
+    with pytest.raises(bounded_parse.ParseTimeout, match="resident") as failure:
+        bounded_parse._check_in_child("tree_sitter_go:language", b"package x", 0.1, budget)
+    assert bounded_parse.ran_here(failure.value)
+    assert next(sizes, None) is None  # exactly at the limit was allowed
+    assert len(started) == 1 and started[0].returncode == -signal.SIGKILL
+    assert bounded_parse._idle is None
 
 
 def test_a_long_stretch_between_two_reads_is_refused() -> None:
@@ -877,9 +936,39 @@ def test_a_parse_whose_processes_ended_before_reading_could_not_run(
     assert [c.returncode for c in started] == [-signal.SIGTERM] * 2
 
 
+def test_matching_a_loaded_grammar_does_not_import_unrelated_languages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tree_sitter
+    import tree_sitter_go
+
+    from server.code.domain.extract import bounded_parse, parse_child
+
+    language = tree_sitter.Language(tree_sitter_go.language())
+    loader = parse_child.language
+    tried: list[str] = []
+
+    def tracked(spec: str) -> Any:
+        tried.append(spec)
+        return loader(spec)
+
+    monkeypatch.setattr(parse_child, "language", tracked)
+    monkeypatch.setattr(
+        bounded_parse, "_LOADERS", ("absent_grammar:language", "tree_sitter_go:language")
+    )
+    bounded_parse._grammar.cache_clear()
+    try:
+        assert bounded_parse._grammar(language) == "tree_sitter_go:language"
+        assert tried == ["tree_sitter_go:language"]
+    finally:
+        bounded_parse._grammar.cache_clear()
+
+
 def test_a_grammar_loaded_from_outside_the_interpreters_site_packages_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import site
+
     import tree_sitter
     import tree_sitter_go
 
@@ -889,7 +978,7 @@ def test_a_grammar_loaded_from_outside_the_interpreters_site_packages_is_refused
     bounded_parse._grammar.cache_clear()
     try:
         with monkeypatch.context() as m:  # tree_sitter itself from elsewhere
-            m.setattr(bounded_parse.site, "getsitepackages", lambda: ["/nonexistent"])
+            m.setattr(site, "getsitepackages", lambda: ["/nonexistent"])
             with pytest.raises(LookupError, match="tree_sitter is loaded from outside") as e:
                 bounded_parse._grammar(language)
             assert not bounded_parse.ran_here(e.value)  # the install's, not the source's

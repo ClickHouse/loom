@@ -7,8 +7,9 @@ the namespace and the key replaced (the key a move writes the decision at, its o
 narrowing's, under its list origin) and every other column kept, the memory id among them;
 and, for a narrowing's copy of some versions into a new decision of the mirror, its review
 records under the copy's id and key, the reason and note kept only on a record about the
-copy's own versions, and the read of the key's versions that, with its records, tells a
-writer's own edit apart.
+copy's own versions, the read of the key's versions that, with its records, tells a
+writer's own edit apart, and the read of what each version's row cites, which tells a
+mining's records from a copy's.
 
 Each copy reads its rows in an inner query, so the replaced namespace never stands in for
 the stored one in its filter, and is counted first: a copy whose insert wrote fewer rows
@@ -18,7 +19,9 @@ rows it wrote, and the review records, a plain `MergeTree`, are copied only wher
 holds no review of that id. The edges are copied after every other keyed row, in one
 statement, and before the records, which a move copies last: a target that holds the
 decision's edges holds every copied row but the records, and one that holds its records
-too holds the whole copy."""
+too holds the whole copy. A `deleted` edge is not copied: it records what left the source
+at the key, a decision purged for good there or one that moved away, and counts, if at
+all, only there."""
 
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, NamedTuple
 
+from server.core import request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_rederive import PENDING as REDERIVE_PENDING
 from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_ROWS_SQL, SUPPORTING_STATES
@@ -67,6 +71,15 @@ LIMIT {{lim:UInt32}}"""
 _HISTORY: Final = f"""
 SELECT version, toStringCutToZero(content_sha256) AS sha, value = {{mark:String}} AS redacted,
   toString(memory_id) AS mid
+FROM loom.memory_versions FINAL
+WHERE {_OWN_KEY}
+ORDER BY version
+LIMIT {{lim:UInt32}}"""
+# Each of them with its content hash, the memory id it is held under and what its row
+# cites.
+_CITATIONS: Final = f"""
+SELECT version, toStringCutToZero(content_sha256) AS sha, toString(memory_id) AS mid,
+  source_resource_id AS cites
 FROM loom.memory_versions FINAL
 WHERE {_OWN_KEY}
 ORDER BY version
@@ -144,11 +157,11 @@ class _Copy:
 
 # The rows copied by the decision's key: its lexical statistics and its pending
 # re-derivations (an ended one stays with its removal's counts at the source), and its
-# reinforcement row, which names no session.
+# folded rows, one per memory id the key held, which name no session.
 _BY_KEY: Final = (
     _Copy("loom.memory_doc_stats", _OWN_KEY),
     _Copy(
-        "loom.memory_reinforcement",
+        "loom.memory_folds",
         f"{_FROM} AND agent = '{EXTRACTOR_AGENT}' AND user_id = '-'"
         " AND memory_key = {key:String}",
     ),
@@ -192,10 +205,12 @@ _REVIEWS_ONTO: Final = _Copy(
     f" if({_ABOUT_COPY}, note, '') AS note",
     final=False,
 )
-# The edges, last, with the scope the moved records name.
+# The edges, last, with the scope the moved records name: every edge of the key but a
+# `deleted` one, which records what left the source at the key, a decision purged for good
+# there or one that moved away, and counts, if at all, only there.
 _EDGES: Final = _Copy(
     "loom.decision_sources",
-    _OWN_KEY,
+    f"{_OWN_KEY} AND state != 'deleted'",
     replace="{to:String} AS namespace, {to_key:String} AS memory_key, {scope:String} AS scope",
 )
 
@@ -229,7 +244,11 @@ async def source_keys(
     """The keys of the extractor's decisions of `namespace` with an edge in one of `states`
     from a document of `source_name` in that namespace whose address ends in `uri_suffix`
     (a mirrored source's id, by which a mirror's documents are its own), the first `limit`
-    by key."""
+    by key. The edges are read whatever their decisions' rows the caller is served, and the
+    heads read next are those of the keys found, so in an org that may hold a labelled row
+    the request holds its store figures back before the read
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     rows = await (ch or _default_client()).query_all(
         _SOURCE_KEYS,
         {
@@ -281,6 +300,31 @@ async def key_history(
         frozenset(int(r["version"]) for r in rows if r["redacted"]),
         frozenset(str(r["mid"]) for r in rows),
     )
+
+
+class CitedVersion(NamedTuple):
+    """One version of a decision key ClickHouse holds: its number, content hash and memory
+    id, and the document its row cites (`source_resource_id`)."""
+
+    version: int
+    content_sha256: str
+    memory_id: str
+    cites: str
+
+
+async def key_citations(
+    org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
+) -> list[CitedVersion]:
+    """Every version of the extractor's key in `namespace` with what its row cites, oldest
+    first. A key holding more than `KEY_VERSIONS_MAX` versions raises: a version left out
+    would go unjudged."""
+    params = _params(org, namespace, memory_key) | {"lim": KEY_VERSIONS_MAX + 1}
+    rows = await (ch or _default_client()).query_all(_CITATIONS, params)
+    if len(rows) > KEY_VERSIONS_MAX:
+        raise RuntimeError(f"decision {memory_key!r} holds more than {KEY_VERSIONS_MAX} versions")
+    return [
+        CitedVersion(int(r["version"]), str(r["sha"]), str(r["mid"]), str(r["cites"])) for r in rows
+    ]
 
 
 async def copied_keys(
@@ -386,9 +430,9 @@ async def copy_rows(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The rows of the key no writer's own path copies, again in `to_namespace` at
-    `to_key`: its review records, lexical statistics, reinforcement row, pending
-    re-derivations and the reference rows of every id in `memory_ids`. The tables whose
-    copy wrote fewer rows than the source holds."""
+    `to_key`: its review records, lexical statistics, folded rows, pending re-derivations
+    and the reference rows of every id in `memory_ids`. The tables whose copy wrote fewer
+    rows than the source holds."""
     client = ch or _default_client()
     params = _params(org, from_namespace, memory_key) | {"to": to_namespace, "to_key": to_key}
     ids = sorted(set(memory_ids))
@@ -408,8 +452,9 @@ async def copy_edges(
     scope: str,
     ch: _CHClient | None = None,
 ) -> bool:
-    """Every edge of the extractor's key, in any state, again in `to_namespace` at `to_key`
-    with `scope`: one statement, the move's last copy. Whether it wrote every edge."""
+    """Every edge of the extractor's key but a `deleted` one, again in `to_namespace` at
+    `to_key` with `scope`: one statement, the move's last copy. Whether it wrote every
+    edge."""
     params = _params(org, from_namespace, memory_key) | {
         "to": to_namespace,
         "to_key": to_key,

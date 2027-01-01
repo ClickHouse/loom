@@ -44,6 +44,10 @@ export interface RunRow {
   metadata: Record<string, unknown>;
   budget_usd: number; // 0 = none
   budget_seconds: number;
+  /** True on a curator pass whose figures the server withholds, since the caller's labels
+   *  may hide a row of the namespace: `completed_at` is "", `duration_ms` 0 and `metadata`
+   *  holds only `mode`, not counted. Absent on every other row and from an earlier build. */
+  counts_withheld?: boolean;
   /** `pass`, `fail`, or "" when not graded; the source, reason and time come with it. */
   grade: string;
   grade_source: string;
@@ -437,7 +441,19 @@ export interface RunListPage {
   // What the answer to `servedKey` covers; null when the server sent none. A replica a
   // release behind ignores the key and answers every run, with no coverage.
   coverage?: Coverage | null;
+  // True when the server did not judge the page's stored key lists: its judgment ran past
+  // the op's budget, its wait for ClickHouse failed (ClickHouse behind Postgres past the
+  // wait, Postgres down or its pool busy, or the wait past its time), the page stored more
+  // than 5,000 distinct keys, or the key read answered more rows than its keys' ceiling.
+  // `memories_used`, `memories_written` and the other lists then answer empty, unread, not
+  // empty (`run.list: stored_keys_unread` in `degraded`); after a failed wait the
+  // memory-activity fold also reads every run's lists as empty.
+  listsUnread?: boolean;
 }
+
+/** The note `degraded` carries when run.list answered a page's stored key lists unread, or
+ *  run.reliance a run's memory items, documents, skills and report. */
+export const STORED_KEYS_UNREAD = "stored_keys_unread";
 
 /** The agent a curator pass's row is filed under (`PASS_AGENT`, server/tasks/domain/session_runs.py). */
 export const PASS_AGENT = "loom-curator";
@@ -473,6 +489,7 @@ export async function listRunsPage(
     total?: number;
     ignored_args?: string[];
     coverage?: Coverage | null;
+    degraded?: string[];
   }>(
     "/v1/run.list",
     {
@@ -497,7 +514,8 @@ export async function listRunsPage(
   );
   const total = typeof out.total === "number" ? out.total : null;
   const paged = opts.offset ? !(out.ignored_args ?? []).includes("offset") : total !== null;
-  return { runs: out.runs || [], total, paged, coverage: out.coverage ?? null };
+  const listsUnread = (out.degraded ?? []).some((note) => note.includes(STORED_KEYS_UNREAD));
+  return { runs: out.runs || [], total, paged, coverage: out.coverage ?? null, listsUnread };
 }
 
 // The page's rows alone, for callers that do not page.
@@ -539,7 +557,7 @@ export interface RunRelianceItem {
   // The namespace that holds the item: the run's, or one the read named. Absent from a
   // server a release behind, where every item is the run's.
   namespace?: string;
-  kind: string; // "memory", "document" or "skill"
+  kind: string; // "memory", "document", "skill" or "code_catch_up"
   key: string;
   state: string;
   // Highest version first; a revision held by its hash alone has no version. Versions are
@@ -561,6 +579,26 @@ export interface RunRelianceResponse {
   ignored_args?: string[];
   // What the answer covers. Absent from a server a release behind.
   coverage?: Coverage | null;
+  // Why the answer may leave something out (`relianceItemsUnread`).
+  degraded?: string[];
+}
+
+// The reasons of a `stored_keys_unread` note another try does not change: more than 5,000
+// items or keys (`past the bound of items`, `past the bound of keys`), or a key read past its
+// rows' ceiling.
+const UNREAD_BOUNDS = ["past the bound of", "KeyRowsPastCeiling"];
+
+/** How run.reliance answered without the memories, documents and skills the run read and the
+ *  memories it reported: null when it judged them against the reader's labels; else none of
+ *  them is listed (`run.reliance: stored_keys_unread` in `degraded`, and the coverage gap
+ *  `access_unchecked`), and catch-up positions still are. "bound" when the run named more
+ *  than 5,000 items or keys or the key read passed its ceiling, which another try does not
+ *  change; "retry" when the wait for ClickHouse failed or the judgment ran past the op's
+ *  budget. */
+export function relianceItemsUnread(out: RunRelianceResponse): "retry" | "bound" | null {
+  const notes = (out.degraded ?? []).filter((note) => note.includes(STORED_KEYS_UNREAD));
+  if (notes.length === 0) return null;
+  return notes.some((note) => UNREAD_BOUNDS.some((bound) => note.includes(bound))) ? "bound" : "retry";
 }
 
 /** What a run was served, at which revisions, and what its agent reported using, in

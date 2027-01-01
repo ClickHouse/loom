@@ -65,7 +65,7 @@ from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
-from server.core import instances
+from server.core import instances, request_work
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
@@ -744,6 +744,8 @@ async def speaker_preview(
     caller: AuthInfo | None,
     clock: Callable[[], float] = time.monotonic,
 ) -> ErasureSpeakerPreviewOutput:
+    # Every read below is label-blind and keyed by the one before it: decide first.
+    await request_work.withhold_store_parts_in(input.org)
     if input.preview_id:
         return await _continue(input, caller)
     org, given = input.org, input.identifiers
@@ -1526,7 +1528,8 @@ async def _page(
         else {}
     )
     facts = _PageFacts()
-    for uri, d in loaded.items():
+    # The head read can return the same page in a different order on each preview.
+    for uri, d in sorted(loaded.items()):
         _take(ctx, ns, person, block, facts, d, on_hold.get(uri, ()), deleted=deleted)
     if facts.runs:
         found = await speaker_decisions.find_decisions(

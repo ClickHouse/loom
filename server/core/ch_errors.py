@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+import aiohttp
 from clickhouse_connect.driver.exceptions import DatabaseError, DataError, OperationalError
 
 from server.core.errors import (
@@ -62,6 +63,15 @@ def is_transient_network_error(e: BaseException) -> bool:
     if isinstance(e, _RECONNECTABLE_EXCEPTIONS) and not isinstance(e, TimeoutError):
         return True
     return isinstance(e, OperationalError) and _NETWORK_ERROR_MARK in str(e)
+
+
+def opened_no_connection(e: BaseException) -> bool:
+    """The driver opened no connection to send a request on: its transport could not
+    connect (a refused connection, no route, a failed TLS handshake or proxy connect),
+    so no byte of the request left. The driver raises `OperationalError` from the
+    transport's `ClientConnectorError`; a connection that dropped or timed out once open
+    raises from another class."""
+    return isinstance(e, OperationalError) and isinstance(e.__cause__, aiohttp.ClientConnectorError)
 
 
 # Server-side errors that are a property of the REPLICA that answered, not of
@@ -151,6 +161,14 @@ def no_answer(e: BaseException) -> bool:
         or is_transient_network_error(e)
         or error_code(e) in _NO_ANSWER_CODES
     )
+
+
+def shard_cause(e: BaseException) -> BaseException:
+    """What failed under `e`, raised by a content shard's client: a failed connect
+    (`ch.ContentShardClient.connect_once`) and a registry endpoint that is not `host:port`
+    (`content_directory._host_port`) come wrapped, and the cause tells a shard that does not
+    answer (`no_answer`) from any other failure."""
+    return e.__cause__ if isinstance(e, BackendUnavailableError) and e.__cause__ else e
 
 
 def retry_may_pass(e: BaseException) -> bool:
@@ -249,6 +267,39 @@ def refused_before_it_ran(e: BaseException, *, insert_into: str) -> bool:
     return code != 497 or said.group(1).replace("`", "") == insert_into.replace("`", "")
 
 
+def refused_at_admission(e: BaseException) -> bool:
+    """The connected server was too busy to admit the statement (202
+    TOO_MANY_SIMULTANEOUS_QUERIES), so none of it ran: a server raises 202 only as its
+    process list takes a statement in, before the statement's pipeline is built, whatever
+    its sentence. ClickHouse answers it with HTTP 503, a status the driver raises as
+    `OperationalError` without sending the request again when the call allows no retry
+    (an insert's does not). Only the driver's relay of the server's own answer with its
+    exception-code header is read (`_OWN_ANSWER_START`): a 503 a proxy gave, which has
+    no exception code, and an answer relayed from another server are not refusals. It is
+    the answer to one attempt, and says nothing of an attempt sent before it."""
+    if not isinstance(e, DatabaseError) or type(e) not in (DatabaseError, OperationalError):
+        return False
+    start = _OWN_ANSWER_START.match(str(e))
+    return start is not None and e.code == int(start.group(1)) == _TOO_MANY_QUERIES
+
+
+def own_throw_if_refusal(e: BaseException, message: str) -> bool:
+    """The connected server's own `throwIf` refusal with `message`, as the driver relays
+    it with the exception-code header (`_OWN_ANSWER_START`). A status with no exception
+    code, one the driver raises as `OperationalError` and an answer relayed from another
+    server are not: `is_throw_if_refusal` reads those too, for a caller that only needs
+    to know the guard's message."""
+    if type(e) is not DatabaseError or e.code != _THROW_IF_CODE:
+        return False
+    text = str(e)
+    start = _OWN_ANSWER_START.match(text)
+    if start is None or int(start.group(1)) != _THROW_IF_CODE:
+        return False
+    if not text.startswith(message, start.end()):
+        return False
+    return _THROW_IF_END.match(text, start.end() + len(message)) is not None
+
+
 _SERVER_CODE = re.compile(r"Code: (\d+)\.")
 _ERROR_NAME = re.compile(r"\(([A-Z][A-Z0-9_]*)\) \(version ")
 
@@ -290,6 +341,8 @@ _BEFORE_THE_STATEMENT = {
     497: _MISSING_INSERT_GRANT,  # ACCESS_DENIED
     516: _SIGN_IN_REFUSED,  # AUTHENTICATION_FAILED
 }
+_TOO_MANY_QUERIES = 202  # TOO_MANY_SIMULTANEOUS_QUERIES
+_THROW_IF_CODE = 395  # FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
 # The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the HTTP
 # driver relays it with or without the exception-code header.
 _THROW_IF_START = re.compile(
@@ -403,7 +456,11 @@ __all__ = [
     "is_throw_if_refusal",
     "is_transient_network_error",
     "no_answer",
+    "opened_no_connection",
+    "own_throw_if_refusal",
     "refused_a_row",
+    "refused_at_admission",
     "refused_before_it_ran",
+    "shard_cause",
     "store_wide",
 ]

@@ -23,6 +23,7 @@ from server.code.domain.index.state import CALIBRATION_SOURCE_KEY
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError, ValidationError, caller_text
 from server.core.paths import CODE_CALIBRATION_PROBES
+from server.llm.embedding_route import DEPLOYMENT_TEXT, Stored
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -167,7 +168,9 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
     source: Literal["namespace", "fixture"] = "namespace"
     if len(probes.distractors) < MIN_NAMESPACE_PROBES:  # each comes with a positive
         probes, source = _fixture_probes(), "fixture"
-    calibration = await _probe(probes)
+    calibration = await _probe(
+        probes, Stored(org, ns) if source == "namespace" else DEPLOYMENT_TEXT
+    )
     # Distractors as close as most answers (near-identical docs, a weak embedder): no
     # abstain the namespace's own probes give keeps its hits, so it takes the fixed corpus's.
     if source == "namespace" and calibration.distractor_p90 >= calibration.question_fact_p75:
@@ -180,7 +183,7 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
             calibration.question_fact_p75,
         )
         probes, source = _fixture_probes(), "fixture"
-        calibration = await _probe(probes)
+        calibration = await _probe(probes, DEPLOYMENT_TEXT)
 
     await persist_namespace_calibration(org, ns, calibration)
     # A namespace whose first index has written no chunk stamp yet records `unstamped`, so
@@ -199,9 +202,10 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
     )
 
 
-async def _probe(probes: Probes) -> CalibrationResult:
-    """The embedder's calibration over `probes`; `ValidationError` when they are too few or
-    the embedder cannot be probed."""
+async def _probe(probes: Probes, corpus: Stored) -> CalibrationResult:
+    """The embedder's calibration over `probes`, stored where `corpus` names (the fixed
+    corpus is the deployment's); `ValidationError` when they are too few or the embedder
+    cannot be probed."""
     from server.memory.app.embedder_calibration import calibrate_embedder
 
     positives, distractors = probes.positives, probes.distractors
@@ -219,6 +223,7 @@ async def _probe(probes: Probes) -> CalibrationResult:
         question_fact_pairs=positives,
         paraphrase_pair_purpose="query_document",
         cap_at_answers=True,
+        corpus=corpus,
     )
     if calibration is None:
         raise ValidationError(

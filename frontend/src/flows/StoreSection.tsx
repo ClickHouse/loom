@@ -27,8 +27,10 @@ import {
   startedStoreCheck,
   storeAlwaysLine,
   storeCheckIntro,
+  storeFollowToast,
   storeHeldLines,
   storeMissingLine,
+  storeProgressLine,
   storeUsableLine,
   type WouldDelete,
 } from "../lib/knowledgeSources";
@@ -55,7 +57,7 @@ type StoreStep =
 /** The transcripts Loom holds, when the read says: the last check's count, else the
  *  documents an answer lists when it lists fewer than its bound. */
 function heldCount(detail: KnowledgeSourceDetail, check: StoreCheck | null): number {
-  if (check && check.total > 0) return check.total;
+  if (check?.total) return check.total;
   const listed = detail.documents?.length ?? 0;
   return listed < 200 ? listed : 0;
 }
@@ -196,13 +198,7 @@ export function StoreSection({
       if (!mounted.current) return;
       // An older server's answer keeps the confirm step open, with the name typed.
       followApplied(out);
-      const change = out.pending_change;
-      toast(
-        change && out.changed
-          ? `${change.documents.toLocaleString("en-US")} transcripts Zoom deleted will be deleted from ${name} in 1 hour.`
-          : `${name} now deletes the transcripts Zoom has deleted.`,
-        "ok",
-      );
+      toast(storeFollowToast(name, out.pending_change, Boolean(out.changed)), "ok");
       setOpened(false);
       go({ kind: "idle" });
       onChanged();
@@ -274,7 +270,7 @@ export function StoreSection({
           <Title type="h4" size="sm" id={stepId} tabIndex={-1} className="wrap-anywhere">
             Delete the transcripts Zoom deleted from <span className="font-mono">{name}</span>?
           </Title>
-          {check && <p className="text-sm">{storeMissingLine(check)}</p>}
+          {check && storeMissingLine(check) && <p className="text-sm">{storeMissingLine(check)}</p>}
           {previewSentences(step.would, kind, "all", 0, true).map((line) => (
             <p key={line} className="text-sm">
               {line}
@@ -329,13 +325,11 @@ export function StoreSection({
         <div className="space-y-2" id={stepId} tabIndex={-1}>
           {state === "running" && check ? (
             <p className="text-sm" aria-live="polite">
-              Checked {check.checked.toLocaleString("en-US")} of {check.total.toLocaleString("en-US")}.
+              {storeProgressLine(check)}
             </p>
           ) : state === "done" && check ? (
             <>
-              <p className="text-sm">
-                {storeMissingLine(check)} {storeUsableLine(check)}
-              </p>
+              <p className="text-sm">{[storeMissingLine(check), storeUsableLine(check)].filter(Boolean).join(" ")}</p>
               {actions(
                 <Button type="primary" htmlType="button" disabled={busy} onClick={() => void review()}>
                   {STORE_WORDS.review}

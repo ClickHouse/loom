@@ -6,12 +6,14 @@ ClickHouse-only and Loom Lite never import this module.
 Each run of a shard, on its writer service:
 
 1. reads every namespace's `placement` row: an `active` one whose directory row names it
-   is masked from its watermark, and a `dropping` one no directory row names any more (its
-   erasure gave the name a fresh id), or, on a pooled shard, one of an org being deleted
-   (its deletion's content key step set it `dropping`), is dropped whole; an org deletion
-   drops a dedicated shard's database instead. The pass reads no legal holds: a
-   hold never keeps an erased or withdrawn version, and of a superseded or deleted one the
-   run deletes only its index rows;
+   is masked from its watermark, and so is a move's `draining` source copy, which the
+   erasure steps still write to until its drop; a `dropping` one no directory row names any
+   more (its erasure gave the name a fresh id), or, on a pooled shard, one of an org being
+   deleted (its deletion's content key step set it `dropping`), is dropped whole, and so is
+   one a move left on its source, whose directory row places it on another shard, its
+   cell's rows kept; an org deletion drops a dedicated shard's database instead. The pass
+   reads no legal holds: a hold never keeps an erased or withdrawn version, and of a
+   superseded or deleted one the run deletes only its index rows;
 2. stages, in one insert into `pass_sets` under its run number, the versions whose head
    rows were inserted since each namespace's watermark and up to the recount's settle time
    ago, by their newest head; the headless versions of a batch that never reached its head
@@ -21,13 +23,22 @@ Each run of a shard, on its writer service:
    while their vectors can still be read (`org_lists.subtract`);
 4. sends one lightweight delete per table (`census.CONTENT_MASKS`, and every table for a
    dropped namespace), each reading the run's keys by kind, but a deleted version a
-   restore made live again or can still make live (`content_passes._RESTORED`);
+   restore made live again or can still make live (`content_passes._restored`);
 5. once every delete has returned, deletes each dropped namespace's restore markers, batch
    logs, org lists' records and lease rows and turns its `placement` row `dropped`; takes
    a namespace's members out of the sums of a model it no longer serves
    (`org_lists.retire`) and adds re-listed members to them (`org_lists.sum_relisted`), as
-   a run with nothing to stage does too; drops the run's partition, and only then advances
-   the watermarks.
+   a run with nothing to stage does too; hands the run's keys over to the daily step when
+   it staged an ended version (`content_passes.hand_over`), whose postings and pairs no
+   delete of the run names, or else drops the run's partition, and only then advances the
+   watermarks.
+
+The daily step (`mask_postings`) deletes the postings and pairs of the handed runs' ended
+versions (`census.CONTENT_DAILY_MASKS`), then drops their partitions. The compaction pass
+runs it first on each shard, so its rewrite takes what it deleted; with
+`erasure_reclaim_enabled` off, when no compaction pass runs, this pass runs it on a shard
+after the shard's run once a `content_compaction_interval_hours` passed since its last. A
+step that fails leaves its runs to the next one, and the shard's run is not failed for it.
 
 A run cut short advances nothing: the next one stages the same versions again, and the
 abandoned run's rows leave with the table's 30-day TTL. While a slice's training mark is
@@ -43,11 +54,11 @@ import math
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from server.core import ch, content_directory, content_placement, rmt_carry
+from server.core import ch, content_directory, content_placement, org_registry, rmt_carry
 from server.core.content_directory import Entry
 from server.core.content_placement import Placed
 from server.erasure.store import content_passes as store
@@ -57,6 +68,7 @@ from server.erasure.store.content_passes import (
     DROPPING,
     EVIDENCE,
     MASKING,
+    POSTINGS,
     RETIRED_DELETED,
     RETIRED_SUPERSEDED,
     TRAINING,
@@ -93,6 +105,8 @@ class Result:
     subtracted: int = 0
     retired: int = 0
     summed: int = 0
+    # Handed runs whose postings and pairs the daily step deleted.
+    daily_runs: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return asdict(self)
@@ -100,12 +114,14 @@ class Result:
 
 @dataclass(frozen=True)
 class Placements:
-    """The namespaces of a shard: the `active` ones a directory row names, and the
-    `dropping` ones no directory row names or, on a pooled shard, of an org being
-    deleted."""
+    """The namespaces of a shard: the `active` ones a directory row names, a move's
+    `draining` source copies among them, the `dropping` ones no directory row names or, on
+    a pooled shard, of an org being deleted, and the `dropping` source copies of moves,
+    whose namespace serves from another shard (`moved`)."""
 
     active: list[Entry]
     dropped: list[Placed]
+    moved: list[Placed] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -158,15 +174,25 @@ async def run(shards: Sequence[int] | None = None) -> Result:
         except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
             log.warning("content masking: shard %d left for the next pass: %s", shard_id, e)
             pass_context.note_failure(e, f"content shard {shard_id}")
-    if not result.staged and not result.dropped:
+        # With reclaim on, the compaction pass runs the daily step before its rewrite.
+        if not settings.erasure_reclaim_enabled:
+            await _daily_step(shard_id, result)
+    if not result.staged and not result.dropped and not result.daily_runs:
         pass_context.mark_idle()
     return result
 
 
-async def placements(c: ch.ContentShardClient, *, pooled: bool = False) -> Placements:
-    """The namespaces of the shard behind `c` a pass works on (step 1), on a `pooled` one
-    the `dropping` namespaces of the orgs being deleted among those it drops."""
-    placed = [p for p in await content_placement.every(c) if p.state in ("active", DROPPING)]
+async def placements(
+    c: ch.ContentShardClient, shard_id: int, *, pooled: bool = False
+) -> Placements:
+    """The namespaces of shard `shard_id`, behind `c`, a pass works on (step 1), on a
+    `pooled` one the `dropping` namespaces of the orgs being deleted among those it drops. A
+    move's source copy is taken on the shard alone: its directory row places it elsewhere. An
+    org a move between cells fences is left to the cell that serves it after the flip: both
+    cells reach the shard, and only one masks it. While the cell gate is shut, when this
+    process's listing may be older than such a fence, every org is left."""
+    worked = ("active", DROPPING, "draining")
+    placed = [p for p in await content_placement.every(c) if p.state in worked]
     by_org: dict[str, list[Placed]] = defaultdict(list)
     for p in placed:
         by_org[p.org].append(p)
@@ -175,17 +201,44 @@ async def placements(c: ch.ContentShardClient, *, pooled: bool = False) -> Place
         deleting = set(await org_deletions.retired_orgs(ending))
     active: list[Entry] = []
     dropped: list[Placed] = []
+    moved: list[Placed] = []
     for org, rows in sorted(by_org.items()):
+        if org_registry.gate_shut() or org_registry.fenced(org):
+            continue
         entries = {e.ns_id: e for e in await content_directory.org_entries(org)}
+        here = {ns_id for ns_id, e in entries.items() if shard_id in _shards_of(e)}
         dropped += [
             p for p in rows if p.state == DROPPING and (p.ns_id not in entries or org in deleting)
+        ]
+        moved += [
+            p
+            for p in rows
+            if p.state == DROPPING
+            and p.ns_id in entries
+            and org not in deleting
+            and p.ns_id not in here
         ]
         active += [
             entries[p.ns_id]
             for p in rows
             if p.state == "active" and p.ns_id in entries and entries[p.ns_id].state == "active"
         ]
-    return Placements(active, dropped)
+        active += [
+            _source_copy(entries[p.ns_id], shard_id)
+            for p in rows
+            if p.state == "draining" and p.ns_id in entries and p.ns_id not in here
+        ]
+    return Placements(active, dropped, moved)
+
+
+def _shards_of(entry: Entry) -> set[int]:
+    """The shards `entry`'s row places it on or moves it to."""
+    return {r.shard for r in (*entry.shards, *entry.target)}
+
+
+def _source_copy(entry: Entry, shard_id: int) -> Entry:
+    """`entry` as a move's source copy on shard `shard_id`: every writer bucket there."""
+    return replace(entry, shards=content_directory.one_entry(shard_id, entry.writer_buckets))
 
 
 def starts_from(
@@ -230,12 +283,13 @@ async def mask_shard(shard_id: int, result: Result) -> None:
     # Rows below a `dropped` row that a run cut short after its insert left.
     await _forget_below(c, await store.dropped_below(c))
     shard = await content_directory.get_shard(shard_id)
-    found = await placements(c, pooled=shard.kind == "pooled")
+    found = await placements(c, shard_id, pooled=shard.kind == "pooled")
+    gone = [*found.dropped, *found.moved]
     marks = await store.marks(c, [MASKING, TRAINING])
     lag_s = orphan_lag_s()
     masked = [await _window(c, shard_id, e, marks, round(lag_s * 1e9)) for e in found.active]
     result.training += sum(not m.advance for m in masked)
-    if not masked and not found.dropped:
+    if not masked and not gone:
         return
     result.namespaces += len(masked)
     upto = await store.now(c) - timedelta(seconds=settings.knowledge_content_recount_settle_s)
@@ -252,12 +306,12 @@ async def mask_shard(shard_id: int, result: Result) -> None:
             orphans_to=max(0, _ns(upto) - round(lag_s * 1e9)),
             orphan_lag_s=lag_s,
             cutoff=cutoff,
-            dropping=[(p.org_id, p.ns_id) for p in found.dropped],
+            dropping=[(p.org_id, p.ns_id) for p in gone],
         )
         kinds = await store.staged(c, run)
     result.staged += sum(kinds.values())
     dropping = DROPPING in kinds
-    names = {e.org_id: e.org for e in found.active} | {p.org_id: p.org for p in found.dropped}
+    names = {e.org_id: e.org for e in found.active} | {p.org_id: p.org for p in gone}
     result.subtracted += await _subtract(c, shard_id, run, names, kinds, dropping)
     for table in store.DROPPED:
         states = [s for s in store.MASKED.get(table, ()) if s in kinds]
@@ -269,9 +323,19 @@ async def mask_shard(shard_id: int, result: Result) -> None:
         result.deletes += 1
     if found.dropped:
         await finish_drops(c, shard_id, found.dropped)
-        result.dropped += len(found.dropped)
+    if found.moved:
+        # The namespace serves from another shard: its batch logs, term statistics and
+        # leases stay, and only its org lists' records of this shard go.
+        pairs = {(p.org_id, p.ns_id) for p in found.moved}
+        await store.forget_org_lists({p.org for p in found.moved}, shard_id, pairs)
+        await finish_drops(c, shard_id, found.moved, cell_rows=False)
+    result.dropped += len(gone)
     await _org_lists(c, shard_id, found, result)
-    await store.drop_run(c, run)
+    # Only once every delete has returned: the daily step drops a handed run's partition.
+    if store.DAILY_STATES & kinds.keys():
+        await store.hand_over(c, run)
+    else:
+        await store.drop_run(c, run)
     await store.write_marks(
         c,
         [
@@ -287,6 +351,52 @@ async def mask_shard(shard_id: int, result: Result) -> None:
             if m.advance
         ],
     )
+
+
+async def mask_postings(c: ch.ContentShardClient, now: datetime) -> int:
+    """The daily step on the shard behind `c`, whose clock read `now`: one delete per
+    posting table of the handed runs' keys, with the restore markers counted from the
+    settle time and the orphan lag before `now`, as a run counts them; once both returned,
+    each run's partition dropped and the shard's `postings` mark written. Returns the runs
+    whose keys it deleted. A delete that fails drops nothing, and the next step names the
+    same runs."""
+    with within():
+        runs = await store.handed_runs(c)
+    if runs:
+        upto = now - timedelta(seconds=settings.knowledge_content_recount_settle_s)
+        cutoff = store.marker_cutoff(upto, orphan_lag_s())
+        for table in store.DAILY_MASKED:
+            pass_context.check_stop()
+            with within():
+                await store.mask_handed(c, table, runs, cutoff=cutoff)
+        for run in runs:
+            await store.drop_run(c, run)
+    await store.write_marks(c, [store.shard_mark_row(POSTINGS, now)])
+    return len(runs)
+
+
+async def last_daily_step(c: ch.ContentShardClient) -> datetime:
+    """When the daily step last went through on the shard behind `c`, by the shard's clock:
+    its `postings` mark, or the epoch."""
+    mark = (await store.marks(c, [POSTINGS])).get((0, 0, POSTINGS))
+    return EPOCH if mark is None else mark.watermark
+
+
+async def _daily_step(shard_id: int, result: Result) -> None:
+    """The daily step on shard `shard_id`, once its `postings` mark is a compaction interval
+    old (`content_compaction_interval_hours`): as often as the compaction pass runs it. One
+    that fails leaves the handed runs to the next pass."""
+    try:
+        c = await content_directory.writer_client(shard_id)
+        now = await store.now(c)
+        interval = timedelta(hours=settings.content_compaction_interval_hours)
+        if now - await last_daily_step(c) >= interval:
+            result.daily_runs += await mask_postings(c, now)
+    except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
+        log.warning(
+            "content masking: shard %d's daily step left for the next pass: %s", shard_id, e
+        )
+        pass_context.note_failure(e, f"content shard {shard_id} daily step")
 
 
 async def start_over(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None:

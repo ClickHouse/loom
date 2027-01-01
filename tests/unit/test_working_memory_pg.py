@@ -21,6 +21,7 @@ from server.core.set_ids import pg_int64, set_id
 from server.erasure.domain import stored_hold
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_working_memory import (
+    DEFAULT_CHAR_LIMIT,
     WorkingMemoryAppendInput,
     WorkingMemoryDeleteInput,
     WorkingMemoryGetInput,
@@ -468,12 +469,13 @@ async def test_an_overflowing_append_of_text_postgres_cannot_store_archives_noth
 async def test_an_addition_over_the_default_limit_to_a_missing_block_is_refused_for_its_size(
     store: Store, option: str
 ) -> None:
-    """Fails when an addition to a missing block that holds a NUL character and is longer
-    than the default `char_limit` answers what the store answers one that fits, or a size
-    refusal that names `on_overflow="compact"`: a missing block has nothing to archive,
-    whatever the option. Fails too when one of exactly the default limit is refused for
-    its size, or when either writes a row or takes a lease (`store`)."""
-    limit = wm.DEFAULT_CHAR_LIMIT
+    """Fails when an addition to a missing block is checked against the default
+    `char_limit` after the store sees its text: one longer than the limit, with a NUL
+    character in it, answers what the store answers one that fits. Fails too when its
+    size refusal names `on_overflow="compact"`, as a missing block has nothing to
+    archive, whatever the option; when one of exactly the default limit is refused for
+    its size; or when either writes a row or takes a lease (`store`)."""
+    limit = DEFAULT_CHAR_LIMIT
     at_limit = "\x00" + "y" * (limit - 1)
 
     with pytest.raises(ValidationError) as fits:
@@ -644,9 +646,13 @@ def _carrying_items(monkeypatch: pytest.MonkeyPatch, store: Store, moves: bool) 
     async def record_items(org: str, settled: LabelSet) -> None:
         store.statements.append("INSERT item set")
 
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
     monkeypatch.setattr(labels, "_resolve", resolve)
     monkeypatch.setattr(labels, "item_set_for", item_set_for)
     monkeypatch.setattr(labels, "record_items", record_items)
+    monkeypatch.setattr(labels.namespace_labels, "facts", facts)
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         shadows = {"n~derived": (carried,)}
@@ -740,7 +746,8 @@ async def test_a_set_its_own_reads_settled_stores_its_removals_before_the_row(
         return None
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
-        return {n: NamespaceLabelFacts() for n in names}
+        # The removal names the namespace at the incarnation it holds.
+        return {n: NamespaceLabelFacts(incarnation=3 if n == "wm-settled" else 0) for n in names}
 
     async def live_removals(org: str, target: str) -> frozenset[Any]:
         return frozenset()
@@ -766,6 +773,33 @@ async def test_a_set_its_own_reads_settled_stores_its_removals_before_the_row(
     assert store.sets == [("o", "n~derived", pg_int64(carried), ["r1#0"], "", pg_int64(9), 1)]
     assert store.rows[SHADOW_KEY]["reach_removed"] == [removal]
     assert noted == ["n"]
+
+
+async def test_a_settled_label_an_erasure_made_stale_stores_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write whose own per-item reads settled a label computed before an
+    erasure of a namespace it names stores its item set or opens the transaction that
+    stores its label set with the row: the erasure's step may have read what the name
+    reaches already, and the row would stay after it."""
+    _labelled(monkeypatch)
+    item = ItemRef("acl-0123456789abcdef01234567", "doc://acme/a")
+    label = dataclasses.replace(
+        _label("r1#0"), items=(item,), item_set_id=9, resolved=Resolved("labelled", (item,))
+    )
+
+    async def record_items(org: str, settled: LabelSet) -> None:
+        store.statements.append("INSERT item set")
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts(incarnation=7 if n == "r1" else 0) for n in names}
+
+    monkeypatch.setattr(labels.namespace_labels, "facts", facts)
+    monkeypatch.setattr(labels, "record_items", record_items)
+    with pytest.raises(DerivationPendingError) as e:
+        await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="x"), label=label)
+    assert str(e.value) == labels.LABEL_ERASED_TEXT
+    assert store.statements == [] and store.sets == [] and SHADOW_KEY not in store.rows
 
 
 async def test_an_unlabelled_set_moves_the_block_back_to_its_namespace(

@@ -126,10 +126,9 @@ async def _filled(sql: str, params: dict[str, Any], org: str, namespace: str) ->
     """`sql` with the label scope's condition of `namespace` at each of its places, `org`
     and every value of the condition bound in `params`. The statement scans the namespace
     by its names, so the request's store figures are held back by the scope
-    (`request_work.withhold_store_parts_under`) before it is built."""
+    (`request_work.decided_scope`) before it is built."""
     params["org"] = org
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, [namespace])
     return label_scope.fill(sql, label, params)
 
 

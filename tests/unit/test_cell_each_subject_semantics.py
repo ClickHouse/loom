@@ -84,8 +84,9 @@ async def test_subject_completion_requires_connected_account_cleanup(
         assert subjects == [subject] and "recorded" in events
         return {subject: None}
 
-    async def cleanup(subjects, *, respect_cutoff):
-        assert subjects == [subject] and respect_cutoff is True
+    async def cleanup(subjects, *, respect_cutoff, org):
+        # The cell's revocation holds in every org: each org's connections are its to stop.
+        assert subjects == [subject] and respect_cutoff is True and org is None
         events.append("cleanup")
         if cleanup_fails:
             raise ConnectionError("connected-account cleanup unavailable")

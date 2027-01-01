@@ -19,11 +19,13 @@ import re
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
+import aiohttp
 import pytest
 from clickhouse_connect.driver.common import ShowClickHouseErrors
-from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 from clickhouse_connect.driver.external import ExternalData
 
 Rows = list[dict[str, Any]]
@@ -50,19 +52,37 @@ def server_error(
     with_header: bool = True,
     detail: ShowClickHouseErrors = True,
     retried: bool = False,
+    status: int = 500,
 ) -> DatabaseError:
     """A ClickHouse server error as the HTTP driver raises it: `message` after the
     server's `Code: <n>. DB::Exception: `, the code also in the exception-code header
-    unless `with_header` is false. `detail` is the driver's `show_clickhouse_errors`."""
-    # The driver's private builder, imported here so that a driver release moving it
+    unless `with_header` is false. `detail` is the driver's `show_clickhouse_errors`.
+    `status` is the HTTP status the server answered with: one the driver retries (429,
+    503, 504) is raised as `OperationalError`, as `retried` asks for any status."""
+    # The driver's private builders, imported here so that a driver release moving them
     # breaks only the tests that build a server error.
-    from clickhouse_connect.driver._backend.httpcommon import build_http_error
+    from clickhouse_connect.driver._backend.httpcommon import (
+        build_http_error,
+        retryable_http_statuses,
+    )
 
     body = f"Code: {code if body_code is None else body_code}. DB::Exception: {message}"
     header = str(code) if with_header else None
+    retried = retried or status in retryable_http_statuses
     return build_http_error(
-        500, header, body, show_clickhouse_errors=detail, url=SERVER_URL, retried=retried
+        status, header, body, show_clickhouse_errors=detail, url=SERVER_URL, retried=retried
     )
+
+
+def no_connection() -> OperationalError:
+    """The HTTP driver's error for a request whose connection its transport could not
+    open: raised from the transport's `ClientConnectorError`."""
+    key = SimpleNamespace(host="db.invalid", port=8123, is_ssl=False, ssl=False)
+    refused = aiohttp.ClientConnectorError(key, ConnectionRefusedError(111, "refused"))  # type: ignore[arg-type]
+    try:
+        raise OperationalError("Network Error") from refused
+    except OperationalError as e:
+        return e
 
 
 def chdb_error(message: str, code: int = 395) -> DatabaseError:
@@ -259,7 +279,9 @@ class ConversationsCH:
         self.sql: list[str] = []
         self.executed: list[tuple[str, dict[str, Any]]] = []
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
         self.sql.append(sql)
         # ClickHouse answers FINAL on a plain MergeTree with code 181.
         assert "loom.conversations FINAL" not in sql, "FINAL on plain MergeTree"
@@ -268,7 +290,7 @@ class ConversationsCH:
             return []
         return [{"admitted": True, **r} for r in self.rows] if "AS admitted" in sql else self.rows
 
-    async def query_one(self, sql: str, params: dict[str, Any] | None = None):
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> None:
         return None  # the shared embedding cache reads it as a miss
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:

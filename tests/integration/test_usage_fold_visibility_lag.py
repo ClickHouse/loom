@@ -75,7 +75,7 @@ def _totals(ch_client: Any, org: str, mid: str, at: datetime, evidence: int) -> 
 
 async def _reinforcement(ch: Any, org: str) -> dict[str, int]:
     rows = await ch.query_all(
-        "SELECT memory_key, reinforcement_count FROM loom.memory_reinforcement FINAL "
+        "SELECT memory_key, reinforcement_count FROM loom.memory_folds FINAL "
         "WHERE org = {org:String}",
         params={"org": org},
     )

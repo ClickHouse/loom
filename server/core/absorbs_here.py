@@ -2,10 +2,14 @@
 absorb claims the orgs it brings in `loom.move_partitions` before it checks them and
 copies a row of them, and until its cutover lands (its `loom.deployment_moves` row as
 target reads `moved`) each of its passes deletes those orgs' rows here as its own copies.
-A row of one of those orgs that anything else writes here is deleted by its next pass, so
-an import into one, an org created or signed up under one's name and another absorb of
-one refuse (docs/architecture/deployment-moves.md). The absorb's own checks and the
-server's read the claims with the one statement below."""
+A row of one of those orgs that anything else writes here is deleted by its next pass.
+So an import into one, an org created or signed up under one's name, a start's row or an
+org admin row written for one and another absorb of one refuse. Under the ClickHouse
+authority a person's first account in one (a sign-up, a first single sign-on sign-in, a
+personal namespace) waits, and a new security canary round is refused, and a round already
+running goes on (`org_admins.absorb_brings`). A token of one issued elsewhere is not refused
+(docs/architecture/deployment-moves.md).
+The absorb's own checks and the server's read the claims with the one statement below."""
 
 from __future__ import annotations
 
@@ -15,6 +19,8 @@ from typing import Any
 
 from server.core.ch import decision_settings, sequential_reads
 from server.core.ch_names import quote
+from server.core.errors import OrgExistsError
+from server.core.listed_names import quoted_name
 
 # The start of every absorb's record key: `absorb:<source deployment id>:<orgs>`.
 ABSORB_PREFIX = "absorb:"
@@ -97,3 +103,15 @@ async def unlanded(ch: Any, orgs: list[str]) -> dict[str, tuple[str, str]]:
         for org in set(absorb.orgs) & asked:
             out.setdefault(org, (absorb.deployment, absorb.source))
     return out
+
+
+async def refuse_unlanded(ch: Any, org: str) -> None:
+    """OrgExistsError naming the deployment an absorb begun here and not landed brings `org`
+    from: each of its passes deletes the org's rows here as its own copies, and its
+    directory row lands last."""
+    if absorbed := await unlanded(ch, [org]):
+        raise OrgExistsError(
+            f"org {quoted_name(org)} exists: an absorb from deployment {absorbed[org][0]} "
+            "brings it here and has not landed",
+            org,
+        )

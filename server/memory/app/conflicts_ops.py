@@ -11,10 +11,10 @@ from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ValidationError
+from server.core.errors import CursorInvalidError, ValidationError
 from server.core.hashing import sha256_value_json as _sha256
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -43,8 +43,8 @@ from server.memory.api.models_conflicts import (
 from server.memory.app import capture_review, definition_allow, webhooks
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.review_routes import refuse_non_person
+from server.memory.domain import conflict_page, protection, review_policy
 from server.memory.domain import conflict_resolution as cr
-from server.memory.domain import protection, review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.proposal_review import pending_review, row_field
 from server.memory.domain.provenance import copied_of
@@ -65,6 +65,9 @@ _CLAIM_STATUSES: Final = (*SERVED_STATUSES, PROPOSED_STATUS)
 # fence the row (`prompt_fence.UNCLASSED_PEOPLE_UNDER`); the key; the tier that explains
 # a null value; and a copied row's class, by which the fence reads its text.
 _ROW_ALWAYS: Final = frozenset({"memory_id", "memory_key", "sensitivity", "source_class"})
+# not a setting: the review queue answers within its budget, and a page's decision trust
+# reads get this long together
+_TRUST_BUDGET_S: Final = 0.04
 # The key pairs an allow records, each with its two content hashes, or None for an
 # exception by key.
 _Pairs = dict[tuple[str, str], tuple[str, str] | None]
@@ -126,10 +129,14 @@ async def _review_counts_cached(
     """Review counts per read scope, caller and audience: conflicted rows, pending
     proposals and open conflicts (`count_review`), with the row backlog split when
     `backlog` asks for it (`conflicts.list count_only`); a decision's count reads no
-    split. Whose captures the caller sees is read on a miss only, so a cached count costs
-    no read."""
+    split. Whose captures the caller sees is read on a miss only. A decision anywhere in the
+    namespace drops the cached counts, one on a row the caller cannot read too, so whether a
+    call reads them follows such rows: the request's store figures are held back by the
+    scope `count_review` reads under before the cache is looked in, and a hit holds them as
+    the read that filled it did (`request_work.withhold_store_parts_under`)."""
     from server.auth.context import current_auth, principal_of
 
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
     key = (
         org,
         namespace,
@@ -289,20 +296,31 @@ async def handle_conflicts_list(
             proposals=proposals,
             backlog=None if backlog is None else ConflictBacklog.model_validate(backlog),
         )
+    after = None
+    if input.row_cursor is not None:
+        if input.before_version is None:
+            raise CursorInvalidError(
+                "Send row_cursor with the before_version of the answer that gave it, or "
+                "leave it out."
+            )
+        after = conflict_page.row_position(input.row_cursor, input.namespace, input.before_version)
     # A decision can settle peers on a page the reviewer has yet to read.
     with sequential_reads() if input.fresh else nullcontext():
         rows = await conflicts_repo.list_conflicted(
             input.org,
             input.namespace,
             before_version=input.before_version,
+            after=after,
             limit=input.limit + 1,
             scope=scope,
         )
     has_next = len(rows) > input.limit
     if has_next:
         rows = rows[: input.limit]
-    # The cursor is the located page's, whichever of its rows are served.
+    # The cursor is the located page's, whichever of its rows are served: the last located
+    # row's version and its place among the rows of that version.
     next_before = int(rows[-1]["version"]) if has_next else None
+    next_row = conflict_page.row_cursor(rows[-1], input.namespace) if has_next else None
     # A row that is not high and has no value: its located version was gone before its
     # value was read. The next read lists it at its head.
     served = [r for r in rows if r["sensitivity"] == HIGH or r["value"] is not None]
@@ -327,21 +345,23 @@ async def handle_conflicts_list(
     ]
     with sequential_reads() if input.fresh else nullcontext():
         await _attach_claim_order(input, served, out_rows)
-    # The review queue answers within its budget: a decision's trust read gets 40 ms, and
-    # joins its record's class to the row's (`decision_trust.class_with_people`). A high
-    # row, listed without its value, takes no people, no check flag and no class of its
-    # record: the listing writes no audit row.
+    # Each row's trust fields, joined with its record's class
+    # (`decision_trust.class_with_people`), read under the name its row is stored in: one
+    # read, and one more for each further stored row of an id (`decision_trust.trust_by_row`).
+    # A high row, listed without its value, takes no people, no check flag and no class of
+    # its record: the listing writes no audit row.
     await apply_page_trust(
         input.org,
-        [(o, {**r, "namespace": input.namespace}) for o, r in zip(out_rows, served, strict=True)],
+        list(zip(out_rows, served, strict=True)),
         want=wanted_trust_fields(input.fields),
-        timeout_s=0.04,
+        timeout_s=_TRUST_BUDGET_S,
     )
     project_rows(out_rows, _ConflictRow, input.fields, always=_ROW_ALWAYS)
     return ConflictsListOutput(
         rows=out_rows,
         next_before_version=next_before,
         next_version_cursor=str(next_before) if next_before is not None else None,
+        next_row_cursor=next_row,
     )
 
 

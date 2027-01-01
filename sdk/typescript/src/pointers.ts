@@ -491,10 +491,8 @@ function camelParts(piece: string): string[] {
   return parts;
 }
 
-/** The index's lexemes of a query that can say what it asks for: each identifier, then
- *  its snake_case, camelCase and letter-digit parts when it has several, lowercased, two
- *  characters or more, in first-seen order; of a long query, the opening ones. */
-function intentLexemes(query: string): string[] {
+/** The index's lexemes in first-seen order, including identifier parts. */
+function lexemes(query: string): string[] {
   const seen = new Set<string>();
   const add = (token: string) => {
     if (token.length >= 2) seen.add(token.toLowerCase());
@@ -507,8 +505,24 @@ function intentLexemes(query: string): string[] {
       .flatMap((token) => token.match(/[A-Za-z]+|[0-9]+/g) ?? []);
     if (parts.length > 1) parts.forEach(add);
   }
-  const all = [...seen];
-  return all.length > LONG_QUERY_LEXEMES ? all.slice(0, INTENT_HEAD_LEXEMES) : all;
+  return [...seen];
+}
+
+const CI_REPORT =
+  /^(?:\[ci(?= (?:crash|error|failure)\][ \t]+\S)|(?=[^.!?\r\n]*\blocally,? (?:but|yet) )[^.!?\r\n]*\b(?:in|on) ci(?=[.!][ \t]+(?:how|what|when|where|which|why)\b))/i;
+const CI_TOPIC =
+  /^_*(?:(?:re|unit|doc|py|g|conf|server|client)?test|(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)/;
+
+function intentLexemes(query: string): string[] {
+  const all = lexemes(query);
+  if (all.length > LONG_QUERY_LEXEMES) return all.slice(0, INTENT_HEAD_LEXEMES);
+  const report = all.includes("ci") && CI_REPORT.exec(query);
+  if (report) {
+    const end = report[0].length;
+    const rest = lexemes(query.slice(0, end - 2) + query.slice(end));
+    if (!rest.some((word) => CI_TOPIC.test(word))) return all.filter((word) => word !== "ci");
+  }
+  return all;
 }
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

@@ -2040,7 +2040,7 @@ describe("RetireSourceDialog", () => {
     // An answer without the word keeps the count too.
     { pending: 40, word: "", said: "Retired design-docs; 40 copies are still being removed" },
     // A source that held no copy: the word says so.
-    { pending: 0, word: "none", said: "Retired design-docs. Nothing is stored for this source." },
+    { pending: 0, word: "none", said: "Retired design-docs. No copy you can read is stored for this source." },
   ])("retires an assigned source with its copies, $pending left after $word", async ({ pending, word, said }) => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({
       name: "design-docs",
@@ -2080,7 +2080,7 @@ describe("RetireSourceDialog", () => {
   it("retires an assigned source whose count is withheld as still removing its copies", async () => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({
       name: "design-docs",
-      documents_pending: 0,
+      documents_pending: null,
       copies: "retiring",
       documents_withheld: true,
     });
@@ -2100,7 +2100,7 @@ describe("RetireSourceDialog", () => {
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
-    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs. Its stored copies will be removed.");
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs; its copies are being removed");
   });
 
   // Fails when a mirrored assignment's removal, whose copies are only queued for the

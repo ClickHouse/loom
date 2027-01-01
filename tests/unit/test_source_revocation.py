@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index.pass_budget import PassBudget
+from server.erasure.domain.failure_reason import caller_audit_subject
 from server.knowledge.app import source_revocation, source_sync
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.domain import removals
@@ -336,6 +337,26 @@ def test_a_held_copy_is_deferred_after_the_unheld_ones_and_not_handed_again(
     [row] = world.audits
     assert row["subject"]["deferred"] == 1 and row["subject"]["removed"] == 2
     assert world.marks == [DUE.isoformat()]
+
+
+def test_the_receipt_is_written_whole_and_cut_for_a_caller_with_a_principal(
+    world: _World,
+) -> None:
+    """Fails when the receipt is written without its counts, or when a caller with a
+    principal (`audit.list`, `erasure.export`) or a snapshot's audit tail is served the
+    copies it removed and deferred: it counts every copy at the source's home, a copy the
+    caller cannot read among them. A caller with no principal reads it as written."""
+    world.counts = {"purged": 2, "deferred": 1}
+    _purge(now=DUE + timedelta(minutes=15))
+    [row] = world.audits
+    written = row["subject"]
+    assert (written["removed"], written["deferred"]) == (2, 1)
+    stored = json.dumps(written, sort_keys=True)
+    whole = caller_audit_subject(removals.COPIES_PURGED, stored, org=ORG, reads_counts=True)
+    assert json.loads(whole) == written
+    for reader in ({}, {"reads_counts": False}):
+        cut = json.loads(caller_audit_subject(removals.COPIES_PURGED, stored, org=ORG, **reader))
+        assert cut == written | {"removed": None, "deferred": None}
 
 
 def test_once_no_copy_is_left_one_receipt_names_the_source_and_the_cause(

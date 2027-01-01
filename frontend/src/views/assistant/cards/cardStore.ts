@@ -118,7 +118,8 @@ export const overTimeDaysOf = (args: CardArgs): number | undefined =>
 /** The stored finding counts beside an audit, as the card keeps them, over `days` days or,
  *  with none chosen, the op's default window, which the request then does not name. The
  *  server refuses them to a token narrowed to one user or session, so such a token is not
- *  asked. A server that does not serve the op adds nothing; any other failure is said in
+ *  asked, and withholds them from a caller whose labels may hide a row they count, which the
+ *  card says. A server that does not serve the op adds nothing; any other failure is said in
  *  the card and never fails it. */
 function readOverTime(
   scope: { org: string; namespace: string },
@@ -127,7 +128,10 @@ function readOverTime(
 ): Promise<OverTimeRead> {
   if (narrowedToken(storedToken())) return Promise.resolve({ over_time_unread: "narrowed" });
   return namespaceFindingsHistory(scope, { days, signal })
-    .then((history): OverTimeRead => ({ over_time: overTime(history) }))
+    .then(
+      (history): OverTimeRead =>
+        history.counts_withheld ? { over_time_unread: "withheld" } : { over_time: overTime(history) },
+    )
     .catch((e: unknown): OverTimeRead => (isOpAbsent(e) ? {} : { over_time_unread: "failed" }));
 }
 

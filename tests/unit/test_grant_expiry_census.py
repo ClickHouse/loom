@@ -24,6 +24,9 @@ STORE = "server.identity.store.grants"
 
 # Reads that keep an expired row: they rewrite it or hold its name.
 REWRITES = {
+    "server/identity/store/grants.py:grant_spellings_in_org": (
+        "revocation needs every stored spelling, including those with only expired grants"
+    ),
     "server/identity/store/grants.py:live_rows_of": "a person's revocation rewrites its rows",
     "server/identity/app/claim_release.py:_release": "revokes a released namespace's grants",
     "server/identity/app/token_grants.py:_live_grants": "a token's revocation rewrites them",
@@ -62,7 +65,12 @@ WRITERS = {
 _HELPERS = {"insert_admin_grant", "grant_self_admin"}
 # Reads that take a WHERE fragment on the grants table, which never names the table, as
 # (receiver, function): the Postgres head's and the grant store's own.
-_WHERE_READS = {("pg_grants", "exists"), ("pg_grants", "count"), ("", "_pg_state")}
+_WHERE_READS = {
+    ("pg_grants", "exists"),
+    ("pg_grants", "count"),
+    ("pg_grants", "subjects"),
+    ("", "_pg_state"),
+}
 
 # Writes of the table outside the store, each in a function that refuses an undecided row
 # first, or reached only through one that does.
@@ -146,6 +154,7 @@ def test_every_read_of_unrevoked_grants_folds_the_expiry_or_says_why_not() -> No
     [
         'pg_grants.exists("org = $1 AND revoked_at IS NULL", org)',
         'pg_grants.count("org = $1 AND revoked_at IS NULL", org)',
+        'pg_grants.subjects("org = $1 AND revoked_at IS NULL", org)',
         '_pg_state(org, ns, who, "revoked_at IS NULL")',
     ],
 )

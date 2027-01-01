@@ -26,7 +26,7 @@ def add_parser(sub: Any) -> None:
 
 
 def _cmd_recount(args: argparse.Namespace) -> int:
-    from server.core import org_quota, pg, usage_counts
+    from server.core import instances, org_quota, pg, usage_counts
 
     if not pg.enabled():
         print("org usage counters are kept under the Postgres authority only", file=sys.stderr)
@@ -34,7 +34,7 @@ def _cmd_recount(args: argparse.Namespace) -> int:
 
     async def _run(ch: Any) -> int:
         age_s = await usage_counts.older_build(ch)
-        margin = usage_counts.older_build_margin_s()
+        margin = instances.older_build_margin_s()
         if age_s < margin:
             print(
                 "a process of a build that keeps no usage counts beat less than "

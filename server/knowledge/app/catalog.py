@@ -11,11 +11,11 @@ live mirror. They are read only when the reader is an admin or the reader's mirr
 binds the source, after the request is marked, in its private scope, and each access list is
 judged by `ReadPlan.admits`. A source assigned to a worker subject with namespace access
 stores each copy under its upload's label, which can carry a removal entry a reader does not
-hold; its rows count every copy, so a reader whose scope of the namespace may hide one
-(`source_passes.every_copy_served`) is answered none of its counts or dates, said withheld
-(`documents_withheld`). Every other part is computed at read from the registry: nothing
-read here is written but a namespace's document sets, counted in the background when none
-are fresh (`catalog_sets`).
+hold; its rows count every copy, so a reader not answered counts over every document of
+the namespace (`source_passes.counts_decided`) is answered none of its counts or dates,
+said withheld (`documents_withheld`). Every other part is computed at read from the
+registry: nothing read here is written but a namespace's document sets, counted in the
+background when none are fresh (`catalog_sets`).
 
 An answer is a list of entries in one fixed order (`catalog_fill`): the cards, the
 channels waiting for their notice, the described items, the other items, the summary
@@ -46,7 +46,7 @@ from typing import Any, ClassVar, Literal, Protocol, cast
 
 from server.auth import authz, reach, sharing
 from server.auth.context import current_auth, principal_of
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.code.domain import units
 from server.core import request_work
@@ -385,7 +385,8 @@ async def _viewer(auth: AuthInfo | None, org: str, namespace: str) -> Viewer:
     request narrowed to an audience holds none."""
     if reach.narrowed():
         return Viewer(namespace_admin=False)
-    return Viewer(namespace_admin=await authz.row_reach(org, namespace, Role.ADMIN) is True)
+    with keeping_unverified():
+        return Viewer(namespace_admin=await authz.row_reach(org, namespace, Role.ADMIN) is True)
 
 
 async def _details(
@@ -793,9 +794,9 @@ class _Seen:
     admitted: frozenset[AccessSet]
     viewer: Viewer
     admin: bool
-    # Whether the reader's scope of the namespace serves every copy stored there under
-    # its upload's label (`source_passes.every_copy_served`); true where no copy is counted.
-    every_copy: bool
+    # Whether the reader is answered counts over every copy stored in the namespace under
+    # its upload's label (`source_passes.counts_decided`); true where no copy is counted.
+    counts_whole: bool
     sets_modes: bool = False
 
     def count(self, row: ShownStat, mirrored: bool) -> bool:
@@ -888,15 +889,16 @@ def _card(
     `stored`, its card's contract columns, None when they were not read. With
     `include_items` false the items the reader sees are counted in the summary line; a
     follow-mode source's followed channels are counted there too. Of a source whose
-    copies carry their uploads' labels, a reader whose scope may hide one is answered no
-    count or date of them (`documents_withheld`): its rows count every copy."""
+    copies carry their uploads' labels, a reader whose labels may hide a document of the
+    namespace, or could not be read, is answered no count or date of them
+    (`documents_withheld`): its rows count every copy."""
     # Copies read per reader: a mirrored or an observed source's, and one of an `access`
     # this build does not know, the closed side.
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
     read = contract_choice.UNREAD if stored is None else stored
     clocks = _judged_clocks(src, stats, now, read.deletion_lag_action)
-    withheld = copies_labelled(src) and not seen.every_copy
+    withheld = copies_labelled(src) and not seen.counts_whole
     counted = stats is not None and stats.counted and not withheld
     visible = [r for r in stats.counts if seen.count(r, mirrored)] if counted and stats else []
     rows = _items(src, summary, seen, visible, clocks, counted=counted, want=want, now=now)
@@ -1059,10 +1061,12 @@ async def _namespace_cards(
     mirrored = await _mirrored(
         auth, org, namespace, [s for s in srcs if s.access != NAMESPACE_ACCESS], viewer, want, pin
     )
-    # Decided by the reader's scope, read only where copies are counted and a source
-    # stores labelled ones.
-    every_copy = (
-        await source_passes.every_copy_served(org, namespace, srcs) if want.counts else True
+    # One decision for the cards' counts and the progress, read only where a part counts
+    # copies and a source stores labelled ones.
+    counted = (
+        await source_passes.counts_decided(org, namespace, srcs, op=OP)
+        if want.counts or (want.has("progress") and details is not None)
+        else True
     )
     if mirrored.unread:
         out.left("reach_unverified", namespace)
@@ -1079,7 +1083,7 @@ async def _namespace_cards(
             item_viewer,
             viewer.admin,
             sets_modes=viewer.namespace_admin,
-            every_copy=every_copy,
+            counts_whole=counted,
         )
         built = _card(
             src,
@@ -1105,6 +1109,7 @@ async def _namespace_cards(
             held,
             op=OP,
             sync_block_shown=(),  # a card carries no last good pass
+            counted=counted,
             admitted={card.name: card.documents for card in out.cards},
         )
         for card in out.cards:

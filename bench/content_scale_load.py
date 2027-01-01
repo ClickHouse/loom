@@ -11,10 +11,12 @@ batches make a training due. Once it is done, it runs the term statistics refres
 hourly worker does, each hour of term changes once it has settled (`term_statistics`), and
 waits for each slice's training to catch up (`trained`). A run that stopped part way is
 resumed on the same stack: a document already written is not written again, and its vectors
-are sent only where they did not all land. Rung H2 also places neighbour orgs of the
-ladder's own beside it (`neighbour`). It starts no server and answers no op, and it refuses
-a directory that holds an org not the ladder's: no caller's namespace is ever placed on a
-shard by it.
+are sent only where they did not all land; one whose version its last sections ended is
+written again over its ended head, once the masking pass took that version's code rows,
+postings and chunk terms (`content_scale_run.mask_ended`); the pass keeps its org list rows.
+Rung H2 also places neighbour orgs of the ladder's own beside it (`neighbour`). It starts no
+server and answers no op, and it refuses a directory that holds an org not the ladder's: no
+caller's namespace is ever placed on a shard by it.
 
 A search is measured in one of three cache states (`Cache`): warm, as the searches before it
 left the caches; cold data, the shards' filesystem caches dropped and every process's caches
@@ -27,6 +29,19 @@ statements' bytes read, the bytes the filesystem cache read from its object stor
 itself, CPU-seconds and S3 GETs are summed from `system.query_log` on every server it
 reached. Its query's vector is the generator's, answered in this process
 (`generator_embeds`): the embedder's own cost is the embedder gate's.
+
+A search's keyed reads are counted around the functions that send its keyed statements, and
+its rounds around those that run them (`counting`); each statement it sent is read back
+with its round, the first table of `ROUNDS` it reads (`statements_under`). A version is
+ended by a deletion through its bucket's writer, so a search's head check refuses it
+(`end_versions`).
+
+A masking delete is planned just before the pass sends it, while its run's keys are staged
+(`planning`): whether its condition selects granules by the primary key, from its `EXPLAIN
+indexes = 1`, and the rows its reads are priced at, a keyed read of each table it reads
+(`planned`). The rows it read are its query log's and, for a delete a mutation applies, the
+reads of the parts the mutation rewrote, which the query log does not count and
+`system.part_log` does (`masking_deletes`).
 """
 
 from __future__ import annotations
@@ -34,6 +49,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import itertools
+import re
 import time
 import uuid
 from collections.abc import (
@@ -47,6 +64,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 from unittest import mock
@@ -54,22 +72,40 @@ from unittest import mock
 import numpy as np
 
 from bench import content_scale_corpus as corpus
+from bench import content_scale_rig as rig
 from bench.content_scale_gates import NEIGHBOUR_COUNTS
 from server.core import ch, content_directory, content_placement, pg
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.schema import content_migrate
 from server.core.vectors.prefix import parse_prefix_label
 from server.embedding import content as content_embedding
-from server.knowledge.app import access_scope, content_bm25, content_search, content_term_stats
+from server.erasure.store import content_passes
+from server.knowledge.app import (
+    access_scope,
+    content_bm25,
+    content_search,
+    content_term_stats,
+    vector_leg,
+)
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app.writer_client import WriterStarting
 from server.knowledge.domain import content_search as search_domain
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import Group, list_group, namespace_group, principals
 from server.knowledge.domain.access_list import AccessList
-from server.knowledge.domain.content_batch import Embedded, Entry, Op, Refusal
+from server.knowledge.domain.content_batch import (
+    Embedded,
+    Entry,
+    Op,
+    Read,
+    Refusal,
+    StoredHead,
+    by_document,
+    current,
+)
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
+from server.knowledge.store import content_search as search_store
 from server.knowledge.store import shard_writes
 from server.knowledge.store import vector_codes as code_store
 from server.settings import settings
@@ -245,9 +281,9 @@ def document_of(uri: str) -> int:
     return int(uri.rsplit("/", 1)[1])
 
 
-def entry_of(doc: corpus.Document, group: Group) -> Entry:
+def entry_of(doc: corpus.Document, group: Group, head: StoredHead | None = None) -> Entry:
     """A document's write: one segment a chunk, its windows laid end to end, each with its
-    context."""
+    context; with `head`, the head at its address, a new version over it."""
     segments, start = [], 0
     for i, text in enumerate(doc.texts):
         segments.append(Segment(i, len(doc.texts), start, start + len(text), text))
@@ -256,10 +292,11 @@ def entry_of(doc: corpus.Document, group: Group) -> Entry:
     return Entry(
         source_uri=doc.uri,
         op=Op.WRITE,
+        over=None if head is None else Read(head.content_version, head.head_version),
         segments=tuple(segments),
         contexts=doc.contexts or ("",) * len(segments),
         group=group,
-        revision=1,
+        revision=1 if head is None else head.revision + 1,
         content_sha256=hashlib.sha256(whole.encode()).hexdigest(),
     )
 
@@ -319,16 +356,22 @@ async def bounded(jobs: Iterable[Awaitable[None]], in_flight: int) -> None:
         await asyncio.gather(*running, return_exceptions=True)
 
 
+async def past_start[T](send: Callable[[], Awaitable[T]]) -> T:
+    """`send`'s answer, sent again while its writer bucket is still starting, up to
+    `WRITER_STARTS` tries."""
+    for _ in range(WRITER_STARTS - 1):
+        try:
+            return await send()
+        except WriterStarting as e:
+            await asyncio.sleep(float(e.extra.get("retry_after_s", 1)))
+    return await send()
+
+
 async def _write(
     entry: content_directory.Entry, bucket: int, entries: Sequence[Entry]
 ) -> list[Refusal | None]:
     """`entries` written by `bucket`'s writer on this process, waiting out its start."""
-    for _ in range(WRITER_STARTS - 1):
-        try:
-            return await cw.write(entry.org, entry.namespace, bucket, entries)
-        except WriterStarting as e:
-            await asyncio.sleep(float(e.extra.get("retry_after_s", 1)))
-    return await cw.write(entry.org, entry.namespace, bucket, entries)
+    return await past_start(lambda: cw.write(entry.org, entry.namespace, bucket, entries))
 
 
 def embedded(
@@ -348,6 +391,23 @@ def embedded(
     ]  # fmt: skip
 
 
+# The tag the loader's own reads of the heads it writes run under, so a tag that counts a
+# write's statements does not count them.
+HARNESS_TAG = "content-ladder:harness"
+
+
+async def _heads(
+    shard: ch.ContentShardClient, entry: content_directory.Entry, docs: Sequence[corpus.Document]
+) -> dict[bytes, StoredHead]:
+    """The head at each of `docs`' addresses that has one, as the writer reads it
+    (`content_batch.current`): a live one, or one a deletion ended."""
+    keys = [doc_address(d.uri) for d in docs]
+    with ch.query_tag(HARNESS_TAG):
+        found = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, keys)
+    heads = {bytes(k): current(hs) for k, hs in by_document(found).items()}
+    return {k: h for k, h in heads.items() if h is not None}
+
+
 async def write_batch(
     entry: content_directory.Entry,
     docs: Sequence[corpus.Document],
@@ -355,10 +415,15 @@ async def write_batch(
     group_index: int | None = None,
     *,
     again: Sequence[Embedded] = (),
+    upserts: bool = False,
 ) -> Loaded:
     """One batch of `docs` of `entry`'s namespace written, its writer buckets at once, then
     their vectors with `again`, vectors of documents written before; each document in its
-    layout's group (namespace-wide where it has none), or all in `group_index`."""
+    layout's group (namespace-wide where it has none), or all in `group_index`. With
+    `upserts`, each one is a new version over the head at its address, read first.
+
+    The documents' writes and vectors are built in threads, off the loop: rung L's writer
+    times its writes on it (`content_scale_run.timed_chain`)."""
     by_bucket: dict[int, list[corpus.Document]] = {}
     for d in docs:
         bucket = content_directory.doc_bucket(doc_address(d.uri), entry.writer_buckets)
@@ -367,23 +432,36 @@ async def write_batch(
     async def written(
         bucket: int, part: list[corpus.Document]
     ) -> tuple[list[corpus.Document], dict[bytes, int]]:
-        groups = [layout.group_of(d.index) if group_index is None else group_index for d in part]
-        entries = [entry_of(d, access_group(entry, g)) for d, g in zip(part, groups, strict=True)]
-        refused = await _write(entry, bucket, entries)
-        landed = [d for d, r in zip(part, refused, strict=True) if r is None]
         shard = await content_directory.writer_client(entry.shard_of_bucket(bucket))
-        heads = await shard_writes.heads_of(
-            shard, entry.org_id, entry.ns_id, [doc_address(d.uri) for d in landed]
-        )
-        return landed, {bytes(h.doc_key): h.content_version for h in heads if h.state == "live"}
+        over = await _heads(shard, entry, part) if upserts else {}
+        groups = [
+            layout.group_of(d.index, d.directory) if group_index is None else group_index
+            for d in part
+        ]
+
+        def writes() -> list[Entry]:
+            return [
+                entry_of(d, access_group(entry, g), over.get(doc_address(d.uri)))
+                for d, g in zip(part, groups, strict=True)
+            ]
+
+        refused = await _write(entry, bucket, await asyncio.to_thread(writes))
+        landed = [d for d, r in zip(part, refused, strict=True) if r is None]
+        heads = await _heads(shard, entry, landed)
+        return landed, {k: h.content_version for k, h in heads.items()}
 
     found = await asyncio.gather(*(written(b, part) for b, part in sorted(by_bucket.items())))
     version = {k: v for _, versions in found for k, v in versions.items()}
     landed = [d for part, _ in found for d in part]
-    vectors = list(again)
-    for d in landed:
-        key = doc_address(d.uri)
-        vectors += embedded(entry, key, version[key], d.vectors)
+
+    def rows() -> list[Embedded]:
+        out = list(again)
+        for d in landed:
+            key = doc_address(d.uri)
+            out += embedded(entry, key, version[key], d.vectors)
+        return out
+
+    vectors = await asyncio.to_thread(rows)
     landed_vectors = await cw.submit_vectors(entry, vectors) if vectors else []
     return Loaded(
         documents=len(landed),
@@ -401,6 +479,75 @@ _LANDED = (
     "AND ns_id = {ns_id:UInt64} AND doc_key IN {doc_keys:Array(FixedString(16))} "
     "AND model = {model:String} GROUP BY doc_key"
 )
+# A head row a deletion wrote in one of the namespaces given.
+_ENDED = (
+    "SELECT 1 AS ended FROM heads WHERE (org_id, ns_id) IN "
+    "{namespaces:Array(Tuple(UInt64, UInt64))} AND state = 'deleted' LIMIT 1"
+)
+
+
+async def any_ended(shard: int, entries: Iterable[content_directory.Entry]) -> bool:
+    """Whether a deletion ended a version in one of `entries`' namespaces on `shard`: a
+    resumed load writes such a version's document again (`load_documents`), so the masking
+    pass must take that version's code rows and postings first, or a search reads both."""
+    client = await content_directory.writer_client(shard)
+    namespaces = sorted((e.org_id, e.ns_id) for e in entries)
+    return bool(await client.query_all(_ENDED, {"namespaces": namespaces}))
+
+
+async def end_versions(entry: content_directory.Entry, uris: Collection[str]) -> int:
+    """The live version at each of `uris` in `entry`'s namespace deleted by its bucket's
+    writer on this process (`writing`): a search's head check refuses its chunks, whose
+    codes are still scanned. How many were deleted."""
+    by_bucket: dict[int, list[bytes]] = {}
+    for uri in uris:
+        key = doc_address(uri)
+        by_bucket.setdefault(content_directory.doc_bucket(key, entry.writer_buckets), []).append(
+            key
+        )
+    uri_of = {doc_address(u): u for u in uris}
+    ended = 0
+    for bucket, keys in sorted(by_bucket.items()):
+        shard = await content_directory.writer_client(entry.shard_of_bucket(bucket))
+        heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, keys)
+        deletes = [
+            Entry(
+                source_uri=uri_of[bytes(h.doc_key)],
+                op=Op.DELETE,
+                over=Read(h.content_version, h.head_version),
+                content_version=h.content_version,
+            )
+            for h in heads
+            if h.state == "live"
+        ]
+        if deletes:
+            ended += (await _write(entry, bucket, deletes)).count(None)
+    return ended
+
+
+async def _live_heads(
+    entry: content_directory.Entry, keys: Iterable[bytes]
+) -> AsyncIterator[tuple[ch.ContentShardClient, dict[bytes, int]]]:
+    """Each shard `keys` fall on in `entry`'s namespace, with the live content version of
+    each of its keys that has one (`shard_writes.heads_of`, which splits its keys)."""
+    by_shard: dict[int, list[bytes]] = {}
+    for k in keys:
+        bucket = content_directory.doc_bucket(k, entry.writer_buckets)
+        by_shard.setdefault(entry.shard_of_bucket(bucket), []).append(k)
+    for shard_id, part in by_shard.items():
+        shard = await content_directory.writer_client(shard_id)
+        heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, part)
+        yield shard, {bytes(h.doc_key): h.content_version for h in heads if h.state == "live"}
+
+
+async def live_versions(entry: content_directory.Entry, indices: Iterable[int]) -> dict[int, int]:
+    """The live content version of each of `indices`' documents in `entry`'s namespace that
+    has one."""
+    keys = {doc_address(corpus.uri_of(d)): d for d in indices}
+    out: dict[int, int] = {}
+    async for _, live in _live_heads(entry, keys):
+        out |= {keys[k]: v for k, v in live.items()}
+    return out
 
 
 async def written_before(
@@ -409,15 +556,8 @@ async def written_before(
     """The documents of `indices` an earlier run wrote: each one's live content version and
     the chunks whose vectors landed."""
     keys = {doc_address(corpus.uri_of(d)): d for d in indices}
-    by_shard: dict[int, list[bytes]] = {}
-    for k in keys:
-        bucket = content_directory.doc_bucket(k, entry.writer_buckets)
-        by_shard.setdefault(entry.shard_of_bucket(bucket), []).append(k)
     out: dict[int, tuple[int, set[int]]] = {}
-    for shard_id, part in by_shard.items():
-        shard = await content_directory.writer_client(shard_id)
-        heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, part)
-        live = {bytes(h.doc_key): h.content_version for h in heads if h.state == "live"}
+    async for shard, live in _live_heads(entry, keys):
         if not live:
             continue
         rows = await shard.query_all(
@@ -445,7 +585,9 @@ async def load_documents(
 ) -> tuple[Loaded, dict[int, int]]:
     """Documents `indices` of the corpus written into `entry`'s namespace, and each one's
     chunks. With `resume`, one an earlier run wrote is not drawn again: only its vectors
-    are, and only those that did not land are sent."""
+    are, and only those that did not land are sent; one whose version that run's last
+    sections ended is written again over its ended head, the masking pass having taken that
+    version's code rows, postings and chunk terms first (`content_scale_run.mask_ended`)."""
     before = await written_before(entry, indices) if resume else {}
     again: list[Embedded] = []
     counts: dict[int, int] = {}
@@ -455,7 +597,7 @@ async def load_documents(
         again += embedded(entry, doc_address(corpus.uri_of(d)), version, vectors, landed)
     docs = [corpus.document(spec, d) for d in indices if d not in before]
     counts |= {d.index: len(d.texts) for d in docs}
-    got = await write_batch(entry, docs, layout, again=again)
+    got = await write_batch(entry, docs, layout, again=again, upserts=resume)
     got.documents += len(before)
     got.chunks += sum(counts[d] for d in before)
     return got, counts
@@ -695,17 +837,26 @@ class Reads:
         )
 
 
-async def _logged(server: Any, tag: str) -> Reads:
-    """What `server` logged under `tag`, tried again while the server is busy."""
-    for attempt in range(READ_TRIES):
+async def _log_rows(server: Any, sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """`sql`'s rows of `server`'s system logs, flushed first, tried again while the server
+    is busy."""
+
+    async def read() -> list[dict[str, Any]]:
+        await server.execute("SYSTEM FLUSH LOGS")
+        rows: list[dict[str, Any]] = await server.query_all(sql, dict(params))
+        return rows
+
+    for attempt in range(READ_TRIES - 1):
         try:
-            await server.execute("SYSTEM FLUSH LOGS")
-            [row] = await server.query_all(_STATEMENTS, {"tag": tag})
-            break
+            return await read()
         except (OverloadedError, BackendUnavailableError):
-            if attempt == READ_TRIES - 1:
-                raise
             await asyncio.sleep(2.0**attempt)
+    return await read()
+
+
+async def _logged(server: Any, tag: str) -> Reads:
+    """What `server` logged under `tag`."""
+    [row] = await _log_rows(server, _STATEMENTS, {"tag": tag})
     return Reads(
         int(row["statements"]),
         int(row["read_bytes"]),
@@ -769,7 +920,7 @@ def answered_embeds(by_text: Mapping[str, list[float]]) -> Iterator[None]:
     """A search's query embed answered, in this process, with the vector `by_text` holds for
     its text; a text it holds none of loses its search's vector leg."""
 
-    async def documents_vector(text: str, model: str) -> list[float] | None:
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float] | None:
         return by_text.get(text)
 
     with mock.patch.object(content_embedding, "documents_vector", documents_vector):
@@ -777,13 +928,373 @@ def answered_embeds(by_text: Mapping[str, list[float]]) -> Iterator[None]:
 
 
 def search_of(
-    namespaces: Sequence[str], text: str, groups: Iterable[int], *, whole_org: bool, early: bool
+    namespaces: Sequence[str],
+    text: str,
+    groups: Iterable[int],
+    *,
+    whole_org: bool,
+    early: bool,
+    limit: int = rig.TOP,
 ) -> Search:
     caller = reader(groups)
 
     async def run() -> content_search.ContentAnswer:
         return await content_search.search(
-            ORG, list(namespaces), text, caller, limit=10, whole_org=whole_org, early=early
+            ORG,
+            list(namespaces),
+            text,
+            caller,
+            limit=limit,
+            lexical_weight=rig.LEXICAL_WEIGHT,
+            whole_org=whole_org,
+            early=early,
         )
 
     return run
+
+
+# --- keyed reads and rounds ---------------------------------------------------------------
+# Each statement's round, by the first table of these it reads.
+ROUNDS = (
+    ("vectors", "vectors"),
+    ("heads", "heads"),
+    ("chunk_terms", "completion"),
+    ("segments", "segments"),
+    ("postings", "candidates"),
+    ("vector_codes", "candidates"),
+    # The candidate statement reads `placement` beside its legs: one that reads neither leg,
+    # as a search whose words all draw nothing sends, is known by it.
+    ("placement", "candidates"),
+)
+
+
+@dataclass(frozen=True)
+class Statement:
+    """One statement a search sent: the replica that ran it, its round, its wall time, its
+    object-store GETs, when it started, in microseconds, and its CPU-seconds; whether it
+    ended in an exception, so its time is not its work's; and the rows it read."""
+
+    host: str
+    round: str | None
+    ms: float
+    gets: int
+    start_us: int
+    cpu_s: float = 0.0
+    failed: bool = False
+    rows: int = 0
+
+    @property
+    def end_us(self) -> int:
+        return self.start_us + int(self.ms * 1000)
+
+
+def round_of(tables: Sequence[str]) -> str | None:
+    names = {t.rsplit(".", 1)[-1] for t in tables}
+    return next((kind for table, kind in ROUNDS if table in names), None)
+
+
+def statement_of(row: Mapping[str, Any]) -> Statement:
+    """A statement from a query log row of the columns `Statement` holds, its round from
+    the row's `tables`."""
+    return Statement(
+        str(row["host"]),
+        round_of(row["tables"]),
+        float(row["ms"]),
+        int(row["gets"]),
+        int(row["start_us"]),
+        float(row["cpu_s"]),
+        bool(row["failed"]),
+        int(row["rows"]),
+    )
+
+
+# Each initial statement under a tag, with its round's tables.
+_ROUND_STATEMENTS = """
+SELECT hostName() AS host, tables, query_duration_ms AS ms,
+       ProfileEvents['DiskS3GetObject'] AS gets,
+       toUnixTimestamp64Micro(query_start_time_microseconds) AS start_us,
+       (ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'])
+           / 1e6 AS cpu_s,
+       type = 'ExceptionWhileProcessing' AS failed, read_rows AS rows
+FROM system.query_log
+WHERE event_date >= yesterday() AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+  AND is_initial_query AND position(log_comment, {tag:String}) > 0
+"""
+
+
+async def statements_under(servers: Sequence[Any], tag: str) -> list[Statement]:
+    """Each initial statement under `tag` on every one of `servers`."""
+    found = [await _log_rows(s, _ROUND_STATEMENTS, {"tag": tag}) for s in servers]
+    return [statement_of(r) for rows in found for r in rows]
+
+
+def quantile(values: Sequence[float], q: float) -> float | None:
+    return float(np.quantile(values, q)) if values else None
+
+
+def of_round(statements: Iterable[Statement], name: str) -> list[Statement]:
+    """The statements of round `name` that ran to their end: a failed one's time is not
+    its work's."""
+    return [s for s in statements if s.round == name and not s.failed]
+
+
+def summary(name: str, cold: Sequence[Statement], warm: Sequence[Statement]) -> dict[str, Any]:
+    """A round's statements, cold and warm: their mean GETs cold and p50 and p99 times."""
+    out: dict[str, Any] = {"round": name, "gets": float(np.mean([s.gets for s in cold] or [0]))}
+    for label, found in (("cold", cold), ("warm", warm)):
+        out[f"{label}_p50_ms"] = quantile([s.ms for s in found], 0.5)
+        out[f"{label}_p99_ms"] = quantile([s.ms for s in found], 0.99)
+    return out
+
+
+@dataclass
+class Keyed:
+    """What a search read by key, and its rounds: the vectors it rescored, the heads its
+    page checked and the documents whose segments the page read, a head and a document
+    being a document version; its rescoring rounds and its page's refill rounds."""
+
+    vectors: int = 0
+    heads: int = 0
+    documents: int = 0
+    rescore_rounds: int = 0
+    refill_rounds: int = 0
+
+    @property
+    def reads(self) -> int:
+        return self.vectors + self.heads + self.documents
+
+    @property
+    def extra_rounds(self) -> int:
+        """The rescoring rounds past the first, each of `content_rescore_round` vectors."""
+        return max(self.rescore_rounds - 1, 0)
+
+
+def _versions(keys: Iterable[search_store.PageKey]) -> int:
+    return len({k.key[:3] for k in keys})
+
+
+@contextlib.contextmanager
+def counting(found: Keyed) -> Iterator[None]:
+    """The searches of this block, run one at a time, counted into `found` around the
+    functions that build their keyed statements, once a statement, not once a hedge of it
+    (`vector_leg.rescore_round`, `page_sql`, `segments_sql`), and the page's walk
+    (`content_search._page`)."""
+    rescore_round, page = vector_leg.rescore_round, content_search._page
+    page_sql, segments_sql = search_store.page_sql, search_store.segments_sql
+
+    async def rescored(batch: Sequence[Any], send: Any) -> Any:
+        found.vectors += len(batch)
+        found.rescore_rounds += 1
+        return await rescore_round(batch, send)
+
+    async def paged(*args: Any, **kwargs: Any) -> Any:
+        walked = await page(*args, **kwargs)
+        found.refill_rounds = max(found.refill_rounds, walked.rounds)
+        return walked
+
+    def checked(
+        org_id: int, keys: Sequence[search_store.PageKey], *args: Any, **kwargs: Any
+    ) -> Any:
+        found.heads += _versions(keys)
+        found.documents += _versions(k for k in keys if k.wanted)
+        return page_sql(org_id, keys, *args, **kwargs)
+
+    def segments(org_id: int, keys: Sequence[search_store.PageKey]) -> Any:
+        found.documents += _versions(k for k in keys if k.wanted)
+        return segments_sql(org_id, keys)
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(vector_leg, "rescore_round", rescored))
+        stack.enter_context(mock.patch.object(content_search, "_page", paged))
+        stack.enter_context(mock.patch.object(search_store, "page_sql", checked))
+        stack.enter_context(mock.patch.object(search_store, "segments_sql", segments))
+        yield
+
+
+async def keyed(
+    search: Search, servers: Sequence[Any], cache: Cache
+) -> tuple[Keyed, list[Statement]]:
+    """`search` run in `cache`'s state under a tag of its own: what it read by key
+    (`counting`), and each statement it sent, from every server it reached. RuntimeError
+    for a search that answered with hits but was counted no head check or rescoring round:
+    the server no longer sends them through the functions `counting` wraps."""
+    await drop_caches(servers, cache)
+    tag = f"content-ladder:{uuid.uuid4().hex}"
+    found = Keyed()
+    with counting(found), ch.query_tag(tag):
+        answer = await search()
+    if answer.hits and not (found.heads and found.rescore_rounds):
+        raise RuntimeError(
+            f"a search with {len(answer.hits)} hits was counted {found.heads} heads and "
+            f"{found.rescore_rounds} rescoring rounds: `counting` no longer wraps what sends them"
+        )
+    return found, await statements_under(servers, tag)
+
+
+# --- the masking pass's deletes -----------------------------------------------------------
+# The tag the masking pass sends its statements under (`content_masking.mask_shard`).
+MASKING_TAG = "content_masking"
+# The key a restore check reads `heads` by (`content_passes.named_sql`).
+_VERSION = "org_id, ns_id, doc_key, content_version"
+
+
+@dataclass(frozen=True)
+class Planned:
+    """A masking delete's plan, read while its run's keys are staged: whether its key
+    condition selects granules by the primary key, and the rows it is priced at."""
+
+    by_primary_key: bool
+    rows_priced: int
+
+
+def primary_key_used(plan: Sequence[str]) -> bool:
+    """Whether an `EXPLAIN indexes = 1` plan's primary key index names key columns, as it
+    does when the condition selects granules by them (`Condition: true` otherwise)."""
+    lines = [line.strip() for line in plan]
+    return any(a == "PrimaryKey" and b == "Keys:" for a, b in itertools.pairwise(lines))
+
+
+_GRANULE = (
+    "/* content:ladder_granule */ SELECT toUInt64OrZero(extract(create_table_query, "
+    "'index_granularity = ([0-9]+)')) AS granule FROM system.tables "
+    "WHERE database = currentDatabase() AND name = {table:String}"
+)
+# A keyed read of the run's staged keys of `kinds` on a table: each key's bracketing parts,
+# those whose key range holds it, and its own rows in each.
+_PRICED = """/* content:ladder_priced */
+SELECT count() AS pairs, sum(intDiv(n + {{granule:UInt64}} - 1, {{granule:UInt64}})) AS filled
+FROM (
+    SELECT staged.k AS k, ranges.part AS part
+    FROM (SELECT DISTINCT ({read}) AS k FROM pass_sets WHERE {staged}) AS staged
+    CROSS JOIN (
+        SELECT _part AS part, min({key}) AS lo, max({key}) AS hi FROM {table} GROUP BY part
+    ) AS ranges
+    WHERE staged.k >= ranges.lo AND staged.k <= ranges.hi
+) AS bracketing
+LEFT JOIN (
+    SELECT _part AS part, {key} AS k, count() AS n FROM {table}
+    WHERE {key} IN (SELECT {read} FROM pass_sets WHERE {staged}) GROUP BY part, k
+) AS held USING (part, k)
+"""
+_STAGED_KINDS = "run = {run:UInt64} AND kind IN {kinds:Array(String)}"
+_STAGED = (
+    "/* content:ladder_staged */ SELECT count() AS rows FROM pass_sets WHERE run = {run:UInt64}"
+)
+
+
+async def _priced(c: Any, table: str, key: str, read: str, run: int, kinds: Collection[str]) -> int:
+    """The rows a keyed read of run `run`'s staged keys of `kinds` on `table` is priced at,
+    as a keyed read is (docs/architecture/content-shards.md): a granule for each key in
+    each part whose key range brackets it, and the granules its own rows fill there."""
+    [row] = await c.query_all(_GRANULE, {"table": table})
+    granule = int(row["granule"]) or 8192  # the MergeTree default
+    sql = _PRICED.format(table=table, key=key, read=read, staged=_STAGED_KINDS)
+    params = {"run": run, "kinds": sorted(kinds), "granule": granule}
+    [row] = await c.query_all(sql, params)
+    return (int(row["pairs"]) + int(row["filled"])) * granule
+
+
+async def planned(
+    c: Any, table: str, run: int, states: Collection[str], params: Mapping[str, Any]
+) -> Planned:
+    """Run `run`'s masking delete on `table` of the staged versions of `states`
+    (`content_passes.mask_sql`, sent with `params`), planned before it is sent: its plan,
+    and its reads priced as keyed reads of `table` and, of a deleted version, of `heads`
+    (the restore check), plus the run's staged rows for each read of `pass_sets`."""
+    named = content_passes.named_sql(table, states, False)
+    plan = await c.query_all(
+        f"EXPLAIN indexes = 1 SELECT count() FROM {table} WHERE {named}", params
+    )
+    key, read = content_passes.delete_key(table)
+    rows = await _priced(c, table, key, read, run, states)
+    if content_passes.DELETED in states:
+        rows += await _priced(c, "heads", f"({_VERSION})", _VERSION, run, [content_passes.DELETED])
+    [staged] = await c.query_all(_STAGED, {"run": run})
+    rows += named.count("FROM pass_sets") * int(staged["rows"])
+    return Planned(primary_key_used([str(r["explain"]) for r in plan]), rows)
+
+
+@contextlib.contextmanager
+def planning(found: dict[str, Planned]) -> Iterator[None]:
+    """The masking passes of this block, each delete planned (`planned`) into `found` by
+    table just before it is sent, while its run's keys are staged."""
+    mask = content_passes.mask
+
+    async def planned_mask(
+        c: Any,
+        table: str,
+        run: int,
+        states: Collection[str],
+        dropping: bool,
+        *,
+        cutoff: datetime,
+    ) -> None:
+        params = content_passes.mask_params(states, cutoff, run=run)
+        found[table] = await planned(c, table, run, states, params)
+        await mask(c, table, run, states, dropping, cutoff=cutoff)
+
+    with mock.patch.object(content_passes, "mask", planned_mask):
+        yield
+
+
+# Each delete logged under the masking pass's tag since a time, and the reads of the
+# parts a delete's mutation rewrote while it ran: a delete that no patch part applies is a
+# mutation, whose reads the query log does not count. The delete waits for its mutation
+# (`lightweight_deletes_sync`, 2 by default, which the shard's client does not change).
+_DELETES = """
+SELECT query, tables, read_rows,
+       toUnixTimestamp64Micro(query_start_time_microseconds) AS start_us,
+       toUnixTimestamp64Micro(event_time_microseconds) AS end_us
+FROM system.query_log
+WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_initial_query
+  AND query_kind = 'Delete' AND position(log_comment, {tag:String}) > 0
+  AND toUnixTimestamp64Micro(query_start_time_microseconds) >= {since:Int64}
+ORDER BY start_us
+"""
+_MUTATED = """
+SELECT sum(read_rows) AS rows FROM system.part_log
+WHERE event_date >= yesterday() AND event_type = 'MutatePart'
+  AND database = {database:String} AND table = {table:String}
+  AND toUnixTimestamp64Micro(event_time_microseconds) BETWEEN {start:Int64} AND {end:Int64}
+"""
+_DELETED_FROM = re.compile(r"\bDELETE FROM (\w+)")
+
+
+def deleted_table(query: str) -> str | None:
+    """The table a lightweight delete's text deletes from, None for a text that names none."""
+    named = _DELETED_FROM.search(query)
+    return None if named is None else named.group(1)
+
+
+@dataclass(frozen=True)
+class Deleted:
+    """A masking delete's table, and the rows it read: its own and its mutation's."""
+
+    table: str
+    rows_read: int
+
+
+async def server_now_us(server: Any) -> int:
+    [row] = await server.query_all("SELECT toUnixTimestamp64Micro(now64(6)) AS now")
+    return int(row["now"])
+
+
+async def masking_deletes(server: Any, since_us: int) -> list[Deleted]:
+    """Each masking delete `server` logged since `since_us`, with its mutation's reads."""
+    out = []
+    params = {"tag": MASKING_TAG, "since": since_us}
+    for row in await _log_rows(server, _DELETES, params):
+        table = deleted_table(str(row["query"]))
+        if table is None:
+            raise ValueError(f"a masking delete that names no table: {row['query']}")
+        # The log holds a statement with parameters as the server formatted it, without its
+        # comment: the pass's masking deletes are those of the tables it masks.
+        if table not in content_passes.DROPPED:
+            continue
+        [database] = [t.rsplit(".", 1)[0] for t in row["tables"] if t.endswith(f".{table}")]
+        span = {"start": int(row["start_us"]), "end": int(row["end_us"])}
+        [mutated] = await _log_rows(
+            server, _MUTATED, {"database": database, "table": table, **span}
+        )
+        out.append(Deleted(table, int(row["read_rows"]) + int(mutated["rows"] or 0)))
+    return out

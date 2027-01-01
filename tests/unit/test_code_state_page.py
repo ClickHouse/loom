@@ -90,9 +90,12 @@ def _row(key: str, n: int, **over: Any) -> MemoryRow:
     return _hydrate(_columns(key, n, **over))
 
 
-def _link(n: int, state: str, **over: Any) -> dict[str, Any]:
-    """A link made from memory `n` as `_columns` stores it."""
+def _link(n: int, state: str, *, key: str = "", **over: Any) -> dict[str, Any]:
+    """A link made from memory `n` as `_columns` stores it, under `key` (`k<n>` unless
+    given)."""
     return code_link_reads.store.LINK_COLS | {
+        **_WHO,
+        "memory_key": key or f"k{n}",
         "memory_id": _mid(n),
         "code_namespace": "code-a",
         "path": "src/a.py",
@@ -102,6 +105,11 @@ def _link(n: int, state: str, **over: Any) -> dict[str, Any]:
         "inputs_hash": code_link_reads.inputs_hash(_SHA, ["src/a.py"], "code-a", "-"),
         **over,
     }
+
+
+def _ids(states: dict[Any, code_state.CodeStateOut]) -> dict[str, code_state.CodeStateOut]:
+    """`page_states`' answer by memory id, on a page of rows of distinct ids."""
+    return {at[-1]: s for at, s in states.items()}
 
 
 @pytest.fixture
@@ -155,7 +163,7 @@ async def test_a_page_reads_its_links_once_and_each_memory_takes_its_worst_state
         _link(5, "missing", inputs_hash="made from its earlier text"),
     ]
     rows = [_row(f"k{n}", n, tags=["repo:a"] if n != 3 else []) for n in range(1, 6)]
-    states = await code_state.page_states("o", rows)
+    states = _ids(await code_state.page_states("o", rows))
     assert {mid: (s.code_state, s.changed_since) for mid, s in states.items()} == {
         _mid(1): ("changed", _COMMIT),
         _mid(2): ("moved", ""),
@@ -165,11 +173,49 @@ async def test_a_page_reads_its_links_once_and_each_memory_takes_its_worst_state
 
 
 @pytest.mark.asyncio
+async def test_a_restored_memory_takes_only_its_own_code_links(links) -> None:
+    # A restore preserves both the memory id and the inputs used to match a link.
+    links.rows = [
+        _link(1, "changed", key="one"),
+        _link(2, "missing", key="two"),
+        _link(2, "fresh", key="two", namespace="copy"),
+    ]
+    originals = [_row("one", 1), _row("two", 2)]
+    copies = [_row("one", 1, namespace="copy"), _row("two", 2, namespace="copy")]
+    source = _ids(await code_state.read_states("skill.evidence", "o", originals))
+    restored = _ids(await code_state.read_states("skill.evidence", "o", copies))
+    assert {mid: s.code_state for mid, s in source.items()} == {
+        _mid(1): "changed",
+        _mid(2): "missing",
+    }
+    assert {mid: s.code_state for mid, s in restored.items()} == {_mid(2): "fresh"}
+
+
+@pytest.mark.asyncio
+async def test_a_copy_restored_under_another_agent_takes_its_own_links_on_one_page(links) -> None:
+    """The copy keeps the original's id and inputs in the same namespace: on one page,
+    each row serves the links made from it, whatever order they are read in."""
+    links.rows = [_link(1, "changed"), _link(1, "moved", agent="b")]
+    rows = [_row("k1", 1), _row("k1", 1, agent="b")]
+    for page in (rows, rows[::-1]):
+        states = await code_state.page_states("o", page)
+        served = [code_state.state_of(states, r) for r in rows]
+        assert [(s.code_state, [a["agent"] for a in s.links]) for s in served if s] == [
+            ("changed", ["a"]),
+            ("moved", ["b"]),
+        ]
+
+
+@pytest.mark.asyncio
 async def test_a_link_in_a_repository_the_caller_cannot_read_is_silent(links) -> None:
     secret = {"code_namespace": "code-secret"}
     links.hidden = {"code-secret"}
-    links.rows = [_link(1, "fresh"), _link(1, "missing", **secret), _link(2, "changed", **secret)]
-    states = await code_state.page_states("o", [_row("both", 1), _row("secret", 2)])
+    links.rows = [
+        _link(1, "fresh", key="both"),
+        _link(1, "missing", key="both", **secret),
+        _link(2, "changed", key="secret", **secret),
+    ]
+    states = _ids(await code_state.page_states("o", [_row("both", 1), _row("secret", 2)]))
     assert {mid: (s.code_state, s.changed_since) for mid, s in states.items()} == {
         _mid(1): ("fresh", "")
     }
@@ -184,7 +230,7 @@ async def test_a_read_that_fails_raises_links_unread(links, monkeypatch) -> None
 
     monkeypatch.setattr(code_state.store, "for_memories", refused)
     with pytest.raises(code_state.LinksUnread) as unread:
-        await code_state.page_states("o", [_row("k", 1)])
+        await code_state.page_states("o", [_row("k1", 1)])
     assert isinstance(unread.value.__cause__, ConnectionError)
 
 
@@ -193,10 +239,11 @@ async def test_a_bounded_read_waits_for_no_pool_slot(links, monkeypatch) -> None
     monkeypatch.setattr(code_state, "pool_has_room", lambda slots: False)
     links.rows = [_link(1, "fresh")]
     with pytest.raises(code_state.LinksUnread):
-        await code_state.page_states("o", [_row("k", 1)])
+        await code_state.page_states("o", [_row("k1", 1)])
     assert links.reads == []
     # memory.get's read has no bound and queues as the get's own reads do
-    assert list(await code_state.page_states("o", [_row("k", 1)], within_s=None)) == [_mid(1)]
+    states = await code_state.page_states("o", [_row("k1", 1)], within_s=None)
+    assert list(_ids(states)) == [_mid(1)]
 
 
 @pytest.mark.asyncio
@@ -237,7 +284,7 @@ async def test_a_page_asks_for_each_of_its_repositories_once(links, monkeypatch)
         for n, x in repo_of.items()
     ]
     rows = [_row(f"k{n}", n, tags=[f"topic:{n}", tags[x]]) for n, x in repo_of.items()]
-    states = await code_state.page_states("o", rows)
+    states = _ids(await code_state.page_states("o", rows))
     assert sorted(states) == [_mid(n) for n in repo_of]
     assert sorted(asked) == sorted([[tags["a"]], [tags["c"]]])
     assert derived == remotes
@@ -250,7 +297,7 @@ async def test_a_page_asks_for_each_of_its_repositories_once(links, monkeypatch)
 def stored(links, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The memories each op reads: a changed one, and one of no repository."""
     rows = [_columns("changed", 1), _columns("plain", 2, tags=[])]
-    links.rows = [_link(1, "changed"), _link(1, "fresh")]
+    links.rows = [_link(1, "changed", key="changed"), _link(1, "fresh", key="changed")]
 
     async def hydrated(*_: Any, **__: Any) -> list[MemoryRow]:
         return [_hydrate(dict(r)) for r in rows]
@@ -345,6 +392,41 @@ async def test_a_bulk_get_reads_links_for_the_fields_that_serve_them(links, stor
 
 
 @pytest.mark.asyncio
+async def test_a_listed_memory_takes_no_link_of_its_kept_version(
+    links, stored, monkeypatch
+) -> None:
+    """A person's kept version in the derived shadow holds the listed row's id and its
+    inputs: the list, the bulk read and the read by id serve the listed row's links alone,
+    whether the kept version's links are stored beside them or not."""
+
+    async def served() -> list[Any]:
+        listed = (await _listed()).entries
+        bulk = (await _bulk()).results["changed"]
+        with monkeypatch.context() as m:
+            m.setattr(pg, "enabled", lambda: True)  # the read by id goes to the authority
+            by_id = await _by_id()
+        return [
+            *[_coded(e) for e in listed],
+            _coded(bulk),
+            [(c.path, c.state) for c in bulk.code],
+            _coded(by_id),
+        ]
+
+    alone = await served()
+    kept = {"namespace": "n~derived", "path": "src/b.py", "changed_since": "d" * 40}
+    links.rows.append(_link(1, "missing", key="changed", **kept))
+    beside = await served()
+    assert alone == [
+        _CHANGED,
+        {},
+        _CHANGED,
+        [("src/a.py", "changed"), ("src/a.py", "fresh")],
+        _CHANGED,
+    ]
+    assert beside == alone
+
+
+@pytest.mark.asyncio
 async def test_get_by_id_says_what_memory_get_says(links, stored, monkeypatch) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     assert _coded(await _by_id()) == _CHANGED
@@ -360,9 +442,11 @@ async def test_memory_get_alone_names_the_changed_code_the_linked_code_relies_on
     links, stored, monkeypatch
 ) -> None:
     mark = {"path": "src/b.py", "name": "src.b::f", "commit": _COMMIT, "at": datetime(2026, 9, 20)}
-    unseen = _link(1, "moved", code_namespace="code-secret", deps_changed=[mark | {"name": "g"}])
+    unseen = _link(
+        1, "moved", key="changed", code_namespace="code-secret", deps_changed=[mark | {"name": "g"}]
+    )
     links.hidden = {"code-secret"}
-    links.rows = [_link(1, "fresh", deps_changed=[mark], deps_more=2), unseen]
+    links.rows = [_link(1, "fresh", key="changed", deps_changed=[mark], deps_more=2), unseen]
     others = [(await _bulk()).results["changed"], (await _listed()).entries[0]]
     monkeypatch.setattr(pg, "enabled", lambda: True)
     others.append(await _by_id())
@@ -393,7 +477,7 @@ async def test_memory_get_alone_names_the_changed_code_the_linked_code_relies_on
     reads = len(links.reads)
     await _bulk(fields=list(relied))
     assert len(links.reads) == reads  # it answers none of them
-    links.rows.append(_link(1, "changed"))
+    links.rows.append(_link(1, "changed", key="changed"))
     whole = await got()
     assert _coded(await _by_id()) == _CHANGED and relied.keys().isdisjoint(whole)
 

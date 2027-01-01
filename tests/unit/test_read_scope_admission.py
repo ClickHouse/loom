@@ -453,6 +453,8 @@ def _readers() -> list[Any]:
         reads.find_related_by_entities,
         reads.list_by_namespace,
         reads.count_by_namespace,
+        reads.namespace_version,
+        reads.readable_shadow_version,
         history.list_history,
         conflicts.list_conflicted,
         conflicts.count_review,
@@ -584,7 +586,7 @@ async def test_the_out_of_date_reads_carry_the_scope() -> None:
     whole namespace."""
     from server.memory.store import code_links, event_refs
 
-    memory = ("n", "a", "u1", "s1", "k", "00000000-0000-0000-0000-000000000001")
+    memory = code_links.StoredAt("n", "a", "u1", "s1", "k", "00000000-0000-0000-0000-000000000001")
 
     async def reads(scope: ReadFilters) -> _CH:
         ch = _CH()
@@ -835,7 +837,8 @@ async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() ->
     )
     assert len(ch.calls) == 2
     # The links come only from the memory rows the scope reaches.
-    assert "(memory_key, memory_id) IN (" in ch.calls[0][0]
+    assert "has(own_memories, (memory_key, link_memory)) AS own_key" in ch.calls[0][0]
+    assert "AND (own_key OR has(cited_memories, (memory_key, link_memory)))" in ch.calls[0][0]
     _bound_to_u1(ch)
 
 
@@ -851,10 +854,10 @@ async def test_source_bodies_read_only_the_links_of_the_scopes_rows(monkeypatch)
         MemorySearchInput(org="o", namespace="n", query="q", user_id="u1", bodies="source"),
     )
     _bound_to_u1(ch)
-    # Both reads of the rows: the one that selects the links and the one that names them.
+    # The one read of the rows, which both selects the links and names them.
     [(links_sql, _)] = ch.calls
-    assert links_sql.count("FROM loom.memory\n") == 2
-    assert links_sql.count("user_id = {scope_uid:String}") == 2
+    assert links_sql.count("FROM loom.memory\n") == 1
+    assert links_sql.count("user_id = {scope_uid:String}") == 1
 
 
 def _peer(mid: str, uid: str, *, pinned: bool = False) -> Any:
@@ -982,6 +985,7 @@ async def test_conflicts_list_drops_peers_outside_the_scope() -> None:
 
     located = [
         {
+            "namespace": "n",
             "memory_id": "m1",
             "memory_key": "k",
             "memory_type": "semantic",

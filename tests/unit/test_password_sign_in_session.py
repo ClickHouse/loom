@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
-from typing import Any
+from functools import partial
+from typing import Any, NamedTuple
 
 import httpx
 import pytest
+from fastapi.responses import Response
 from fastapi.testclient import TestClient
 
 from server.auth import (
@@ -275,6 +277,10 @@ class _NoAccountsYet:
     async def query_one(self, sql: str, params: Any = None) -> Any:
         return {"n": 0} if "count()" in sql else None
 
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        assert "loom.move_partitions" in sql  # `absorbs_here.unlanded`: no absorb here
+        return []
+
     async def insert(self, table: str, *a: Any, **k: Any) -> None:
         self.inserts.append(table)
 
@@ -513,9 +519,14 @@ def test_a_sign_up_whose_session_limits_are_unread_keeps_its_account_and_gets_no
 _REDIRECT = "http://127.0.0.1:9999/cb"
 
 
-def _authorize(c: TestClient, who: str = "ana@example.com", password: str = "pw") -> httpx.Response:
-    """The authorize form's password sign-in of `who` for a client registered just now."""
-    client_id = c.post("/oauth/register", json={"redirect_uris": [_REDIRECT]}).json()["client_id"]
+def _authorize(
+    c: TestClient, who: str = "ana@example.com", password: str = "pw", *, client_id: str = ""
+) -> httpx.Response:
+    """The authorize form's password sign-in of `who` for `client_id`, or for a client
+    registered just now."""
+    if not client_id:
+        answer = c.post("/oauth/register", json={"redirect_uris": [_REDIRECT]})
+        client_id = answer.json()["client_id"]
     return c.post(
         "/oauth/authorize",
         data={
@@ -653,6 +664,143 @@ def test_a_wrong_password_on_the_authorize_form_or_the_device_page_spends_no_ses
         assert path(c, password="wrong").status_code == 401
     assert path(c).status_code == started
     assert path(c).status_code == 429
+
+
+_PUBLIC_CLIENT = "https://notes.example.com/oauth/client.json"
+
+
+@pytest.fixture()
+def public_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The authorize form admits `_PUBLIC_CLIENT`, whose page (`delegation_page`) the person
+    approves before any code: here a page that only names it."""
+    from server.auth import delegation_page
+
+    async def admitted(client_id: str, redirect_uri: str, *, iss: str) -> dict[str, Any]:
+        return {"client_id": client_id, "redirect_uris": [redirect_uri]}
+
+    async def page(pending: dict[str, Any], identity: Any, email: str) -> Response:
+        return oauth.html_page("Connect Loom", f"<h2>Approve {pending['client_id']}?</h2>")
+
+    monkeypatch.setattr(oauth, "_public_client", admitted)
+    monkeypatch.setattr(delegation_page, "public_client_page", page)
+
+
+@pytest.fixture()
+def provisioning(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`scim.refuses_subject` answering `answer`, or failing as an unread identity check
+    does while it is None."""
+    state: dict[str, Any] = {"answer": None}
+
+    async def refuses(subject: str, **_kw: Any) -> bool:
+        if state["answer"] is None:
+            raise login.SignInUnavailable("the identity check failed (ConnectionError)")
+        return bool(state["answer"])
+
+    monkeypatch.setattr(scim, "refuses_subject", refuses)
+    return state
+
+
+class _Form(NamedTuple):
+    sign_in: Callable[[TestClient], httpx.Response]
+    started: int  # the answer of a sign-in that starts its session
+    refused: int  # the answer to a person the provisioning policy refuses
+
+
+@pytest.fixture(params=["dashboard", "authorize_code", "authorize_consent", "device_page"])
+def form(request: pytest.FixtureRequest) -> _Form:
+    """Each password sign-in: the dashboard's, the authorize form's for a registered client
+    (its code) and for a public client (its consent page), and the device page's."""
+    if request.param == "authorize_consent":
+        request.getfixturevalue("public_client")
+    forms = {
+        "dashboard": _Form(_sign_in, 200, 401),
+        "authorize_code": _Form(_authorize, 302, 400),
+        "authorize_consent": _Form(partial(_authorize, client_id=_PUBLIC_CLIENT), 200, 403),
+        "device_page": _Form(_device_sign_in, 200, 403),
+    }
+    return forms[request.param]
+
+
+def _nothing_started(world: dict[str, Any]) -> bool:
+    """No dashboard session, no code and no device grant signed in."""
+    store = world["store"]
+    return not store.refresh and not store.records("code") and _signed_in_devices(world) == 0
+
+
+def test_a_sign_in_whose_provisioning_read_fails_spends_no_session(
+    world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    provisioning: dict[str, Any],
+    form: _Form,
+) -> None:
+    """Fails when a password sign-in whose provisioning read failed is counted: it started
+    no session, and each retry would spend one more. Once the read answers, the account's
+    two sessions start and a third is refused."""
+    _limits(monkeypatch, account=2)
+    c = _client()
+    for _ in range(2):
+        assert form.sign_in(c).status_code == 503
+    assert _nothing_started(world)
+    provisioning["answer"] = False
+    assert [form.sign_in(c).status_code for _ in range(3)] == [form.started] * 2 + [429]
+
+
+def test_a_person_provisioning_refuses_is_counted_so_their_refusals_are_bounded(
+    world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    provisioning: dict[str, Any],
+    form: _Form,
+) -> None:
+    """Fails when a password sign-in the provisioning policy refuses is not counted: a good
+    password releases its sign-in attempt (`login.throttled`), so nothing else bounds the
+    audit rows a loop of them writes. Each refusal is audited as a password sign-in."""
+    _limits(monkeypatch, account=2)
+    provisioning["answer"] = True
+    c = _client()
+    assert [form.sign_in(c).status_code for _ in range(3)] == [form.refused] * 2 + [429]
+    assert _nothing_started(world)
+    denied = [kw for n, kw in world["events"] if n == "auth.signin_denied"]
+    assert [(row["actor"], row["subject"]["provider"]) for row in denied] == [
+        ("ana@example.com", "password")
+    ] * 2
+
+
+@pytest.fixture(params=["no_cell", "enforcing_cell"])
+def policy_reads(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[list[str]]:
+    """The provisioning policy's reads, logged, with a fresh memo of the person checks: with
+    no cell each address's SCIM read, and under a cell that enforces provisioning its
+    person decision."""
+    from server.auth import authz, scim_people
+
+    reads: list[str] = []
+
+    async def deactivated(email: str, *, org: str) -> bool:
+        reads.append(email)
+        return False
+
+    async def decided(decision: Any, roots: tuple[str, ...]) -> bool:
+        reads.append(decision.primary)
+        return False
+
+    monkeypatch.setattr(scim, "refuses_subject", scim_people.refuses_subject)
+    monkeypatch.setattr(scim, "deactivated", deactivated)
+    if request.param == "enforcing_cell":
+        monkeypatch.setattr(scim_people, "requires_provisioning", lambda: True)
+        monkeypatch.setattr(scim_people._Decision, "refuses", decided)
+    authz._ENDED.clear()
+    yield reads
+    authz._ENDED.clear()
+
+
+def test_a_password_sign_in_reads_the_provisioning_policy_once(
+    world: dict[str, Any], policy_reads: list[str], form: _Form
+) -> None:
+    """Fails when the read that comes before the count adds a statement: the sign-in's own
+    check reads the same memo key, so one sign-in reads the policy once."""
+    assert form.sign_in(_client()).status_code == form.started
+    assert policy_reads == ["ana@example.com"]
 
 
 async def _suspended(org: str) -> None:

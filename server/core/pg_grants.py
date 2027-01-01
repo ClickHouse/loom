@@ -152,6 +152,15 @@ async def exists(where: str, *args: Any) -> bool:
     return bool(await pg.fetchval(sql, *args))
 
 
+async def subjects(where: str, *args: Any) -> list[str]:
+    """The subjects of the head rows that match `where`, each once, its arguments read as
+    `pg.fetch_rows` reads them."""
+    if pg.unstorable(args):
+        return []
+    sql = f"SELECT DISTINCT subject FROM loom.namespace_grants WHERE {where}"
+    return [str(r["subject"]) for r in await pg.fetch_rows(sql, *args)]
+
+
 async def count(where: str, *args: Any) -> int:
     """How many head rows match `where`, its arguments read as `pg.fetch_rows` reads them."""
     if pg.unstorable(args):
@@ -175,8 +184,11 @@ def person_grants(columns: str, condition: str = "true", spellings: str = "$2::t
 )"""
 
 
+# `version >= 0` holds on every row (NOT NULL, CHECK). The primary key lacks `version`, so a
+# cached generic plan cannot answer the read from the keys of the whole org.
 _GRANTED_NAMESPACES = (
-    f"SELECT DISTINCT namespace FROM {person_grants('namespace')} AS g ORDER BY namespace"
+    f"SELECT DISTINCT namespace FROM {person_grants('namespace', 'version >= 0')} AS g"
+    " ORDER BY namespace"
 )
 
 
@@ -188,21 +200,41 @@ async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
     return [str(r["namespace"]) for r in found]
 
 
-async def subject_held(org: str, lowered: str) -> bool:
-    """Whether a row of `org`, of any status, is written under `lowered` (a lower-cased
-    spelling) in any case, folded as `str.lower()` folds it, a non-ASCII letter included
-    (`folded_or_wide`). Refuses until the head's copy has passed: a command run beside a
-    booting server would miss a grant not copied yet."""
+# One probe per index, `namespace_grants_by_subject` and `namespace_grants_wide_subjects`: an
+# OR of the two conditions lets a cached generic plan read the whole org instead. `version
+# >= 0` is there as in `_GRANTED_NAMESPACES`.
+_SUBJECT_CANDIDATES = """SELECT DISTINCT subject FROM (
+    (SELECT subject FROM loom.namespace_grants
+     WHERE org = $1 AND lower(subject) = $2 AND version >= 0 OFFSET 0)
+    UNION ALL
+    (SELECT subject FROM loom.namespace_grants
+     WHERE org = $1 AND octet_length(subject) > length(subject) AND version >= 0 OFFSET 0)
+) AS g"""
+
+
+async def subject_candidates(
+    org: str, lowered: str, *, namespaces: Sequence[str] | None = None
+) -> list[str]:
+    """The subjects of `org`'s rows, of any status, each once, that may be `lowered` (a
+    lower-cased spelling) in some case: each whose ASCII letters lowered are `lowered`, and
+    each wider than ASCII (`folded_or_wide`), for the caller to fold; with `namespaces`,
+    those of rows of one of them, read by the primary key's `(org, namespace)` prefix.
+    Refuses until the head's copy has passed: a command run beside a booting server would
+    miss a grant not copied yet."""
     from server.core.pg_registry import folded_or_wide
 
     await mode_steps.ready(STEP)
-    found = await pg.fetch_rows(
-        "SELECT subject FROM loom.namespace_grants WHERE org = $1"
-        f" AND {folded_or_wide('subject', '$2')}",
-        org,
-        lowered,
-    )
-    return any(str(r["subject"]).lower() == lowered for r in found)
+    if namespaces is None:
+        found = await pg.fetch_rows(_SUBJECT_CANDIDATES, org, lowered)
+    else:
+        found = await pg.fetch_rows(
+            "SELECT DISTINCT subject FROM loom.namespace_grants WHERE org = $1"
+            f" AND namespace = ANY($3::text[]) AND {folded_or_wide('subject', '$2')}",
+            org,
+            lowered,
+            list(namespaces),
+        )
+    return [str(r["subject"]) for r in found]
 
 
 # -- writes -------------------------------------------------------------------------------

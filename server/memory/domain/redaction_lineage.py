@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_right
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core.hashing import sha256_value
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_statement import memory_value
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.record_kinds import row_text
 
 REDACTED_VALUE = '"[REDACTED]"'  # a JSON string, as memory.set stores a string value
@@ -40,9 +41,15 @@ STATED_ONLY_REASONS: Final = (ERASURE_SCRUB_REASON, SOURCE_REMOVAL_SCRUB_REASON)
 
 
 def caller_redaction_reason(reason: str) -> str:
-    """`reason` when a caller of `memory.redact` may store it; raises otherwise."""
+    """`reason` when a caller of `memory.redact` may store it; raises otherwise. The
+    reasons of the stated-only scrubs and the marker of an `anonymize` expiry are theirs
+    alone: a version is told as one of theirs by its stored reason."""
     if reason in STATED_ONLY_REASONS:
         raise ValueError(f"`reason` may not be {reason!r}: a scrub of an erasure step stores it")
+    if reason.startswith(ANONYMIZED_REASON):
+        raise ValueError(
+            f"`reason` may not start with {ANONYMIZED_REASON!r}: an `anonymize` expiry stamps it"
+        )
     return reason
 
 
@@ -120,14 +127,17 @@ def records_of_versions(
     paired with a record, and a record whose text no live version of `history` holds is
     paired with none: a previous build wrote it beside a version stored apart, so a
     redaction of the versions here keeps it. A record an erasure scrubbed states its texts
-    no more and is paired by its stamp. One redacted now under the other name names its
-    text in `apart_texts`, and a record that states it and no text of `history` goes with
-    it. With `stated_only` a record goes only when it also states a redacted version's
-    text: a person erasure judged each record by its own texts. The ids come back in the
-    order of `records`, each once."""
+    no more and is paired by its stamp, the stamp it was first written at, which the
+    erasure's rewrite keeps; it goes only with a call that redacts its version, and a
+    removal an earlier redaction left pending for it waits for such a call. One redacted
+    now under the other name names its text in `apart_texts`, and a record that states it
+    and no text of `history` goes with it. With `stated_only` a record goes only when it
+    also states a redacted version's text: a person erasure judged each record by its own
+    texts. The ids come back in the order of `records`, each once."""
     seen: dict[int, str] = {}
     gone: dict[int, bool] = {}
-    scrubbed = set(redacted)
+    now = set(redacted)
+    scrubbed = set(now)
     for v in history:
         seen.setdefault(v.version, v.content_sha256)
         gone.setdefault(v.version, v.tombstoned)
@@ -150,10 +160,13 @@ def records_of_versions(
         if stated & apart and not stated & texts:
             goes = True
         else:
-            # An erasure emptied a scrubbed record's texts: it is paired by its stamp alone.
-            texts_of = set() if _scrubbed(r.record_json) else stated
-            written = _written_with(marks, seen, r.first_version, texts_of)
-            goes = bool(written) and all(v in scrubbed and v not in run for v in written)
+            # An erasure emptied a scrubbed record's texts and kept it: it is paired by its
+            # stamp alone, and with no version an earlier redaction scrubbed, the erasure's
+            # own among them.
+            kept = _scrubbed(r.record_json)
+            written = _written_with(marks, seen, r.first_version, set() if kept else stated)
+            named = now if kept else scrubbed
+            goes = bool(written) and all(v in named and v not in run for v in written)
         if goes and r.record_id not in out:
             out.append(r.record_id)
     return out
@@ -265,3 +278,38 @@ def statement_hashes(record_json: str, schema: str) -> set[str]:
 def is_content_hash(value: str) -> bool:
     """A real content hash, not the placeholder of a row written before hashes."""
     return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def same_text(sha: str, other: str) -> bool:
+    """Whether two versions hold the same text: their content hashes are equal and real.
+    A version stored without a content hash names no text, so two that hold the same
+    placeholder for one are not the same text."""
+    return is_content_hash(sha) and sha == other
+
+
+# Where a writer's operands are stored: (agent, user_id, session_id, memory_key).
+OperandKey = tuple[str, str, str, str]
+
+
+def operands_gone(
+    stamped: Mapping[OperandKey, Collection[str]], heads: Mapping[OperandKey, str]
+) -> list[tuple[str, str, str, str, str]]:
+    """The operands a redaction of each stamped version would delete, as (agent, user_id,
+    session_id, memory_key, content hash) with the empty string for the operands stored
+    with no hash. `stamped` holds, for each key, the content hashes of its redacted
+    versions, and `heads` the content hash of each key's live head that is not redacted;
+    a key with no such head is absent. Each redacted text the head does not hold
+    (`same_text`) takes the key's operands stored with no hash and, when the version
+    names a text (`is_content_hash`), those stated beside it. A text the head still holds
+    keeps its operands, and a key whose every redacted text is the head's loses none.
+    Sorted, each once."""
+    gone: set[tuple[str, str, str, str, str]] = set()
+    for key, hashes in stamped.items():
+        head = heads.get(key, "")
+        for sha in hashes:
+            if same_text(sha, head):
+                continue
+            gone.add((*key, ""))
+            if is_content_hash(sha):
+                gone.add((*key, sha))
+    return sorted(gone)

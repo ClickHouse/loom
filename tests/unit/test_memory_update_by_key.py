@@ -596,6 +596,13 @@ async def test_a_revision_leaves_one_hash_only_audit_row_in_the_rows_namespace(
         "source_class": "observed",
         "version": out.new_version,
         "verdict": "clear",
+        # The label its writer's reads gave the text, with auth off a person's that names
+        # nothing.
+        "writer_rule": "person",
+        "writer_kind": "person",
+        "label_checked": True,
+        "declaration": "",
+        "derived_from_run": "",
     }
     assert "Thursday" not in row["subject"]
 
@@ -709,12 +716,18 @@ async def test_a_revision_that_is_not_conflict_checked_is_audited_with_no_verdic
 @pytest.mark.asyncio
 @pytest.mark.parametrize("token", [True, False], ids=["token", "no-token"])
 async def test_a_revisions_audit_row_names_the_caller_not_the_earlier_writer(
-    audited, token: bool
+    audited, monkeypatch: pytest.MonkeyPatch, token: bool
 ) -> None:
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
+    from server.memory.domain.labels import LabelSet
     from server.operations.base import Role
 
+    async def unread(org: str, row: Any, **_: Any) -> LabelSet:
+        # The caller's runs read nothing: the label its reads give the text names nothing.
+        return LabelSet((), (), "person", "person")
+
+    monkeypatch.setattr(update_mod, "revision_label", unread)
     ch = audited([_cand(_ID_A)], _row(actor="human:alice"))
     if token:
         set_current_auth(

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, cast
@@ -33,7 +32,7 @@ from server.memory.domain import code_change
 from server.memory.domain.code_change import CodeState, DependencyChange
 from server.memory.domain.fact_scope import REPO_PREFIX
 from server.memory.store import code_links as store
-from server.memory.store.code_links import LinkRow
+from server.memory.store.code_links import LinkRow, StoredAt
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -83,8 +82,9 @@ async def page_states(
     rows: Sequence[MemoryRow | Mapping[str, Any]],
     *,
     within_s: float | None = WITHIN_S,
-) -> dict[str, CodeStateOut]:
-    """By memory_id, the code state of each of `rows` that has a link the caller may see:
+) -> dict[StoredAt, CodeStateOut]:
+    """By the stored row (`store.stored_at`), the code state of each of `rows` that has a
+    link the caller may see:
     one statement for them all, and none when no row names an indexed repository. Raises
     `LinksUnread` when the links cannot be read. With a bound (`within_s`; None: none) the
     request's shape is noted as `SHAPE` first, so an op prices that shape and calls this
@@ -122,24 +122,24 @@ def _linkable(
     return [(h, cns_of[n]) for h, n in zip(heads, named, strict=True) if cns_of[n]]
 
 
-async def _states(org: str, linkable: list[tuple[dict[str, Any], str]]) -> dict[str, CodeStateOut]:
-    stored: dict[str, list[LinkRow]] = defaultdict(list)
+async def _states(
+    org: str, linkable: list[tuple[dict[str, Any], str]]
+) -> dict[StoredAt, CodeStateOut]:
     with stops_when_cut():
-        for a in await store.for_memories(org, [h["mid"] for h, _ in linkable]):
-            stored[a["memory_id"]].append(a)
+        stored = store.by_stored(await store.for_memories(org, [h["mid"] for h, _ in linkable]))
     links = {
-        h["mid"]: [
+        store.stored_at(h): [
             a
-            for a in current(org, h, stored[h["mid"]], cns=cns)
+            for a in current(org, h, stored[store.stored_at(h)], cns=cns)
             if a["state"] in code_change.STATE_RANK
         ]
         for h, cns in linkable
-        if h["mid"] in stored
+        if store.stored_at(h) in stored
     }
     seen = await readable_namespaces(org, {a["code_namespace"] for v in links.values() for a in v})
-    states: dict[str, CodeStateOut] = {}
+    states: dict[StoredAt, CodeStateOut] = {}
     for h, _ in linkable:
-        mine = [a for a in links.get(h["mid"], ()) if a["code_namespace"] in seen]
+        mine = [a for a in links.get(store.stored_at(h), ()) if a["code_namespace"] in seen]
         visible = sorted(mine, key=by_place)
         stand = code_change.standing(visible, *code_change.clear_times(h))
         if state := code_change.worst([a["state"] for a in stand]):
@@ -147,7 +147,7 @@ async def _states(org: str, linkable: list[tuple[dict[str, Any], str]]) -> dict[
                 cast(LinkRow, {**a, "confirmed": s["confirmed"]})
                 for a, s in zip(visible, stand, strict=True)
             ]
-            states[h["mid"]] = CodeStateOut(
+            states[store.stored_at(h)] = CodeStateOut(
                 state,
                 code_change.worst_commit(stand),
                 tuple(kept),
@@ -162,7 +162,7 @@ async def read_states(
     rows: Sequence[MemoryRow | Mapping[str, Any]],
     *,
     within_s: float | None = WITHIN_S,
-) -> dict[str, CodeStateOut]:
+) -> dict[StoredAt, CodeStateOut]:
     """`page_states` for an answer of `op`, which goes out without them when the links
     cannot be read and says so in `degraded`."""
     try:
@@ -173,14 +173,25 @@ async def read_states(
         return {}
 
 
+def state_of(
+    states: Mapping[StoredAt, CodeStateOut], row: MemoryRow | Mapping[str, Any]
+) -> CodeStateOut | None:
+    """The state `page_states` read of `row`, if any."""
+    return states.get(store.stored_at(head_of(row)))
+
+
 def set_states(
-    outs: Iterable[_MemoryListEntry | MemoryGetOutput | MemoryGetByIdOutput],
-    states: Mapping[str, CodeStateOut],
+    served: Iterable[
+        tuple[
+            _MemoryListEntry | MemoryGetOutput | MemoryGetByIdOutput, MemoryRow | Mapping[str, Any]
+        ]
+    ],
+    states: Mapping[StoredAt, CodeStateOut],
 ) -> None:
     """Set each served memory's `code_state` and `changed_since`, and `code` where the
-    answer has it."""
-    for out in outs:
-        state = states.get(out.memory_id)
+    answer has it, from the state of the row it serves."""
+    for out, row in served:
+        state = state_of(states, row)
         if state is None:
             continue
         out.code_state, out.changed_since = state.code_state, state.changed_since
@@ -188,8 +199,10 @@ def set_states(
             out.code = [served_link(a) for a in state.links]
 
 
-def set_dependencies(out: MemoryGetOutput, states: Mapping[str, CodeStateOut]) -> None:
-    """Set the changed dependencies of the memory memory.get serves."""
-    if state := states.get(out.memory_id):
+def set_dependencies(
+    out: MemoryGetOutput, row: MemoryRow, states: Mapping[StoredAt, CodeStateOut]
+) -> None:
+    """Set the changed dependencies of the memory memory.get serves, from `row`."""
+    if state := state_of(states, row):
         out.dependencies_changed, out.dependencies_changed_more = state.deps, state.deps_more
         out.dependencies_note = code_change.dependency_note(state.deps, state.deps_more)

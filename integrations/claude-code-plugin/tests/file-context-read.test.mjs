@@ -329,37 +329,41 @@ test("a read that renews the repository entry first still notes its miss in time
   }
 });
 
-/** The environment in which each git call that matches a pattern of `slow` (a
- *  shell `case`) waits until its milliseconds after the hook's first git call.
- *  A sleep of a set length would come on top of what the calls before it took,
- *  so the time left for the request would depend on the machine. */
-function slowGit(box, slow) {
-  const bin = path.join(box.tmp, "bin");
-  fs.mkdirSync(bin);
-  const wait = `"${process.execPath}" -e '
-    const until = fs.statSync(process.argv[1]).mtimeMs + Number(process.argv[2]);
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, until - Date.now());' "$first"`;
-  const cases = Object.entries(slow).map(([pattern, ms]) => `${pattern}) ${wait} ${ms} ;;`);
-  // $PPID is the hook's process.
-  const script = `#!/bin/sh
-first="$0.$PPID"
-[ -e "$first" ] || : > "$first"
-case "$*" in ${cases.join(" ")} esac
-PATH="$REAL_PATH" exec git "$@"
-`;
-  fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
-  return { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PATH: process.env.PATH };
+/** Finish the named Git calls at offsets from the first call. The hook waits
+ *  in its own process so starting a shell and another Node cannot spend its
+ *  remaining request time. The request and process timers run as usual. */
+function slowGit(box, offsets) {
+  const preload = path.join(box.tmp, "slow-git.cjs");
+  fs.writeFileSync(
+    preload,
+    `const cp = require("node:child_process");
+const { execFileSync } = cp;
+const offsets = Object.entries(${JSON.stringify(offsets)});
+const cell = new Int32Array(new SharedArrayBuffer(4));
+let first;
+cp.execFileSync = (file, args, options) => {
+  if (file !== "git") return execFileSync(file, args, options);
+  first ??= Date.now();
+  const command = [file, ...args].join(" ");
+  const delay = offsets.find(([key]) => command.includes(key));
+  try {
+    return execFileSync(file, args, options);
+  } finally {
+    if (delay) Atomics.wait(cell, 0, 0, Math.max(0, first + delay[1] - Date.now()));
+  }
+};
+require("node:module").syncBuiltinESMExports();
+`,
+  );
+  return { NODE_OPTIONS: `--require ${JSON.stringify(preload)}` };
 }
 /** Give the checkout an `origin` for the repository lookup to ask about. */
 const addRemote = (box) =>
   execFileSync("git", ["remote", "add", "origin", "https://git.example/o/x.git"], { cwd: box.dir });
-// Node does not start the slow `git`, a shell script, on Windows.
-const SLOW_GIT = { skip: process.platform === "win32" };
 
-/** The environment of a hook whose clock only `costs` moves: a git call whose arguments
- *  hold a key, or the answer of the op a key names, takes that many ms. Its real timers
- *  wait sixty times as long, so the machine's speed decides nothing. */
-function onClock(box, costs = {}) {
+/** Charge the hook's clock for the named git calls and HTTP answers. With a hanging
+ *  server, keep real timers and record each expired request's budget in `bounds`. */
+function onClock(box, costs = {}, bounds = null) {
   const preload = path.join(box.tmp, "clock.cjs");
   fs.writeFileSync(
     preload,
@@ -369,28 +373,41 @@ const costs = Object.entries(${JSON.stringify(costs)});
 let now = Date.now();
 const spend = (on) => costs.forEach(([key, ms]) => (now += on.includes(key) ? ms : 0));
 Date.now = () => now;
-AbortSignal.timeout = () => new AbortController().signal;
-const { setTimeout: timer } = globalThis;
-globalThis.setTimeout = (fn, ms, ...args) => timer(fn, 60 * ms, ...args);
+const bounds = ${JSON.stringify(bounds)};
+if (bounds) {
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms) => {
+    const signal = timeout.call(AbortSignal, ms);
+    signal.addEventListener("abort", () => {
+      now += ms;
+      require("node:fs").appendFileSync(bounds, ms + "\\n");
+    });
+    return signal;
+  };
+} else {
+  AbortSignal.timeout = () => new AbortController().signal;
+  const { setTimeout: timer } = globalThis;
+  globalThis.setTimeout = (fn, ms, ...args) => timer(fn, 60 * ms, ...args);
+}
 const { execFileSync } = cp;
 cp.execFileSync = (file, args, options) => {
   spend(args.join(" "));
-  return execFileSync(file, args, { ...options, timeout: 0 });
+  return execFileSync(file, args, bounds ? options : { ...options, timeout: 0 });
 };
 require("node:module").syncBuiltinESMExports();
 const { request } = http;
 http.request = (url, ...rest) => request(url, ...rest).prependListener("response", () => spend(String(url)));
 `,
   );
-  return { NODE_OPTIONS: `--require ${preload}` };
+  return { NODE_OPTIONS: `--require ${JSON.stringify(preload)}` };
 }
 
-test("a miss is noted in time when git is slow to name the request's branch", SLOW_GIT, async () => {
+test("a miss is noted in time when git is slow to name the request's branch", async () => {
   const box = sandbox();
   const srv = await loom("hang");
   addRemote(box);
-  // The two calls that name the branch for the request's headers.
-  const env = slowGit(box, { "symbolic-ref*": 550, "*symref:short*": 1100 });
+  const bounds = path.join(box.tmp, "bounds");
+  const env = onClock(box, { "symbolic-ref": 550, "symref:short": 550 }, bounds);
   const slowRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, env);
   const asked = { serverUrl: srv.url, token: TOKEN };
   try {
@@ -402,19 +419,21 @@ test("a miss is noted in time when git is slow to name the request's branch", SL
     await slowRead("src/b.py");
     assert.equal(srv.urls[1], "/v1/code.repos");
     assert.deepEqual([counts(box).calls, counts(box).pauses.length], [2, 1]);
+    // Each read has 1750 ms less the two 550 ms branch lookups.
+    assert.equal(fs.readFileSync(bounds, "utf8"), "650\n650\n");
   } finally {
     srv.close();
     box.done();
   }
 });
 
-test("a miss of the repository lookup is noted in time when the lookup's own git is slow", SLOW_GIT, async () => {
+test("a miss of the repository lookup is noted in time when the lookup's own git is slow", async () => {
   const box = sandbox();
   const srv = await loom("hang");
   addRemote(box);
   // The lookup lists the remotes and their default branches before its request. The
   // last call, after it, runs past the read's 2 s and holds back the exit until it ends.
-  const env = slowGit(box, { "remote*": 550, "*refs/remotes/[*]/HEAD": 1150, "*--get-regexp*": 2150 });
+  const env = slowGit(box, { "git remote": 550, "refs/remotes/*/HEAD": 1150, "--get-regexp": 2150 });
   try {
     for (const f of ["src/a.py", "src/b.py"]) {
       await hook(box, srv.url, "PostToolUse", read(box, f), HOOK, env);
@@ -429,12 +448,12 @@ test("a miss of the repository lookup is noted in time when the lookup's own git
   }
 });
 
-test("a repository lookup that git left no time to send is not kept: the file's edit makes it", SLOW_GIT, async () => {
+test("a repository lookup that git left no time to send is not kept: the file's edit makes it", async () => {
   const box = sandbox();
   const srv = await loom();
   addRemote(box);
   // The lookup's own calls, before its request: each ends within its bound.
-  const env = slowGit(box, { "remote*": 800, "*refs/remotes/[*]/HEAD": 1700 });
+  const env = slowGit(box, { "git remote": 800, "refs/remotes/*/HEAD": 1700 });
   try {
     await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, env);
     const kept = fs.existsSync(cachePathFor(box.dir, box.tmp, { serverUrl: srv.url, token: TOKEN }));
@@ -493,12 +512,12 @@ test("a read asks again for a repository whose lookup had less time than this on
   }
 });
 
-test("a read asks again for a repository whose lookup lost its time to its own git", SLOW_GIT, async () => {
+test("a read asks again for a repository whose lookup lost its time to its own git", async () => {
   const box = sandbox();
   const srv = await loom("hang");
   addRemote(box);
   // The lookup's own calls, before its request: they leave it about half of its second.
-  const env = slowGit(box, { "remote*": 550, "*refs/remotes/[*]/HEAD": 1150 });
+  const env = slowGit(box, { "git remote": 550, "refs/remotes/*/HEAD": 1150 });
   try {
     await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, env);
     assert.deepEqual(srv.urls.splice(0), ["/v1/code.repos"]);
@@ -510,12 +529,12 @@ test("a read asks again for a repository whose lookup lost its time to its own g
   }
 });
 
-test("an error from the repository lookup is no miss when git uses up the rest of the time", SLOW_GIT, async () => {
+test("an error from the repository lookup is no miss when git uses up the rest of the time", async () => {
   const box = sandbox();
   const srv = await loom("error");
   addRemote(box);
   // The second call reads the remotes' ids, after the lookup.
-  const env = slowGit(box, { "*--show-toplevel": 600, "*--get-regexp*": 1600 });
+  const env = slowGit(box, { "--show-toplevel": 600, "--get-regexp": 1600 });
   try {
     await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, env);
     assert.deepEqual([srv.urls, counts(box).calls], [["/v1/code.repos"], 0]);
@@ -525,11 +544,11 @@ test("an error from the repository lookup is no miss when git uses up the rest o
   }
 });
 
-test("a read whose time local git all but used up asks nothing and is no miss of the server's", SLOW_GIT, async () => {
+test("a read whose time local git all but used up asks nothing and is no miss of the server's", async () => {
   const box = sandbox();
   const srv = await loom();
   // Each call ends within its own bound; together they leave the request too little for an answer.
-  const env = slowGit(box, { "*--show-toplevel": 1000, remote: 1550 });
+  const env = slowGit(box, { "--show-toplevel": 1000, "git remote": 1550 });
   const slowRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, env);
   try {
     assert.equal((await slowRead("src/a.py")).context, "");

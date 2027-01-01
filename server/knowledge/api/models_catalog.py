@@ -688,8 +688,9 @@ class CatalogCard(BaseModel):
     # not counted.
     documents: int | None = None
     # Whether `documents` and its items' counts and dates are withheld (null): of a source
-    # assigned to a worker subject whose copies in the namespace the caller's labels may
-    # hide, since its counts are of every copy; left out when false.
+    # assigned to a worker subject with namespace access, to a caller whose labels may hide
+    # a document of the namespace or could not be read, since its counts are of every copy;
+    # left out when false.
     documents_withheld: bool = False
     # The tag prefixes the source's copies carry, the facets a search filters on, such as
     # created: and author:; [] for a worker source.

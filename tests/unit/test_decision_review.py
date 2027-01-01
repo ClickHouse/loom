@@ -8,14 +8,19 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 
 from server.auth.context import set_current_auth
+from server.core import label_scope
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
+from server.core.label_scope import LabelScope
+from server.core.naming import is_shadow, shadow_of
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import ledger as erasure_ledger
 from server.memory.api.models_crud import MemoryVerifyInput
@@ -23,7 +28,7 @@ from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import ReviewRecord, upgrade_review_id
-from server.memory.store import MemoryRow
+from server.memory.store import MemoryRow, history, pg_memory
 from server.memory.store import decision_reviews as store
 from server.memory.store.pg_memory import HeadMoved
 from server.observability import degradations
@@ -35,6 +40,9 @@ MID = "22222222-2222-4222-8222-222222222222"
 VALUE = "Decided Drop the Redis session cache."
 SHA = _sha(VALUE)
 T0 = datetime(2026, 11, 3, 12, 0, 0, tzinfo=UTC)
+# The store's own records read and insert, before `_World` stubs them.
+_RECORDS_OF = store.records_of
+_INSERT_RECORDS = store.insert_records
 
 
 def _decision(**over: Any) -> MemoryRow:
@@ -77,19 +85,36 @@ class _World:
         self.audits: list[tuple[str, dict[str, Any]]] = []
         self.erasure: str | None = None
         self.rederiving: set[Any] = set()  # keys whose remaining sources state them again
+        # The review_ids of records made on a version of a shadow-stored decision the
+        # caller does not read: a read with `apart` leaves them out, as its statement does.
+        self.hidden: set[str] = set()
+        # The status of each version a record was made on, as its head stood when the record
+        # was stored: the history a withdraw's repeat reads (`_reopened_by`).
+        self.statuses: dict[int, str] = {}
         world = self
 
-        async def records_of(org: str, pairs: Any, **kw: Any) -> store.RecordsRead:
+        async def records_of(
+            org: str, pairs: Any, *, apart: Any = (), **kw: Any
+        ) -> store.RecordsRead:
             world.reads.append(sorted(pairs))
             ids = {store._uuid_text(m) for _ns, m in pairs}
             by_id: dict[str, list[ReviewRecord]] = {}
             for r in world.records:
+                if apart and r.review_id in world.hidden:
+                    continue
                 if r.memory_id in ids and r.memory_id not in world.over_cap:
                     by_id.setdefault(r.memory_id, []).append(r)
             return store.RecordsRead(by_id, frozenset(world.over_cap & ids))
 
         async def insert_records(rows: Any, **kw: Any) -> None:
+            for r in rows:
+                head, version = world.heads.get(str(r["memory_id"])), int(r["reviewed_version"])
+                if head is not None and int(head.version or 0) == version:
+                    world.statuses.setdefault(version, str(head.status or "active"))
             world.records.extend(store.record_of(r) for r in rows)
+
+        async def status_at_version(row: MemoryRow, version: int, **kw: Any) -> str:
+            return world.statuses.get(int(version), "")
 
         async def delete_by_review_ids(org: str, ns: str, mid: str, ids: Any, **kw: Any) -> None:
             world.deleted.append(list(ids))
@@ -122,14 +147,18 @@ class _World:
             return world.erasure
 
         async def pending_of(org: str, keys: Any, **kw: Any) -> dict[Any, set[str]]:
+            # Stored under the namespace's key, whichever name holds the decision's row.
+            assert not any(is_shadow(k[0]) for k in keys), keys
             return {k: {"r1"} for k in keys if k in world.rederiving}
 
         async def heads_by_ids(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
             assert kw.get("strong")  # the head the review writes over
+            assert kw.get("shared")  # never a person's kept version beside it
             return {i: world.heads[i] for i in ids if i in world.heads}
 
         monkeypatch.setattr(dr.store, "records_of", records_of)
         monkeypatch.setattr(dr.store, "insert_records", insert_records)
+        monkeypatch.setattr(dr, "status_at_version", status_at_version)
         _serve_heads(monkeypatch, heads_by_ids)
         monkeypatch.setattr(dr.store, "delete_by_review_ids", delete_by_review_ids)
         monkeypatch.setattr(dr.leases, "take", take)
@@ -500,7 +529,7 @@ async def test_a_projection_still_behind_leaves_the_record_and_says_so(
         raise RuntimeError("down")
 
     world.heads[MID] = _decision()
-    monkeypatch.setattr(dr, "_reread", broken)
+    monkeypatch.setattr(dr, "sync_projection", broken)
     with degradations.scoped():
         await dr.on_stewardship(_decision(), result="needs_evidence", actor="human:steward")
         notes = degradations.current()
@@ -1024,6 +1053,7 @@ def test_a_record_holds_names_only() -> None:
         actor="human:A@X",
         sha_before=SHA,
         sha_after=SHA,
+        reviewed_version=7,
     )
     with pytest.raises(ValueError):
         store.record_row("o", ident, MID, action="correct", fields=("a whole sentence",), **kw)
@@ -1033,6 +1063,7 @@ def test_a_record_holds_names_only() -> None:
         store.record_row("o", ident, MID, action="confirm", fields=("outcome",), **kw)
     row = store.record_row("o", ident, MID, action="correct", fields=("outcome",), **kw)
     assert row["actor"] == "human:a@x" and store.record_of(row).fields == ("outcome",)
+    assert row["reviewed_version"] == 7
     erased = store.record_row("o", ident, MID, action="confirm", **{**kw, "actor": ERASED})
     assert erased["actor"] == ERASED
 
@@ -1052,3 +1083,605 @@ async def test_a_ready_fleet_is_cached_and_a_fleet_behind_never(
     world.fleet = True
     assert await dr.review_fleet_ready() and await dr.review_fleet_ready()
     assert len(asked) == 3
+
+
+async def shadow_decision(
+    monkeypatch: pytest.MonkeyPatch,
+    path: Path,
+    *records: tuple[Any, ...],
+    attested_by: str = "",
+    attested_at: datetime = T0,
+    unheld: tuple[str, ...] = (),
+    reach_removed: tuple[str, ...] = (),
+) -> tuple[MemoryRow, KeptCH]:
+    """A decision stored in its namespace's derived shadow at version 200 under the set 7,
+    which the caller reads, whose key held version 100 of the same text under the set 8,
+    which the caller does not, with `records` of its content (the version each was made
+    on, 0 for one a build before migration 535 stored, its actor, action and time, and
+    optionally its `via` and the id it `withdraws`; an `upgrade` record takes the id
+    `adopted` gives one), read and stored by the store's own statements on clickhouse-local,
+    where the history's statement reads each version's status (both `active`).
+    With `attested_by`, the head's attestation columns name that actor at its content and
+    `attested_at`, as the projection of an older build, or a share or relabel of a kept
+    version, writes them. With `unheld`, the caller does not hold those removal entries of
+    the namespace; with `reach_removed`, version 200 and the head carry those removal
+    entries. The head, and the store."""
+    shadow = shadow_of("ns")
+    attested = (
+        {"verified_by": attested_by, "verified_sha256": SHA, "verified_at": attested_at}
+        if attested_by
+        else {}
+    )
+    head = _decision(
+        namespace=shadow,
+        version=200,
+        label_set_id=7,
+        input_namespaces=["r1#0"],
+        reach_removed=reach_removed,
+        **attested,
+    )
+    kept = KeptCH(path, ddl("memory_versions"), ddl("decision_reviews"))
+    ident = {"namespace": shadow, "agent": head.agent, "memory_key": head.memory_key}
+    stored = {**ident, "org": "o", "user_id": "-", "session_id": "-", "memory_id": MID}
+    stored |= {"memory_type": "decision", "value": VALUE, "content_sha256": SHA}
+    await kept.insert(
+        "loom.memory_versions",
+        [
+            {**stored, "version": 100, "label_set_id": 8, "input_namespaces": ["r1#0"]},
+            {
+                **stored,
+                "version": 200,
+                "label_set_id": 7,
+                "input_namespaces": ["r1#0"],
+                "reach_removed": list(reach_removed),
+            },
+        ],
+    )
+    rows = []
+    for version, actor, action, at, *more in records:
+        over: dict[str, str] = more[0] if more else {}
+        via = over.get("via", "decision.review")
+        review_id = (
+            upgrade_review_id(MID, SHA, actor, at) if via == "upgrade" else f"{action}-{version}"
+        )
+        rows.append(
+            store.record_row(
+                "o",
+                ident,
+                MID,
+                at=at,
+                review_id=review_id,
+                action=action,
+                via=via,
+                actor=actor,
+                sha_before=SHA,
+                sha_after=SHA,
+                reviewed_version=version,
+                withdraws=over.get("withdraws", ""),
+            )
+        )
+    await _INSERT_RECORDS(rows, ch=kept)
+    scope = LabelScope(
+        targets=("ns",),
+        shadows={shadow: (7,)},
+        loaded={shadow: frozenset({7, 8})},
+        unheld={"ns": unheld} if unheld else {},
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(store, "records_of", _RECORDS_OF)
+    monkeypatch.setattr(store, "insert_records", _INSERT_RECORDS)
+    monkeypatch.setattr(store, "_default_client", lambda: kept)
+
+    async def status_at_version(row: MemoryRow, version: int) -> str:
+        return await history.status_at_version(row, version, ch=kept)
+
+    monkeypatch.setattr(dr, "status_at_version", status_at_version)
+    return head, kept
+
+
+async def past_the_limit(kept: KeptCH, head: MemoryRow) -> None:
+    """Records of version 100 of `shadow_decision`'s head, one confirm by each of
+    MAX_RECORDS_PER_DECISION people, which take the decision past the record limit among
+    every record of its id and are no record its caller reads."""
+    ident = {"namespace": head.namespace, "agent": head.agent, "memory_key": head.memory_key}
+    rows = [
+        store.record_row(
+            "o",
+            ident,
+            MID,
+            at=T0,
+            review_id=f"past-{i}",
+            action="confirm",
+            via="decision.review",
+            actor=f"human:p{i}@x",
+            sha_before=SHA,
+            sha_after=SHA,
+            reviewed_version=100,
+        )
+        for i in range(store.MAX_RECORDS_PER_DECISION)
+    ]
+    await _INSERT_RECORDS(rows, ch=kept)
+
+
+async def stored_records(kept: KeptCH) -> list[tuple[str, str, int]]:
+    """Each stored record's action, actor and version, oldest first."""
+    rows = await kept.query_all(
+        "SELECT action, actor, reviewed_version FROM loom.decision_reviews ORDER BY at"
+    )
+    return [(r["action"], r["actor"], int(r["reviewed_version"])) for r in rows]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_status_of_a_version_is_read_as_the_caller_s_label_scope_reads_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The status the history holds for a version of a shadow-stored decision
+    (`shadow_decision`, with a rejected version 150 under the set the caller reads), on
+    clickhouse-local: versions 200 and 150 answer theirs; version 100, under a set the
+    caller does not read, and a version the history does not hold answer nothing. Fails
+    when the statement reads the key's versions under no label condition, which answers
+    version 100's status."""
+    head, kept = await shadow_decision(monkeypatch, tmp_path)
+    ident = {"org": "o", "namespace": head.namespace, "agent": head.agent, "user_id": "-"}
+    ident |= {"session_id": "-", "memory_key": head.memory_key, "memory_id": MID}
+    content = {"memory_type": "decision", "value": VALUE, "content_sha256": SHA}
+    await kept.insert(
+        "loom.memory_versions",
+        [{**ident, **content, "version": 150, "label_set_id": 7, "status": "rejected"}],
+    )
+    statuses = [await dr.status_at_version(head, v) for v in (200, 150, 100, 300)]
+    assert statuses == ["active", "rejected", "", ""]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_status_of_a_version_is_read_at_the_row_s_own_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The namespace and its derived shadow hold the same key, id and version 150 with
+    different statuses, as a person's kept version keeps the shared row's id at the same
+    key under the other name (`shadow_decision`, on clickhouse-local): each row's read
+    answers its own. Version 160 is stored under the namespace alone, and the shadow row's
+    read of it answers nothing. Fails when the statement matches the key and id under
+    every name the label condition reads, which answers the other row's status."""
+    head, kept = await shadow_decision(monkeypatch, tmp_path)
+    ident = {"org": "o", "agent": head.agent, "user_id": "-", "session_id": "-"}
+    ident |= {"memory_key": head.memory_key, "memory_id": MID}
+    content = {"memory_type": "decision", "value": VALUE, "content_sha256": SHA, "version": 150}
+    await kept.insert(
+        "loom.memory_versions",
+        [
+            {**ident, **content, "namespace": head.namespace, "label_set_id": 7},
+            {**ident, **content, "namespace": "ns", "label_set_id": 0, "status": "rejected"},
+            {**ident, **content, "namespace": "ns", "label_set_id": 0, "version": 160},
+        ],
+    )
+    other = head.model_copy(update={"namespace": "ns", "label_set_id": 0})
+    assert [await dr.status_at_version(r, 150) for r in (head, other)] == ["active", "rejected"]
+    assert [await dr.status_at_version(r, 160) for r in (head, other)] == ["", "active"]
+
+
+@pytest.mark.parametrize(
+    ("journal", "delivered", "status"),
+    [("rejected", None, "rejected"), (None, {"status": "rejected"}, "rejected"), (None, None, "")],
+    ids=["journal", "below_the_floor", "neither"],
+)
+async def test_under_postgres_a_version_the_journal_lacks_is_read_from_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+    journal: str | None,
+    delivered: dict[str, Any] | None,
+    status: str,
+) -> None:
+    """Under the Postgres memory authority the journal answers a version's status first;
+    a version it no longer holds, below its namespace's floor, is read from ClickHouse's
+    history, and one neither holds answers nothing. Fails when a journal miss answers
+    nothing without reading ClickHouse, or when ClickHouse is read where the journal
+    answered."""
+    asked: list[tuple[Any, str, int]] = []
+    sent: list[dict[str, Any]] = []
+
+    async def status_at_version(key: Any, memory_id: str, version: int) -> str | None:
+        asked.append((key, memory_id, version))
+        return journal
+
+    class _History:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+            sent.append(params)
+            return delivered
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_memory.pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "status_at_version", status_at_version)
+    row = _decision()
+    assert await history.status_at_version(row, 100, ch=_History()) == status
+    assert asked == [(("o", "ns", row.agent, "-", "-", row.memory_key), MID, 100)]
+    assert [(p["ns"], p["version"]) for p in sent] == ([] if journal else [("ns", 100)])
+
+
+async def test_under_postgres_a_version_s_status_is_read_from_the_journal_under_the_label_condition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The journal's revision of a shadow-stored decision at a version, read by the row's
+    own key, id and version under the label condition of the namespace's scope over the
+    payload's row, answers its status; none answers None. Fails when the journal read
+    takes no label condition, or names the key or the version otherwise."""
+    shadow = shadow_of("ns")
+    scope = LabelScope(targets=("ns",), shadows={shadow: (7,)}, loaded={shadow: frozenset({7, 8})})
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    found: list[dict[str, Any] | None] = [{"status": "rejected"}, None]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any] | None:
+        sent.append((sql, args))
+        return found.pop(0)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_memory.pg, "fetchrow", fetchrow)
+    key = ("o", shadow, "a", "-", "-", "k")
+    assert [await pg_memory.status_at_version(key, MID, 200) for _ in "ab"] == ["rejected", None]
+    sql, args = sent[0]
+    assert "(namespace, agent, user_id, session_id, memory_key) = ($2, $3, $4, $5, $6)" in sql
+    assert "memory_id = $7 AND version = $8" in sql
+    assert args[:8] == ("o", shadow, "a", "-", "-", "k", UUID(MID), 200)
+    # The shadow's rows only under the set the caller reads, from the payload's row.
+    assert "(payload->'row')->>'label_set_id'" in sql and [7] in args[8:]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_review_s_answer_folds_no_record_of_a_version_its_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Another person marked version 100 of a shadow-stored decision (`shadow_decision`) wrong,
+    and a person confirmed version 200. The review's answer folds that confirmation alone,
+    on clickhouse-local. Fails when the answer reads the decision's records with no
+    `apart`, which folds every record of its id and serves the other person's mark."""
+    later = T0 + timedelta(hours=1)
+    head, _kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (100, "human:mal@x", "reject", T0),
+        (200, "human:ana@x", "confirm", later),
+    )
+
+    async def head_of(org: str, ns: str, mid: str, *, for_write: bool = False) -> MemoryRow:
+        return head
+
+    monkeypatch.setattr(dr, "_head", head_of)
+    out = await dr._answer(head, [], None, changed=False, sha=SHA, action="reject", reopening=False)
+    assert out.confirmation.state == "confirmed"
+    assert [b.actor for b in out.confirmation.by] == ["human:ana@x"]
+    assert out.confirmation.marked_wrong is None
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("op", ["verify", "steward"])
+@pytest.mark.parametrize("via", ["decision.review", "upgrade"])
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_confirm_again_is_recorded_where_the_earlier_one_does_not_fold(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str, via: str, earlier: int
+) -> None:
+    """Ben confirmed the content of a shadow-stored decision (`shadow_decision`) on a version
+    the caller does not read, or through a build that stored no version, and the head's
+    attestation columns still name him: no answer folds that confirm, only the columns, so
+    memory.verify and stewardship.review of the decision by Ben record a new one, made on
+    the version they act on. The earlier one is a confirm, or the upgrade record a review
+    stored for those columns, whose id is the one the answer's adopted record takes. Fails
+    when the repeat is decided on every record of the id, which finds the earlier one, or
+    on the upgrade record the answer adopts for the columns, which no record the read
+    holds is, and records nothing."""
+    ben = "human:ben@x"
+    head, kept = await shadow_decision(
+        monkeypatch, tmp_path, (earlier, ben, "confirm", T0, {"via": via}), attested_by=ben
+    )
+    world.heads[MID] = head
+    if op == "verify":
+        plan = await dr.on_verify(head, actor=ben, revoke=False, sha=SHA)
+        assert plan.projection.actor == ben
+    else:
+        assert not await dr.on_stewardship(head, result="confirmed", actor=ben)
+    assert await stored_records(kept) == [("confirm", ben, earlier), ("confirm", ben, 200)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_stewards_request_for_evidence_is_recorded_where_the_earlier_one_does_not_fold(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
+) -> None:
+    """A steward asked for evidence on a shadow-stored decision (`shadow_decision`) on a
+    version the caller does not read, or through a build that stored no version: no read
+    folds that request, so the steward's request again is recorded, made on the version
+    they review. Fails when whether a request stands is decided on every record of the id,
+    which finds the earlier one and records nothing."""
+    steward = "human:steward@x"
+    head, kept = await shadow_decision(
+        monkeypatch, tmp_path, (earlier, steward, "needs_evidence", T0)
+    )
+    world.heads[MID] = head
+    assert not await dr.on_stewardship(head, result="needs_evidence", actor=steward)
+    assert await stored_records(kept) == [
+        ("needs_evidence", steward, earlier),
+        ("needs_evidence", steward, 200),
+    ]
+
+
+# What a shadow-stored decision's review writes, folded from the records every reader of
+# its head reads: the ones made on the head's version or on a version of its row key
+# under its label set.
+
+BEN = "human:ben@x"
+ANA = "human:ana@x"
+CARL = "human:carl@x"
+
+
+ENTRY = "hr#3:declassified"
+# Removal entries the caller holds.
+HEAD_ENTRY = "hr#4:declassified"
+HELD_ENTRY = "hr#5:declassified"
+
+
+async def _record_on(
+    kept: KeptCH,
+    head: MemoryRow,
+    version: int,
+    actor: str,
+    action: str,
+    *,
+    user_id: str = "-",
+    removed: tuple[str, ...] = (),
+    at: datetime = T0,
+    withdraws: str = "",
+) -> None:
+    """A record of `action` by `actor` at `at` made on version `version` of the head's id
+    under its label set, on the head's row key or, with `user_id`, on a person's version
+    beside the shared one, that version carrying the removal entries `removed`, with that
+    version in the history; a withdraw takes back the record `withdraws`."""
+    ident = {"namespace": head.namespace, "agent": head.agent, "memory_key": head.memory_key}
+    ident |= {"user_id": user_id, "session_id": "-"}
+    content = {"memory_type": "decision", "value": VALUE, "content_sha256": SHA}
+    stored = {**ident, **content, "org": "o", "memory_id": MID, "version": version}
+    await kept.insert(
+        "loom.memory_versions",
+        [{**stored, "label_set_id": 7, "reach_removed": list(removed)}],
+    )
+    row = store.record_row(
+        "o",
+        ident,
+        MID,
+        at=at,
+        review_id=f"{action}-{version}",
+        action=action,
+        via="memory.verify",
+        actor=actor,
+        sha_before=SHA,
+        sha_after=SHA,
+        reviewed_version=version,
+        withdraws=withdraws,
+    )
+    await _INSERT_RECORDS([row], ch=kept)
+
+
+async def _hidden_world(
+    monkeypatch: pytest.MonkeyPatch,
+    path: Path,
+    hidden: str,
+    *records: tuple[Any, ...],
+    head_removed: tuple[str, ...] = (),
+) -> tuple[MemoryRow, KeptCH]:
+    """`shadow_decision` with `records`, version 200 and the head carrying the removal
+    entries `head_removed`, and with Ben's confirm of its content where no reader of
+    version 200 reads it (`hidden`): on version 100, stored under another label set than
+    the head's; through a build that stored no version; on a version of another row key of
+    the id; on version 150 under the head's label set, which carries a removal entry
+    version 200 does not and the caller does not hold; or nowhere ("none")."""
+    earlier = {
+        "other_label_set": [(100, BEN, "confirm", T0)],
+        "older_build": [(0, BEN, "confirm", T0)],
+    }
+    unheld = (ENTRY,) if hidden == "removal_entry" else ()
+    head, kept = await shadow_decision(
+        monkeypatch,
+        path,
+        *earlier.get(hidden, []),
+        *records,
+        unheld=unheld,
+        reach_removed=head_removed,
+    )
+    if hidden == "other_row_key":
+        await _record_on(kept, head, 300, BEN, "confirm", user_id="ben")
+    if hidden == "removal_entry":
+        await _record_on(kept, head, 150, BEN, "confirm", removed=(ENTRY,))
+    return head, kept
+
+
+HIDDEN = ["none", "other_label_set", "older_build", "other_row_key", "removal_entry"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", HIDDEN)
+async def test_a_verify_projects_no_confirm_the_head_s_readers_do_not_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: str
+) -> None:
+    """Ben confirmed the content of a shadow-stored decision where no reader of its head
+    reads that confirm (`_hidden_world`). Ana's memory.verify of version 200 projects her
+    own confirmation onto the head, as it does with no record of Ben's. Fails when the
+    projection folds every record of the id, which projects Ben, the earlier confirmer,
+    into the `verified_by` every reader of version 200 is served."""
+    head, _kept = await _hidden_world(monkeypatch, tmp_path, hidden)
+    world.heads[MID] = head
+    plan = await dr.on_verify(head, actor=ANA, revoke=False, sha=SHA)
+    assert (plan.projection.actor, plan.write) == (ANA, True)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", HIDDEN)
+async def test_a_revoke_clears_nothing_its_caller_does_not_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: str
+) -> None:
+    """Only Ben's confirm, which no reader of version 200 reads (`_hidden_world`), stands at
+    the content of a shadow-stored decision whose attestation columns are empty. Ana's
+    revoke records nothing and writes nothing, so memory.verify answers that there was
+    nothing to revoke, as it does with no record of Ben's. Fails when whether a
+    confirmation stands is decided over every record of the id, which stores a `cleared`
+    record and answers the revoke as made."""
+    head, kept = await _hidden_world(monkeypatch, tmp_path, hidden)
+    world.heads[MID] = head
+    before = await stored_records(kept)
+    plan = await dr.on_verify(head, actor=ANA, revoke=True, sha=SHA)
+    assert (plan.write, await stored_records(kept)) == (False, before)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("result", ["correction_requested", "needs_evidence"])
+@pytest.mark.parametrize("hidden", HIDDEN)
+async def test_a_stewards_result_clears_nothing_its_caller_does_not_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: str, result: str
+) -> None:
+    """As above, a steward's correction request or request for evidence on the decision
+    records no `cleared`, as with no record of Ben's: no confirmation the steward reads
+    stands. Fails when it is decided over every record of the id."""
+    head, kept = await _hidden_world(monkeypatch, tmp_path, hidden)
+    world.heads[MID] = head
+    writes = _writes(monkeypatch)
+    before = await stored_records(kept)
+    assert not await dr.on_stewardship(head, result=result, actor=CARL)
+    added = (await stored_records(kept))[len(before) :]
+    asked = [("needs_evidence", CARL, 200)] if result == "needs_evidence" else []
+    assert (added, writes) == (asked, [])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("op", ["verify", "steward", "steward_correction"])
+@pytest.mark.parametrize("hidden", [False, True], ids=["none", "past_the_limit"])
+async def test_records_the_caller_does_not_read_take_no_part_in_the_record_limit(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    op: str,
+    hidden: bool,
+) -> None:
+    """A shadow-stored decision holds one record its caller reads, Carl's confirm of version
+    200, and, past the record limit (2 here), records of version 100, under another label
+    set than the head's. Ana's memory.verify and stewardship.review confirm it, and Carl
+    stays the projected confirmer; a steward's correction request clears Carl's confirm
+    and its projection, which no memory.verify follows, finds the empty columns agreeing;
+    each as with no record of version 100. Fails when the limit counts every record of
+    the id, which refuses the review 422 `review_history_full`, or when the projection
+    reads them again and gives up past it."""
+    monkeypatch.setattr(store, "MAX_RECORDS_PER_DECISION", 2)
+    later = T0 + timedelta(hours=1)
+    unread = (
+        [(100, BEN, "confirm", T0), (100, BEN, "withdraw", T0, {"withdraws": "confirm-100"})]
+        if hidden
+        else []
+    )
+    head, kept = await shadow_decision(
+        monkeypatch, tmp_path, *unread, (200, CARL, "confirm", later)
+    )
+    world.heads[MID] = head
+    writes = _writes(monkeypatch)
+    if op == "verify":
+        plan = await dr.on_verify(head, actor=ANA, revoke=False, sha=SHA)
+        assert plan.projection.actor == CARL
+    elif op == "steward":
+        assert not await dr.on_stewardship(head, result="confirmed", actor=ANA)
+    else:
+        assert not await dr.on_stewardship(head, result="correction_requested", actor=ANA)
+        assert (await stored_records(kept))[-1] == ("cleared", ANA, 200)
+        assert writes == [] and "projection of" not in caplog.text
+        return
+    assert (await stored_records(kept))[-1] == ("confirm", ANA, 200)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("past", [False, True], ids=["within_the_limit", "past_the_limit"])
+async def test_a_moved_head_is_projected_again_from_the_records_read_with_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, past: bool
+) -> None:
+    """Carl confirmed version 200 of a shadow-stored decision, whose empty attestation
+    columns do not name him yet, and past the record limit among every record of its id
+    the rest are on version 100, under another label set (`past_the_limit`). The
+    projection's first write finds the head moved: it reads the head again with every
+    record of the id and then the records every reader of the head reads, and its second
+    write projects Carl from those without reading them a third time. Fails when the
+    reread folds every record of the id, which raises RecordsTooMany past the limit, or
+    when the next attempt reads the head-set records again."""
+    head, kept = await shadow_decision(monkeypatch, tmp_path, (200, CARL, "confirm", T0))
+    if past:
+        await past_the_limit(kept, head)
+    world.heads[MID] = head
+    head_set: list[bool] = []
+
+    async def records_of(org: str, pairs: Any, **kw: Any) -> store.RecordsRead:
+        head_set.append(bool(kw.get("head_set")))
+        return await _RECORDS_OF(org, pairs, **kw)
+
+    monkeypatch.setattr(store, "records_of", records_of)
+    writes = _writes(monkeypatch, HeadMoved("moved"))
+    assert await dr.sync_projection(head, [], cause="t", caller="human:x") == 201
+    assert ([w["actor"] for w in writes], head_set) == ([CARL, CARL], [True, False, True])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_verify_of_a_shadow_stored_decision_reads_its_head_again_as_its_caller_reads_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ana verifies a shadow-stored decision (`shadow_decision`) whose id Ben's kept version
+    also holds, at his user id, a later version under a label set Ana does not read. Both
+    reads of the head, the one that finds it and the one under the lease, go through the
+    store's read by id on clickhouse-local and the request's loader: the second names the
+    shadow the row is stored in, whose scope is the namespace's, narrowed to the shadow.
+    It finds the row Ana was served, and her confirmation is projected onto it. Fails when
+    the shadow's own name is read under a scope of its own, which keeps Ben's version,
+    answers it as the newest, and so answers the decision as missing."""
+    from server.auth import namespace_labels
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory import store as memory_repo
+    from server.memory.store import reads
+
+    head, kept = await shadow_decision(monkeypatch, tmp_path)
+    kept.create(ddl("memory"))
+    served = memory_repo.build_memory_version_row(head)
+    bens = {**served, "user_id": "ben@x", "version": 300, "label_set_id": 8}
+    bens["input_namespaces"] = ["r1#0", label_scope.kept_entry("ben@x")]
+    await kept.insert("loom.memory", [served, bens])
+    # The head as the store answers it, which the write's fence reads again.
+    at_key = (head.agent, "-", "-", head.memory_key)
+    stored = await reads.get_by_id(
+        MID, org="o", namespace=head.namespace, scope=WHOLE_NAMESPACE, ch=kept, at_key=at_key
+    )
+    assert stored is not None and stored.version == 200
+    ch = _wire(monkeypatch, stored)
+    monkeypatch.setattr(memory_repo, "get_by_id", reads.get_by_id)
+    monkeypatch.setattr(reads, "_default_client", lambda: kept)
+    asked: list[tuple[str, ...] | None] = []
+
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
+
+    async def with_shadows(org: str, scope: LabelScope) -> LabelScope:
+        # The sets of `shadow_decision`'s caller: 7 of the namespace's shadow, not 8.
+        asked.append(scope.targets)
+        shadow = shadow_of("ns")
+        if scope.targets != ("ns",):
+            return scope
+        return replace(scope, shadows={shadow: (7,)}, loaded={shadow: frozenset({7, 8})})
+
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    world.heads[MID] = head
+    set_current_auth(_token("ana@x"))
+    out = await _verify(if_match_sha256=SHA)
+    assert (out.found, out.changed, out.verified_by) == (True, True, ANA)
+    row = _written(ch)
+    assert (row["namespace"], row["user_id"], row["verified_by"]) == (head.namespace, "-", ANA)
+    assert asked == [("ns",)]

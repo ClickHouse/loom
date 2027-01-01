@@ -11,6 +11,7 @@ import pytest
 
 from server.core.errors import VectorInputTooLargeError
 from server.core.vectors.private_first import each, search_private_first
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import (
     anchor_pool,
@@ -56,6 +57,7 @@ def _ctx(**input_kw: Any) -> SimpleNamespace:
             org="o", namespace="ns0", agent="a", user_id="u", query="worktree path", **input_kw
         ),
         embedder=_Embedder(),
+        reads=Reads.unnamed("o"),
         actual_work={"embedding_calls": 0, "vector_queries": 0},
         namespaces=[f"ns{i}" for i in range(9)],
         effective_entity_filter=["worktree"],

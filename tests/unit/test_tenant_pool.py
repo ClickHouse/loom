@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from server.auth import attempts
+from server.clients import embedding_route
 from server.code.app import index_status
 from server.core import admission, ch, object_store, pg, retirement, tenant_pool, tenant_slots
 from server.core.admission import Admission, PayloadTooLargeError, ServerBusyError
@@ -913,7 +914,7 @@ def _held_calls(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], asyncio.Eve
     computing: list[str] = []
     leave = asyncio.Event()
 
-    async def computed(input: CuratorStatusInput) -> str:
+    async def computed(input: CuratorStatusInput, *, served: object) -> str:
         computing.append(input.org)
         await leave.wait()
         return input.org
@@ -1333,6 +1334,12 @@ OUTSIDE_RESERVE = {
     "its org's scan slots (`Account`): one request's own gate",
     ("server/knowledge/app/composite_run.py", "_SLOTS[reach]"): "the parts one live.query "
     "request runs at once, kept under the request's reach: one request's own gate",
+    ("server/knowledge/app/embed_drain.py", "calls_at_once()"): "one content drain turn's "
+    "routed parts, bounded by the number of reply buffers a process holds",
+    ("server/knowledge/app/embed_drain.py", "self.slots[key]"): "one content drain turn's "
+    "calls for a single org and role, shared with no other org",
+    ("server/knowledge/app/search.py", "self._gate"): "the statements of one request's "
+    "audience count (`_AtOnce` in `_cut_nearest`): one request's own gate",
     ("server/memory/app/handlers.py", "width="): "the width of one request's best-effort "
     "claim: one request's own gate",
     ("server/code/app/index/egress.py", "self._slots"): "the tunnels of one repository job's "
@@ -1403,19 +1410,23 @@ def _builder(call: ast.Call) -> str:
 
 
 def _kept(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> bool:
-    """False for a semaphore that is the whole value of a function's plain local: a gate
-    that belongs to one call of its function."""
+    """False for a semaphore that is the whole value of a function's plain local, or one
+    of the two values an `if` expression gives it: a gate that belongs to one call of its
+    function."""
     if _builder(call) == "loop_semaphore":
         return True  # it reads a registry kept for the loop
+    value: ast.expr = call
     parent = parents[call]
+    while isinstance(parent, ast.IfExp) and value is not parent.test:
+        value, parent = parent, parents[parent]
     scope: ast.AST | None = parent
     while scope is not None and not isinstance(scope, _SCOPES):
         scope = parents.get(scope)
     if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
         return True  # bound by a module, a class body or a lambda
-    if isinstance(parent, ast.Assign) and parent.value is call:
+    if isinstance(parent, ast.Assign) and parent.value is value:
         targets = parent.targets
-    elif isinstance(parent, ast.AnnAssign) and parent.value is call:
+    elif isinstance(parent, ast.AnnAssign) and parent.value is value:
         targets = [parent.target]
     else:
         return True  # an argument, an entry, a part of a larger value
@@ -1527,6 +1538,7 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
         ):
             pools[f"bucket {name}"] = object_store._slots(registry, size)
         pools["auth check slots"] = attempts._slots()
+        pools["embedding reply buffers"] = embedding_route._buffer()
 
     asyncio.run(of_a_loop())
     for name, pool in pools.items():
@@ -1540,7 +1552,7 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
 
 
 # A module that builds a semaphore in each form the finder reads as kept past one call,
-# and in the two it leaves out.
+# and in the three it leaves out.
 FORMS = """\
 import asyncio
 import threading
@@ -1564,6 +1576,7 @@ class Pass:
         _by_key["pass"] = asyncio.Semaphore(2)  # kept: a dict entry
         self.claim = dict(width=asyncio.Semaphore(1))  # kept: a keyword argument
         self.relay = run(threading.BoundedSemaphore(2))  # kept: an argument
+        self.gate = gate if gate else asyncio.Semaphore(2)  # kept: an attribute
         gate = gate or asyncio.Semaphore(2)  # kept: not the whole value
 
 
@@ -1584,8 +1597,9 @@ def of_the_loop():
     return slots, Turns, later
 
 
-async def fan_out(work):
+async def fan_out(work, shared=None):
     gate = asyncio.Semaphore(2)  # local
+    gate = shared if shared is not None else asyncio.Semaphore(2)  # local
     turns: threading.Semaphore = threading.Semaphore(2)  # local
     async with gate:
         with turns:
@@ -1604,7 +1618,7 @@ def test_the_census_finds_a_semaphore_kept_past_one_call(tmp_path: Path) -> None
     (root / "word.py").write_text("# A Semaphore would bound this.\nSLOTS = 2\n")
     lines = FORMS.splitlines()
     kept = [(n, line) for n, line in enumerate(lines, 1) if "# kept" in line]
-    assert len(kept) == 12 and sum("# local" in line for line in lines) == 2
+    assert len(kept) == 13 and sum("# local" in line for line in lines) == 3
     assert _kept_semaphores(root) == [("pkg/sub/forms.py", n, line) for n, line in kept]
 
 

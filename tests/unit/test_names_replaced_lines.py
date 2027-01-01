@@ -388,7 +388,7 @@ async def test_only_the_file_op_reads_the_marks_of_its_rows(
     three_replaced: list[str], monkeypatch: pytest.MonkeyPatch, names: bool
 ) -> None:
     """Fails when a review brief, whose listing explains no mark, reads or prints one."""
-    from server.memory.app import for_file
+    from server.memory.app import decision_trust, for_file
 
     async def none(_org: str, rows: list[Any], *_: Any, **__: Any) -> list[Any]:
         return [None] * len(rows)
@@ -402,7 +402,7 @@ async def test_only_the_file_op_reads_the_marks_of_its_rows(
     for read in ("guidance_code_states", "guidance_source_states", "guidance_event_flags"):
         monkeypatch.setattr(for_file, read, none)
     monkeypatch.setattr(for_file, "row_flags", no_flags)
-    monkeypatch.setattr(for_file, "trust_fields", no_trust)
+    monkeypatch.setattr(decision_trust, "trust_fields", no_trust)
     row = _row("setup/tests", EXPORT, namespace="team", user_id="-", session_id="-")
     await guided_file_rows("o", [row], names=names)
     assert (three_replaced == ["team"]) is names

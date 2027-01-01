@@ -15,6 +15,7 @@ named after one (`_nouns`)."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import logging
 import re
@@ -29,10 +30,12 @@ from server.code.app.symbol.trace import (
     python_frames,
     text_outside_python_traces,
 )
+from server.code.domain.extract import py_member_reads
 from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS, root_python_path
 from server.code.domain.idents import marked_literals, spelled_names
 from server.code.domain.python_names import import_forms
 from server.code.domain.search_scope import SearchScope
+from server.code.domain.symbol_body import python_function, retained_source_lines
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo, is_noise_path
 from server.core.ch import statement_timeout
@@ -353,6 +356,80 @@ async def _frame_leg(
     return frame_definitions(traces, chunks, asks_tests=asks_tests)
 
 
+def _enclosing_functions(
+    wanted: list[tuple[str, str]], symbols: list[dict[str, Any]]
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """Nested Python functions have symbol rows but share their enclosing chunk."""
+    functions = {
+        (str(s["path"]), str(s["qualified_name"])) for s in symbols if s["kind"] == "function"
+    }
+    parents = {}
+    for path, name in wanted:
+        if (
+            path.lower().endswith(LANGUAGE_EXTENSIONS["python"])
+            and name.count("::") >= 2
+            and (path, name) in functions
+        ):
+            parents[path, name] = path, name.rpartition("::")[0]
+            if len(parents) == _MAX_PLACES:
+                break
+    return parents
+
+
+def _defines_inner(row: dict[str, Any], qualified: str) -> bool:
+    scope, _, name = qualified.rpartition("::")
+    if row["scope"] != scope:
+        return False
+    if row["kind"] != "function" or not (lines := retained_source_lines(row)):
+        return False
+    outer = python_function("".join(lines))
+    if outer is None or outer.name != scope.rpartition("::")[2]:
+        return False
+    # A conditional declaration can replace a direct one in the same scope.
+    statements = py_member_reads._binding_nodes(ast.Module(body=outer.body, type_ignores=[]))
+    matches = [
+        node
+        for node in statements
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and node.name == name
+    ]
+    return (
+        len(matches) == 1 and not isinstance(matches[0], ast.ClassDef) and matches[0] in outer.body
+    )
+
+
+async def _nested_chunks(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    parents: dict[tuple[str, str], tuple[str, str]],
+    work: dict[str, int],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    # A first chunk can parse even when a later one redefines the function.
+    limit = _MAX_PLACES + 1
+    pieces = await _or_nothing(
+        "nested",
+        repo.function_chunks_in_files(
+            org,
+            ns,
+            model,
+            sorted({path for path, _ in parents.values()}),
+            sorted({name.rpartition("::")[2] for _, name in parents.values()}),
+            limit=limit,
+        ),
+        work,
+    )
+    if len(pieces) >= limit:
+        return {}
+    found = {}
+    for key, parent in parents.items():
+        rows = [r for r in pieces if (r["path"], r["scope"]) == parent]
+        if len(rows) == 1 and _defines_inner(rows[0], key[1]):
+            found[key] = rows[0]
+    return found
+
+
 async def _name_leg(
     repo: CodeRepo,
     org: str,
@@ -361,10 +438,12 @@ async def _name_leg(
     names: list[tuple[str, ...]],
     pasted_calls: frozenset[tuple[str, ...]],
     *,
+    work: dict[str, int],
     asks_tests: bool,
     long_report: bool,
     path_prefix: str,
     scope: SearchScope | None,
+    java_methods: dict[str, tuple[str, str] | None] | None = None,
 ) -> list[dict[str, Any]]:
     """The chunks that define the names of `names`: every name spelled with its owner
     (`Query.clone`), which says which definition is meant, then the first other name
@@ -375,8 +454,9 @@ async def _name_leg(
     bare name (`_nouns`): the text names the type as a noun ("a `Dataset` with a
     variable of type ..."), and its skeleton does not say where the fault is. The name's
     other definitions were counted with them and stay. A name of `pasted_calls` is read
-    as `named_definitions` reads one. Two keyed reads; `scope` filters the chunks after
-    the names are counted."""
+    as `named_definitions` reads one. Two keyed reads, plus a bounded read for nested
+    functions. A constraint could hide a later piece, so only direct chunks qualify
+    under a constraint."""
     if not names:
         return []
     symbols = await repo.symbols_named(
@@ -386,6 +466,8 @@ async def _name_leg(
         qualified=sorted({".".join(name) for name in names if len(name) > 1}),
         per_name=_SYMBOLS_PER_NAME,
     )
+    if java_methods is not None:
+        _java_methods(symbols, java_methods)
 
     def wanted(spelled: list[tuple[str, ...]]) -> list[list[tuple[str, str]]]:
         return named_definitions(
@@ -401,10 +483,13 @@ async def _name_leg(
     if long_report:
         nouns = _nouns(symbols)
         bare = [[d for d in name if d not in nouns] for name in bare]
-    found = await repo.definition_chunks(
-        org, ns, model, [d for name in owned + bare for d in name], scope=scope
-    )
+    keys = [d for name in owned + bare for d in name]
+    found = await repo.definition_chunks(org, ns, model, keys, scope=scope)
     chunk = {(str(r["path"]), str(r["scope"])): r for r in found}
+    if scope is None and (
+        parents := _enclosing_functions([k for k in keys if k not in chunk], symbols)
+    ):
+        chunk.update(await _nested_chunks(repo, org, ns, model, parents, work))
 
     def hits(wanted_names: list[list[tuple[str, str]]]) -> list[list[dict[str, Any]]]:
         return [[chunk[d] for d in name if d in chunk] for name in wanted_names]
@@ -413,6 +498,26 @@ async def _name_leg(
     rows += next((hit for hit in hits(bare) if hit), [])
     # two spellings of one definition (`save_base`, `Model.save_base`) take one place
     return list({str(row["chunk_id"]): row for row in rows}.values())
+
+
+def _java_methods(
+    symbols: list[dict[str, Any]], methods: dict[str, tuple[str, str] | None]
+) -> None:
+    # Count every language before filtering. At the read limit a method
+    # can have another owner beyond the rows we have.
+    counts: dict[str, int] = {}
+    found: dict[str, tuple[str, str] | None] = {}
+    for row in symbols:
+        name = str(row["name"])
+        counts[name] = counts.get(name, 0) + 1
+        path = str(row["path"])
+        if row.get("kind") == "function" and path.endswith(".java"):
+            found[name] = None if name in found else (path, str(row["qualified_name"]))
+    for name, count in counts.items():
+        if count >= _SYMBOLS_PER_NAME:
+            methods[name] = None
+        elif name in found:
+            methods[name] = found[name]
 
 
 def literal_definitions(literals: list[str], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -520,6 +625,7 @@ async def _definition_leg(
     path_prefix: str,
     scope: SearchScope | None,
     leg_ms: int | None = None,
+    java_methods: dict[str, tuple[str, str] | None] | None = None,
 ) -> list[dict[str, Any]]:
     """The definition leg: the chunks of the definitions a text names, at most
     `_MAX_PLACES`. The text is `report` when the request sends one, else `query`. The
@@ -568,6 +674,8 @@ async def _definition_leg(
                     model,
                     names,
                     pasted_calls,
+                    work=work,
+                    java_methods=java_methods if "=" in prose else None,
                     asks_tests=asks_tests,
                     long_report=long_report,
                     path_prefix=path_prefix,

@@ -1272,7 +1272,7 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         listing["linked"].append(memory)
         made = [
             a | {"state": "fresh", "inputs_hash": memory["inputs"], "former": [], "version": 99}
-            for a in existing[memory["mid"]]
+            for a in existing[code_renames.store.stored_at(memory)]
         ]
         return made, [], listing.get("unparsed", [])
 

@@ -34,6 +34,11 @@ def asked(input: DecisionFilterFields) -> bool:
     return any(getattr(input, name) is not None for name in DECISION_FILTER_FIELDS)
 
 
+def names_person(input: DecisionFilterFields) -> bool:
+    """Whether `input` sends a filter that names a person, whoever it resolves to."""
+    return any(getattr(input, name) is not None for name in _PERSON_FILTERS)
+
+
 def decisions_only(input: DecisionFilterFields, memory_type: str | None) -> Applied | None:
     """The `applied` entry of a list whose decision filter narrowed it to decisions: with
     a filter and no `memory_type`, `memory_type` served as `decision`. None when no filter
@@ -92,4 +97,4 @@ async def _person_keys(org: str, value: str) -> tuple[str, ...]:
     return identity.keys if identity is not None else ()
 
 
-__all__ = ["asked", "check_people", "decisions_only", "resolve_filters"]
+__all__ = ["asked", "check_people", "decisions_only", "names_person", "resolve_filters"]

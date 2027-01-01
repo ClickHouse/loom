@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests._inner_run import INNER_TIMEOUT_S
 from tests.unit.conftest import _REPO
 
 pytest_plugins = ["pytester"]
@@ -49,8 +50,6 @@ def test_the_app_serves_the_registrys_ops():
 
     assert main.app.url_path_for("memory.search") == "/v1/memory.search"
 """
-# A hang at the inner import fails the case at this bound, not the job that runs it.
-_INNER_TIMEOUT_S = 600
 
 
 @pytest.mark.parametrize(
@@ -65,6 +64,7 @@ def test_the_app_imported_after_the_stand_ins_serves_the_registrys_ops(
     monkeypatch.setenv("PYTHONPATH", str(_REPO))
     pytester.makepyfile(test_inner=replace + _INNER_CASES)
     result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=_INNER_TIMEOUT_S
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
     )
+    assert result.ret == pytest.ExitCode.OK, result.stdout.str() + result.stderr.str()
     result.assert_outcomes(passed=2)

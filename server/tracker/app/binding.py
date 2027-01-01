@@ -112,8 +112,9 @@ async def refresh_overrides(*, force: bool = False) -> bool:
     their own write, so it reads with sequential consistency, and reads once more when
     `forget_links` discards the first read); never raises — a directory that cannot be
     read keeps the last snapshot. The snapshot is every request's, so the read runs outside
-    a best-effort block. Answers whether this process holds a read of the links when it
-    returns: true inside the interval, after a read that landed, after a failed or
+    a best-effort block; it reads every org's rows, so it is the request's private work
+    (`ch.uncounted_in_request`). Answers whether this process holds a read of the links
+    when it returns: true inside the interval, after a read that landed, after a failed or
     discarded read with an earlier one kept, and with no ClickHouse client connected,
     where nothing is read; false when no read is held, after a failed or discarded read
     with none kept."""
@@ -123,13 +124,17 @@ async def refresh_overrides(*, force: bool = False) -> bool:
         return True
     try:
         from server.code.app.reads import code_index
-        from server.core.ch import get_client, own_write_reads, shared_work
+        from server.core.ch import get_client, own_write_reads, shared_work, uncounted_in_request
 
         if getattr(get_client(), "_client", "absent") is None:
             return True
         for _attempt in range(2 if force else 1):
             forgotten, after_write = _FORGOTTEN, force or _AFTER_WRITE
-            with shared_work(), own_write_reads() if after_write else contextlib.nullcontext():
+            with (
+                shared_work(),
+                uncounted_in_request(),
+                own_write_reads() if after_write else contextlib.nullcontext(),
+            ):
                 rows = await code_index().state_values_for_keys([OVERRIDE_KEY, BRANCH_OF_KEY])
             if forgotten != _FORGOTTEN:
                 # the next call reads again; a read held before this one stays held
@@ -291,18 +296,18 @@ async def _gated(org: str, code_namespace: str, ns: str, *, hides_answer: bool) 
 
     try:
         from server.auth.authz import row_reach
-        from server.auth.fail_closed import note_answered_unverified
+        from server.auth.fail_closed import keeping_unverified, note_answered_unverified
         from server.core.ch import shared_work
         from server.operations.base import Role
         from server.tracker.domain.namespaces import tracker_namespace
 
         target = tracker_namespace(org, ns)
         standard = target is not None and not target.restricted
-        with shared_work():
+        with keeping_unverified(shared_work()):
             verdict = await row_reach(org, code_namespace if standard else ns, Role.VIEWER)
-        if verdict is None and hides_answer:
-            note_answered_unverified()
-        elif verdict is None:
+            if verdict is None and hides_answer:
+                note_answered_unverified()
+        if verdict is None and not hides_answer:
             degradations.partial("identity", "tracker_unverified")
         return bool(verdict)
     except Exception as e:  # noqa: BLE001 — the binding gate fails closed on any error
