@@ -1,4 +1,4 @@
-"""LOOM_SELF_SIGNUP_ORG refuses the orgs that name no tenant (cell.ORG_FREE)."""
+"""LOOM_SELF_SIGNUP_ORG refuses `-` and `*` (cell.ORG_FREE) and reads a blank value as unset."""
 
 from __future__ import annotations
 

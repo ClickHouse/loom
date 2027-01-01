@@ -830,9 +830,10 @@ class AuthSettings(BaseModel):
     def _check_self_signup_org(cls, value: str) -> str:
         """A blank value reads as unset; refuse `-` and `*` (cell.ORG_FREE), compared
         stripped; keep any other value as written."""
-        if not value.strip():
+        name = value.strip()
+        if not name:
             return "dev"
-        if value.strip() in ("-", "*"):
+        if name in ("-", "*"):
             raise ValueError("LOOM_SELF_SIGNUP_ORG: name an org; '-' and '*' name none")
         return value
 
