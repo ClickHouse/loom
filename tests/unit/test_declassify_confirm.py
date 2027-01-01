@@ -39,11 +39,23 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.app import declassify, declassify_places, read_receipts, set_chunks
 from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
+from server.memory.store import apart_turns
 from server.memory.store import declassify as store
 from server.memory.store.pg_memory import AdmissionContendedError
 
 HANDLE = declassify.handle_governance_declassify.__wrapped__  # type: ignore[attr-defined]
 _REAL_PLACE = declassify_places.place
+
+
+def _no_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The memory writer with no ClickHouse client: its stores are stood in for, and a row
+    holds no link to retire."""
+
+    async def no_links(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    monkeypatch.setattr(apart_turns, "retire_links_of", no_links)
 
 
 def _row(i: int) -> store.Selected:
@@ -156,7 +168,7 @@ async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
         return 0
 
     repo = declassify_places.memory_repo
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
     monkeypatch.setattr(repo, "insert_versions_over_heads", refuse)
@@ -193,7 +205,7 @@ async def test_a_memory_row_under_a_newer_live_version_of_its_key_is_superseded(
         superseded.append((rows, op))
 
     repo = declassify_places.memory_repo
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
     monkeypatch.setattr(repo, "insert_versions_over_heads", unexpected)
@@ -230,7 +242,7 @@ async def test_a_memory_row_counts_once_its_version_landed(
         raise RuntimeError("the backend is unavailable")
 
     repo = declassify_places.memory_repo
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
     monkeypatch.setattr(repo, "insert_versions_over_heads", insert)
@@ -281,7 +293,7 @@ def _written(
         written.extend(r["namespace"] for r in rows)
 
     repo = declassify_places.memory_repo
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
     monkeypatch.setattr(repo, "insert_versions_over_heads", insert)
@@ -389,7 +401,7 @@ async def test_a_kind_row_under_a_newer_live_version_of_its_key_is_superseded(
         superseded.append((rows, op))
 
     repo = declassify_places.memory_repo
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
     monkeypatch.setattr(repo, "insert_versions_over_heads", unexpected)
@@ -498,7 +510,7 @@ def _shadow_store(
     monkeypatch.setattr(declassify.label_scope, "scope", scope)
     monkeypatch.setattr(declassify.authz, "row_reach", reach)
     monkeypatch.setattr(declassify.labels, "record_write", done)
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(
         repo, "build_memory_version_row", lambda head, **kw: SimpleNamespace(**(vars(head) | kw))

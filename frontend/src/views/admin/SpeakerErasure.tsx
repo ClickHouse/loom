@@ -34,7 +34,7 @@ import { type AddedRowsPage, pagesOf } from "../../lib/addedRows";
 import { exportErasureScope, followErasureExport } from "../../api/admin";
 import { progressText, useExportFile } from "../../lib/useExportFile";
 import { useIdentity, useStore } from "../../lib/state";
-import { hasOrgAdminClaim } from "../../lib/role";
+import { orgWideAdmin } from "../../lib/namespaceUpdate";
 import { ApiError } from "../../lib/errors";
 import { humanizeError, isRolloutIncomplete } from "../../lib/errorWords";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -576,7 +576,8 @@ export function SpeakerErasure({ onBack, start = {} }: { onBack: (started?: bool
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
-  const orgAdmin = hasOrgAdminClaim(whoami);
+  // Erasing across namespaces takes the org-wide view (`speaker_authz.across_namespaces`).
+  const orgAdmin = orgWideAdmin(whoami, identity.org);
   const startNamespaces = start.namespaces ?? [];
   const startsHere = startNamespaces.length === 1 && startNamespaces[0] === identity.namespace;
   const startsChosen = orgAdmin && startNamespaces.length > 0 && !startsHere;
