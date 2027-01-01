@@ -48,7 +48,7 @@ def _accepted(pool: list[CodeUnit], kind: str) -> set[str]:
     types = {kind}
     for header, _ in _outlines(pool, kind):
         if "sealed " in header:
-            types.update(re.findall(r"\bpermits +([A-Z]\w*)\b(?![.])", header))
+            types.update(re.findall(r"\bpermits +([A-Z]\w*)\b(?!\s*[.$])", header))
     return types
 
 
@@ -81,7 +81,9 @@ def _implementation(
             if len(local) != 1 or not re.fullmatch(r"[a-z]\w*", arg := local[0][2].strip()):
                 return None
             before = m.body[: local[0].start()].rstrip()
-            binding = re.search(rf"\b([A-Z]\w*)(?:<[\w?]+>)? {arg} *=(?!=)", before)
+            binding = re.search(
+                rf"(?:^|[;{{}}]) *(?:final )?([A-Z]\w*)(?:<[\w?]+>)? {arg} *=(?!=)", before
+            )
             if before.endswith((".", ">")) or not binding:
                 return None
             forwarded = binding[1]
@@ -126,7 +128,7 @@ def _linked_type(pool: list[CodeUnit], kind: str, terminal: str) -> str:
     candidates = _outlines(pool, owner)
     for header, _ in candidates:
         base = re.search(
-            rf"\bclass {owner}{_TYPE_ARGS} (?:extends|implements) ([A-Z]\w*)\b(?![.])", header
+            rf"\bclass {owner}{_TYPE_ARGS} (?:extends|implements) ([A-Z]\w*)\b(?!\s*[.$])", header
         )
         if owner not in accepted and (not base or base[1] not in accepted):
             return ""
@@ -143,6 +145,9 @@ def _fluent_argument(pool: list[CodeUnit], text: str, arg: str, kind: str) -> bo
         text,
     )
     if not binding or len(re.findall(rf"\b{arg} *=(?!=)", text)) != 1:
+        return False
+    # A line break after a dot can look like a sentence boundary.
+    if re.match(r"\.\s*(?:<|[\w$]+\s*[.(;\[])", text[binding.end() :]):
         return False
     producer, before, terminal, after = binding.groups()
     arguments = {producer: before, terminal: after}
@@ -161,7 +166,9 @@ def _fluent_argument(pool: list[CodeUnit], text: str, arg: str, kind: str) -> bo
             return False
         if (terminal not in u.body and producer not in u.body) or not _production(u.path):
             continue
-        code = _INERT.sub(" ", u.body)
+        # Whitespace, comments and type annotations can separate the
+        # package qualifier from the simple name of the return type.
+        code = re.sub(r"\.\s+", ".", _INERT.sub(" ", u.body))
         for call in calls.finditer(code):
             name = call[1]
             if (
@@ -171,7 +178,8 @@ def _fluent_argument(pool: list[CodeUnit], text: str, arg: str, kind: str) -> bo
                 or u.path.rpartition("/")[0] != package
                 or (name == terminal and u.path.rsplit("/", 1)[-1] != f"{owner}.java")
                 or declared.setdefault(name, u.path) != u.path
-                or not re.search(rf"\b{owner}{_TYPE_ARGS}\s+$", code[: call.start()])
+                or ".@" in code
+                or not re.search(rf"(?<![\w$.]){owner}{_TYPE_ARGS}\s+$", code[: call.start()])
             ):
                 return False
             params, close, _ = code[call.end() :].partition(")")

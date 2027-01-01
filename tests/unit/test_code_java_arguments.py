@@ -119,6 +119,10 @@ async def test_a_fluent_argument_keeps_the_implementations_and_their_local_helpe
     ("setup", "expected"),
     [
         (_SETUP, ["1", "2", "7", "11", "3"]),
+        (
+            'I use a CacheTree named rows. I create `var item = shelf.entry("red").seal()`. ',
+            ["1", "2", "7", "11", "3"],
+        ),
         (_SETUP.replace("named rows", "rows = new CacheTree()"), ["1", "2", "7", "11", "3"]),
         ("I have an Entry<String> item and a CacheTree named rows. ", ["1", "2", "3", "7", "11"]),
     ],
@@ -143,6 +147,10 @@ async def test_a_single_call_can_pass_the_argument_to_an_overloaded_helper(
         _SETUP.replace("seal()", "seal(1, 2)") + _PAIR,
         _SETUP.replace('entry("red")', "entry()") + _PAIR,
         _SETUP.replace("seal()", "seal().other(nested())") + _PAIR,
+        _SETUP.replace("seal()", "seal().\n    toString()") + _PAIR,
+        _SETUP.replace("seal()", "seal() . toString ()") + _PAIR,
+        _SETUP.replace("seal()", "seal(). <String>get()") + _PAIR,
+        _SETUP.replace("seal()", "seal(). value") + _PAIR,
         _SETUP.replace("entry(", "other(") + _PAIR,
         _SETUP + 'I also call rows.read("x"). ' + _PAIR,
         _SETUP.replace("named rows", "named index") + _PAIR,
@@ -308,4 +316,29 @@ async def test_a_second_package_can_define_the_same_argument_type() -> None:
     rows.append(_unit(200, "Entry").model_copy(update={"path": "other/Entry.java"}))
     query = "I have an Entry<String> item and a CacheTree named rows. " + _SINGLE
     await _order(st, rows, query)
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("index", "declaration"),
+    [(4, "EntryBuilder<String> entry"), (3, "EntryBuilder<V> seal"), (9, "Entry<?> key")],
+)
+@pytest.mark.parametrize(
+    "prefix", ["other.", "other .\n ", "other. /* type */ ", "other$", "other.@Clean "]
+)
+async def test_a_qualified_type_does_not_name_the_local_class(
+    index: int, declaration: str, prefix: str
+) -> None:
+    rows, st = _rows(), _state(1, 2)
+    rows[index].body = rows[index].body.replace(declaration, prefix + declaration)
+    rows[index].end_line += prefix.count("\n")
+    await _order(st, rows, _SETUP + _SINGLE)
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("separator", [" . ", "$"])
+async def test_a_nested_type_cannot_supply_the_implemented_interface(separator: str) -> None:
+    rows, st = _rows(), _state(1, 2)
+    rows[3].body = rows[3].body.replace("implements Entry", f"implements Entry{separator}Nested")
+    await _order(st, rows, _SETUP + _SINGLE)
     assert not st.body_group
