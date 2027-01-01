@@ -2141,12 +2141,12 @@ unless `--past-erasure-window` is passed.
 
 The session erasures of a deleted org are left out: its deletion erased the sessions, and
 an org a restore brings back is deleted again (the table above). A build from migration
-`205_session_erasure.sql` to 558 wrote both audit rows after the ledger's and passed a
+`205_session_erasure.sql` to 559 wrote both audit rows after the ledger's and passed a
 failed write, so a session it erased may have neither once the ledger drops the saga, and
-every build to 558 wrote any other saga's receipt the same way, so an erasure it completed
+every build to 559 wrote any other saga's receipt the same way, so an erasure it completed
 whose request is older than the ledger the export reads may have no receipt once the
 ledger drops its row. The file holds erasures from the last beat of a process of any build
-to 558 in `loom.instances`, which keeps it for good, plus the time it may have run on
+to 559 in `loom.instances`, which keeps it for good, plus the time it may have run on
 after it, or from when migration `560_erasure_receipts.sql` was applied when that is later
 (`receipts_from`): this build's recovery worker writes the start row of a session saga it
 requested before running it again, and the receipt of each saga it completes before its
