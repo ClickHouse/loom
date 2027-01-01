@@ -1445,26 +1445,15 @@ def _admitted(world: datetime | None, params: dict[str, Any], among: str) -> str
         f"maxIf(version, {_COUNTED} AND tombstoned_at IS NULL AND /*label*/)"
         f" >= greatest(maxIf(version, {_COUNTED} AND tombstoned_at IS NOT NULL{among}), 1)"
     )
-    decides = _starts_by(world, params, among)
-    if decides in ("0", "1"):
-        return head if decides == "1" else live
-    return f"if({decides}, {head}, {live})"
-
-
-def _starts_by(world: datetime, params: dict[str, Any], among: str) -> str:
-    """Whether every row of the key's newest counted version under one name, of the rows
-    `among` keeps, starts by the world time `world`, to the second, so that version is
-    the one that may decide about it (`_admitted`); its parameter is set in `params`.
-    '0' before 1970, where no stored start is at or before the world time, and '1' past
-    the end of a DateTime column, where every stored start is."""
     world_s = math.floor(as_aware_utc(world).timestamp())
     if not fits_datetime_column(world):
-        return "0" if world_s < 0 else "1"
+        return live if world_s < 0 else head
     params["w_s"] = world_s
-    return (
+    decides = (
         f"maxIf(version, {_COUNTED}{among} AND coalesce(valid_at, temporal_anchor, created_at)"
         f" > toDateTime({{w_s:UInt32}}, 'UTC')) < maxIf(version, {_COUNTED}{among})"
     )
+    return f"if({decides}, {head}, {live})"
 
 
 def first_write_by(record_ns: int) -> int:
@@ -1768,7 +1757,7 @@ class Listed:
     # The statuses the list serves about either time (`domain.past_time.list_served_statuses`).
     served: tuple[str, ...]
     # The list serves a version only by a start its writer stated (`stated_dates_only`).
-    stated_dates_only: bool = False
+    stated_dates_only: bool
 
 
 async def heads_behind(
@@ -2107,9 +2096,10 @@ def _holds_by(world: datetime, params: dict[str, Any]) -> tuple[str, str]:
     the last delete: whether it may hold then, its start at or before `world`, to the
     second, or no start, as `domain.past_time.world_start` takes it; and whether it
     ended by then. Their parameter is set in `params`. No stored start or end is at or
-    before a world time before 1970, and every one is past the end of a DateTime column.
-    A bounded correction is read as any version: `decide` passes over one whose span
-    ended by `world`, where these tests take it as one that ended."""
+    before a world time before 1970, and every one is at or before a world time past the
+    end of a DateTime column. A bounded correction is read as any version: `decide`
+    passes over one whose span ended by `world`, where these tests take it as one that
+    ended."""
     world_s = math.floor(as_aware_utc(world).timestamp())
     if fits_datetime_column(world):
         params["w_s"] = world_s
@@ -2179,12 +2169,12 @@ def _behind(rows: Iterable[Any]) -> dict[KeyId, Head | HiddenKey]:
     return {
         key: (
             HiddenKey(
-                heads[key],
-                bounds.get(key, {}),
-                at_bound[key],
-                frozenset(decides[key][0]),
-                frozenset(decides[key][1]),
-                decided[key],
+                heads=heads[key],
+                bounds=bounds.get(key, {}),
+                at_bound=at_bound[key],
+                readable_decides=frozenset(decides[key][0]),
+                hidden_decides=frozenset(decides[key][1]),
+                decided=decided[key],
             )
             if key in heads
             else plain[key]

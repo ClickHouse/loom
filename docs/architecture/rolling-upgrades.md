@@ -39193,20 +39193,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no stated start), beside another name's head the window removes, counts in no gap on
       N-1 and once as `retention_window` on N. A namespace without the hidden versions
       counts it so on both builds, but for a hidden version under the name of the head
-      served today, where it answers by the version the caller may read there. A read of
-      the key answers `not_retained` on both, but where the two rules find different
-      versions: a read by key serves every status about the record alone, and hides a
-      version past its expiry at the record time, which the list serves and N counts in no
-      gap. Where the name the list's rule picks is another name whose head is above its
-      history, N counts `pending` whenever that head's life began. So `complete`, the gap
-      counts and the coverage sentence of a list page can differ between builds, and a
-      page that counts such a key reads the erasure ledger on N and not on N-1. A read by
-      key and a search answer the same on both builds. N's statement binds one more
-      parameter, the statuses the list serves, reads the same rows and up to about 2 MB
-      more bytes of about 310 MB, holds about 5 to 12 MB more memory of about 450 MB and
-      takes about 35 to 90 ms more of about 690 ms (measured in the change). A cursor
-      holds the same key position on both builds. The change stores nothing, so a rollback
-      needs no step. `tests/unit/test_past_time_search_hidden_versions.py` and
+      served today, where it answers by the version the caller may read there, and in the
+      shapes the labels page lists, among them, with `as_of`, a bounded correction
+      (`memory.amend`) whose span ended by the world time, which N takes as a version that
+      ended then where the list's rule passes over it to the version below. A read of the
+      key answers `not_retained` on both, but where the two rules find different versions:
+      a read by key serves every status about the record alone, and hides a version past
+      its expiry at the record time, which the list serves and N counts in no gap. Where
+      the name the list's rule picks is another name whose head is above its history, N
+      counts `pending` whenever that head's life began. So `complete`, the gap counts and
+      the coverage sentence of a list page can differ between builds, and a page that
+      counts such a key reads the erasure ledger on N and not on N-1. A read by key and a
+      search answer the same on both builds. N's statement binds one more parameter, the
+      statuses the list serves, reads the same rows and up to about 2 MB more bytes of
+      about 310 MB, holds about 3 to 12 MB more memory of about 450 MB and takes about 35
+      to 90 ms more of about 690 ms (measured in the change). A cursor holds the same key
+      position on both builds. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_past_time_search_hidden_versions.py` and
       `tests/unit/test_past_time_read.py` check N's side; the mixed-version gate does not
       check this rule.
 

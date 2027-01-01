@@ -2050,7 +2050,9 @@ async def _heads_behind(ch: Any, world: datetime | None) -> dict[Any, Any]:
         up_to=None,
         since_s=int(_NOW.timestamp()),
         margin_s=60,
-        listed=past_time.store.Listed(world, None, _NOW, list_served_statuses()),
+        listed=past_time.store.Listed(
+            world, None, _NOW, list_served_statuses(), stated_dates_only=False
+        ),
         ch=ch,
     )
 
