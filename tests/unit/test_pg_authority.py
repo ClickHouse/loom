@@ -9122,6 +9122,38 @@ async def test_a_commit_writes_its_deliveries_unsent_and_due_soon_and_stages_its
     assert pg_memory.bfloat16_floats(args.stage_embeddings[0]) == [1.0, -2.5]
 
 
+@pytest.mark.asyncio
+async def test_a_commits_deliveries_name_who_committed_it_and_its_rows_their_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy (a tombstone or a pin of another's memory) keeps its earlier writer in its
+    row's `actor`; its deliveries name who committed it (`writer`, the audit row's writer,
+    which `provenance.writer_actor` returns at a read), and a wait for the caller's own
+    writes finds them by it (`pg_memory.own_unpublished`). Fails when a delivery takes the
+    row's writer: the caller's own delete of another's memory reads back before it
+    publishes, and another's tombstones of the caller's memories hold the caller's reads."""
+    conn = _JudgedConn([5], [True])
+
+    @contextlib.asynccontextmanager
+    async def _transaction() -> Any:
+        yield conn
+
+    monkeypatch.setattr(pg, "transaction", _transaction)
+    row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    row |= {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 2}
+    await pg_memory.commit_versions(
+        [row | {"actor": "human:earlier"}],
+        [{}],
+        writer="human:committer",
+        rules={},
+        protection=frozenset(),
+    )
+    [args] = conn.writes()
+    assert (args.actors, args.writer) == (["human:earlier"], "human:committer")
+    deliveries = pg_memory._WRITE.split("deliveries AS (")[1].split("), idempotency AS (")[0]
+    assert "$42::text" in deliveries and "$24" not in deliveries
+
+
 def _tries(conn: _JudgedConn) -> list[str]:
     """The judgements, writes and rollbacks `conn` was sent, by name."""
     names = {

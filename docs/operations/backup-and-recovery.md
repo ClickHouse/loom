@@ -1046,7 +1046,15 @@ checks, any other by the `content_backups` worker to `LOOM_CONTENT_BACKUP_DESTIN
 S3 API bucket prefix without which the deployment refuses to start
 ([backups](../architecture/content-shards.md#backups)). `loom content restore` brings back a
 lost shard, or one org's namespaces of a shard, from its backup and the batch logs written
-since ([restore](../architecture/content-shards.md#restore)).
+since ([restore](../architecture/content-shards.md#restore)). A whole shard's restore brings
+its namespaces back several at once and recounts their term counts on the writer replicas of
+the service it restores into, up to `LOOM_KNOWLEDGE_CONTENT_RECOUNT_NOW_CONCURRENCY`
+statements at once (8 by default). On replicas of at least 2 × 32 vCPU a shard of 10^9
+chunks serves again in about 3 hours: scale them up before the run and back once it ends. On
+unscaled replicas the recount alone takes about 5 hours and slows the shard's other writes.
+Scale the target of a
+[split](../architecture/content-shards.md#a-namespace-larger-than-a-shard) the same way
+before its step 4.
 
 The legal holds are in both stores: ClickHouse `loom.legal_holds` serves every read, and
 each hold write also records its row in Postgres `loom.legal_holds`. After a restore of

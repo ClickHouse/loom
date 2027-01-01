@@ -76,13 +76,32 @@ async def test_a_short_body_frees_space_for_a_result_that_almost_fit(
     assert await _find(query, top_k=3, token_budget=cap) == (full, pool, cap)
 
 
-@pytest.mark.parametrize("call", ["ops.compose", "library.ops.compose"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What does ops.compose(clean, save) pass to the last function in the pipeline?",
+        "What does library.ops.compose(clean, save) pass to the last function in the pipeline?",
+        "What return value does ops.compose(clean, save) produce?",
+        "Which return type does ops.compose(clean, save) use?",
+        "Which routes does ops.compose(clean, save) handle?",
+        "Which routes should ops.compose(clean, save) handle?",
+        "Which routes in the app does ops.compose(clean, save) handle?",
+        "What passes through ops.compose(clean, save) unchanged?",
+        "What returns from ops.compose(clean, save)?",
+        "Does ops.compose(clean, save) take a value and return it unchanged?",
+        "Does ops.compose(clean, save) wrap it if I supply a handler?",
+        "What happens if I pass None to ops.compose(clean, save)?",
+        "What happens if we pass a null handler to ops.compose(clean, save)?",
+        "What happens if I return ops.compose(clean, save) directly?",
+        "What happens if I directly return ops.compose(clean, save)?",
+        "I pass in a callable to ops.compose(clean, save). Does it wrap it?",
+    ],
+)
 async def test_the_named_call_keeps_its_body_without_spending_another_place(
-    monkeypatch: pytest.MonkeyPatch, call: str
+    monkeypatch: pytest.MonkeyPatch, query: str
 ) -> None:
     # Hold the two legs' order fixed while measuring what fits on that page.
     monkeypatch.setattr(settings, "code_fusion_signals", False)
-    query = f"What does {call}(clean, save) pass to the last function in the pipeline?"
     page, pool, _ = await _find(query, token_budget=0)
     assert [u.unit_id for u in page] == ["first", "call"]
     cards, _ = budget_units(page, 0, bodies="none")
@@ -222,6 +241,7 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
         "What does the documentation say about ops.compose(x)?",
         "Which functions wrap ops.compose(x)?",
         "Which functions return ops.compose(x)?",
+        "What returns ops.compose(x)?",
         "What class methods delegate to ops.compose(x)?",
         "Which components pass their output through ops.compose(x)?",
         "What other routines depend on ops.compose(x)?",
@@ -492,3 +512,16 @@ async def test_whitespace_in_prose_keeps_body_selection_consistent_with_the_memo
     for q in (query, "     " + query, query.replace(" ", "   "), query.replace(" ", "\n")):
         page, _, _ = await _find(q, token_budget=cap)
         assert [u.body for u in page] == ["", full[1].body]
+
+
+def test_a_pair_only_takes_priority_when_both_bodies_fit() -> None:
+    rows = [_body(f"ops::{name}") for name in ("build", "reader", "writer", "other")]
+    cards, _ = budget_units(rows, 0, bodies="none")
+    expected = [cards[0], rows[1], rows[2], cards[3]]
+    cap = sum(map(estimate_unit_tokens, expected))
+    assert budget_units(rows, cap)[0] != expected
+    assert budget_units(rows, cap, body_group=(1, 2)) == (expected, cap)
+    for budget in (0, 1, cap // 2, cap - 1, cap + 1000):
+        assert budget_units(rows, budget, body_group=(1, 2)) == budget_units(rows, budget)
+    assert budget_units(rows[:2], cap, body_group=(1, 2)) == budget_units(rows[:2], cap)
+    assert budget_units(rows, cap, bodies="none", body_group=(1, 2))[0] == cards
