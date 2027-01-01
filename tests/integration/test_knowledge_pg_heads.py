@@ -519,6 +519,88 @@ async def test_owed_prefixes_names_each_range_with_a_live_copy_owed_reading_only
             await pg_conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", org)
 
 
+async def test_owed_heads_among_reads_each_namespaces_key_range_to_the_limit(
+    pg_conn: Any, org: str, ns: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the one read of several derived shadows' owed heads answers out of
+    (namespace, address) order, past its limit over them all, misses a parked delivery or
+    a tombstone, names a published head, or reads more of a shadow's deliveries under a
+    backlog than the limit: each shadow takes one ordered range of the deliveries' primary
+    key that stops at the limit. `= ANY` over the key's second column under one `ORDER BY`
+    is no ordered read on Postgres 16, which then reads every delivery of the shadows."""
+    from server.core import pg
+    from server.knowledge.store import pg_documents
+
+    shadows = [f"{ns}-{k}~derived" for k in "abc"]
+    try:
+        for shadow in shadows:
+            # x: a live copy owed; y: a tombstone owed; v: published at its head.
+            await _seed_head(pg_conn, org, shadow, "x", 1, deleted=False, actor="wes")
+            await _seed_delivery(pg_conn, org, shadow, "x", 1)
+            await _seed_head(pg_conn, org, shadow, "y", 1, deleted=True, actor="wes")
+            await _seed_delivery(pg_conn, org, shadow, "y", 1)
+            await _seed_head(pg_conn, org, shadow, "v", 1, deleted=False, actor="wes")
+            await _seed_delivery(pg_conn, org, shadow, "v", 1)
+        await pg_conn.execute(
+            "UPDATE loom.knowledge_deliveries SET settled = true "
+            "WHERE org = $1 AND source_uri = 'v'",
+            org,
+        )
+        # z: a live copy of the second shadow, parked.
+        await _seed_head(pg_conn, org, shadows[1], "z", 1, deleted=False, actor="wes")
+        await _seed_delivery(pg_conn, org, shadows[1], "z", 1, parked=True)
+
+        owed = [
+            (shadows[0], "x", 1, False),
+            (shadows[0], "y", 1, True),
+            (shadows[1], "x", 1, False),
+            (shadows[1], "y", 1, True),
+            (shadows[1], "z", 1, False),
+            (shadows[2], "x", 1, False),
+            (shadows[2], "y", 1, True),
+        ]
+        asked = [*reversed(shadows), f"{ns}-absent~derived"]
+        assert await pg_documents.owed_heads_among(org, asked, limit=50) == owed
+        assert await pg_documents.owed_heads_among(org, asked, limit=3) == owed[:3]
+
+        sent: list[Any] = []
+        fetch = pg.fetch
+
+        async def record(sql: str, *args: Any) -> list[Any]:
+            sent.append((sql, args))
+            return await fetch(sql, *args)
+
+        monkeypatch.setattr(pg, "fetch", record)
+        limit = 11
+        await pg_documents.owed_heads_among(org, shadows, limit=limit)
+        ((sql, args),) = sent
+        # Each shadow's backlog of 2,000 owed copies, under statistics taken with them. The
+        # rollback removes the rows and the column statistics.
+        backlog = pg_conn.transaction()
+        await backlog.start()
+        try:
+            for shadow in shadows:
+                await pg_conn.execute(_MANY_HEADS, org, shadow, "docs/", "wes", 2000)
+                await pg_conn.execute(_MANY_DELIVERIES, org, shadow, "docs/", 2000, False)
+            await pg_conn.execute("ANALYZE loom.knowledge_heads, loom.knowledge_deliveries")
+            plan = await pg_conn.fetchval(
+                f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {sql}", *args
+            )
+        finally:
+            await backlog.rollback()
+
+        deliveries, heads, walked = _scans(plan)
+        assert _by_key(deliveries, "knowledge_deliveries_pkey", "namespace = n.namespace"), walked
+        # One range a shadow, each read in key order to the limit and no further.
+        assert deliveries["Actual Loops"] == len(shadows), walked
+        assert _rows_read(deliveries) <= limit, walked
+        assert heads["Actual Loops"] <= limit * len(shadows), walked
+        assert _by_key(heads, "knowledge_heads_pkey", "source_uri = d.source_uri"), walked
+    finally:
+        for table in ("knowledge_deliveries", "knowledge_heads"):
+            await pg_conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", org)
+
+
 async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_queue(
     pg_conn: Any, org: str, ns: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -3979,9 +3979,10 @@ counted in `skipped` (`listed.heads: …`).
 
 The lists that keep deleted documents (`knowledge.list` with `include_superseded`, by
 time and by folder, with `deleted_only`, and the stale list's page in the `stale_since`
-order) and a legal hold's page of documents and its counts per source
-(`knowledge.legal_hold.get` with `documents`, `waiting_only` or `if_removed`, for a
-caller who may not read every row of the namespace) read ClickHouse too. In an org that
+order), a legal hold's page of documents (`knowledge.legal_hold.get` with `documents`,
+`waiting_only` or `if_removed`, for a caller who may not read every row of the
+namespace) and its counts per source (`documents_on_hold` in `knowledge.source.list` and
+`knowledge.source.inspect`) read ClickHouse too. In an org that
 may hold labelled rows they read the owed heads of the derived shadows of every namespace
 they list in one statement, at most 1,000 over them all, once a request and as private
 work (`documents._moved_in`, [labels](labels.md#reading-a-shadow)), and leave out a moved
@@ -3992,10 +3993,10 @@ call (`documents.authority_unanswered`), such a list and a hold's page answer 50
 (`POSTGRES_UNAVAILABLE`, or `OVERLOADED` for a busy pool) rather than answering from
 ClickHouse; when more than 1,000 of those heads wait, they answer 503
 `BACKEND_UNAVAILABLE` with `reason: "shadow_owed_too_many"`. Parked deliveries count
-among them and are not retried on their own: until an operator retries them
-(`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`,
-[Postgres operations](../operations/postgres.md#what-the-boot-checks)), more than 1,000
-of them refuse those reads for every caller. A hold's counts per source are left out and
+among them and are not retried on their own: until an operator retries or removes
+them, as the [Postgres operations](../operations/postgres.md#what-the-boot-checks) page
+describes (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`
+counts them), more than 1,000 of them refuse those reads for every caller. A hold's counts per source are left out and
 noted in `degraded` (`hold_counts_unread`) either way. A list of live documents alone by
 time or by folder reads no owed head.
 

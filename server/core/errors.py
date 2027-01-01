@@ -3094,9 +3094,9 @@ class BackendUnavailableError(LoomServerError):
     "shadow_owed_too_many"` and a 5 s wait when more than 1,000 heads of the listed
     namespaces' derived shadows, together, wait on their publication to ClickHouse: which
     tombstones of moved documents to leave out could not be told, so nothing was listed.
-    Parked deliveries count and wait for an operator, who retries them once what refused
-    them is fixed (health's `postgres.parked_knowledge_deliveries` counts them;
-    docs/operations/postgres.md); resend once they are published.
+    Parked deliveries count and wait for an operator, who retries or removes them, as the
+    Postgres operations page describes (health's `postgres.parked_knowledge_deliveries`
+    counts them; docs/operations/postgres.md); resend once they are published.
 
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be

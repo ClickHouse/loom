@@ -2586,7 +2586,7 @@ async def heads_owed_among(
     """(namespace, address, revision, deleted) of the heads of `namespaces`, any writer,
     whose newest commit still waits on its publication to ClickHouse under the Postgres
     authority, parked ones included, at most `limit` over them all, in one statement
-    (`pg_documents.owed_heads_in`); none under the ClickHouse authority, where a write
+    (`pg_documents.owed_heads_among`); none under the ClickHouse authority, where a write
     lands before it answers."""
     from server.core import pg
 
@@ -2594,7 +2594,7 @@ async def heads_owed_among(
         return []
     from server.knowledge.store import pg_documents
 
-    return await pg_documents.owed_heads_in(org, namespaces, limit=limit)
+    return await pg_documents.owed_heads_among(org, namespaces, limit=limit)
 
 
 async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
@@ -3259,7 +3259,6 @@ def _judged_sql(
                OR ({target_sql()}, source_uri, (version, namespace)) IN"""
     having = "countIf(superseded_at IS NULL) = 0"
     judged_at = f"source_uri IN ({in_shadow})"
-    at_moved = moved
     if deleted_term:
         admitted = label_scope.namespaces_sql(label, params, prefix="jdl")
         columns, judged = f"{columns}, {admitted} AS admitted", "jd_target, source_uri"
@@ -3268,10 +3267,10 @@ def _judged_sql(
                        AND (countIf(namespace != jd_target AND superseded_at IS NULL) = 1
                             OR maxIf(version, namespace != jd_target)
                                >= maxIf(version, namespace = jd_target))"""
-        if at_moved is not None:
+        if moved is not None:
             # Narrowed as the read is, so a read of a few addresses reads no other's rows.
-            judged_at = f"({judged_at} OR ({at_moved('namespace')}{prefixes}))"
-            outranked = f"({at_moved('jd_target')} OR ({outranked}))"
+            judged_at = f"({judged_at} OR ({moved('namespace')}{prefixes}))"
+            outranked = f"({moved('jd_target')} OR ({outranked}))"
         having = f"""countIf(namespace = jd_target AND superseded_at IS NOT NULL) = 1
                      AND {outranked}"""
     term = f"""({keep} (
@@ -3287,9 +3286,9 @@ def _judged_sql(
                    WHERE 1{unkept}
                    GROUP BY jd_target, source_uri
                    HAVING {having}))"""
-    if at_moved is not None and not deleted_term:
+    if moved is not None and not deleted_term:
         # A target's tombstone at a moved address answers as no row.
-        term = f"""((superseded_at IS NULL OR NOT {at_moved("namespace")})
+        term = f"""((superseded_at IS NULL OR NOT {moved("namespace")})
                AND {term})"""
     return f"""
           AND {"NOT " if negated else ""}{term}"""
@@ -3566,7 +3565,8 @@ async def _moved_in(
     class, as it fails every read of the request that takes the term. More owed heads than
     `MAX_SHADOW_OWED` fail it with a 503 (`shadow_owed_too_many`), since a part of them
     could leave a moved document's tombstone listed; parked deliveries count, and hold
-    until an operator retries them (`postgres.parked_knowledge_deliveries`)."""
+    until an operator retries or removes them, as the Postgres operations page describes
+    (`postgres.parked_knowledge_deliveries`)."""
     from server.core import pg
 
     if not pg.enabled():
@@ -3626,7 +3626,8 @@ def _owed_too_many() -> BackendUnavailableError:
         " wait on their publication to ClickHouse, parked deliveries included, so the list"
         " cannot tell which deleted documents to leave out. Resend once they are published;"
         " parked deliveries (postgres.parked_knowledge_deliveries in the health report) wait"
-        " for an operator to retry them.",
+        " for an operator to retry or remove them, as the Postgres operations page"
+        " describes.",
         reason="shadow_owed_too_many",
         retry_after_s=5,
     )

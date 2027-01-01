@@ -6154,18 +6154,19 @@ speaker erasure stops at the same bound: a part of the owed heads could leave a 
 document's tombstone counted. The lists that keep deleted documents (`knowledge.list`
 with `include_superseded`, by time and by folder, with `deleted_only`, and the stale
 list's page in the `stale_since` order, which judges a deleted document whatever it is
-asked) and a legal hold's page of documents and its counts per source
-(`knowledge.legal_hold.get` with `documents`, `waiting_only` or `if_removed`, for a
-caller who may not read every row of the namespace) leave such a tombstone out the same
-way, in the statement that reads the page (`documents._moved_in`, through
+asked), a legal hold's page of documents (`knowledge.legal_hold.get` with `documents`,
+`waiting_only` or `if_removed`, for a caller who may not read every row of the
+namespace) and its counts per source (`documents_on_hold` in `knowledge.source.list` and
+`knowledge.source.inspect`) leave such a tombstone out the same way, in the statement that reads the page (`documents._moved_in`, through
 `documents.judged_and` and `documents.outranked_and` for the lists), so it takes no
 place on a page, moves no cursor and counts under no folder prefix, as once the moved
 row lands. They read the owed heads of the shadows of every namespace they list in one
 statement (`documents.heads_owed_among`), and the bound is over them all, once a request:
 a list of many namespaces reads no more owed heads, and binds no more addresses, than a
 list of one. Parked deliveries count among the owed heads and are not retried on their
-own, so more than 1,000 of them refuse those reads until an operator retries them
-(`postgres.parked_knowledge_deliveries`). The addresses found are bound as two lists
+own, so more than 1,000 of them refuse those reads until an operator retries or removes
+them, as the [Postgres operations](../operations/postgres.md#what-the-boot-checks) page
+describes (`postgres.parked_knowledge_deliveries` counts them). The addresses found are bound as two lists
 whatever the number of namespaces, the addresses and the keys of the (namespace,
 address) pairs, each in as many parameters as it takes (`ch_params.array_unfolded`) and
 narrowed as the read is, so a backlog of the shadows' publication stays within what one

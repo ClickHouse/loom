@@ -937,23 +937,30 @@ async def owed_prefixes(org: str, namespace: str, prefixes: list[str], actor: st
     return {str(r["lo"]) for r in rows}
 
 
-async def owed_heads_in(
+async def owed_heads_among(
     org: str, namespaces: Sequence[str], *, limit: int
 ) -> list[tuple[str, str, int, bool]]:
     """(namespace, address, revision, deleted) of the heads of `namespaces`, live and
     tombstone, any writer, whose own delivery is owed or parked, in (namespace, address)
-    order and at most `limit` over them all, in one statement: the deliveries in
-    primary-key order, and for each the head at its address."""
+    order and at most `limit` over them all, in one statement. For each namespace it reads
+    the deliveries of its range of the primary key in order until `limit`, and for each
+    the head at its address, as `owed_prefixes` reads a range a prefix: a filter of the
+    namespaces with `= ANY` under one `ORDER BY` is no ordered read of the key on
+    Postgres 16, which then reads every delivery of the namespaces before the limit."""
     names = sorted({n for n in namespaces if not pg.unstorable(n)})
     if pg.unstorable(org) or not names:
         return []
     rows = await pg.fetch(
-        "SELECT d.namespace, d.source_uri, h.revision, h.deleted FROM loom.knowledge_deliveries d "
-        "CROSS JOIN LATERAL (SELECT h.revision, h.deleted FROM loom.knowledge_heads h "
+        "SELECT o.namespace, o.source_uri, o.revision, o.deleted "
+        "FROM unnest($2::text[]) AS n(namespace) CROSS JOIN LATERAL ("
+        "SELECT d.namespace, d.source_uri, h.revision, h.deleted "
+        "FROM loom.knowledge_deliveries d CROSS JOIN LATERAL ("
+        "SELECT h.revision, h.deleted FROM loom.knowledge_heads h "
         "WHERE NOT d.settled AND h.org = d.org AND h.namespace = d.namespace "
         "AND h.source_uri = d.source_uri AND h.version = d.version LIMIT 1) h "
-        "WHERE d.org = (SELECT $1::text) AND d.namespace = ANY($2::text[])"
-        " ORDER BY d.namespace, d.source_uri LIMIT $3",
+        "WHERE d.org = (SELECT $1::text) AND d.namespace = n.namespace "
+        "ORDER BY d.source_uri LIMIT $3) o "
+        "ORDER BY o.namespace, o.source_uri LIMIT $3",
         org,
         names,
         limit,

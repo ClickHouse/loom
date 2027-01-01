@@ -475,6 +475,41 @@ async def test_a_list_of_many_namespaces_reads_their_owed_heads_in_one_statement
     }
 
 
+async def test_the_owed_heads_read_each_namespaces_key_range_in_order_to_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the owed-heads statement filters the namespaces with `= ANY` under one
+    `ORDER BY`, which Postgres 16 reads as no ordered range of the deliveries' key, so its
+    `LIMIT` stops bounding the read under a backlog: each namespace takes a lateral read
+    of its own range in address order to the limit, and the rows come back in (namespace,
+    address) order to the same limit over them all. A name Postgres cannot store is not
+    asked."""
+    from server.knowledge.store import pg_documents
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return [{"namespace": SHADOW2, "source_uri": MOVED, "revision": 3, "deleted": True}]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    heads = await pg_documents.owed_heads_among(ORG, [SHADOW, SHADOW2, "x\x00"], limit=7)
+    assert heads == [(SHADOW2, MOVED, 3, True)]
+    ((sql, args),) = sent
+    assert args == (ORG, sorted([SHADOW, SHADOW2]), 7)
+    flat = " ".join(sql.split())
+    assert "= ANY" not in flat
+    assert flat.startswith(
+        "SELECT o.namespace, o.source_uri, o.revision, o.deleted"
+        " FROM unnest($2::text[]) AS n(namespace) CROSS JOIN LATERAL ("
+    )
+    assert (
+        "WHERE d.org = (SELECT $1::text) AND d.namespace = n.namespace"
+        " ORDER BY d.source_uri LIMIT $3) o"
+    ) in flat
+    assert flat.endswith("ORDER BY o.namespace, o.source_uri LIMIT $3")
+
+
 @pytest.mark.parametrize("read", sorted(_reads(None)))
 async def test_a_backlog_past_the_cap_fails_the_lists_read_once(
     read: str, monkeypatch: pytest.MonkeyPatch
