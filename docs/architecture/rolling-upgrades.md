@@ -37597,9 +37597,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       link written again in its tombstone's second reads live and is retired again, where
       N-1 reads whichever row it meets first and can leave it, and a merge that keeps the
       live row then serves it. A label erasure's read of the links that keep a named turn
-      takes `link_rows.TIE_TO_TOMBSTONE`: on N a link tied with its tombstone keeps no turn,
-      as N's readers serve no turn through it before a merge, where N-1 reads whichever row
-      it meets first and can keep the turn. A rollback needs no step.
+      takes `link_rows.TIE_TO_LIVE` too: on N a link written again in its retirement's
+      second keeps its turn, where N-1 reads whichever row it meets first and can delete
+      the turn, which no build brings back. A rollback needs no step.
       `tests/unit/test_link_tombstone_reads.py` and `tests/unit/test_label_reach_turns.py`
       check N's side; the mixed-version gate does not check this rule.
 

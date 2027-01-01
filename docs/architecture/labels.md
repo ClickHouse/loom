@@ -10715,8 +10715,11 @@ the taken ids that a row of `loom.memory` under a key it leaves holds
 keeps a turn only while its newest version is live: a write that stores a memory's id
 under a label that reads its links wider than the label their turns were read under
 retires them (`apart_turns.retire_links_of`), and no reader follows a retired link, so it
-keeps no turn. A row the step leaves is a live link of the shadow or its target by a
-memory that is not a taken one: a fact of the same capture whose label settled otherwise,
+keeps no turn. A link written again in the second its retirement's tombstone is dated
+ties with the tombstone and reads as live (`link_rows.TIE_TO_LIVE`), so it keeps its turn,
+which stays within reach of a later erasure, where an erased one could not come back. A
+row the step leaves is a live link of the shadow or its target by a memory that is not a
+taken one: a fact of the same capture whose label settled otherwise,
 a key whose newest version the plan leaves, a memory of the target, or a memory whose copy
 has not reached ClickHouse, which under the Postgres authority is published after the
 commit. The taken ids count the keys of the target that the plan takes, since the step

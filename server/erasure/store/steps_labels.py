@@ -72,7 +72,7 @@ from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.marks import EpisodeKey
 from server.knowledge.domain.vector_copy import CopyRows
 from server.memory.domain.change_requests import TABLE as CHANGE_REQUESTS
-from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
+from server.memory.domain.link_rows import TIE_TO_LIVE
 
 LABEL_SETS: Final = "loom.label_sets"
 LABEL_REMOVALS: Final = "loom.label_removals"
@@ -524,7 +524,7 @@ def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
     the turn, which is its capture's shadow label, so a plan that admits some sets of the
     shadow reads none of them, and the turns only they name stay. A named turn stays while
     another row names it: a live link of the shadow or its target (`{target_ns}`), one whose
-    newest version is no tombstone, a tie of one second going to the tombstone, by a memory
+    newest version is no tombstone, a tie of one second reading as live, by a memory
     the step does not take in the link's namespace (`_taken_ids`, with the target's keys
     that the plan's pass there takes, `target_hit`, None when the plan does not reach the
     target), such as a memory of another label, a key whose newest version stays, the shared
@@ -561,15 +561,15 @@ def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
         named += f" UNION ALL {_target_key_turns(at, target_hit)}"
     named_ids = f"SELECT evidence_id FROM ({named})"
     # Each link of a named turn whose newest version is live: `argMax` over the tombstone
-    # itself would skip its NULL. A live row and a tombstone of one second read as the
-    # tombstone (`TIE_TO_TOMBSTONE`), as the readers of links read them until a merge, so a
-    # tied link keeps no turn.
+    # itself would skip its NULL. A live row and a tombstone of one second read as live
+    # (`TIE_TO_LIVE`), so a link written again in its retirement's second keeps its turn:
+    # a turn erased cannot come back, and one kept is still within reach of a later erasure.
     live = f"""
         SELECT namespace, memory_id, evidence_id FROM loom.memory_belief_sources
         WHERE org = {{org:String}} AND namespace IN ({{ns:String}}, {{{TARGET}ns:String}})
           AND evidence_id IN ({named_ids})
         GROUP BY namespace, memory_key, memory_id, evidence_id
-        HAVING argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE})
+        HAVING argMax(tombstoned_at IS NULL, {TIE_TO_LIVE})
     """
     linked = f"""
         SELECT evidence_id, groupUniqArray((toString(namespace), toString(memory_id))) AS ids,

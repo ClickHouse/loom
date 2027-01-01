@@ -395,47 +395,53 @@ the tombstone was written last. A live row written last in the same second stays
 until a merge, which fails closed. For a read that serves, the gap ends at the merge. The
 link reads that serve take each link's latest row through one statement,
 `named_memories.latest_links_sql`, which spells `TIE_TO_TOMBSTONE` as the two terms it
-orders as, `created_at DESC, tombstoned_at IS NOT NULL DESC`. The retries of a failed chunk or chunk-link write
-(`projection_failures`) write from what they read, so a tied turn they skip stays out of
-what they write after the merge too. No writer tombstones a turn. A label erasure keeps a
-turn a live link of a memory it leaves still names, and reads those links in the same
-order: a tied link keeps no turn, as its readers follow none through it before a merge, so
-the erasure fails toward removing the label's turn.
+orders as, `created_at DESC, tombstoned_at IS NOT NULL DESC`. The retries of a failed
+chunk or chunk-link write (`projection_failures`) write from what they read, so a tied
+turn they skip stays out of what they write after the merge too. No writer tombstones a
+turn.
 
-A read that decides what to retire breaks a tie toward the live row by `TIE_TO_LIVE`,
-`toUInt64(created_at) * 2 + (tombstoned_at IS NULL)`, because failing closed there means
-retiring. A retirement that took a tied link for deleted would skip it, and a merge that
-kept the live row would then serve a link its writer meant to retire. Retiring it again
-costs one more tombstone.
+A read for which a tie read as deleted would do what cannot be undone breaks it toward the
+live row by `TIE_TO_LIVE`, `toUInt64(created_at) * 2 + (tombstoned_at IS NULL)`. A
+retirement that took a tied link for deleted would skip it, and a merge that kept the live
+row would then serve a link its writer meant to retire; retiring it again costs one more
+tombstone. A label erasure keeps a turn that a live link of a memory it leaves still
+names. `apart_turns.retire_links_of` dates a tombstone a second above the link it retires,
+so a link written again in that second ties with it. Read as deleted, that link would let
+the erasure delete a turn it still names, which nothing brings back, while a turn kept
+stays within reach of a later erasure.
 
 Either way the tombstone is tested after the pick: in `HAVING` after `argMax`, or in an
 outer query's `WHERE` after `LIMIT 1 BY`. A filter on `tombstoned_at` before the pick lets
 an older live row stand in for a deleted key.
 
-`tests/unit/test_link_tombstone_reads.py` fails on a statement under `server/` that
-aggregates the bare column. It holds the statements that name either table to those rules:
-every statement of a function in which any statement names one, and each statement outside
-a function that names one. A chain of `+` reads as one statement, each operand that is not
-a string read as a field, so a filter in its first string and a pick in its last are read
-together. In those statements it fails on:
+`tests/unit/test_link_tombstone_reads.py` fails on a statement under `server/` that takes
+`argMax` or `argMaxIf` of the bare column. It holds the statements that name either table
+to those rules: every statement of a function in which any statement names one, and each
+statement outside a function that names one. A chain of `+` reads as one statement, each
+operand that is not a string read as a field, so a filter in its first string and a pick
+in its last are read together. In those statements it fails on:
 
 - an `argMax` or `argMaxIf` of the tombstone flag by anything but `{TIE_TO_TOMBSTONE}`,
   `{TIE_TO_LIVE}` or an alias the same statement defines as one of them;
 - an `argMaxIf` whose condition names `tombstoned_at`;
+- another aggregate or window function, such as `max`, `anyLast`, `argMin` or `countIf`,
+  with any combinator, whose arguments name `tombstoned_at`;
 - an `ORDER BY … LIMIT 1` or `LIMIT 1 BY` whose `ORDER BY` holds anything but the `BY` keys
   and one of the two followed by `DESC`, `TIE_TO_TOMBSTONE` also as its two terms;
 - an `argMax`, `LIMIT 1` or `LIMIT 1 BY` whose query names `tombstoned_at` in `WHERE` or
   `PREWHERE`, or whose `FROM` subquery does and picks no row in its own query. A query is
   the `SELECT` that holds the call or the pick, past any function's parentheses, and only
   the arm of a `UNION` that holds it;
-- a use of `TIE_TO_LIVE` outside the reads it lists as deciding what to retire, under its
-  own name or one an import gives it, an import that renames it counting as a use, and an
-  entry of that list that names no use.
+- a use of `TIE_TO_LIVE` outside the reads it lists as those whose wrong answer on a tie
+  cannot be undone, under its own name or one an import gives it, an import that renames
+  it counting as a use, and an entry of that list that names no use.
 
-It leaves out session search's dedup, whose `LIMIT 1 BY` keys end in `content_sha256` and
-which keeps one row of each text. It holds an unordered `LIMIT 1` with no keys, which tests
-that a row exists, to the filter rule alone, and passes one that reads `FROM` a subquery
-that picks, since its own filter then runs after the pick.
+It leaves out session search's dedup in the functions it lists, whose `LIMIT 1 BY` keys end
+in `content_sha256` and which keep one row of each text, and fails on an entry of that list
+whose function holds no such pick. It holds an unordered `LIMIT 1` with no keys, which
+tests that a row exists, to the filter rule and fails on one whose own `SELECT` list names
+`tombstoned_at`, and passes one that reads `FROM` a subquery that picks, since its own
+filter and what it selects then come after the pick.
 
 Some shapes are out of its reach. It does not see a statement whose table name is filled in
 from elsewhere, such as session search's `candidate_partitions`, which reads

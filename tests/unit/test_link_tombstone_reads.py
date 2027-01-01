@@ -1,7 +1,8 @@
 """The reads of `loom.memory_belief_sources` and `loom.memory_evidence` that take a key's
 newest row with no `FINAL` judge a link or a turn by that row's tombstone flag, a tie in
 the second going to the tombstone (`link_rows.TIE_TO_TOMBSTONE`), or to the live row in a
-read that decides what to retire (`link_rows.TIE_TO_LIVE`).
+read for which a tie read as deleted would do what cannot be undone, a link retirement's or
+a label erasure's (`link_rows.TIE_TO_LIVE`).
 
 An aggregate skips a NULL argument, so `argMax(tombstoned_at, created_at)` answers the
 key's newest tombstone, not its newest row's value: a live row written after a tombstone
@@ -138,8 +139,7 @@ def _live_turn() -> list[str]:
     ]
 
 
-# A read that decides what to retire, by `TIE_TO_LIVE`, reads a tie as the live row until a
-# merge keeps one.
+# A read that takes `TIE_TO_LIVE` reads a tie as the live row until a merge keeps one.
 RETIRED_LIVE = {**LIVE, "tied": True, "tied_live_last": True}
 
 
@@ -244,6 +244,15 @@ _TOMBSTONE_PAIR = (
 _TIE_ALIAS = re.compile(_TIE.pattern + r"\s+AS\s+(\w+)", re.IGNORECASE)
 _AS = re.compile(r"\s+AS\s+(\w+)$", re.IGNORECASE)
 _FLAG_AGG = re.compile(r"\bargMax(?:If)?\(")
+# An aggregate or window function other than `argMax`, with any combinator: over a key's
+# rows it judges the tombstone by every row, or by whichever it meets first or last.
+_OTHER_AGG = re.compile(
+    r"\b(?:min|max|any|anyLast|anyHeavy|argMin|first_value|last_value|nth_value|count|sum"
+    r"|avg|groupArray|groupUniqArray|groupConcat|uniq\w*|singleValueOrNull|lagInFrame"
+    r"|leadInFrame)(?:If|Distinct|OrNull|OrDefault|Array|State|Merge)*\(",
+    re.IGNORECASE,
+)
+_SELECT_LIST = re.compile(r"\bSELECT\b(?P<list>.*?)\bFROM\b", re.IGNORECASE | re.DOTALL)
 _ROW_PICK = re.compile(r"\bLIMIT\s+1\b(?:\s+BY\s+(?P<by>[\w.]+(?:\s*,\s*[\w.]+)*))?", re.IGNORECASE)
 _ORDER_BY = re.compile(r"ORDER\s+BY\b", re.IGNORECASE)
 _SUBQUERY = re.compile(r"\(\s*SELECT\b", re.IGNORECASE)
@@ -254,12 +263,27 @@ _CLAUSE = re.compile(
     r"\b(?:PREWHERE|WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT|SETTINGS|WINDOW|UNION)\b",
     re.IGNORECASE,
 )
-# Session search's dedup keeps one row of each text, its tombstones filtered first.
+# Session search's dedup keeps one row of each text, its tombstones filtered first: the
+# functions that hold it (`path:function`), whose `LIMIT 1 BY` keys end in `_DEDUP_KEY`.
 _DEDUP_KEY = "content_sha256"
+_DEDUP_READS = frozenset(
+    {
+        "server/knowledge/store/session_lexical.py:_evidence_turns",
+        "server/knowledge/store/session_lexical.py:evidence_page",
+        "server/knowledge/store/session_lexical.py:rank_evidence",
+    }
+)
 _LINK_ROWS = "server/memory/domain/link_rows.py"
-# The statements that decide what to retire, the only ones that may take `TIE_TO_LIVE`
-# (`path:function`, or `path:name` for a module-level statement or class).
-_RETIREMENT_READS = frozenset({"server/memory/store/apart_turns.py:_LIVE_LINKS"})
+# The reads for which a tie read as deleted would do what cannot be undone, the only ones
+# that may take `TIE_TO_LIVE` (`path:function`, or `path:name` for a module-level statement
+# or class): a retirement would leave a link unretired that a merge then serves, and a
+# label erasure would delete a turn a live link still names.
+_IRREVERSIBLE_READS = frozenset(
+    {
+        "server/erasure/store/steps_labels.py:_reached_turns",
+        "server/memory/store/apart_turns.py:_LIVE_LINKS",
+    }
+)
 
 
 def _args(text: str, open_at: int) -> list[str]:
@@ -382,6 +406,12 @@ def _filters(query: str) -> str:
     return " ".join(filters)
 
 
+def _select_list(query: str) -> str:
+    """What `query` itself selects, its subqueries left out; '' when it selects nothing."""
+    found = _top_level(_blank_subqueries(query), _SELECT_LIST)
+    return found[0].group("list") if found else ""
+
+
 def _bare_name(term: str) -> str:
     return term.rsplit(".", 1)[-1]
 
@@ -396,24 +426,29 @@ def _in_a_tie_order(terms: list[str]) -> bool:
     )
 
 
-def _untied(text: str) -> list[str]:
+def _untied(text: str, *, dedup: bool = False) -> list[str]:
     """What in `text` takes a link's or turn's newest row other than in one of `link_rows`'
     two orders with the tombstone tested after the pick:
 
     - an `argMax` or `argMaxIf` of the tombstone flag by anything but `{TIE_TO_TOMBSTONE}`,
       `{TIE_TO_LIVE}` or an alias of one; an `argMaxIf` whose condition tests the
       tombstone; any `argMax` whose query filters the tombstone (`_filters`);
+    - any other aggregate with an argument that names the tombstone (`_OTHER_AGG`);
     - a `LIMIT 1` or `LIMIT 1 BY` whose `ORDER BY` holds anything but its keys and one of
       the two, descending (`TIE_TO_TOMBSTONE` as its field or its two terms,
       `created_at DESC, tombstoned_at IS NOT NULL DESC`), or whose query filters the
-      tombstone.
+      tombstone; with `dedup`, one whose keys end in `_DEDUP_KEY` is left out.
 
     A query is the `SELECT` that holds the call or the pick, past a function's parentheses,
     and only the arm of a `UNION` that holds it. An unordered `LIMIT 1` with no keys tests
-    that a row exists and picks none by age; over a subquery that picks, its own filter
-    comes after that pick."""
+    that a row exists and picks none by age, so it may not select the tombstone; over a
+    subquery that picks, its own filter and what it selects come after that pick."""
     aliases = {m.group(1) for m in _TIE_ALIAS.finditer(text)}
     found = []
+    for call in _OTHER_AGG.finditer(text):
+        args = _args(text, call.end() - 1)
+        if any(_TOMBSTONE.search(arg) for arg in args):
+            found.append(f"{call.group(0)}{', '.join(args)}) reads no newest row")
     for call in _FLAG_AGG.finditer(text):
         args = _args(text, call.end() - 1)
         shown = f"{call.group(0)}{', '.join(args)})"
@@ -428,7 +463,7 @@ def _untied(text: str) -> list[str]:
             found.append(f"{call.group(0)}{args[0]}, {args[1]})")
     for pick in _ROW_PICK.finditer(text):
         keys = [k.strip() for k in (pick.group("by") or "").split(",") if k.strip()]
-        if keys and _bare_name(keys[-1]) == _DEDUP_KEY:
+        if dedup and _dedups(pick.group(0)):
             continue
         start, end = _query_span(text, pick.start())
         query = text[start:end]
@@ -439,11 +474,23 @@ def _untied(text: str) -> list[str]:
         if not over_a_pick and _TOMBSTONE.search(_filters(query)):
             found.append(f"{pick.group(0)} after a filter on the tombstone")
         if exists:
+            if not over_a_pick and _TOMBSTONE.search(_select_list(query)):
+                found.append(f"{pick.group(0)} selects the tombstone of the row it meets first")
             continue
         rest = [term for term in order or [] if _bare_name(term) not in map(_bare_name, keys)]
         if not _in_a_tie_order(rest):
             found.append(f"ORDER BY {', '.join(order or [])} {pick.group(0)}")
     return found
+
+
+def _dedups(text: str) -> bool:
+    """Whether `text` keeps one row of each text: a `LIMIT 1 BY` whose keys end in
+    `_DEDUP_KEY`."""
+    return any(
+        _bare_name(pick.group("by").split(",")[-1].strip()) == _DEDUP_KEY
+        for pick in _ROW_PICK.finditer(text)
+        if pick.group("by")
+    )
 
 
 def _server_modules(naming: re.Pattern[str]) -> list[tuple[str, str]]:
@@ -466,23 +513,27 @@ def _bare_in(source: str, where: str) -> list[str]:
     ]
 
 
-def _link_statements_in(source: str, where: str) -> list[tuple[str, str]]:
-    """(where:line, text on one line) of each statement of `source`, a chain of `+` read
-    whole, of each function in which any statement names the link or turn table, and of
-    each statement outside a function that names one."""
+def _link_statements_in(source: str, where: str) -> list[tuple[str, str, str]]:
+    """(where:line, where:function, text on one line) of each statement of `source`, a
+    chain of `+` read whole, of each function in which any statement names the link or
+    turn table, and of each statement outside a function that names one."""
     scopes: dict[int, list[Literal]] = {}
     for statement in statements(ast.parse(source)):
         if statement.scope is not None or _LINK_TABLES.search(statement.text):
             scopes.setdefault(id(statement.scope or statement), []).append(statement)
     return [
-        (f"{where}:{statement.line}", " ".join(statement.text.split()))
+        (
+            f"{where}:{statement.line}",
+            f"{where}:{statement.function}",
+            " ".join(statement.text.split()),
+        )
         for scope in scopes.values()
         if any(_LINK_TABLES.search(statement.text) for statement in scope)
         for statement in scope
     ]
 
 
-def _link_statements() -> list[tuple[str, str]]:
+def _link_statements() -> list[tuple[str, str, str]]:
     """`_link_statements_in` of every module under server/."""
     return [
         found
@@ -548,25 +599,35 @@ def test_a_link_or_turn_read_takes_a_newest_row_in_one_of_the_two_orders() -> No
     """Every statement of a function that names the link or turn table, and every statement
     outside a function that names one, takes a key's newest row in one of `link_rows`' two
     orders and tests the tombstone after the pick, so the order breaks a tie in the second,
-    not the row read first (`_untied`). Session search's dedup, whose keys end in
-    `content_sha256`, is left out. Fails on any other order, `created_at` alone included,
-    and on a tombstone filtered before the pick."""
-    found = [f"{where} {piece}" for where, text in _link_statements() for piece in _untied(text)]
+    not the row read first (`_untied`). Session search's dedup in the functions that hold
+    it (`_DEDUP_READS`), whose keys end in `content_sha256`, is left out. Fails on any other
+    order, `created_at` alone included, on a tombstone filtered before the pick, on another
+    aggregate of the tombstone, and on an entry of that list whose function holds no
+    dedup."""
+    read = _link_statements()
+    found = [
+        f"{where} {piece}"
+        for where, holder, text in read
+        for piece in _untied(text, dedup=holder in _DEDUP_READS)
+    ]
     assert found == []
+    assert _DEDUP_READS <= {holder for _where, holder, text in read if _dedups(text)}
 
 
-def test_only_a_retirement_read_breaks_a_tie_toward_the_live_row() -> None:
-    """`TIE_TO_LIVE` is for a read that decides what to retire (`_RETIREMENT_READS`); a read
-    that serves what it finds, or writes from it, takes `TIE_TO_TOMBSTONE`. Fails on a use
-    of `TIE_TO_LIVE` anywhere else, and on an entry of the list that names no use."""
+def test_only_an_irreversible_read_breaks_a_tie_toward_the_live_row() -> None:
+    """`TIE_TO_LIVE` is for a read for which a tie read as deleted would do what cannot be
+    undone (`_IRREVERSIBLE_READS`): a retirement's, and a label erasure's read of the links
+    that keep a turn. A read that serves what it finds, or writes from it, takes
+    `TIE_TO_TOMBSTONE`. Fails on a use of `TIE_TO_LIVE` anywhere else, and on an entry of
+    the list that names no use."""
     held = [
         holder
         for path, source in _server_modules(re.compile(r"\bTIE_TO_LIVE\b"))
         if path != _LINK_ROWS
         for holder in _holders_of("TIE_TO_LIVE", source, path)
     ]
-    assert [holder for holder in held if holder not in _RETIREMENT_READS] == []
-    assert _RETIREMENT_READS <= set(held)
+    assert [holder for holder in held if holder not in _IRREVERSIBLE_READS] == []
+    assert _IRREVERSIBLE_READS <= set(held)
     planted = (
         "from server.memory.domain import link_rows\n"
         "from server.memory.domain.link_rows import TIE_TO_LIVE\n"
@@ -614,13 +675,15 @@ def test_the_tie_lint_reads_a_statement_joined_with_plus_whole() -> None:
         '_LINKS = "SELECT memory_id FROM loom.memory_belief_sources"'
         ' " ORDER BY k, created_at DESC LIMIT 1 BY k"\n'
     )
-    found = [f"{w} {p}" for w, text in _link_statements_in(planted, "m.py") for p in _untied(text)]
+    read = _link_statements_in(planted, "m.py")
+    found = [f"{w} {p}" for w, _holder, text in read for p in _untied(text)]
     assert found == [
         "m.py:3 LIMIT 1 BY evidence_id after a filter on the tombstone",
         "m.py:9 ORDER BY created_at DESC LIMIT 1",
         "m.py:14 ORDER BY evidence_id, created_at DESC LIMIT 1 BY evidence_id",
         "m.py:18 ORDER BY k, created_at DESC LIMIT 1 BY k",
     ]
+    assert {holder for _w, holder, _text in read} == {"m.py:read", "m.py:newest", "m.py:"}
     bare = '_SQL = "SELECT argMax(" + "tombstoned_at, created_at) AS t FROM loom.memory_evidence"\n'
     assert _bare_in(bare, "m.py") == ["m.py:1"]
 
@@ -673,6 +736,15 @@ def test_the_lints_read_each_form() -> None:
         " ORDER BY evidence_id, {TIE_TO_TOMBSTONE} DESC LIMIT 1 BY evidence_id)"
         " UNION ALL SELECT evidence_id FROM loom.memory_evidence WHERE tombstoned_at IS NULL"
         " LIMIT 1",
+        "SELECT evidence_id, max(tombstoned_at) AS gone FROM t GROUP BY evidence_id",
+        "SELECT anyLast(tombstoned_at) FROM loom.memory_evidence",
+        "SELECT argMin(tombstoned_at IS NULL, created_at) FROM t",
+        "SELECT evidence_id FROM t GROUP BY evidence_id HAVING max(tombstoned_at IS NULL)",
+        "SELECT evidence_id FROM t GROUP BY evidence_id HAVING countIf(tombstoned_at IS NULL) > 0",
+        "SELECT evidence_id, MAX(l.tombstoned_at IS NOT NULL) FROM t AS l GROUP BY evidence_id",
+        "SELECT tombstoned_at FROM loom.memory_evidence WHERE evidence_id = {id:UUID} LIMIT 1",
+        "SELECT content, isNull(l.tombstoned_at) AS live FROM t AS l WHERE org = 'o' LIMIT 1",
+        "ORDER BY created_at DESC LIMIT 1 BY evidence_id, content_sha256",
     ):
         assert _untied(untied), untied
     for tied in (
@@ -693,8 +765,6 @@ def test_the_lints_read_each_form() -> None:
         "SELECT evidence_id FROM t WHERE (evidence_id) IN (SELECT evidence_id FROM u"
         " WHERE tombstoned_at IS NULL) ORDER BY evidence_id, {TIE_TO_TOMBSTONE} DESC"
         " LIMIT 1 BY evidence_id",
-        "WHERE tombstoned_at IS NULL ORDER BY created_at, idx, evidence_id"
-        " LIMIT 1 BY namespace, role, content_sha256",
         "SELECT 1 FROM loom.memory_evidence WHERE org = {org:String} LIMIT 1",
         "ORDER BY evidence_id LIMIT 10",
         "SELECT 1 FROM (SELECT evidence_id, tombstoned_at FROM t"
@@ -706,5 +776,20 @@ def test_the_lints_read_each_form() -> None:
         " argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live FROM t"
         " WHERE org = 'o' AND evidence_id IN (SELECT evidence_id FROM u"
         " WHERE tombstoned_at IS NULL) GROUP BY evidence_id HAVING live",
+        "SELECT evidence_id, max(created_at) AS at, count() AS n FROM t GROUP BY evidence_id",
+        "SELECT tombstoned_at FROM (SELECT evidence_id, tombstoned_at FROM t"
+        " ORDER BY evidence_id, {TIE_TO_TOMBSTONE} DESC LIMIT 1 BY evidence_id)"
+        " WHERE evidence_id = {id:UUID} LIMIT 1",
     ):
         assert _untied(tied) == [], tied
+    dedup = (
+        "WHERE tombstoned_at IS NULL ORDER BY created_at, idx, evidence_id"
+        " LIMIT 1 BY namespace, role, content_sha256"
+    )
+    assert _dedups(dedup)
+    assert not _dedups("ORDER BY content_sha256 LIMIT 1 BY content_sha256, evidence_id")
+    assert _untied(dedup, dedup=True) == []
+    assert _untied(dedup) == [
+        "LIMIT 1 BY namespace, role, content_sha256 after a filter on the tombstone",
+        "ORDER BY created_at, idx, evidence_id LIMIT 1 BY namespace, role, content_sha256",
+    ]

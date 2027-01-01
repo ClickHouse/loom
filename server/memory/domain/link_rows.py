@@ -9,10 +9,10 @@ directions (clickhouse.md).
 
 A read that serves what it finds, or writes from it, takes `TIE_TO_TOMBSTONE`. A tie reads
 as deleted, and a live row written last in its tombstone's second stays hidden until a
-merge. A label erasure's read of the links that keep a turn takes it too, so a tied link
-keeps no turn. A read that decides what to retire takes `TIE_TO_LIVE`, because failing
-closed there means retiring. A tie read as deleted would leave a link unretired, and a merge
-that kept the live row would then serve it.
+merge. A read for which a tie read as deleted would do what cannot be undone takes
+`TIE_TO_LIVE`. A retirement would leave a link unretired, which a merge that kept the live
+row would then serve. A label erasure would delete a turn that a link written again in its
+retirement's second still names, where a turn it keeps stays within reach of a later one.
 """
 
 from __future__ import annotations
