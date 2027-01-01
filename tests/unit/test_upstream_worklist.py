@@ -64,6 +64,8 @@ class Store:
         self.edges: list[Edge] = []
         self.versions: list[Version] = []
         self.reads: list[str] = []
+        # Of each ladder read, whether it read the kind versions' states.
+        self.states_read: list[bool] = []
         self.delay = 0.0
 
     def rests(self, dependent: str, upstream_key: str, revised_at: float, **kw: Any) -> None:
@@ -75,20 +77,21 @@ class Store:
             self.versions.append(ver(upstream_key, f"id-{upstream_key}", -20, "u1"))
             self.versions.append(ver(upstream_key, f"id-{upstream_key}", revised_at, "u2"))
 
-    async def window_end(self, org: str, namespace: str, *, after: str, rows: int, **_: Any):
-        self.reads.append("window_end")
-        later = sorted((e.from_key, e.to_key, e.relation) for e in self.edges if e.from_key > after)
-        return later[rows][0] if len(later) > rows else None
-
-    async def counted_edge_window(
-        self, org: str, namespace: str, *, after: str, end: str | None, **_: Any
-    ):
+    async def edge_window(self, org: str, namespace: str, *, after: str, rows: int, **_: Any):
+        """The window past `after`: it ends at the edge row `rows` past it, and holds the
+        counted edges up to that row's key."""
+        self.reads.append("edge_window")
         await asyncio.sleep(self.delay)
-        return [
-            e
-            for e in self.edges
-            if e.from_key > after and (end is None or e.from_key <= end) and counted(e)
-        ]
+        later = sorted((e.from_key, e.to_key, e.relation) for e in self.edges if e.from_key > after)
+        end = later[rows][0] if len(later) > rows else None
+        return operator_edges.EdgeWindow(
+            [
+                e
+                for e in self.edges
+                if e.from_key > after and (end is None or e.from_key <= end) and counted(e)
+            ],
+            end,
+        )
 
     async def edges_into(self, org: str, namespace: str, keys: list[str], **_: Any):
         self.reads.append("edges_into")
@@ -111,7 +114,8 @@ class Store:
         ]
         return sorted(found, key=lambda kt: (-kt[1].timestamp(), kt[0]))[:limit]
 
-    async def ladder_versions(self, org: str, namespace: str, keys: list[str], **_: Any):
+    async def ladder_versions(self, org: str, namespace: str, keys: list[str], **kw: Any):
+        self.states_read.append(kw.get("states", True))
         return {k: [v for v in self.versions if v.memory_key == k] for k in keys}, set()
 
     async def pg_head_versions(self, *_: Any, **__: Any) -> tuple[dict[Any, Any], set[Any]]:
@@ -130,7 +134,7 @@ class Store:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Store:
     s = Store()
-    for name in ("window_end", "counted_edge_window", "edges_into", "any_counted_edge"):
+    for name in ("edge_window", "edges_into", "any_counted_edge"):
         monkeypatch.setattr(operator_edges, name, getattr(s, name))
     for name in ("holds_state_rows", "changed_upstreams", "ladder_versions", "pg_head_versions"):
         monkeypatch.setattr(upstream_reads, name, getattr(s, name))
@@ -350,7 +354,7 @@ async def test_health_answers_a_floor_when_cut_and_null_when_unread(
 
     # A count that fails is no count, never 0.
     store.delay = 0.0
-    monkeypatch.setattr(operator_edges, "counted_edge_window", fails)
+    monkeypatch.setattr(operator_edges, "edge_window", fails)
     count = await upstream_worklist.count_upstream_flagged("o", "n", scope=WHOLE_NAMESPACE)
     assert count == (None, False, True)
     # Nor is one whose edge read fails, which says nothing of the edges either.
@@ -480,7 +484,7 @@ async def test_every_edge_read_of_the_walk_takes_the_readers_scope(
     own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     store.rests("dep/0", "up/0", 1)
     seen: list[tuple[str, Any]] = []
-    for name in ("window_end", "counted_edge_window", "edges_into"):
+    for name in ("edge_window", "edges_into"):
         read = getattr(store, name)
 
         async def scoped(*args: Any, name: str = name, read: Any = read, **kw: Any) -> Any:
@@ -491,11 +495,7 @@ async def test_every_edge_read_of_the_walk_takes_the_readers_scope(
     monkeypatch.setattr(upstream_worklist, "request_scope", lambda: own)
     await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER)
     await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER, upstream_key="up/0")
-    assert seen == [
-        ("window_end", own),
-        ("counted_edge_window", own),
-        ("edges_into", own),
-    ]
+    assert seen == [("edge_window", own), ("edges_into", own)]
 
 
 async def test_other_writers_rows_are_counted_for_the_caller(
@@ -556,6 +556,9 @@ async def test_dependents_total_counts_the_edges_whose_source_holds_a_live_row(
     store.versions.append(ver("other/0", "id-other", -10, "d"))
     assert await upstream_worklist.dependents_total("o", "n", "up/0", scope=WHOLE_NAMESPACE) == 2
     assert await upstream_worklist.dependents_total("o", "n", "up/x", scope=WHOLE_NAMESPACE) == 0
+    # The count asks the ladder for no kind state: whether a source key holds a live row
+    # reads none.
+    assert store.states_read == [False]
 
 
 @pytest.mark.parametrize("kinds", [None, [], ["conflict"], ["upstream_changed", "conflict"]])
@@ -584,7 +587,7 @@ async def test_a_count_keeps_its_callers_sequential_reads(
 
         monkeypatch.setattr(module, name, recorded)
 
-    for name in ("any_counted_edge", "window_end", "counted_edge_window"):
+    for name in ("any_counted_edge", "edge_window"):
         watched(operator_edges, name)
     for name in ("changed_upstreams", "ladder_versions"):
         watched(upstream_reads, name)

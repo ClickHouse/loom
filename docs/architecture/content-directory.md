@@ -291,12 +291,27 @@ sized for the writes, not for the searches.
 single-service warehouse, such as a self-managed shard's one server, names its one endpoint
 in both roles, and that service takes every statement and runs the merges beside the
 searches. The registry row holds the writer service's endpoint, then the search service's.
+`register_warehouse` refuses an endpoint that is not `host:port`. Where a row edited by hand
+holds one, each statement routed to that service fails as one sent to a service that does
+not answer does: a request answers 503, and a search leaves the shard out and answers
+`partial`. A step that waits for a service that does not answer (an org deletion's
+pooled-shard read and cache drop, a set-back's source read) fails on it instead, and the org
+deletion logs the shard or warehouse and the endpoint.
 
 The row also records the search service's least and most replicas (`search_replicas`, one
 and one by default), which `register_warehouse` refuses below one or with the most under the
 least. They are a record of the bounds the service's own autoscaling is set to: no Loom
 process reads them, and Loom runs no scaler. No statement names a replica, waits for one to
 start or for its cache to fill, so no answer depends on which replica serves it.
+
+It records how many replicas the writer service runs, too (`writer_replicas`, one when the
+warehouse is registered), which `loom content warehouse set` changes
+(`set_writer_replicas`, which refuses fewer than one). The compaction pass reads it: while
+fewer of the writer's replicas answer, it starts no rewrite on the warehouse's shards
+([content shards](content-shards.md#with-a-writer-replica-down)). A warehouse records the
+least replicas its writer service's autoscaling keeps, a single-service warehouse its
+`search_replicas` least: with more recorded, whenever autoscaling runs fewer, each of its
+shards' rewrites waits to one interval past the shard's bound, and `loom doctor` warns.
 
 Each replica's filesystem cache holds what its searches use and fills by use; the writer
 service's cache also fills as it writes, since its profile keeps

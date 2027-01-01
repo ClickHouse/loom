@@ -594,6 +594,8 @@ def _absorb_checked(
     landed = _move_row(dst, target.database, absorb_id, "target")
     if landed and landed["state"] == "moved":
         return _already_landed(request, named, cc.recorded_orgs(done), landed, fence, say)
+    # Before the pass deletes or waits for anything; a landed absorb deletes nothing here.
+    _refuse_default_org(checked, [request.as_org] if request.as_org else named, absorb_id)
     # An org named that the source let go since an earlier pass keeps the record's key and
     # leaves the pass, which deletes what was copied of it here (`_Landing._track_orgs`).
     orgs = [o for o in named if o in held_there]
@@ -1413,6 +1415,28 @@ def _preflight(
     return side.plan(orgs, request.live, copied) if side is not None else {}
 
 
+def _refuse_default_org(checked: _Checked, orgs: Sequence[str], absorb_id: str) -> None:
+    """Refuse `self_signup_org` until the absorb `absorb_id`'s orgs are served here: a call
+    that names no org writes there, and until then each pass deletes its orgs' rows here as
+    its own copies (docs/architecture/deployment-moves.md#absorbing-an-installation)."""
+    from server.settings import settings
+
+    org = settings.self_signup_org
+    if org not in orgs or _committed(checked, absorb_id):
+        return
+    way = ""
+    if _begun_here(checked, absorb_id):
+        way = _abandon_line(absorb_id)
+    elif checked.pg_side is None:  # --as-org is ClickHouse's alone
+        way = ", or land the org under another name with --as-org"
+    raise AbsorbRefused(
+        f"every call that names no org acts in {_orgs_named([org])} here "
+        "(LOOM_SELF_SIGNUP_ORG: with auth off each call without a token, with auth on a `*` "
+        "token's), and an absorb lands orgs that are new here: set it on every process here "
+        f"to a name no org uses and keep it until the absorb's orgs are served here{way}"
+    )
+
+
 def _wait_for_erasures(
     src: Any, database: str, orgs: list[str], seconds: int, stop: Callable[[], bool]
 ) -> frozenset[tuple[str, str]]:
@@ -1756,9 +1780,9 @@ class _Landing:
                 _check_claimed(self.checked, new, self.absorb_id, resuming=begun)
                 if runner and (cleared := _drop_started(runner, dst, database, new)):
                     say(
-                        f"  deleted the directory row a start gave {', '.join(cleared)} here: "
-                        "org.update and org.admin.add refuse them until the absorb lands them "
-                        "or lets them go"
+                        f"  deleted the directory row a start gave {_orgs_named(cleared)} "
+                        "here: org.update and org.admin.add refuse them until the absorb lands "
+                        "them or lets them go"
                     )
             except BaseException:
                 # The claim back to the record, whatever stopped the check. Should that
@@ -2459,7 +2483,7 @@ def _rows_refusal(rows: Mapping[str, Mapping[str, int]], advice: str) -> AbsorbR
     shown = [f"{t} {sum(by_org.values()):,}" for t, by_org in sorted(rows.items())[:5]]
     more = f", and {len(rows) - 5} tables more" if len(rows) > 5 else ""
     return AbsorbRefused(
-        f"this deployment's ClickHouse holds rows of {', '.join(named)} ("
+        f"this deployment's ClickHouse holds rows of {_orgs_named(named)} ("
         + ", ".join(shown)
         + f"{more}), though no account, namespace or memory: an absorb replaces the orgs' "
         f"rows in each table it copies, so it lands orgs that hold none here. {advice}"

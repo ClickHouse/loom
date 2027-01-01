@@ -126,10 +126,11 @@ const USER_ERASES =
 const USER_STAYS =
   "The user id is the end user an agent or app named when it wrote the rows. What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it. Their words and items in meetings, chats and other sources stay too: 'A person's words and items across sources' removes those.";
 
-function signIn(roles: string[], grant: "admin" | "writer" = "writer") {
-  // An org admin's own token is one the server admits past its claim and grants.
-  const reads_org = roles.includes("org_admin");
-  const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles, reads_org };
+function signIn(roles: string[], grant: "admin" | "writer" = "writer", ownToken = true) {
+  // An org admin's own token is one the server admits past its claim and grants, and holds
+  // the org-wide view (`org_reach`); a third-party client's session holds neither.
+  const reads_org = ownToken && roles.includes("org_admin");
+  const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles, reads_org, org_reach: reads_org };
   useStore.setState({
     identity: { org: "dev", namespace: "ns1", agent: "loom-ui" },
     whoami,
@@ -336,6 +337,19 @@ describe("ErasuresPanel", () => {
         expect.anything(),
       ),
     );
+  });
+
+  it("offers an org admin's third-party session no user id across the org, as the server refuses it", async () => {
+    // The session keeps org_admin, but not the org-wide view that erasing or exporting
+    // across the org takes.
+    signIn(["org_admin"], "admin", false);
+    render(<ErasuresPanel />);
+    for (const name of ["Erase data", "Export data"]) {
+      await userEvent.click(await screen.findByRole("button", { name }));
+      const dialog = await screen.findByRole("dialog", { name });
+      expect(within(dialog).queryByRole("radio", { name: "One user id, across the org" })).toBeNull();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    }
   });
 
   it("with no namespace picked tells only a token that may erase to pick one", async () => {
@@ -1130,6 +1144,17 @@ describe("ErasuresPanel", () => {
     expect(within(dialog).getByText(/1 document waits on/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Open legal hold H-7 in ns1" }));
     expect(navigate).toHaveBeenCalledWith("admin:legal_holds", { query: { hold: "H-7", hold_ns: "ns1" } });
+  });
+
+  it("never shows what legal holds keep as nothing when their count is withheld", async () => {
+    const dialog = await openDetails(
+      ROW,
+      userStatus({ scope_type: "namespace", scope_value: "ns1", hold_counts_withheld: true }),
+    );
+    expect(within(dialog).getByText(/Nothing outside legal holds/)).toBeInTheDocument();
+    expect(within(dialog).getByText("any held documents not counted")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Nothing")).toBeNull();
+    expect(screen.queryByText(/on legal hold/)).toBeNull();
   });
 
   // Fails when a receipt whose counts are withheld drops its stores reached, shows one as

@@ -14,7 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from server.core import label_scope, leases
+from server.core import label_scope, leases, request_work
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.listed_names import quoted_name
@@ -62,10 +62,13 @@ async def handle_namespace_taxonomy(
     """Aggregate tag / entity / type frequencies for one namespace. The answer is kept for
     other readers only under the plain label condition (`LabelScope.plain`): a reader the
     condition narrows is served what it may read, and no community of a graph withheld
-    from it (`graph_support.withheld`)."""
+    from it (`graph_support.withheld`). Its reads scan the namespace's rows by its names,
+    so the request's store figures are held back by its scope (`request_work.decided_scope`)
+    before the first, whether or not the answer is kept."""
 
     ch = get_client()
-    plain = (await label_scope.scope(input.org, [input.namespace])).plain
+    label = await request_work.decided_scope(input.org, [input.namespace])
+    plain = label.plain
     versions = await identity.memo_versions(input.org, input.namespace, ch=ch) if plain else None
     memo_key = (
         input.org,

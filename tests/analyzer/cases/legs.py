@@ -606,7 +606,20 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         if narrowed
         else (None,)
     )
-    for served, tag_filter in itertools.product((("active", "conflicted"), None), tag_filters):
+    # About a world time the set also answers before 1970, which no stored start is at or
+    # before, and past the end of a DateTime column, which every stored start is at or
+    # before, as a list's statements do.
+    worlds = (
+        (
+            datetime(2023, 11, 1, tzinfo=UTC),
+            datetime(1960, 1, 1, tzinfo=UTC),
+            datetime(2200, 1, 1, tzinfo=UTC),
+        )
+        if narrowed
+        else (datetime(2023, 11, 1, tzinfo=UTC),)
+    )
+    asked = [(("active", "conflicted"), None), *((None, world) for world in worlds)]
+    for (served, world), tag_filter in itertools.product(asked, tag_filters):
         search = past_time_search.SearchSet(
             query=past_time.ScopeQuery(
                 org=ORG,
@@ -626,6 +639,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         as_of = past_time_search.as_of_set(
             search,
             record_ns,
+            world=world,
             scope=scope,
             label=label_for([NS]),
             since_s=1_700_000_000,
@@ -680,10 +694,7 @@ _LADDER_ROWS = rows_by_substring(
                 "aside": 0,
                 "moved": "",
             }
-        ],
-        # A window of the walk ends past the namespace's first edge rows, so the bound's
-        # judged read runs where a row may be hidden from the request.
-        "OFFSET {rows:UInt32}": [{"from_key": "k9"}],
+        ]
     }
 )
 
@@ -721,11 +732,13 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await upstream_reads.ladder_versions_by_name(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
     await operator_edges.edges_into(ORG, NS, ["k1"], ch=ch)
     # The worklist's walk: each edge read, under a scope bound below the namespace, takes
-    # only the edges out of keys holding a row the request reads.
+    # only the edges out of keys holding a row the request reads, and a window there is
+    # one statement; elsewhere a window is where it ends, then its edges.
     await operator_edges.edges_into(ORG, NS, ["k1"], scope=scope, ch=ch)
-    await operator_edges.window_end(ORG, NS, after="", rows=100_000, scope=scope, ch=ch)
-    await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", scope=scope, ch=ch)
-    await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, scope=scope, ch=ch)
+    await operator_edges.edge_window(ORG, NS, after="", rows=100_000, scope=scope, ch=ch)
+    await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
+    await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", ch=ch)
+    await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, ch=ch)
     await operator_edges.any_counted_edge(ORG, NS, scope=scope, ch=ch)
     since = datetime(2026, 1, 1, tzinfo=UTC)
     # Whether the namespace holds kind rows, and the changes with and without their states.
@@ -877,8 +890,35 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             world=world,
             ch=ch,
         )
+        # the heads of the page's keys the list names none of, those a hidden deciding
+        # version leaves out among them; narrowed, between two keys under a window
+        await past_time.heads_behind(
+            listed,
+            record_ns,
+            scope=scope,
+            after=ids[0] if c["narrowed"] else None,
+            up_to=ids[1] if c["narrowed"] else None,
+            since_s=1_700_000_000,
+            margin_s=60,
+            listed=past_time.Listed(
+                world, 30 if c["narrowed"] else None, datetime(2023, 11, 14, tzinfo=UTC)
+            ),
+            ch=ch,
+        )
+    # a search's heads the history holds no readable row of
+    await past_time.heads_behind(
+        listed,
+        record_ns,
+        scope=scope,
+        after=None,
+        up_to=None,
+        since_s=1_700_000_000,
+        margin_s=60,
+        ch=ch,
+    )
     # the first page again under a tag filter that names a people tag, which names no key
-    # that is `high` in any version
+    # that is `high` in any version, and the heads of the keys it leaves out for a hidden
+    # deciding version, which leave such a key out too
     people = past_time.HeadFilters(
         served=("active", "conflicted"),
         tag_filter=TagFilter(("kind:lesson", "decision:owner:k1"), "folded_any"),
@@ -892,6 +932,17 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         since_s=1_700_000_000,
         margin_s=60,
         world=None,
+        ch=ch,
+    )
+    await past_time.heads_behind(
+        past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=people),
+        record_ns,
+        scope=scope,
+        after=None,
+        up_to=None,
+        since_s=1_700_000_000,
+        margin_s=60,
+        listed=past_time.Listed(None, None, datetime(2023, 11, 14, tzinfo=UTC)),
         ch=ch,
     )
 
@@ -1408,6 +1459,16 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.label_heads_by_identity_keys(
         [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, include_tombstoned=True
     )
+    # A restore's and a capture recheck's read of every head of their ids in a shadow,
+    # deleted ones too, which locates the ids' keys through an external table of the ids
+    await M.heads_of_ids_for_write(
+        ORG,
+        NS,
+        ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"],
+        ch=ch,
+        strong=True,
+        include_tombstoned=True,
+    )
     # and each key's live vector row, whose resolver mark a stub of the same text keeps
     await M.conflict_marks([(ORG, NS, AGENT, "-", "-", "k1")], model="m", ch=ch)
     # The sensitivity sweep's owed facts read ClickHouse's head version
@@ -1631,12 +1692,13 @@ async def _stored_session_digest(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _served_sums(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The served sums of `namespace.summary` and the Flow summary."""
+    """The served sums of `namespace.worklist`, `namespace.summary` and the Flow summary,
+    one namespace's and several's."""
     from server.memory.store import served
 
     since = datetime(2026, 1, 1, tzinfo=UTC).date()
-    await served.served_sum(ORG, NS, since, ch=ch)
-    await served.served_sums(ORG, [NS], since, ch=ch)
+    await served.read_sum(ORG, NS, since, ch=ch)
+    await served.read_sums(ORG, [NS, "other"], since, ch=ch)
 
 
 async def _item_lost_at(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1786,6 +1848,21 @@ async def _unlinkable_under_postgres(
         pg_memory.linkable_ids = real  # type: ignore[assignment]
 
 
+async def _live_links_under_postgres(ch: RecordingCH, ident: tuple[str, ...]) -> None:
+    """The links of a hit's memory under Postgres, where the authority serves its id."""
+    from server.memory.store import code_links, pg_memory
+
+    async def served(org: str, idents: Any, label: Any) -> list[str]:
+        return [_REF_MID]
+
+    real = pg_memory.served_ids_at
+    pg_memory.served_ids_at = served  # type: ignore[assignment]
+    try:
+        await code_links._live_links_pg(ch, ORG, [ident])  # type: ignore[list-item]
+    finally:
+        pg_memory.served_ids_at = real  # type: ignore[assignment]
+
+
 async def _unlinked_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import code_links
 
@@ -1819,6 +1896,8 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
         await change_requests.open_page(ORG, NS, after=first, ch=ch)
     await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+    # the labelled asks a decision move records the labels of
+    await change_requests.labelled_asks(ORG, NS, [_REF_MID], ch=ch)
     await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
 
 
@@ -1843,6 +1922,7 @@ _CHANGE_ROWS = rows_by_substring(
                 "asked": 1,
                 "agents": 1,
                 "last_asked": datetime(2026, 1, 1),
+                "labels": [],
             }
         ],
     }
@@ -1872,6 +1952,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the links of a hit's memory, by the ids served at its identity, and the heads behind
     # its code state, read by the identity
     await code_links.live_links(ORG, [memory[:5]], ch=ch)
+    await _live_links_under_postgres(ch, memory[:5])
     await code_links.served_heads(ORG, [memory[:5]], scope=WHOLE_NAMESPACE, ch=ch)
     if c["scoped"]:
         # a session-start slot narrowed to one session: its refs, its gap check, its heads,

@@ -418,6 +418,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory whose inbound references are read. |
 | `limit` | `int` | `20` | At most this many entries in each returned list. |
+| `dependents_only` | `bool` | `False` | Read only `dependents_total`, every list left empty and every other count 0; default false. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -2280,7 +2281,7 @@ Apply one outcome to many recalled memories in a single call — the bulk form o
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `applied` | `int` | rows an event was recorded for (evidence / used / harm) |
-| `keys_matched` | `int` | distinct keys recalled under the run |
+| `keys_matched` | `int` | Distinct keys recalled under the run, at most max_keys: it leaves out keys your labels hide, keys no row holds, keys that name no memory row and keys whose trace names none of the namespace's own rows. |
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 
 ## `memory.outline`

@@ -34,13 +34,19 @@ reminder posted there. The `drafts` section counts the drafted answers that wait
 review and lists those whose cited document the request's label condition keeps, each
 with the question it answers and the passage it quotes (`curator_draft_status`). Under
 the Postgres memory authority the reads start once ClickHouse holds every revision the
-namespace committed (`pg_validation.published_reads`); past that wait, or with Postgres
-down, the call answers that 503. No model is called and nothing is written. A process
-computes `CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the
-calls together hold a part of its ClickHouse pool and a call past them waits its turn.
-Before its first read a call decides its store figures by its label scope of the
-namespace and the org (`request_work.scope_and_withhold`), whichever sections it asks
-for.
+namespace committed that the caller's label scope admits
+(`pg_validation.published_reads`); past that wait, or with Postgres down, the call
+answers that 503. No model is called and nothing is written. A process computes
+`CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the calls
+together hold a part of its ClickHouse pool and a call past them waits its turn. Before
+its first read a call decides its store figures by its label scope of the namespace and
+the org (`request_work.scope_and_withhold`), whichever sections it asks for, and by the
+same label state whether it serves the figures of the newest pass and request: the worker
+reads every row of the namespace, so a caller whose scope may hide a row or leave out a
+set of the shadow (`codes.pass_figures_served`), and for a request's figures one in an
+org that may hold a labelled row, reads the ids, times, status, mode and state of the two
+rows and `counts_withheld`, and none of their counts. Its wait for publication follows
+that scope.
 The transport admits a namespace admin with a whole-namespace read scope before any read
 here (docs/architecture/curator.md)."""
 
@@ -56,8 +62,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import request_work
+from server.auth import context as auth_context
+from server.core import label_scope, request_work
 from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.label_scope import LabelScope
 from server.core.tenant_pool import TenantPool, current_key
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
@@ -199,14 +207,42 @@ async def _turn() -> AsyncIterator[None]:
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
     # Several sections read labelled rows by the names and hold nothing on their own: the
     # scope and the org decide the store figures once, before the first read.
-    await request_work.scope_and_withhold(input.org, [input.namespace])
+    scope = await request_work.scope_and_withhold(input.org, [input.namespace])
+    served = await _figures_served(input.org, input.namespace, scope)
     # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
     # no part of the pool.
-    async with pg_validation.published_reads(input.org, [input.namespace]), _turn():
-        return await _status(input)
+    async with pg_validation.published_reads(input.org, [input.namespace], scope=scope), _turn():
+        return await _status(input, served=served)
 
 
-async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
+@dataclass(frozen=True, slots=True)
+class _Served:
+    """Whether a caller is served the figures of the newest pass and of the newest
+    request, the worker's rows."""
+
+    pass_figures: bool
+    request_figures: bool
+
+
+async def _figures_served(org: str, ns: str, scope: LabelScope) -> _Served:
+    """Which of the worker's figures the caller is served, decided by its label state
+    alone, before any read, whatever rows the namespace holds. A pass's go by
+    `codes.pass_figures_served`, and a request's only to a caller served the pass's. A
+    request's `asked` can count a proposal that carries a removal its filer held when it was
+    filed, and its row keeps no label of the proposals it names, so a scope read later
+    cannot vouch for the count: its figures go to such a caller only in an org that may hold
+    no labelled row (`label_scope.may_hold_labelled_rows`, true in an org that ever stored a
+    removal entry or a label set), as the hold audit's erasures count does, and to a request
+    with no caller, which has no reader to hide a row from."""
+    if not codes.pass_figures_served(scope, ns):
+        return _Served(pass_figures=False, request_figures=False)
+    if auth_context.current_auth() is None:
+        return _Served(pass_figures=True, request_figures=True)
+    labelled = await label_scope.may_hold_labelled_rows(org)
+    return _Served(pass_figures=True, request_figures=not labelled)
+
+
+async def _status(input: CuratorStatusInput, *, served: _Served) -> CuratorStatusOutput:
     wanted = set(input.sections) or set(codes.STATUS_SECTIONS)
     org, ns = input.org, input.namespace
     (
@@ -225,7 +261,7 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
             _pinned(org, ns, input.limit, primer="primer" in wanted, unpin="unpin" in wanted),
         ),
         # One read serves the section and the counts the queue's section shows of it.
-        _judged(org, ns, overridden="proposals" in wanted)
+        _judged(org, ns, overridden="proposals" in wanted, pass_figures=served.pass_figures)
         if wanted & {"proposals", codes.OPINIONS}
         else _not_asked(),
         _budget(org, ns) if codes.BUDGET in wanted else _not_asked(),
@@ -260,12 +296,13 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
         _corrections(org, ns, flagged),
     )
     if opinions is not None:
-        opinions = opinions.model_copy(update={"request": request})
+        newest = _request_shown(request, served.request_figures)
+        opinions = opinions.model_copy(update={"request": newest})
     return CuratorStatusOutput(
         mode=running.mode,
         state=running.state,
         next_due_at=running.next_due_at,
-        last_pass=running.last_pass,
+        last_pass=_pass_shown(running.last_pass, served.pass_figures),
         setup=running.setup,
         mirrored_source=running.mirrored,
         mirrored_source_note=codes.MIRRORED_SOURCE_NOTE if running.mirrored else "",
@@ -287,17 +324,19 @@ async def _not_asked() -> None:
 
 
 async def _judged(
-    org: str, ns: str, *, overridden: bool
+    org: str, ns: str, *, overridden: bool, pass_figures: bool
 ) -> tuple[CuratorOpinions, curator_opinions.Overridden | None]:
     """The model's opinions of the pending proposals and, with `overridden`, the count
     of the decisions people made against a stored opinion. Both read the namespace's
     stored opinions: one read of them a call serves the two. The count is read after
-    the opinions, so the two hold no more connections than the opinions alone."""
+    the opinions, so the two hold no more connections than the opinions alone. A caller
+    not served the pass's figures (`pass_figures`) is listed no `proposal_changed`
+    entry (`curator_opinions.current_opinions`)."""
     if not overridden:
-        return await curator_opinions.current_opinions(org, ns), None
+        return await curator_opinions.current_opinions(org, ns, pass_figures=pass_figures), None
     # The count reads the stored opinions in every mode: read first, they serve both.
     read = await curator_opinions.read_lookback(org, ns)
-    opinions = await curator_opinions.current_opinions(org, ns, read)
+    opinions = await curator_opinions.current_opinions(org, ns, read, pass_figures=pass_figures)
     return opinions, await curator_opinions.overridden(org, ns, read)
 
 
@@ -404,6 +443,40 @@ async def newest_request(org: str, ns: str) -> CuratorRequest | None:
         usd=spend_usd if facts.priced else None,
         model=model if model in codes.REQUEST_MODEL_TITLES else "",
         model_title=codes.REQUEST_MODEL_TITLES.get(model, ""),
+    )
+
+
+def _request_shown(request: CuratorRequest | None, served: bool) -> CuratorRequest | None:
+    """`request` as a caller is served it. The worker that ran it reads every row of the
+    namespace, and its filer may have named proposals the caller is not served, so a
+    caller not served its figures (`served` false, `_figures_served`) reads its id,
+    filing time and state and none of its counts, its spend or its stop code."""
+    if served or request is None:
+        return request
+    return CuratorRequest(
+        request_id=request.request_id,
+        state=request.state,
+        filed_at=request.filed_at,
+        usd=None,
+        counts_withheld=True,
+    )
+
+
+def _pass_shown(last: CuratorLastPass | None, served: bool) -> CuratorLastPass | None:
+    """`last` as a caller is served it. A pass reads every row of the namespace, so a
+    caller not served its figures (`served` false, `_figures_served`) reads the row's id,
+    start, status and mode, which its schedule decides, and nothing its work decided: how
+    it ended, how long it ran, what it counted, called a model for or spent."""
+    if served or last is None:
+        return last
+    return CuratorLastPass(
+        run_id=last.run_id,
+        started_at=last.started_at,
+        status=last.status,
+        outcome="",
+        duration_ms=0,
+        mode=last.mode,
+        counts_withheld=True,
     )
 
 
@@ -665,7 +738,7 @@ async def _flagged(org: str, ns: str, limit: int) -> _Section:
     cap = store.SCAN_CAP
     harmed, failed, (reported, reports) = await asyncio.gather(
         store.harmed(org, ns, limit=cap + 1),
-        store.failed_keys(org, ns, limit=cap + 1),
+        store.failed_keys(org, ns, statuses=_ACCEPTED, limit=cap + 1),
         _reported(org, ns, limit),
     )
     if max(len(harmed), len(failed)) > cap:
@@ -859,6 +932,7 @@ async def _broad_keys(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]]
             min_readers=codes.PIN_MIN_READERS,
             min_days=codes.PIN_MIN_DAYS,
             limit=cap + 1,
+            statuses=SERVED_STATUSES,
         )
     except Exception as e:  # noqa: BLE001 — an unread record is said, never shown as no broad fact
         degradations.partial("curator.status", codes.BREADTH_UNREAD, e)

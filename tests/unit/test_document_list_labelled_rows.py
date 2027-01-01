@@ -1,15 +1,17 @@
 """A labelled document is stored in its target's derived shadow, and so are its parse
 record, its open marks and its chunks' retirements. A list filter that reads those side
-rows (`property_equals`, `stale`, the stale_since page, `protected`) keeps each document
-the caller's label scope admits under either name, as the list by time serves it, and none
-it hides; a list row under a protected prefix of its target says so; a page read at its
-addresses serves no row the scope hides; and an upsert's duplicate chunk count counts the
-chunks the caller reads and no other. The statements run on clickhouse-local against the
-real tables, under a loader that answers as the real one does: a scope of a target reads
-its shadow's readable set, and a scope that names a shadow as its target reads it plain."""
+rows (`property_equals`, `stale`, the stale_since page, `protected`, a `repo` list's
+namespaces) keeps each document the caller's label scope admits under either name, as the
+list by time serves it, and none it hides; a list row under a protected prefix of its
+target says so; a page read at its addresses serves no row the scope hides; and an
+upsert's duplicate chunk count counts the chunks the caller reads and no other. The
+statements run on clickhouse-local against the real tables, under a loader that answers
+as the real one does: a scope of a target reads its shadow's readable set, and a scope
+that names a shadow as its target reads it plain."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from datetime import datetime
 from types import SimpleNamespace
@@ -235,6 +237,167 @@ async def test_the_stale_since_page_holds_the_served_documents_and_no_hidden_one
 
 
 @needs_clickhouse
+@pytest.mark.parametrize(
+    ("kept", "listed"),
+    [
+        ({"a.md", "b.md", "c.md", "d.md"}, [NS, SHADOW]),
+        ({"b.md"}, [SHADOW]),
+        ({"c.md", "d.md"}, []),
+    ],
+    ids=["every document", "a served document in the shadow", "hidden documents alone"],
+)
+async def test_a_repo_candidate_is_kept_only_for_a_mark_the_scope_serves(
+    kept: set[str], listed: list[str]
+) -> None:
+    """A `repo` list's readable candidate namespace counts toward its cap only when it
+    holds an open mark in the repository that the scope serves, under its name or its
+    shadow's, each name judged by the marks stored under it: fails when a name whose
+    marks are all on hidden documents is kept, or one holding a served mark is dropped."""
+    rows = [
+        statement
+        for n, (namespace, uri, label, removed) in enumerate(DOCS, start=1)
+        if uri in kept
+        for statement in (
+            _doc(namespace, uri, label, removed),
+            _mark(n, namespace, uri),
+            _episode(n, namespace, uri, label),
+        )
+    ]
+    found = await document_marks.served_mark_namespaces(ORG, [NS, SHADOW], "r1", ch=_local(*rows))
+    assert found == listed
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("withheld", "listed"), [(1, []), (0, [SHADOW])], ids=["withheld", "served"]
+)
+async def test_a_repo_candidates_shadow_mark_counts_only_with_a_served_episode(
+    withheld: int, listed: list[str]
+) -> None:
+    """A candidate whose own mark is on a document the scope hides is kept by its shadow's
+    name for a document in its shadow the scope serves only when that document's mark is
+    served too: an open row carries no label, so its episode decides
+    (`served_open_rows`). Fails when the mark of a served shadow document whose episode
+    is withheld keeps the shadow's name, or one whose episode is served does not."""
+    rows = [
+        _doc(NS, "d.md", 0, (REMOVAL,)),
+        _mark(4, NS, "d.md"),
+        _episode(4, NS, "d.md", 0),
+        _doc(SHADOW, "b.md", READ, ()),
+        _mark(2, SHADOW, "b.md"),
+        _episode(2, SHADOW, "b.md", READ, withheld=withheld),
+    ]
+    found = await document_marks.served_mark_namespaces(ORG, [NS, SHADOW], "r1", ch=_local(*rows))
+    assert found == listed
+
+
+@needs_clickhouse
+async def test_a_repo_candidate_the_scope_leaves_nothing_out_of_is_kept_unread() -> None:
+    """Only a candidate whose own rows the scope leaves out is judged, under a scope of
+    its own: fails when the statement binds another candidate, or drops one it did not
+    judge. NS's one mark is on a document the scope hides; `other` holds none and is
+    kept unread."""
+    ch = RecordedCH(*_local(_doc(NS, "d.md", 0, (REMOVAL,)), _mark(4, NS, "d.md")).setup)
+    assert await document_marks.served_mark_namespaces(ORG, ["other", NS], "r1", ch=ch) == ["other"]
+    assert len(ch.answers) == 1
+    assert not any("other" in repr(value) for value in ch.answers[0][1].values())
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        LabelScope(targets=(NS,)),
+        LabelScope(targets=(NS,), shadows={SHADOW: (READ,)}, loaded={SHADOW: frozenset({READ})}),
+    ],
+    ids=["plain filter", "reads a shadow set"],
+)
+async def test_a_repo_candidate_no_scope_can_drop_sends_no_statement(
+    found: LabelScope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A candidate is a namespace's own name, whose marks a scope that leaves out none of
+    its own rows serves, whatever it hides in the shadow: fails when such a scope sends
+    a statement, or drops a candidate."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return dataclasses.replace(found, targets=tuple(targets or ()))
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = AsyncMock()
+    assert await document_marks.served_mark_namespaces(ORG, [NS], "r1", ch=ch) == [NS]
+    assert ch.mock_calls == []
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("names", "kept", "listed"),
+    [
+        ([SHADOW], {"b.md"}, [SHADOW]),
+        ([SHADOW], {"c.md"}, []),
+        ([SHADOW], {"a.md", "c.md"}, []),
+    ],
+    ids=[
+        "a served document in the shadow",
+        "a hidden document in the shadow",
+        "a served document under the target's name alone",
+    ],
+)
+async def test_a_repo_candidates_shadow_name_is_kept_only_for_a_mark_served_under_it(
+    names: list[str], kept: set[str], listed: list[str]
+) -> None:
+    """A derived shadow's name, judged alone, stands for its target under the target's
+    scope and is judged by the marks stored under it: fails when it is kept for a mark on
+    a document the scope hides, or for one under its target's name."""
+    rows = [
+        statement
+        for n, (namespace, uri, label, removed) in enumerate(DOCS, start=1)
+        if uri in kept
+        for statement in (
+            _doc(namespace, uri, label, removed),
+            _mark(n, namespace, uri),
+            _episode(n, namespace, uri, label),
+        )
+    ]
+    found = await document_marks.served_mark_namespaces(ORG, names, "r1", ch=_local(*rows))
+    assert found == listed
+
+
+@pytest.mark.parametrize(
+    ("found", "names", "listed"),
+    [
+        (LabelScope(targets=(NS,)), [SHADOW], []),
+        (LabelScope(targets=(NS,), unheld={NS: (REMOVAL,)}), [SHADOW], []),
+        (
+            LabelScope(
+                targets=(NS,), shadows={SHADOW: (READ,)}, loaded={SHADOW: frozenset({READ})}
+            ),
+            [NS, SHADOW],
+            [NS],
+        ),
+    ],
+    ids=[
+        "a shadow the plain filter reads no set of",
+        "a shadow a scope of removals alone reads no set of",
+        "a shadow whose target its own name keeps",
+    ],
+)
+async def test_a_repo_candidates_shadow_name_no_read_can_keep_sends_no_statement(
+    found: LabelScope, names: list[str], listed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow's name is dropped with no statement where its target's scope reads no set
+    of it, the plain filter or one that leaves the target's removed rows out, and where
+    its target's own name is kept unread in the same judgement: fails when any of them
+    sends a statement, or such a name is kept."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return dataclasses.replace(found, targets=tuple(targets or ()))
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = AsyncMock()
+    assert await document_marks.served_mark_namespaces(ORG, names, "r1", ch=ch) == listed
+    assert ch.mock_calls == []
+
+
+@needs_clickhouse
 async def test_a_stale_since_page_with_a_document_filter_reads_the_documents_once() -> None:
     """A document filter's term reads the documents under the request's label condition,
     so the page leaves the condition to it: fails when the page keeps a document the scope
@@ -411,7 +574,7 @@ async def test_a_get_and_a_list_answer_one_protection_for_a_shadow_document(
     async def get_one(org: str, namespace: str, at: str, **_: Any) -> DocumentRow | None:
         return stored.get(namespace) if at == uri else None
 
-    async def shown(*_: Any) -> bool:
+    async def shown(*_: Any, **__: Any) -> bool:
         return False
 
     async def rules_for_reader(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:

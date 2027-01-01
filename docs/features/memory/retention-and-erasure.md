@@ -134,13 +134,16 @@ bound to any of the memory's, the live row's included. A redaction whose scrub f
 not done, and answers an error.
 
 A [change an agent asked for](conflicts-and-refusal.md#asking-for-a-change)
-(`loom.memory_change_requests`) holds the suggested text, the reason, who asked and in which
-session, and once decided who decided, with no TTL: what a person rejected is not filed
-again. An erasure deletes it (`change_requests.delete`): a `namespace` erasure the
-namespace's rows; a `session` erasure the rows on the session's memories and those the
-session asked for; a `user_id` erasure the rows on the user's memories and those the user
-asked for under any of their spellings, and it writes `<erased>` for the user where they
-decided a request on another's memory. `memory.redact` deletes every request on the memory.
+(`loom.memory_change_requests`) holds the suggested text, the reason, who asked, in which
+session and the label of what they read, and once decided who decided, with no TTL: what a
+person rejected is not filed again. An erasure deletes it (`change_requests.delete`): a
+`namespace` erasure the namespace's rows; a `session` erasure the rows on the session's
+memories and those the session asked for; a `user_id` erasure the rows on the user's
+memories and those the user asked for under any of their spellings, or whose label names
+them, and it writes `<erased>` for the user where they decided a request on another's
+memory. The erasure of a label namespace deletes the asks whose label holds it, as it
+deletes a row of that label ([label erasure](../../architecture/labels.md#erasure)).
+`memory.redact` deletes every request on the memory.
 
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
@@ -717,11 +720,14 @@ store](../../operations/backup-and-recovery.md#restoring-one-store)).
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
 that list a row of it or of its derived namespace (a memory row of their window, or a
 ranked row their window leaves out), and the cached `memory.ask` answers asked in it. A
-`user_id` and a `namespace` erasure each move the org's write mark before their first step
-and again once the steps that delete what an answer can quote have run, so an answer
-stored before then is served only after a fresh retrieval
-([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed write of
-one is logged and does not fail the erasure.
+replay of the erasure after a ClickHouse restore runs the two steps that delete them
+(`ask_precedents.delete`, `llm_response_cache.delete`) whatever the restored checkpoint
+names ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)). A `user_id` and a
+`namespace` erasure each move the org's write mark before their first step and again once
+the steps that delete what an answer can quote have run, so an answer stored before then
+is served only after a fresh retrieval ([stored answers](search-and-ask.md#memoryask)). A
+mark is best effort: a failed write of one is logged and does not fail the erasure.
 
 ### Removing a person
 
@@ -765,7 +771,9 @@ order:
 5. Their own namespaces are released, as `loom claim-release` releases one, the account
    named after them last: no sign-in reaches the account again. Each release of a
    restricted namespace writes a `namespace.restricted_access` audit row, as
-   `/v1/admin/claim_release` does.
+   `/v1/admin/claim_release` does. The account's release unties the person's email from
+   them once it rewrote the row, even when it then fails, so each 503 from this step on
+   names a removal to send again for each spelling.
 6. Once the releases ran, or one of them failed, every spelling is revoked again up to the
    current time: until the release the person's password and single sign-on link still
    signed them in, and this ends a token they got that way after step 2. If this revocation
@@ -784,9 +792,8 @@ order:
    after step 2 may have registered a namespace, been given a `personal-…` one or been
    granted one while the call ran. An own namespace this read finds is erased under one more
    erasure id, released and followed by one more revocation, as in steps 4 to 6, and a
-   shared one is listed in `shared_owned`. When step 5 released the person's account, that
-   release untied their email from them, so each 503 from this step on, and the 403 of a
-   restricted namespace (below), names a removal to send again for each spelling. Other
+   shared one is listed in `shared_owned`. Like each 503 from step 5 on, the 403 of a
+   restricted namespace (below) names a removal to send again for each spelling. Other
    replicas apply step 6's revocation at their next successful refresh, normally within
    `jwt_revocation_cache_ttl_seconds` (30 s by default) and at most
    `jwt_revocation_max_stale_seconds` (600 s by default) while their refreshes fail, so
@@ -798,22 +805,29 @@ order:
 
 The erasures run before the release: the release clears the owner that finds the person's
 own namespaces and the address that ties their spellings, which a retry and a resumed
-erasure read. A call that fails part-way is sent again and repeats each step harmlessly. The
-op is not idempotent, so its 503 is not `retryable` and the SDKs leave that resend to the
-caller, who reads the 503 first. A release that fails answers 503 naming the namespace, with
-`reason: "removal_unfinished"`, the reason also of an erasure that fails before it answers,
-of a failure of step 7's second revocation or read, and of a check that could not read
-whether the caller reads one of the person's own namespaces (below). A release cut off after
-it rewrote the row has not ended the tokens of the bots registered on the namespace, and a
-repeat no longer finds the namespace, or answers 404 once the person holds nothing. So send
-the removal again, and unless its answer lists the namespace in `released`, release it with
-`/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on the Users
+erasure read. A call that fails part-way is sent again and repeats each step harmlessly. Its
+refusal, once the steps started, carries `erasure_ids`, the erasures that completed, and
+`released`, the namespaces released before it stopped, which the dashboard lists under the
+refusal's words. The op is not idempotent, so its 503 is not `retryable` and the SDKs leave
+that resend to the caller, who reads the 503 first. A release that fails answers 503 naming
+the namespace, with `reason: "removal_unfinished"`, the reason also of an erasure that fails
+before it answers, a store's 503 included (the 503 keeps its `operation` and
+`outcome_unknown`), of a failure of step 7's second revocation or read, and of a check that
+could not read whether the caller reads one of the person's own namespaces (below); the
+`user_id` erasure's own refusals (4xx), such as its 409 `too_many_spellings`, go out as they
+are, since each names its remedy. A release cut off after it rewrote the row has not ended
+the tokens of the bots registered on the namespace, and a repeat no longer finds the
+namespace, or answers 404 once the person holds nothing. So send the removal again, for each
+spelling the 503 names, and unless its answer lists the namespace in `released`, release it
+with `/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on the Users
 page). A person's own namespace that is restricted and holds no grant of the caller's is
 refused with 403 before any step: the org admin grants itself access to it, then removes the
 person. One that step 7 finds is refused before its erasure, and the 403 names a removal to
-send again for each spelling.
-`dry_run: true` answers what the call would revoke and erase, with every count 0, and
-changes nothing; the dashboard lists those namespaces before it asks to confirm.
+send again for each spelling. `dry_run: true` answers what the call would revoke and erase,
+with every count 0, and changes nothing; the dashboard lists those namespaces before it asks
+to confirm. Its refusals are a read's, naming no removal to send: 503 with no reason,
+`retryable`, when whether the caller reads an own namespace could not be read, and 403
+asking for a grant for a restricted one.
 
 A shared namespace the person owns stays the org's, under their name as owner: the answer
 lists it in `shared_owned`, and the person stays listed as its owner until an org admin
@@ -922,6 +936,52 @@ flowchart TD
   asked for, one the recovery worker abandoned included; another person's it shows to an
   org admin alone. An `erasure.request` refused because every long Postgres session of the
   process is in use (503 `OVERLOADED`) recorded nothing: send it again.
+- **Every replica, before a step is recorded.** A self-hosted replicated replica reports
+  its own progress on a mutation, and a read it serves holds the rows until it has
+  applied it. So a step reads `system.mutations` on every server of the cluster, the one
+  a Replicated database is named after, else `LOOM_CH_CLUSTER` where it lists more than
+  one server. The mutation is done once each of them lists it done, and a failure any of
+  them reports counts. On ClickHouse Cloud every replica lists the one shared mutation,
+  and the step asks each replica too. A statement a step sends with `mutations_sync = 2`
+  or `lightweight_deletes_sync = 2` is waited on by ClickHouse on every replica. A step's
+  partition drop answers once every replica has dropped the partition (`alter_sync = 2`),
+  and the step picks the partitions to drop from every replica's listing. A step run
+  again counts on one replica and can find nothing left to delete while another replica
+  still applies its first run's delete. So before the census the saga waits until every
+  replica lists each delete the saga sent done, for up to 5 minutes, or
+  `LOOM_ERASURE_MUTATION_WAIT_S` when shorter. A released hold's run of its documents
+  waits the same way before it counts them, and `loom reconcile` before its census, a
+  person erasure's replay included.
+- **A replica outage never abandons an erasure.** A replica that does not answer fails
+  the attempt without counting it, and the recovery worker runs the saga again once the
+  replica answers. So does a partition drop while a replica is inactive: it waits for
+  the active replicas alone, and the inactive one applies it once it is back.
+  Inside the recovery pass, each wait Loom polls for a delete, a step's own and the
+  census's, ends a minute before the pass's deadline, a wait cut there counts no attempt
+  either, and the pass starts no saga in that last minute, which it keeps for its
+  terminal rows and its alerts' readings. A released hold's run of its documents stops at
+  its share of its pass and leaves the documents waiting. A wait that runs out its own
+  limit counts the attempt. A replica that refuses the read, as when its remote user
+  lacks the grant the
+  [deployment guide](../../operations/deployment.md#replicated-mergetree-tables) sets up,
+  counts it, and so does one that accepts the read and then hangs until the read's own
+  deadline. Such a saga ends abandoned after its attempts
+  ([abandoned sagas](#abandoned-sagas)): fix the cause, then resume it with
+  `loom erasure-re-verify --resume`.
+- **A replica that lost its Keeper session** still answers reads but applies no new
+  delete, and its replica is inactive. Either outcome can follow. A step that waits for
+  it reaches the pass's cut, since a step's own limit (an hour by default) outlasts the
+  pass, and its attempt is given back; a partition drop's attempt is given back too. A
+  step run again that counts nothing left on a replica that applied the delete sends
+  nothing, and the census then waits for the inactive replica: inside an erasure's
+  quorum writes a synchronous statement's wait accepts the active replicas, but the
+  census waits for every replica, and a census wait that runs out its 5 minutes counts,
+  so such a saga can end abandoned after its attempts. The fix is the same either way:
+  bring the replica back, or drop it from the Replicated database or the
+  `LOOM_CH_CLUSTER` cluster definition, then resume an abandoned saga with
+  `loom erasure-re-verify --resume`; the recovery worker runs the others again. A
+  replica that never comes back holds every erasure, and `LoomErasureBehind` fires once a
+  saga stays failed for 15 minutes or one has been in progress for a day.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),
@@ -1019,6 +1079,18 @@ flowchart TD
   rows by the verified emails among the spellings, read once at the saga's start: one
   directory read of the verified ties and, where it answers an email or the id is itself
   an address, the reads of the spellings once more.
+- **How a spelling matches a stored name.** The spellings are lower-cased. Where a stored
+  id or principal keeps the letter case it was written in, a step and the census fold it
+  and each spelling alike, with ClickHouse's `lowerUTF8`, and so does the directory read
+  that finds the accounts holding each spelling. Python's lower-casing keeps a few
+  capitals that `lowerUTF8` lowers, such as U+A7DC, so a spelling is folded again in the
+  statement, and a user whose id holds such a capital is matched under it, with their
+  account's verified email, as under any other. A name the server stores lowered as Python
+  lowers it is compared with the spellings as they are bound: a miss's asker, the holder
+  of a kept line, a question's and a task event's readers, a reminder's accounts, a run's
+  read subjects, a steward, a publication request's holders and requester, and the
+  members of the org identity's groups. Under the Postgres authority, its own tables
+  compare a spelling with a stored name lower-cased as Python lowers both.
 - **A person's name on memories other people wrote.** A user erasure writes
   `human:<erased>` where a memory of any writer, in any namespace of the org, names the
   user under any of their spellings (`process:<erased>` where it names a service-account
@@ -1055,12 +1127,15 @@ flowchart TD
   before such a pipe or a line starting `moved:` ends the marker there: that name is
   rewritten too, and the marker's own principal waits for the next run of the step, as
   the census counts it and a resumed saga runs the steps again. Under the Postgres authority
-  `pg_memory_principals.scrub` rewrites the heads and the journal's rows, a journal
-  row's writer column with its payload, in pages of `pg_erasure_page_rows` heads, each
-  followed by the wait for the publishers that may still send a row it rewrote as it
-  was. Each run also waits, with its first page, for the publishers of the org's fenced
-  deliveries, which covers an earlier run that stopped between a page and its wait, so a
-  recent fence anywhere in the org, such as a redaction's, delays the step.
+  `pg_memory_principals.scrub` first rewrites the writer of each of the org's memory
+  deliveries and delivery markers that names the user, who committed the revision, a copy
+  such as a delete of another writer's memory included, whose journal row keeps that writer.
+  It then rewrites the heads and the journal's rows, a journal row's writer column with its
+  payload, in pages of `pg_erasure_page_rows` heads, each followed by the wait for the
+  publishers that may still send a row it rewrote as it was. Each run also waits, with its
+  first page, for the publishers of the org's fenced deliveries, which covers an earlier run
+  that stopped between a page and its wait, so a recent fence anywhere in the org, such as a
+  redaction's, delays the step.
   `memory_principals.scrub` then rewrites the ClickHouse rows. Whose memory it is comes
   from the Postgres head and the first version either store holds, so a revision whose
   delivery to ClickHouse is owed counts. The census counts the rows that still name the
@@ -1587,7 +1662,9 @@ count:
 - each step's `rows_affected` 0, each owner notice's `documents` null, and on
   `erasure.list` `reversals_count` 0;
 - `held_skipped` null, and each `waiting_on_holds` entry with its hold and namespace and
-  its `documents` 0: a hold keeps the derived shadow's documents too;
+  its `documents` 0: a hold keeps the derived shadow's documents too (in an organization
+  that may hold a labelled document neither field is answered, with
+  `hold_counts_withheld: true`, [legal holds](#legal-holds));
 - a residue failure as `verify.residue: ErasureResidueError`, without its counts.
 
 The state, steps, times, reason codes and `verified_at` stay: a completed erasure's census
@@ -1635,14 +1712,16 @@ withheld" for one that failed after its census.
 The audit rows (`erasure.completed`, `erasure.failed`, `erasure.abandoned`) are written
 whole, a session erasure's and a mirror's apart, and cut as they are read: `audit.list`,
 `erasure.export` and the [evidence pack](../observability/evidence-pack.md) serve a caller
-with a principal no step's rows, census, rows or residue of the stores past the census
-(`reach_extra`), residue count or residue failure counts, rows written by an older build
-included, and `audit.list` answers such a row with `row_hash` `''`. A completed saga's row
-keeps its counts for a reader of a scope that keeps them. A failed or abandoned saga's row
-names no scope, so a caller with a principal reads it without its counts whatever the scope.
-A snapshot's audit tail leaves the counts out for every caller, auth off included, as the
-file leaves the server. A session erasure's rows keep no count for anyone, and a mirror's
-keep its codes.
+with a principal, and `erasure.export` serves a read narrowed to an audience with auth off,
+no step's rows, census, rows or residue of the stores past the census (`reach_extra`),
+residue count or residue failure counts, rows written by an older build included: the
+counts, past what a completed saga's scope keeps, go only to a request that reads every row
+(`context.reads_every_copy`). `audit.list` answers such a row with `row_hash` `''`. A
+completed saga's row keeps its counts for a reader of a scope that keeps them. A failed or
+abandoned saga's row names no scope, so such a reader reads it without its counts whatever
+the scope. A snapshot's audit tail leaves the counts out for every caller, auth off
+included, as the file leaves the server. A session erasure's rows keep no count for anyone,
+and a mirror's keep its codes.
 
 #### Sources left without a reader
 
@@ -1771,6 +1850,9 @@ What the receipt does not cover:
 - backups, point-in-time recovery, WAL and standbys of either service;
 - copies made outside Loom, such as a table built in an org's own Postgres from the
   [SQL surface](../../reference/sql-surface.md);
+- what a reader was already shown and kept, under any scope (a chat saved in a
+  person's browser, for 30 days from last use; an answer the chat app posted; a result
+  a caller stored), which only a person erasure's receipt lists (`held_outside`);
 - an unrelated row written after the census, outside its erasure scope;
 - for a user scope, document originals in the bucket and their earlier versions, which
   the census counts for a namespace scope only.
@@ -1874,8 +1956,11 @@ during an upgrade, and any erasure whose census a read receipt or citation credi
 landed after. With `--resume` it deletes only their orphan row links, the read receipts
 and citation credits that landed after their census and the rows of the history of
 shared copies stamped before it ([maintenance](../../operations/maintenance.md#erasure)),
-and re-centres the clustered document copies a previous build's erasure left
-([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)). See
+re-centres the clustered document copies a previous build's erasure left
+([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)),
+and for a namespace erasure runs `label_reached.erase` again over the rows of other
+namespaces its names reach that its plan admits
+([labels](../../architecture/labels.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 At each pass the `erasure_recovery` worker reads the erasures of the last 89 days that are
@@ -1890,9 +1975,9 @@ other work, and for one in progress past a day
 
 ClickHouse retries a mutation that fails and keeps it queued. The step waiting on it
 fails with `MutationFailed` in the saga's `failure_reason` after three polls in a row
-report a failure, and the server log names the mutation and its reason. A poll that
-reports a part out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) is left out of the
-three: ClickHouse retries such a part once the server has room, so the step keeps
+report a failure on any replica, and the server log names the mutation and its reason.
+A poll that reports a part out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) is left out
+of the three: ClickHouse retries such a part once the server has room, so the step keeps
 waiting. Polls that report any failure for 45 seconds in a row fail the step with
 `MutationFailed` too. That is under any `erasure_recovery` pass deadline, so the worker
 counts the attempt and goes on to the next saga. A step still waiting at
@@ -1907,6 +1992,9 @@ its cause (`loom` is your `LOOM_CH_DATABASE`):
 SELECT table, mutation_id, latest_fail_reason FROM system.mutations
 WHERE database = 'loom' AND NOT is_done AND latest_fail_reason != ''
 ```
+
+On a self-hosted replicated cluster each replica lists its own failures: read
+`clusterAllReplicas('<cluster>', system.mutations)` and add `hostName()` to see them all.
 
 Fix the cause; ClickHouse's next retry finishes the mutation, and the saga's next run
 finds nothing left to rewrite. `erasure_recovery` runs the saga again while it has
@@ -2888,12 +2976,23 @@ asserts to the person's entity records with the rest
 it skipped, and `waiting_on_holds`, per hold the documents not erased yet (`hold_id: null`
 once their hold is released and the release leg has not erased them yet);
 `holds_partial: true` says the scope reaches namespaces whose holds the caller may not
-read, and that both count only the others. A namespace erasure counts there too a
-document of another namespace, labelled with an erased name or carrying a removal of one,
-that a hold of that namespace covers, and takes it once the hold is released: the versions
-it would have taken, never a version written during the hold. A labelled document is kept
-by every hold of the namespace it is stored under a label for, and counts under that
-namespace ([labels](../../architecture/labels.md#erasure)). A hold's `waiting_erasures`
+read, and that both count only the others. A caller with a token reads a namespace,
+namespace-list or user erasure's holds named without a count, unless the receipt tells an
+org admin the erased namespaces' counts ([counts withheld](#counts-withheld)). In an
+organization that may hold a labelled document, a caller with a token is answered neither
+field, with `hold_counts_withheld: true`: the documents an erasure skipped can sit in a
+namespace its scope does not name, under labels the caller does not hold ([counts and
+labels](../../architecture/legal-holds.md#counts-and-labels)). The dashboard and `loom
+erasure status` then say any held documents are not counted. A namespace erasure also
+keeps a document of another namespace, labelled with an erased name or carrying a removal
+of one, that a hold of that namespace covers, counted there only for a request with no
+caller, and takes it once the hold is released: the versions it would have taken, never a
+version written during the hold. A labelled document is kept by every hold of the
+namespace it is stored under a label for, and counts under that namespace
+([labels](../../architecture/labels.md#erasure)). An agent's draft of a document of
+another namespace with a version that carries a removal of an erased name goes whole,
+every version; one at an address a hold covers stays, served to no reader, counts there as
+a document the hold keeps, and the hold's release takes it. A hold's `waiting_erasures`
 names the erasures waiting on it, each by its id and the reference its waiting rows carry,
 and a document's `waiting_erasure` in `get` is that reference, or the erasure's id when
 the rows carry none; a release's `would_run.erasures` names those it lets finish.

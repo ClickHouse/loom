@@ -223,7 +223,7 @@ def uncounted_in_request(
     shadow's rows read by address under every label and judged after the read. It keeps
     apart only what the request counts: the request's notes of what it served and of the
     handler checks a repeat must pass, and the audience cut's notes, are the request's
-    inside it too (`namespace_labels._apart_from_request` keeps those apart), as are its
+    inside it too (`namespace_labels.apart_from_request` keeps those apart), as are its
     memos unless `memos_apart`. A block already inside private work runs as that work
     does, so its statements send the `log_comment` the enclosing work chose. Outside a
     request (a worker pass, a CLI) the read is for no caller and the block runs as
@@ -360,13 +360,16 @@ def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
 # runs every read statement under these ceilings, whatever code issues it. As with
 # the caller-shaped ceilings, each only lowers the statement's own value, and a cap
 # fails the read rather than truncating it.
-_ceilings_var: ContextVar[dict[str, int] | None] = ContextVar("ch_statement_ceilings", default=None)
+_ceilings_var: ContextVar[dict[str, float] | None] = ContextVar(
+    "ch_statement_ceilings", default=None
+)
 
 
 @contextmanager
-def statement_ceilings(**ceilings: int) -> Iterator[None]:
+def statement_ceilings(**ceilings: float) -> Iterator[None]:
     """Every read statement in this block runs at or under `ceilings`, ClickHouse
-    settings such as `max_memory_usage` or `max_result_bytes`."""
+    settings such as `max_memory_usage`, `max_result_bytes` or `max_execution_time` in
+    seconds, a fraction included."""
     token = _ceilings_var.set({**(_ceilings_var.get() or {}), **ceilings})
     try:
         yield
@@ -734,6 +737,33 @@ def quorum_writes() -> Iterator[None]:
         yield
     finally:
         quorum_writes_var.reset(token)
+
+
+# The mark every mutation of rows a block sends carries (`marked_mutations`), '' for none.
+mutation_mark_var: ContextVar[str] = ContextVar("ch_mutation_mark", default="")
+_MARK_PARAM = "loom_mutation_mark"
+
+
+@contextmanager
+def marked_mutations(mark: str) -> Iterator[None]:
+    """Every mutation of rows this block sends through `CHClient.execute` (an
+    `ALTER TABLE … UPDATE|DELETE`, a lightweight `DELETE FROM`) carries `mark` in its
+    WHERE as a tautology, which system.mutations keeps in the command: a read of
+    system.mutations finds the block's mutations by it, whichever statement sent them."""
+    token = mutation_mark_var.set(mark)
+    try:
+        yield
+    finally:
+        mutation_mark_var.reset(token)
+
+
+def _marked(sql: str, params: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
+    """`sql` and `params` with the block's mark, for a mutation of rows inside
+    `marked_mutations`; as they are otherwise."""
+    mark = mutation_mark_var.get()
+    if not mark or _MUTATION_RE.match(sql) is None:
+        return sql, params
+    return _tagged(sql, _MARK_PARAM), {**(params or {}), _MARK_PARAM: mark}
 
 
 def _mutation_table(sql: str) -> str | None:
@@ -2228,6 +2258,15 @@ class CHClient:
                     await old.close()
                 except Exception:  # noqa: BLE001 — closing is best effort
                     pass
+                except BaseException:
+                    # A retired close waits for its statement, so a cut can land here: it
+                    # leaves no driver open. Forcing a driver that closed does nothing.
+                    for driver in retired:
+                        driver._force_close()
+                    if self._client is not None:
+                        self._client._force_close()
+                        self._client = None
+                    raise
             if self._client is not None:
                 await self._client.close()
                 self._client = None
@@ -2754,7 +2793,9 @@ class CHClient:
         percent-encoded, so a CJK character takes 9 bytes of it. For a statement under
         128 KiB, `form_params` sends parameters past 4 KiB in all as form fields in the body
         instead, each up to `http_max_field_value_size` (`ch_params.text` cuts a longer
-        string); the driver keeps a longer statement's parameters in the URL."""
+        string); the driver keeps a longer statement's parameters in the URL. A mutation
+        of rows inside `marked_mutations` carries the block's mark."""
+        sql, params = _marked(sql, params)
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
         from server.core import governance_journal
@@ -3508,6 +3549,9 @@ SHARD_SCAN_READ: Final = {
     "allow_asynchronous_read_from_io_pool_for_merge_tree": 0,
     "max_streams_for_merge_tree_reading": 0,
 }
+# For `BACKUP … ASYNC` and `RESTORE … ASYNC`: ClickHouse applies the limit to the whole
+# copy, not to the statement, so the client's read deadline would fail a long one.
+UNTIMED: Final = {"max_execution_time": 0}
 
 
 class ContentShardClient(CHClient):
@@ -3585,12 +3629,16 @@ async def content_shard_client(host: str, port: int, database: str) -> ContentSh
 
 
 async def disconnect_content_shard_clients() -> None:
-    """Close every content shard client at shutdown."""
-    clients = list(_content_shards.values())
+    """Close every content shard client this process reached, all at once: a close that
+    fails or hangs leaves none of the others open, and a cut cancels each close still
+    running, which closes its drivers' connections without waiting for them. The first
+    failure is raised once every close ended."""
+    clients = [client for client in _content_shards.values() if client.connected]
     _content_shards.clear()
-    for client in clients:
-        if client.connected:
-            await client.disconnect()
+    ended = await asyncio.gather(*(c.disconnect() for c in clients), return_exceptions=True)
+    for result in ended:
+        if isinstance(result, BaseException):
+            raise result
 
 
 def describe_cache_clear() -> None:
@@ -3793,10 +3841,10 @@ def _waited_table(sql: str, settings: dict[str, Any] | None) -> str:
     return m.group("table") if asked else ""
 
 
-def _tagged(sql: str) -> str:
-    """`sql` with its tag's tautology ANDed to its WHERE, the last clause before any
+def _tagged(sql: str, param: str = _TAG_PARAM) -> str:
+    """`sql` with the tautology of `param` ANDed to its WHERE, the last clause before any
     SETTINGS."""
-    tautology = f"\nAND ({{{_TAG_PARAM}:String}} = {{{_TAG_PARAM}:String}})\n"
+    tautology = f"\nAND ({{{param}:String}} = {{{param}:String}})\n"
     if m := _OWN_SETTINGS.search(sql):
         return sql[: m.start()] + tautology + sql[m.start() :]
     return sql + tautology

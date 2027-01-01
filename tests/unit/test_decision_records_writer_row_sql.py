@@ -204,6 +204,38 @@ async def test_an_active_version_read_by_id_is_hidden_with_its_writer_row(
 
 
 @needs_clickhouse
+async def test_a_record_read_with_its_writers_label_carries_the_row_it_is_judged_by(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `writer_labels` each record carries the label columns of its writer's newest
+    version at the key that the label condition admits, of any type and deleted or not
+    (Erin's deleted fact at k5 carries the removal), which the run's record takes of a
+    record a reader is served, and none for a writer with no row there (Dan at k4). Under
+    a reader that leaves the removal out, the row of each record served is the row the
+    read judged it by (`writer_hidden`), and the records are those the read without it
+    serves."""
+    _reader(monkeypatch, ())
+    local = LocalCH(*SETUP)
+    got = await records.active_decision_records(ORG, NS, KEYS, writer_labels=True, ch=local)  # type: ignore[arg-type]
+    assert {r.memory_key: r.writer_label for r in got} == {
+        "k1": (0, (ENTRY,)),
+        "k2": (0, ()),
+        "k3": (0, ()),
+        "k4": None,
+        "k5": (0, (ENTRY,)),
+        "k6": (0, ()),
+    }
+    _reader(monkeypatch, (ENTRY,))
+    held = await records.active_decision_records(ORG, NS, KEYS, writer_labels=True, ch=local)  # type: ignore[arg-type]
+    assert {r.memory_key: r.writer_label for r in held} == {
+        "k2": (0, ()),
+        "k3": (0, ()),
+        "k4": None,
+    }
+    assert sorted(r.memory_key for r in held) == await _served(monkeypatch, (ENTRY,))
+
+
+@needs_clickhouse
 async def test_the_record_a_key_is_judged_by_carries_its_writer_rows_label_and_its_own() -> None:
     """`judged_record_labels`, read whatever the request reads, says a record carries a
     label by its writer's row and by its own, as the reads judge it, so a report's stored

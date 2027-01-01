@@ -40,11 +40,10 @@ from server.transport.mcp_op import PERSON_DECISION
 from tests.fixtures import linked_corpus as corpus
 from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._consolidation import process_stores
-from tests.integration._eventually import eventually
 from tests.integration._resources import auth_on, past_rate_limit, unique_org
 from tests.integration.test_label_lapse_reads import (
-    _ADOPTED_S,
     _ENTRY,
+    _adopted_everywhere,
     _removals,
     _skip_under_postgres,
 )
@@ -422,17 +421,9 @@ async def test_a_lapsed_removal_hides_only_the_finding_whose_record_carries_it(
     hidden = (await space.write(ISSUE_3, key="hidden"))["finding"]
     removed = f"r-{uuid.uuid4().hex[:6]}"
     carry_removal(ch_client, space.org, hidden, _ENTRY.format(removed=removed))
-    _removals(ch_client, space.org, corpus.ENG, removed)
-
-    async def hidden_from_admin() -> bool:
-        return not findings(await space.graph(space.admin, ISSUE_3))
-
-    await eventually(
-        hidden_from_admin,
-        max_wait=_ADOPTED_S,
-        interval=1.0,
-        description="the lapsed record hidden",
-    )
+    stored_at = _removals(ch_client, space.org, corpus.ENG, removed)
+    await asyncio.to_thread(_adopted_everywhere, stored_at)
+    assert findings(await space.graph(space.admin, ISSUE_3)) == []
     assert hidden["to_address"] not in str(await space.graph(space.admin, ISSUE_3))
     unknown = {**hidden, "to_address": finding_address(corpus.ENG, SCHEMA, "none")}
     refused = await space.confirm(space.admin, hidden)

@@ -80,7 +80,8 @@ class HoldTargetOut(BaseModel):
     source_state: Literal["live", "retired"] | None = None
     # The document's title for a `document` target ('' when untitled, null when no row has
     # the address, `masked` for a titled one where a field class of the hold's namespace
-    # is hidden from the request); '' for a `source` or `repository` target.
+    # is hidden from the request); '' for a `source` or `repository` target. With
+    # `hold_titles_unread` in `degraded`, null also stands for a title that was not read.
     title: str | None = None
 
 
@@ -113,7 +114,8 @@ class HoldConflicts(BaseModel):
     # deferred until no hold covers them.
     rule_matched: int = 0
     # Documents the hold keeps whose purge a revoked credential asked for, in the
-    # namespace or its mirror, deferred until no hold covers them.
+    # namespace (and in its mirror, to a request that reads every copy), deferred until
+    # no hold covers them.
     revocation_purge: int = 0
 
 

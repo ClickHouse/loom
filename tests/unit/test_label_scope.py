@@ -508,7 +508,7 @@ def test_a_key_is_judged_by_its_live_rows_else_its_newest_deleted_one(
 async def test_without_a_loader_a_scope_is_the_plain_filter() -> None:
     """Fails when a process with no loader (the CLI, a unit test) reads anything but the
     plain namespace filter, or the readiness check passes without one."""
-    assert not label_scope.installed()
+    assert not label_scope.scoped()
     assert not label_scope.readiness_check().ok
     params: dict[str, Any] = {}
     sql = await label_scope.where(params, org="acme", targets=["b", "a", "a"])
@@ -544,6 +544,35 @@ def test_only_the_plain_filter_lets_one_readers_rows_serve_another() -> None:
     assert not LabelScope(("a",), unheld={"a": ("r#0:public",)}).plain
     assert not LabelScope(("a",), summary_unread=True).plain
     assert not LabelScope(("a",), shadows={"a~derived": (5,)}).plain
+
+
+_REQUESTED = label_scope.RequestedRow("m", 5, "0" * 64, "a")
+
+
+@pytest.mark.parametrize(
+    ("narrowing", "plain"),
+    [
+        ({}, {"a", "b"}),
+        ({"unheld": {"a": ("r#0:public",)}}, {"b"}),
+        ({"shadows": {"a~derived": (5,)}}, {"b"}),
+        ({"capped": frozenset({"a~derived"})}, {"b"}),
+        ({"own_only": {"a~derived": frozenset({5})}}, {"b"}),
+        ({"requested": {"a~derived": (_REQUESTED,)}}, {"b"}),
+        ({"summary_unread": True}, set()),
+        ({"shadows_only": True}, set()),
+    ],
+)
+def test_a_target_reads_plain_where_no_term_of_its_own_narrows_it(
+    narrowing: dict[str, Any], plain: set[str]
+) -> None:
+    """Fails when `reads_plain` answers a target its scope narrows, by the target's own
+    terms, its shadow's or the whole scope's, as read by the plain filter, answers so of
+    no other target of the scope, or disagrees with `LabelScope.plain` on the scope: a
+    figure summed by the target's name alone would count a row its reader cannot read, or
+    leave out an erased row's reads a plain read of the target counts."""
+    scope = LabelScope(("a", "b"), **narrowing)
+    assert {t for t in ("a", "b") if label_scope.reads_plain(scope, t)} == plain
+    assert scope.plain is (plain == {"a", "b"})
 
 
 def test_every_row_is_the_plain_filter_of_its_namespaces() -> None:

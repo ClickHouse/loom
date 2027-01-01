@@ -299,13 +299,23 @@ SHARED = (ddl("shared"), ddl("shared_versions"), view("shared_versions_mv"))
 class LocalCH:
     """A ClickHouse client over clickhouse-local that runs the `setup` statements before
     each read, so a test's rows are the whole database, with the server configuration file
-    `config`, if given."""
+    `config`, if given. A read takes the tables of its `external_data` as a query reads
+    them."""
 
     def __init__(self, *setup: str, config: Path | None = None) -> None:
         self.setup, self.config = list(setup), config
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        return run(self.setup, sql, params, config=self.config)
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        external_data: Any = None,
+        **_: Any,
+    ) -> Any:
+        with TemporaryDirectory(prefix="loom-external-") as files:
+            tables = _external_tables(external_data, Path(files))
+            return run([*self.setup, *tables], sql, params, config=self.config)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
         rows = run(self.setup, sql, params, config=self.config)
@@ -382,10 +392,11 @@ class KeptCH:
     the fixture did not create raises. A read runs under the `settings` it is sent, an
     insert's and a mutation's are ignored, and a row is
     inlined between `$$` quotes, so a value holding `$$` cannot be inserted.
-    Explicit asynchronous mutations finish before their local process closes."""
+    Explicit asynchronous mutations finish before their local process closes. A read
+    runs with the server configuration file `config`, if given."""
 
-    def __init__(self, path: Path, *setup: str) -> None:
-        self.path = path
+    def __init__(self, path: Path, *setup: str, config: Path | None = None) -> None:
+        self.path, self.config = path, config
         self.tables: set[str] = set()
         self.create(*setup)
 
@@ -458,6 +469,7 @@ class KeptCH:
             path=self.path,
             fmt="JSONCompactEachRowWithNamesAndTypes",
             settings=settings,
+            config=self.config,
         )
         names, types, *rows = lines
         # A DateTime column as the driver answers it: a datetime, not JSON text, also

@@ -23,7 +23,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any, Final
 
-from server.core import ch, ch_params, label_scope
+from server.core import ch, ch_params, label_scope, request_work
 from server.core.repo_base import query_all_sliced
 from server.knowledge.domain.decision_strata import ORIGIN_KEYS
 from server.knowledge.domain.item_links import AuthorityTerms
@@ -299,8 +299,12 @@ async def progress(org: str, namespace: str, task_id: str) -> list[dict[str, Any
 async def _names(org: str, namespaces: Sequence[str], params: dict[str, Any]) -> str:
     """The namespace condition of a draw's document read: the request's label condition
     over the rows of `namespaces` themselves, no shadow's, its values set in `params`. A
-    row whose removal lapsed for the caller is left out, as `knowledge.list` leaves it out."""
+    row whose removal lapsed for the caller is left out, as `knowledge.list` leaves it out.
+    The read that takes it scans the namespaces by their names, so the request's store
+    figures are held back by its scope (`request_work.withhold_store_parts_under`) before
+    it is built."""
     scope = label_scope.without_shadows(await label_scope.scope(org, namespaces))
+    await request_work.withhold_store_parts_under(org, scope)
     return label_scope.namespaces_sql(scope, params)
 
 

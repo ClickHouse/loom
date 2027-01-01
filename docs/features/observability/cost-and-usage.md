@@ -307,7 +307,9 @@ What the measures leave out:
   read by address under the Postgres authority, a write's reads of the memories it
   cites, a write's or delete's removal of the rows its caller is not served
   (`labels.remove_unserved`), an op by id's lookup of the namespaces that hold the id with
-  their reach checks, a refusal's write of its pattern's hit count, the grant reads of a
+  their reach checks, a refusal's write of its pattern's hit count, every read of the
+  content refusals a write checks or a read of the past, a restore mark or a change
+  request mirrors (`refusals`), the grant reads of a
   request's access checks and scope, the subject reads of `server.auth.aliases` and every
   read in `server.auth.alias_rows`, the statement that folds a grant listing's, a member
   count's or a grant resolution's spellings onto their people, a reader's contact rows, the
@@ -371,6 +373,10 @@ async with Agent(org="acme", namespace="support", agent="ops-report") as a:
 The dashboard's **Usage** page reads `cost.summary` and `cost.budget_status`. Its
 breakdown offers bot, source and identity-provider group, and its storage, index memory
 and compute section reads the last seven days by namespace when you choose **Measure**.
+**By namespace (org-wide)**, which the page also reads with no namespace picked, is offered
+only to an org admin of the org on its own token or a flat `*` claim. Anyone else's
+org-wide read covers only the namespaces it reads, so with no namespace picked the page
+reads nothing for it and says so.
 
 ## Spend by turn, run and session
 
@@ -957,7 +963,8 @@ credited inside a run or session, or once the consumer has posted `run.complete`
 What does move:
 
 - `namespace.summary`'s `served_7d`: the memories the namespace served to agents in the
-  last seven days, one for each key a read returned, context packs included.
+  last seven days, one for each key a read returned, context packs included, of the rows
+  the caller may read.
 - `served_count` and `last_served_at`: the primer, prompt recall and `loom_search` add a
   served row for each key they return. `memory.for_file` names no agent, so the pre-edit
   block adds one only for a named consumer.

@@ -12,7 +12,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.label_scope import WRITER_IDENTITY_PATTERN, AdmitContext, LabelScope
-from server.erasure.store import steps_labels, steps_pg
+from server.erasure.store import predicates, steps_pg
 
 ORG = "acme"
 BOT_B = label_scope.kept_entry("bot:sa:b")
@@ -103,6 +103,6 @@ def test_a_user_erasure_leaves_a_writer_identitys_kept_entry() -> None:
     pg_guard = (
         f"AND NOT ({folded} LIKE '%#kept' AND substr({folded}, 6) ~ '{WRITER_IDENTITY_PATTERN}')"
     )
-    assert ch_guard in steps_labels.LABEL_SET_USER
+    assert ch_guard in predicates.LABEL_SET_USER
     assert pg_guard in steps_pg._LABEL_SET_OF_USER
     assert pg_guard in steps_pg._LABEL_SET_OF_SPELLINGS

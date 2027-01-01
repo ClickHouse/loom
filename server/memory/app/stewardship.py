@@ -155,8 +155,9 @@ async def _memory_heads(
     if not targets:
         return {}, set()
     # every name `live_revisions` reads a head under, a shadow of the caller's own rows too
-    names = label_scope.read_names(await revision_scope(org, namespace), table="loom.memory")
-    async with pg_validation.published_reads(org, names):
+    label = await revision_scope(org, namespace)
+    names = label_scope.read_names(label, table="loom.memory")
+    async with pg_validation.published_reads(org, names, scope=label):
         if held is not None:
             await _read_labels(org, namespace, targets, held)
         heads, hidden = await _heads_once(org, namespace, targets, held)
@@ -364,8 +365,15 @@ class _Standing:
     """Whether each named steward of `org` can still act: its direct grant on the
     namespace, the revocation list (the org's own SCIM's too), and the org's groups that
     have a member. The list is this process's, at whatever age it has, and no age is
-    judged here: the reminder pass holds before its first read and a request with a token
-    was checked against the same list; any other caller reads it at any age."""
+    judged here: a request with a token was checked against the same list, and any other
+    caller reads it at any age. Of the work that belongs to no request, the reminder pass
+    posts who should act and holds before its first read while the list is unread or
+    older than a token check trusts (`reminders.run`); the curator's finding counts
+    (`finding_counts`) and a card's probe of a `knowledge.list` example that sets `stale`
+    or `mine` (`catalog_probe`) derive the standing too and store the number of items
+    whose review waits for a person and the example's outcome, never a steward, a problem
+    or the account that should act. Such work that stores or posts one of those tests
+    `revocation.token_state_fresh` where it starts."""
 
     org: str
     roles: dict[str, Role | None]
@@ -550,10 +558,15 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     removal would: it leaves out an item stored in the namespace's derived shadow, which
     a reader of its label is listed, and counts one whose row carries a removal, which a
     caller who lacks it is not. The items are read whatever their targets the scope
-    admits, and the targets' reads follow them, so the scope the targets are judged by
+    admits, and the targets' reads follow them, so the request's scope of the namespace
     decides the request's store figures before the items are read
-    (`request_work.withhold_store_parts_under`)."""
-    await request_work.withhold_store_parts_under(org, await revision_scope(org, namespace))
+    (`request_work.withhold_store_parts_under`), as `_target_events` decides them: the
+    scope's condition reads a label column wherever that of a memory's head read does
+    (`revision_scope`) or a document's (`documents.judged_scope`, which keeps the version
+    an open publication request lets in). A scope that reads a label column for that
+    version alone holds the figures back whatever this replica's org check has seen, so a
+    hidden item is timed as no item, whichever kind its target is."""
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
     with own_write_reads():
         rows = await store.namespace_state(org, namespace, _STATE_CAP)
     if len(rows) >= _STATE_CAP:

@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.key_range import key_range_where
@@ -357,7 +357,10 @@ async def record_usage_event(
 async def rejection_count(org: str, namespace: str, memory_id: str, *, ch: _CHClient) -> int:
     """The `rejection` events inside the usage window of the row of `memory_id` stored under
     `namespace`, which the quarantine counts: those recorded under that name. Nothing
-    compensates one."""
+    compensates one. The read takes the granules of the name and id whatever its caller
+    reads, so in an org that may hold a labelled row it holds the request's store figures
+    back (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     row = await ch.query_one(
         "SELECT sum(event_count) AS n FROM loom.memory_usage_events "
         "WHERE org = {org:String} AND namespace = {ns:String} "
@@ -383,7 +386,9 @@ async def evidence_recorded_by(
     events, found by the leading columns of the table's sort key, whether or not `agent`
     holds one, less those the skip indexes on `credited_at` and `actor` leave out. Its
     `LIMIT` can end the read early and is no bound on it. No statement is sent when the
-    buffer answers for every row. A failed read raises."""
+    buffer answers for every row. A failed read raises. The read takes those granules
+    whatever its caller reads, so in an org that may hold a labelled row it holds the
+    request's store figures back first (`request_work.withhold_store_parts_in`)."""
     wanted = {(str(ns), str(mid)) for ns, mid in rows if mid}
     buffered = wanted & {
         (str(e["namespace"]), str(e["memory_id"]))
@@ -394,6 +399,7 @@ async def evidence_recorded_by(
         and e["org"] == org
     }
     unanswered = sorted(wanted - buffered)
+    await request_work.withhold_store_parts_in(org)
     found = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -501,10 +507,16 @@ async def newest_key_ids(
     no total counts the acted kind (`memory_usage_totals_mv` maps evidence, recall, used
     and harm alone), and only memory.search's `acted_count` reads it (`payload._fill_hit_usage`).
     With no label, the pick reads every live row. Under Postgres, from the authority's heads
-    by key; ClickHouse sorts `loom.memory` by key last, so its read scans the namespace."""
+    by key; ClickHouse sorts `loom.memory` by key last, so its read scans the namespace.
+    With a label, the request's store figures are held back by it before either read
+    (`request_work.withhold_store_parts_under`): a served-reads or credit step runs in its
+    request's context, and one that ends before the answer's figures are reported adds its
+    read to them."""
     pairs = {(ns, k) for ns, keys in ns_keys.items() for k in keys if ns and k}
     if not pairs:
         return []
+    if label is not None:
+        await request_work.withhold_store_parts_under(org, label)
     if pg.enabled():
         return await pg_memory.newest_live_ids(org, pairs, scope=scope, label=label)
     ch = ch or _default_client()
@@ -575,12 +587,15 @@ async def live_memories_by_key(
     copy: memory_id, the namespace it is stored in, memory_type, agent, user_id, session_id
     and `kept`, whether it is a kept version (`label_scope.holds_kept`). A key is shared by
     every session's copy of the fact, and a run's credit is one use. Only rows the
-    request's label condition admits take credit."""
+    request's label condition admits take credit. A key without its writer is no prefix
+    of the sort key past the namespace, so the read scans the namespace by its names and
+    holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "keys": keys}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(
-        params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -730,8 +745,12 @@ async def session_signals(
     under the derived shadow it is stored in, and names its target here. Only `runs`' own
     reports are read, so a kept version's and the shared row's of its id are both the
     session's. From the events, not from the runs' rows, which never name a private note.
-    Raises past `_SIGNALS_MAX`."""
+    Raises past `_SIGNALS_MAX`. The sort key ends at the id and time, so the read takes the
+    events of every run of those ids under both names, and the ids stored beside them in its
+    granules, whatever its caller reads; in an org that may hold a labelled row it holds the
+    request's store figures back (`request_work.withhold_store_parts_in`)."""
     served = set(namespaces)
+    await request_work.withhold_store_parts_in(org)
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""

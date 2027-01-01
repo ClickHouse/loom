@@ -230,6 +230,48 @@ def test_every_question_is_read_whole_with_the_long_question_trim_off(monkeypatc
     assert asks_for_docs(_question(60, "docs", 59))
 
 
+def test_naming_a_source_file_still_demotes_a_root_test_module() -> None:
+    test = _u("test_requests.py", 0.040)
+    impl = _u("requests/sessions.py", 0.030)
+    query = "Unicode method names raise UnicodeDecodeError in requests/sessions.py"
+    assert not asks_for_tests(query)
+    assert not asks_for_implementation(query)
+    assert _apply_fusion_signals([test, impl], query)[0].path == impl.path
+
+
+def test_a_traceback_names_the_test_script_and_the_source(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+    test = _u("test_requests.py", 0.040)
+    impl = _u("requests/sessions.py", 0.030)
+    report = " ".join(_WORDS[:50]) + '\n  File "test_requests.py", line 7'
+    assert _apply_fusion_signals([test, impl], report)[0].path == test.path
+    report += '\n  File "requests/sessions.py", line 42'
+    assert _apply_fusion_signals([test, impl], report)[0].path == impl.path
+    assert _apply_fusion_signals([test, impl], "show tests for " + report)[0].path == test.path
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where is the documentation for src/string.ts?",
+        "How does src/string.spec.ts read package-lock.json?",
+        "Does src/string.spec.ts match intro.mdx?",
+        "Why does src/string.spec.ts write logs/output.log?",
+    ],
+)
+def test_a_docs_request_or_an_auxiliary_file_keeps_the_test_rank(query: str) -> None:
+    test = _u("src/string.spec.ts", 0.040)
+    impl = _u("src/string.ts", 0.030)
+    assert _apply_fusion_signals([test, impl], query)[0].path == test.path
+
+
+def test_a_constrained_search_keeps_the_usual_example_penalty() -> None:
+    example = _u("examples/send.py", 0.040)
+    impl = _u("src/send.py", 0.030)
+    out = _apply_fusion_signals([example, impl], "explain examples/send.py", prose=False)
+    assert out[0].path == impl.path
+
+
 def test_a_report_that_mentions_a_test_and_a_release_keeps_both_path_penalties() -> None:
     """A pasted report names a test or a release where the fault showed; its fix is
     in source. A long prompt that opens with the request still gets what it asks for."""

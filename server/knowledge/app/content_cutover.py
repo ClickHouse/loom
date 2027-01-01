@@ -6,14 +6,16 @@ release runs it at boot, under the migration lock, while the deployment serves n
 For a namespace it:
 
 1. makes its directory row, naming the served embedder's vectors cut to the content width
-   (`settings.content_provider_model()`), and its `placement` row;
+   (`settings.content_provider_model()`), or sets a row a stopped copy made to that model
+   alone when it names anything else (another model, a switch, or a retired model), and
+   inserts its `placement` row;
 2. copies its documents a page of `content_cutover_page_documents` at a time, each head at
    its own version and every version main keeps below the one it serves as heads at epoch
-   0 (`content_cutover.copied_versions`), with their segments, vectors, postings and access
-   groups, each version sealed under a new document key (`writer_keys`). A document whose
-   head's segments would not hold main's text is left out, and once every page is copied
-   `CutoverMismatch` names those documents. It counts, apart from those reads, what main
-   holds of the page (`Expected`);
+   0 (`content_cutover.copied_versions`), with their segments, vectors, postings, pairs and
+   access groups, each version sealed under a new document key (`writer_keys`). A document
+   whose head's segments would not hold main's text is left out, and once every page is
+   copied `CutoverMismatch` names those documents. It counts, apart from those reads, what
+   main holds of the page (`Expected`);
 3. copies the source sync consumer's members into `sync_entries`, the heads staying in
    `loom.cursors`;
 4. trains each slice above `content_exhaustive_rows` and codes every live vector
@@ -22,11 +24,13 @@ For a namespace it:
 5. recounts `term_df` and writes its rollup;
 6. verifies what the shard holds against what main holds, and records the namespace done.
 
-A namespace whose directory row a stopped copy made is copied again from the start: its
-rows on the shard are deleted first. A verified one is skipped. A namespace that does not
-verify does not stop the org's others: its refusal is logged as it is found, and once every
-namespace is tried, one `CutoverMismatch` counts the namespaces that did not verify and
-names the leading ones, within the bound on listed names.
+A namespace whose directory row a stopped copy made is copied again from the start: its rows
+on the shard are deleted first, and a row that names anything but the run's model alone
+(another model, a switch, or a retired model) is set to the run's model alone, so a
+namespace refused under one served model copies under the next. A verified one is skipped. A
+namespace that does not verify does not stop the org's others: its refusal is logged as it
+is found, and once every namespace is tried, one `CutoverMismatch` counts the namespaces
+that did not verify and names the leading ones, within the bound on listed names.
 """
 
 from __future__ import annotations
@@ -53,7 +57,7 @@ from server.erasure.app import content_masking
 from server.knowledge.app import content_recount, content_term_stats, vector_training
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
-from server.knowledge.domain import content_postings, content_seal, segments
+from server.knowledge.domain import content_seal, segments
 from server.knowledge.domain.access_groups import (
     Group,
     bitmap_rows,
@@ -65,7 +69,7 @@ from server.knowledge.domain.access_list import from_json
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.content_cutover import CHECKED_STATES
 from server.knowledge.domain.content_seal import DocumentKey, SourceKey
-from server.knowledge.domain.hidden_text import ChunkMark, spans_of
+from server.knowledge.domain.hidden_text import spans_of
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import content_cutover as store
@@ -90,6 +94,7 @@ _TABLES = (
     "vectors",
     "embed_queue",
     "postings",
+    "pair_postings",
     "chunk_terms",
     "access_groups",
     "access_members",
@@ -197,12 +202,22 @@ async def _cutover_namespace(org: str, namespace: str) -> bool:
 
 async def _place(org: str, namespace: str) -> tuple[Entry, bool]:
     """The namespace's directory row, and whether this call made it; its `placement` row
-    inserted either way, as a stopped copy may have made the row without it."""
+    inserted either way, as a stopped copy may have made the row without it. A row a stopped
+    copy made is set to the run's model (`content_provider_model`) alone when it names
+    anything else (another model, a switch, or a retired model): the copy starts again from
+    nothing, so it copies what main holds under the model served now."""
+    model = settings.content_provider_model()
     async with pg.transaction() as conn:
-        made = await content_directory.place(
-            conn, org, [namespace], models=(settings.content_provider_model(),)
-        )
+        made = await content_directory.place(conn, org, [namespace], models=(model,))
     entry = made[0] if made else await content_directory.read_for_write(org, namespace)
+    if not made and (entry.models != (model,) or entry.retired):
+        async with content_directory.writing() as w:
+            written = await content_directory.set_models(w, entry, [model], [])
+        if written is None:
+            raise RuntimeError(
+                f"{entry.quoted()}: its directory row changed since the cutover read it"
+            )
+        entry = written
     await content_placement.insert_placement([entry])
     return entry, bool(made)
 
@@ -504,30 +519,19 @@ def _index(
     contexts: Sequence[str],
     index: int,
 ) -> None:
-    """A live version's postings and `chunk_terms` rows; `term_df` is recounted whole once
-    the namespace is copied."""
-    chunks = [
-        content_postings.Chunk(
-            s.chunk,
-            segments.window_text(found, i),
-            contexts[i],
-            ChunkMark(reason=s.hidden_reason, hidden=s.hidden),
-        )
-        for i, s in enumerate(found)
-    ]
-    passages = {s.chunk: s.hidden_passage for s in found}
-    postings = [
-        p._replace(hidden_passage=passages[p.chunk])
-        for p in content_postings.postings(
-            org_id=out.entry.org_id,
-            ns_id=out.entry.ns_id,
-            doc_key=doc_key,
-            content_version=cv,
-            group_index=index,
-            chunks=chunks,
-        )
-    ]
+    """A live version's postings, pairs and `chunk_terms` rows; `term_df` is recounted whole
+    once the namespace is copied."""
+    postings, pairs = cb.postings_and_pairs(
+        org_id=out.entry.org_id,
+        ns_id=out.entry.ns_id,
+        doc_key=doc_key,
+        content_version=cv,
+        group_index=index,
+        segments=found,
+        contexts=contexts,
+    )
     out.rows["postings"] += [p._asdict() for p in postings]
+    out.rows["pair_postings"] += [p._asdict() for p in pairs]
     out.rows["chunk_terms"] += cb.chunk_terms(doc_key, postings)
 
 

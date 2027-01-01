@@ -144,16 +144,26 @@ def test_a_receipt_with_the_optional_keys_keeps_the_required_ones_unchanged() ->
         "late": False,
         "purged": 0,
         "hold_ids": (7,),
-        "decisions_kept": 2,
-        "copies_reached": ({"store": "chunks", "rows": 3},),
     }
     subject = _receipt(**given)
     assert {k: subject[k] for k in RECEIPT_KEYS} == _receipt()
-    assert {k: subject[k] for k in given} == {
-        **given,
-        "hold_ids": [7],
-        "copies_reached": [{"store": "chunks", "rows": 3}],
+    assert {k: subject[k] for k in given} == {**given, "hold_ids": [7]}
+
+
+def test_a_receipt_read_without_its_counts_keeps_its_names_and_times_alone() -> None:
+    """Fails when the cut receipt keeps a count or a hold it names, or loses its source,
+    cause, mechanism or times."""
+    given = {"learned_at": "2026-12-20T09:00:00+00:00", "late": True, "purged": 11}
+    whole = _receipt(**given, hold_ids=(7,))
+    cut = removals.uncounted_receipt(whole)
+    assert cut == {
+        **{k: v for k, v in whole.items() if k != "hold_ids"},
+        "removed": None,
+        "purged": None,
+        "deferred": None,
     }
+    # A receipt without `purged` (a chat source's) gets no such key.
+    assert "purged" not in removals.uncounted_receipt(_receipt())
 
 
 def test_a_listing_digest_ignores_order_and_repeats() -> None:

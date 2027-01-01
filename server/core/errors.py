@@ -826,10 +826,7 @@ class ScopeTooLargeError(ValidationError):
     `facets` or `facet_counts` (`field` `facets`) over namespaces whose live sources are
     more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
     (`field` `datasets`) over a namespace whose live sources are more than one read takes,
-    which its `sources` and `kinds` do not narrow. A `knowledge.source.held` list whose
-    page, read for a caller whose labels hide documents of the namespace, would read more
-    than `knowledge_source_held_max_rows_to_read` rows (`reason` `held_list_too_large`): an
-    operator raises the setting."""
+    which its `sources` and `kinds` do not narrow."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -1579,8 +1576,10 @@ class PreconditionFailedError(LoomServerError):
     "cluster_too_large"` when the names' clusters are larger than one identity read
     gathers, which no retry changes.
     `knowledge.draft_decide` answers it with `reason: "draft_decided"` and the `state` of
-    a draft already decided the other way, and with `reason: "draft_live"` for a draft
-    whose text the live revision already holds: reject it with a note.
+    a draft already decided the other way, with `reason: "draft_live"` for a draft
+    whose text the live revision already holds: reject it with a note, and with `reason:
+    "draft_label_unknown"` for a draft that does not record the label of what its author
+    read: reject it, or ask its author to send the same text again.
     `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it from a
     server of an older release that cannot place holds (`reason:
     "holds_not_in_release"`): it reads and releases holds; a later release places them.
@@ -3015,7 +3014,18 @@ class BackendUnavailableError(LoomServerError):
 
     Any request answers it with `reason: "label_state_unavailable"` and a 5 s wait when its
     org's namespace label settings could not be read, or hold more rows than one read takes
-    (docs/architecture/labels.md): nothing was decided, so resend the call.
+    (docs/architecture/labels.md): nothing was decided, so resend the call. A labelled
+    memory write (`memory.set`, a `memory.bulk_set` entry written alone, an update, a
+    restore, a copy, a share of a kept row with `memory.update_by_id` and
+    `per_item_outcome: labelled`, its dry run too, a labelled row's disclosure by id, its
+    preview too, and a kept row's disclosure preview by its person to its own target while
+    `memory.set` is served that row) answers it so when the label sets of its target's
+    derived shadow, or a grant one of them or the write's own set names, could not be read
+    and the request's label scope does not read the write's own set: its pin guard cannot
+    tell whether the caller reads that set, so nothing was written, whatever pinned
+    memories the set holds. An update or a restore of a row whose label carries items
+    answers it so too where the request's check of the item sets could not be verified and
+    neither read nor refused that row's set.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
     when the directory's read of that handle ended at its bound with no handle that is
@@ -3055,12 +3065,17 @@ class BackendUnavailableError(LoomServerError):
     near its deadline: the message names the erasure, whose receipt erasure.status reads,
     and the release after it did not run. It answers `reason: "removal_unfinished"` when
     another of its steps did not finish: whether the caller reads one of the person's own
-    namespaces could not be read, its erasure failed or refused before it answered (with the
-    refusal's own wait, or 1 s), or the release of one of those namespaces, the second
-    revocation of their grants or read of their namespaces, or the revocation after the
-    releases did not finish; the message names the namespace to release and the revocation a
-    platform admin runs where either is needed. Send the removal again, for each spelling
-    the message names when it names them; each step repeats harmlessly.
+    namespaces could not be read or an erasure failed before it answered (the erasure of
+    those namespaces on a refusal too; a `user_id` erasure's refusal goes out as it is),
+    each with the cause's own wait or 1 s, or the release of one of those namespaces, the
+    second revocation of their grants or read of their namespaces, or the revocation after
+    the releases did not finish; the message names the namespace to release and the
+    revocation a platform admin runs where either is needed, and the 503 of an erasure
+    keeps the cause's `operation` and `outcome_unknown`. Send the removal again, for each
+    spelling the message names when it names them; each step repeats harmlessly. Once its
+    steps started, the body carries `erasure_ids` and `released`, what completed before it
+    stopped. A dry run whose check of the caller's reads could not be read answers it with
+    no reason, `retryable`, since it changed nothing.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
@@ -3215,6 +3230,16 @@ class ErasureUnfinished(BackendUnavailableError):
         self.whole_namespace = whole_namespace
 
 
+class NamespaceRestoring(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE` with `reason: "namespace_restoring"` and a 30 s wait: a
+    content namespace is being restored. Retry once the restore ends."""
+
+    def __init__(
+        self, message: str = "this namespace is being restored: retry once the restore ends"
+    ) -> None:
+        super().__init__(message, reason="namespace_restoring", retry_after_s=30)
+
+
 class GovernanceOutboxUnavailable(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE` with `reason: "governance_outbox_unavailable"`: a removal's
     governance record could not be written before the removal, so nothing was removed.
@@ -3227,6 +3252,15 @@ class GovernanceOutboxUnavailable(BackendUnavailableError):
             reason="governance_outbox_unavailable",
             retryable=True,
         )
+
+
+class MoveHoldsWriters(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE` with `reason: "move_holds_writers"` and a 30 s wait: a move
+    of a content namespace holds the writers a write needs, from its step 4 to its flip.
+    Retry once the move hands them back."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason="move_holds_writers", retry_after_s=30)
 
 
 class BackendTimeoutError(LoomServerError):

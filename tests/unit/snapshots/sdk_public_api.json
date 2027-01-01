@@ -3626,7 +3626,8 @@
         ],
         "list": [
           "limit",
-          "before_version"
+          "before_version",
+          "row_cursor"
         ],
         "resolve": [
           "memory_id",

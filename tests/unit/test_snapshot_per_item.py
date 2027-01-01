@@ -917,7 +917,11 @@ async def test_a_sealed_rows_item_set_is_stored_before_its_label(
         order.append(f"items {list(items)}")
         return 9
 
-    async def label_set(org: str, target: str, label: Any, *, actor: str) -> None:
+    async def label_set(
+        org: str, target: str, label: Any, *, actor: str, as_stored: bool = False
+    ) -> None:
+        # A restore stores the labels its rows carry as they are.
+        assert as_stored
         order.append(f"label {label.item_set_id}")
 
     monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)

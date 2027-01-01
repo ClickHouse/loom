@@ -23,7 +23,11 @@ import pytest
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 from tests.integration.test_copy_rules_stored import ok, post
-from tests.integration.test_label_lapse_reads import _ADOPTED_S, _removals, _skip_under_postgres
+from tests.integration.test_label_lapse_reads import (
+    _adopted_everywhere,
+    _removals,
+    _skip_under_postgres,
+)
 
 _AGENT, _USER = "a", "u1"
 # (session, key, value) of each row; `lapsed` later carries a removal.
@@ -145,12 +149,8 @@ def test_a_row_the_caller_does_not_read_takes_its_links_chunks_and_digests_out_o
         " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
         parameters={"org": org, "ns": ns, "key": "lapsed", "entry": f"{removed}#0:default_label"},
     )
-    _removals(ch_client, org, ns, removed)
-    wait_until(
-        lambda: served(lacking) == _WITHOUT_LAPSED,
-        max_wait=_ADOPTED_S,
-        description="the links, chunks and digests of the lapsed row left out",
-    )
+    _adopted_everywhere(_removals(ch_client, org, ns, removed))
+    assert served(lacking) == _WITHOUT_LAPSED
     assert served(holding) == _EVERY
 
     # Deleted by a writer who reads it, the row stays hidden by its tombstone's label. Once

@@ -547,21 +547,23 @@ async def test_a_copy_over_a_hidden_version_under_the_other_name_counts_as_one_o
 async def test_a_copy_rule_proposal_over_its_hidden_copy_counts_as_one_over_none(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a copy rule's proposal, written over the source's earlier copy that
-    holds the key under the destination's other name and that the run's caller is not
+    """Fails when a copy rule's proposal, written beside the source's earlier copy that
+    holds the key under the destination's other name and that the owner's run is not
     served, tombstones that copy as a statement the request counts, or leaves it for after
-    the answer, or answers otherwise than a proposal at a key with no copy, but for the id
-    it keeps, the earlier copy's (a residual the labels page names). The copy is
-    tombstoned before the answer."""
+    the answer, or answers otherwise than a proposal at a key with no copy, under the
+    copy's id in place of a new one. The copy is tombstoned before the answer."""
     from datetime import UTC, datetime
 
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.app import copy_ops
     from server.memory.domain.labels import LabelSet
+    from tests.unit.principals import acting_as, principal
     from tests.unit.test_copy_embeds_in_the_call import _row
 
     caplog.set_level(logging.WARNING)
+    owner = principal("writer", subject="alice", namespaces=("A", "u"), service_account=False)
     src = _row("A")
+    ids: list[str] = []
     earlier = _row(
         "u~derived",
         agent="-",
@@ -607,19 +609,21 @@ async def test_a_copy_rule_proposal_over_its_hidden_copy_counts_as_one_over_none
     gone = _noted_tombstones(monkeypatch, running)
 
     async def propose() -> Any:
-        done = await copy_ops.copy_one(
-            src,
-            namespace="u",
-            origin="copy_rule:runbooks@3",
-            selects=lambda _src: True,
-            scope=WHOLE_NAMESPACE,
-            source_label=label_scope.LabelScope(targets=("A",)),
-            actor="human:alice",
-            audit_actor="alice",
-            trigger="request",
-            now=datetime(2026, 9, 13, tzinfo=UTC),
-            ch=None,
-        )
+        with acting_as(owner):
+            done = await copy_ops.copy_one(
+                src,
+                namespace="u",
+                origin="copy_rule:runbooks@3",
+                selects=lambda _src: True,
+                scope=WHOLE_NAMESPACE,
+                source_label=label_scope.LabelScope(targets=("A",)),
+                actor="human:alice",
+                audit_actor="alice",
+                trigger="manual",
+                now=datetime(2026, 9, 13, tzinfo=UTC),
+                ch=None,
+            )
+        ids.append(done.outcome.target_memory_id)
         return (done.outcome.status, done.outcome.reason, done.decided_by, done.everyone)
 
     await _call(running, propose, caplog)
@@ -628,6 +632,8 @@ async def test_a_copy_rule_proposal_over_its_hidden_copy_counts_as_one_over_none
     held.clear()
     none = await _call(running, propose, caplog)
     assert hidden.answer == none.answer and hidden.answer[0] == "applied"
+    # Each proposal takes a new id, never the hidden copy's.
+    assert len(set(ids)) == 3 and str(earlier.memory_id) not in ids
     _same_request(hidden, none)
     assert gone == [earlier] and ("tombstone u~derived", False) in hidden.sent
 
@@ -643,7 +649,9 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
     counts, or leaves it for after the answer, or answers otherwise than a share at a key
     with no shared version. The version is tombstoned before the answer. Its protection is
     judged as `memory.set` judges a hidden version's, which reads a rule only for a version
-    a person stands behind: this one has none, so the gate sends nothing."""
+    a person stands behind: this one has none, so the gate sends nothing. A share's checks
+    store no label set: the revision stores it right before its row (`update._land_revision`),
+    which this case never reaches."""
     from server.memory.app import labels, share
     from server.memory.domain import protection
     from server.memory.domain.labels import Pair
@@ -667,9 +675,6 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
 
         return Resolved("labelled", tuple(items), person, "derived_from_mirror", outside=2)
 
-    async def record_write(*_a: Any, **_kw: Any) -> None:
-        running.note("label set")
-
     async def refuse_early(heads: Any, action: str) -> None:
         # The gate reads the namespace's rule only for a head a person stands behind.
         for head in heads:
@@ -684,7 +689,6 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
     monkeypatch.setattr(labels, "request_person", lambda: w.person)
     monkeypatch.setattr(labels, "key_pair", key_pair)
     monkeypatch.setattr(labels, "shared_outcome", shared_outcome)
-    monkeypatch.setattr(labels, "record_write", record_write)
     monkeypatch.setattr(protection_gate, "refuse_early", refuse_early)
 
     async def shared() -> Any:
@@ -699,10 +703,7 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
     none = await _call(running, shared, caplog)
     assert hidden.answer == none.answer
     _same_request(hidden, none)
-    assert gone == [hidden_version] and hidden.sent == [
-        ("label set", True),
-        (f"tombstone {kept.T}", False),
-    ]
+    assert gone == [hidden_version] and hidden.sent == [(f"tombstone {kept.T}", False)]
 
 
 # ---------------------------------------------------------------------- the private work

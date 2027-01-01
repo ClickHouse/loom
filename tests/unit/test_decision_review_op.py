@@ -1767,6 +1767,28 @@ async def test_a_per_item_decision_the_list_refuses_answers_as_missing_before_an
     assert per_item.roles == [] and op.world.records == [] and op.writes == []
 
 
+async def test_a_label_condition_that_could_not_verify_marks_a_per_item_review(
+    op: _Op, per_item: _PerItem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the review of a per-item decision, whose read of the row in the mirror
+    runs as private work until the item's list admits the caller, drops the mark of the
+    label condition that read builds when it rests on a gate read that could not verify
+    (`live_head_by_id`, through the heads read by id): the request counted as answered."""
+    from tests.unit._unverified_label import unverified_label_condition
+
+    unverified, head = unverified_label_condition(monkeypatch), dr.live_head_by_id
+
+    async def live_head(*args: Any, **kwargs: Any) -> MemoryRow | None:
+        await unverified()
+        return await head(*args, **kwargs)
+
+    monkeypatch.setattr(dr, "live_head_by_id", live_head)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        _row, collection = await dr._reviewed_row("o", MID)
+    assert collection == "ns" and bag.answered_unverified
+
+
 async def test_a_writer_reviews_a_per_item_decision_under_its_collection_and_says_why(
     op: _Op, per_item: _PerItem
 ) -> None:

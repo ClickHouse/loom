@@ -495,7 +495,8 @@ _NAMES_ONLY = (
 # write to a row hidden from the reader does not move it.
 _WATERMARK = re.compile(
     r"SELECT max\(version\) AS v\s+FROM loom\.memory\s+"
-    r"WHERE org = \{org:String\} AND namespace = \{ns:String\}"
+    # The query log holds the statement with its values in place.
+    r"WHERE \(org = '[^']+'\) AND \(namespace = '[^']+'\)"
 )
 
 
@@ -739,8 +740,24 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
     calls = _memory_calls(control_plane_url, lacking, org, target)
     served = _keys(calls)
     assert all(not {_KEY, _RETIRED} & keys for keys in served.values()), served
-    assert _total(calls) == total - 2
     assert served["memory.owner_report"] == served["memory.owner_report.org"] == {"live:0"}
+
+    # The list's total can be the one it remembered before the revisions, which stays one
+    # high for each row a revision gave an entry the reader lacks until a version the
+    # reader reads moves (labels.md). A list of the prefix both keys share, for which no
+    # count is remembered, counts again: it serves and counts neither row, and its hint on
+    # an empty prefix names no row the reader lacks.
+    assert _total(calls) in (total, total - 2)
+
+    def prefixed(token: str) -> dict[str, httpx.Response]:
+        at = {"org": org, "namespace": target, **_WHO, "prefix": "plan_"}
+        return {"memory.list": post(control_plane_url, token, "memory.list", at)}
+
+    fresh = prefixed(lacking)
+    assert _keys(fresh)["memory.list"].isdisjoint({_KEY, _RETIRED}), fresh["memory.list"].text
+    assert _total(fresh) == 0
+    listed = fresh["memory.list"].json()
+    assert (listed.get("hidden", 0), listed.get("hidden_hint", "")) == (0, ""), listed
     selects = _selects(ch_client, calls)
     assert not _untested(selects, _REMOVALS_TERM)
     assert _watermark_tests(selects, _REMOVALS_TERM)
@@ -761,6 +778,10 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
         }
     )
     assert not _tested(_selects(ch_client, calls))
+    # Positive control: the prefix matches the keys, and the holder's list of it counts the
+    # memory.
+    fresh = prefixed(holding)
+    assert (_keys(fresh)["memory.list"], _total(fresh)) == ({_KEY}, 1)
 
     # Every namespace of the org: a flat `*` reader holds the removed namespace, never an
     # erased one, so the report counts the memory and leaves out the other namespace's.

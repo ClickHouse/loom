@@ -22,6 +22,7 @@ import json
 import re
 import uuid
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,6 +34,7 @@ from pydantic import ValidationError
 
 from server.auth import reach
 from server.auth.directory import ClassificationUnavailable
+from server.auth.jwt import AuthInfo
 from server.core import audit_label, label_scope, naming, tenant_pool
 from server.core.errors import BackendUnavailableError
 from server.core.field_classes import MASKED, Declaration
@@ -72,6 +74,7 @@ from server.memory.domain import context_layout
 from server.memory.domain import curator as codes
 from server.memory.domain import reminders as reminder_rules
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
 from server.memory.store import learnings, reads
 from server.memory.store import receipt_reads as receipt_store
@@ -648,9 +651,17 @@ def _store(
         return {_id(n): d for n, d in (served or []) if _id(n) in ids and d > 0}
 
     async def broad_readers(
-        org: str, ns: str, *, window_days: int, min_readers: int, min_days: int, limit: int
+        org: str,
+        ns: str,
+        *,
+        window_days: int,
+        min_readers: int,
+        min_days: int,
+        limit: int,
+        statuses: Sequence[str],
     ) -> list[dict[str, Any]]:
         assert (window_days, min_readers, min_days) == (7, 3, 3)
+        assert tuple(statuses) == SERVED_STATUSES
         if isinstance(broad, Exception):
             raise broad
         return [
@@ -685,7 +696,10 @@ def _store(
     async def harmed_ids(org: str, ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
         return [{"id": _id(n), "harm": harm} for n, harm in (harmed or [])][:limit]
 
-    async def failed_keys(org: str, ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
+    async def failed_keys(
+        org: str, ns: str, *, statuses: Sequence[str], limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        assert tuple(statuses) == ("active",)
         return [{"memory_key": key, "fails": n} for key, n in (failed or [])][:limit]
 
     async def statuses_by_ids(
@@ -798,7 +812,7 @@ def _store(
             raise kept
         return (kept or [])[:limit]
 
-    monkeypatch.setattr(curator_citing.decision_sources, "kept_edges", kept_edges)
+    monkeypatch.setattr(curator_citing.decision_lineage, "kept_edges", kept_edges)
 
     async def revisions_for(
         org: str,
@@ -1680,7 +1694,7 @@ _READS = (
     (store, "citing_rows"),
     (store, "cited_evidence"),
     (curator_citing, "head_states"),
-    (curator_citing.decision_sources, "kept_edges"),
+    (curator_citing.decision_lineage, "kept_edges"),
     (store, "usage_labelled"),
     (store, "used_since"),
     (curator_status, "statuses_by_ids"),
@@ -1800,7 +1814,7 @@ async def test_one_org_computes_one_curator_status_at_a_time_and_another_org_the
     computing: list[str] = []
     leave = asyncio.Event()
 
-    async def computed(input: CuratorStatusInput) -> str:
+    async def computed(input: CuratorStatusInput, *, served: object) -> str:
         computing.append(input.org)
         await leave.wait()
         return input.org
@@ -1956,6 +1970,7 @@ async def test_the_last_pass_is_the_rows_columns_and_its_metadata(
             "mode": "findings",
             "counts": {"flagged": 2},
             **NO_MODEL_WORK,
+            "counts_withheld": False,
         }
     _store(monkeypatch, mode="findings")
     assert (await _status(sections=["proposals"])).last_pass is None
@@ -1992,6 +2007,7 @@ async def test_an_unparseable_pass_row_still_answers(
         "mode": "",
         "counts": counts,
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
 
 
@@ -3926,7 +3942,7 @@ async def test_citations_do_not_cross_restored_copies(
 
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     monkeypatch.setattr(curator_citing, "head_states", heads)
-    monkeypatch.setattr(curator_citing.decision_sources, "kept_edges", kept)
+    monkeypatch.setattr(curator_citing.decision_lineage, "kept_edges", kept)
     findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
     assert not cut
     assert [(f.ref, f.at_key, f.version) for f in findings] == [
@@ -4411,6 +4427,8 @@ async def test_harm_reports_are_read_most_first_and_a_retracted_one_is_not_read(
 async def test_failed_keys_count_the_runs_whose_grade_is_fail_now() -> None:
     ch = LocalCH(
         ddl("agent_runs"),
+        ddl("memory"),
+        *[_fact(n, f"k{n}") for n in (1, 2, 3)],
         # A key a run names twice is relied on by one run.
         _run("r1", "fail", ["k1", "k2", "k1"]),
         _run("r2", "pass", ["k1"]),
@@ -4422,11 +4440,13 @@ async def test_failed_keys_count_the_runs_whose_grade_is_fail_now() -> None:
         _run("r6", "fail", ["k9"], ns="other"),
         _run("r7", "fail", ["k2", ""]),
     )
-    assert await store.failed_keys(ORG, NS, limit=10, ch=ch) == [
+    assert await store.failed_keys(ORG, NS, statuses=("active",), limit=10, ch=ch) == [
         {"memory_key": "k2", "fails": 2},
         {"memory_key": "k1", "fails": 1},
     ]
-    assert await store.failed_keys(ORG, NS, limit=1, ch=ch) == [{"memory_key": "k2", "fails": 2}]
+    assert await store.failed_keys(ORG, NS, statuses=("active",), limit=1, ch=ch) == [
+        {"memory_key": "k2", "fails": 2}
+    ]
 
 
 @needs_clickhouse
@@ -4548,6 +4568,8 @@ async def test_broad_readers_counts_readers_sessions_and_days_of_recall_reads(
     reads count, which sessions are distinct and which keys come back."""
     ch = LocalCH(
         ddl("read_receipts"),
+        ddl("memory"),
+        *[_fact(n, key) for n, key in enumerate(("wide", "narrow", "daily", "elsewhere"), 1)],
         # One reader under a user id and under the same name as a token subject, in
         # either case; a second reader in the session id the first one named; a third
         # that named no session.
@@ -4574,7 +4596,7 @@ async def test_broad_readers_counts_readers_sessions_and_days_of_recall_reads(
 
     async def broad(limit: int) -> list[tuple[str, int, int, int]]:
         rows = await receipt_reads.broad_readers(
-            ORG, NS, window_days=7, min_readers=3, min_days=3, limit=limit
+            ORG, NS, window_days=7, min_readers=3, min_days=3, limit=limit, statuses=("active",)
         )
         return [
             (r["item_key"], int(r["readers"]), int(r["sessions"]), int(r["days"])) for r in rows
@@ -4875,6 +4897,7 @@ async def test_the_state_is_read_from_the_registry_row_and_the_newest_pass(
         "mode": "findings",
         "counts": {"flagged": 2},
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     # The other namespace: off, with its own pass as the last one.
     other = await curator_status.handle_curator_status(
@@ -5752,6 +5775,7 @@ async def test_the_status_reports_the_newest_request_and_its_state(
         "usd": 0.004,
         "model": "over_cap",
         "model_title": "The curator's share of the namespace's daily cost cap is spent",
+        "counts_withheld": False,
     }
     # An open row answers its count and nothing of the model.
     said = await _served_request(monkeypatch, _request(10), mode="assist")
@@ -6191,7 +6215,15 @@ async def test_the_lookback_is_read_once_a_call(monkeypatch: pytest.MonkeyPatch)
 
     async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
         # Proposal 1 still waits, on the content the model read.
-        return [{"id": _id(1), "memory_key": "k1", "version": 1, "content_sha256": _sha(1)}]
+        return [
+            {
+                "id": _id(1),
+                "memory_key": "k1",
+                "version": 1,
+                "content_sha256": _sha(1),
+                "namespace": NS,
+            }
+        ]
 
     monkeypatch.setattr(run, "pass_rows", passes)
     monkeypatch.setattr(run, "request_rows", requests)
@@ -6742,6 +6774,355 @@ async def test_a_credit_counts_only_on_a_row_the_caller_is_served(
     harmed = await store.harmed(ORG, NS, limit=50, ch=ch)
     assert [(r["id"], int(r["harm"])) for r in harmed] == ([(_id(1), 3)] if counted else [])
     assert await store.usage_labelled(ORG, NS, ch=ch) is counted
+
+
+# What a failed run, the served-read log and the read record name under the namespace's
+# name: key `k` and the id of fact 1, relied on by a failed run, served on three days and
+# read by three readers. The rows of fact 1: the namespace's own, only a person's kept
+# version in the shadow, as after a labelled rewrite moved it, one that carries a removal,
+# one deleted, one quarantined after negative outcomes (`rejected`), and none.
+_NAMED = (
+    _run("r1", "fail", ["k"]),
+    *[_served_on(1, day) for day in range(3)],
+    *[_receipt("k", who) for who in ("ann", "bob", "cat")],
+)
+_HOLDERS = {
+    "own": (_fact(1, "k"),),
+    "moved": (_fact(1, "k", ns=_SHADOW, label=_READ_SET),),
+    "removed": (_fact(1, "k", removed=[_REMOVAL]),),
+    "deleted": (_fact(1, "k", deleted=True),),
+    "rejected": (_fact(1, "k", "rejected"),),
+    "rowless": (),
+}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("rows", "scope", "counted"),
+    [
+        ("own", _OTHER_SET, True),
+        ("own", None, True),
+        ("moved", _READS_SET, True),
+        ("moved", _OTHER_SET, False),
+        ("moved", None, False),
+        ("removed", _READS_SET, True),
+        ("removed", _HIDES_REMOVAL, False),
+        ("removed", _UNREAD, False),
+        ("deleted", _READS_SET, False),
+        ("rejected", _READS_SET, False),
+        ("rowless", _READS_SET, False),
+    ],
+    ids=[
+        "the namespace's own row",
+        "the namespace's own row, no caller",
+        "kept version, admits the set",
+        "kept version, another set",
+        "kept version, no caller",
+        "removal, held",
+        "removal, unheld",
+        "removal, labels unread",
+        "deleted",
+        "rejected",
+        "no row",
+    ],
+)
+async def test_a_capped_read_counts_only_what_a_row_the_caller_is_served_holds(
+    monkeypatch: pytest.MonkeyPatch, rows: str, scope: LabelScope | None, counted: bool
+) -> None:
+    """Over the statements: fails when the failed-run keys or the breadth read, asked for
+    as many keys as they find, or the day rule, returns a key or an id that no live row the
+    caller is served, with a listed status, holds. Each section tells `too_large` or
+    `breadth_unread` by whether the read returns its limit, so one the caller is not served
+    would move that answer. Below their limit the failed-run keys and the breadth read
+    return every key they find: the rows under the keys are read under the caller's scope.
+    The day rule counts the days recorded under the namespace's name for its own rows
+    alone, so a kept version in the shadow, whose days are recorded under the shadow's
+    name, adds none."""
+    _scoped(monkeypatch, scope)
+    ch = LocalCH(
+        *MEMORY,
+        ddl("agent_runs"),
+        ddl("memory_served_daily"),
+        ddl("read_receipts"),
+        *_HOLDERS[rows],
+        *_NAMED,
+    )
+    monkeypatch.setattr(receipt_store, "_default_client", lambda: ch)
+    for limit in (1, 10):
+        found = counted or limit > 1
+        failed = await store.failed_keys(ORG, NS, statuses=("active",), limit=limit, ch=ch)
+        assert failed == ([{"memory_key": "k", "fails": 1}] if found else []), limit
+        broad = await receipt_reads.broad_readers(
+            ORG, NS, window_days=7, min_readers=3, min_days=3, limit=limit, statuses=("active",)
+        )
+        assert [r["item_key"] for r in broad] == (["k"] if found else []), limit
+    served = await store.served_days(
+        ORG, NS, window_days=7, min_days=3, statuses=("active",), limit=10, ch=ch
+    )
+    days = [(_id(1), 3)] if counted and rows != "moved" else []
+    assert [(r["id"], int(r["days"])) for r in served] == days
+
+
+def _past_the_cap(cap: str) -> LocalCH:
+    """Facts 1 and 2 at keys `k1` and `k2`, named under the namespace's name by what reaches
+    the `cap`: a failed run, three days of the served-read log or three readers in the read
+    record. Fact 1 is the namespace's own, and fact 2 is only held by a person's kept
+    version in the shadow under `_READ_SET`."""
+    named = {
+        "failed keys": [_run("r1", "fail", ["k1", "k2"])],
+        "served days": [_served_on(n, day) for n in (1, 2) for day in range(3)],
+        "breadth": [_receipt(f"k{n}", who) for n in (1, 2) for who in ("ann", "bob", "cat")],
+    }[cap]
+    return LocalCH(
+        *MEMORY,
+        *USAGE,
+        ddl("agent_runs"),
+        ddl("namespaces"),
+        ddl("memory_served_daily"),
+        ddl("read_receipts"),
+        _fact(1, "k1"),
+        _fact(2, "k2", ns=_SHADOW, label=_READ_SET),
+        *named,
+    )
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("cap", ["failed keys", "served days", "breadth"])
+@pytest.mark.parametrize(
+    ("scope", "past"),
+    [(_OTHER_SET, False), (_READS_SET, True), (None, False)],
+    ids=["kept version hidden", "kept version served", "no caller"],
+)
+async def test_a_scan_cap_counts_only_what_the_caller_is_served(
+    monkeypatch: pytest.MonkeyPatch, cap: str, scope: LabelScope | None, past: bool
+) -> None:
+    """Over the statements and the handler under the same scope, with a scan cap of one
+    fact: fails when a key or an id that only a kept version the caller is not served holds
+    counts toward the cap of the failed-run keys (`flagged` turns `too_large`), of the day
+    rule (`pin` turns `too_large`) or of the breadth read (`pin` turns `breadth_unread`)
+    for that caller alone. With no caller, the scope a pass reads under, no kept version is
+    read. The day rule counts only the namespace's own rows, whose days are recorded under
+    its name, so a kept version takes no place under its cap whoever reads it."""
+    monkeypatch.setattr(store, "SCAN_CAP", 1)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _scoped(monkeypatch, scope)
+    past = past and cap != "served days"
+    ch = _past_the_cap(cap)
+    _over_the_tables(monkeypatch, ch)
+    monkeypatch.setattr(receipt_store, "_default_client", lambda: ch)
+    if cap == "failed keys":
+        flagged = (await _status(sections=["flagged"])).flagged
+        assert flagged is not None
+        assert flagged.unavailable == (codes.TOO_LARGE if past else "")
+        listed = [] if past else [("graded_fails", _id(1))]
+        assert [(i.code, i.memory_id) for i in flagged.items] == listed
+        return
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None
+    partial = pin.partial.code if pin.partial is not None else ""
+    assert (pin.unavailable, partial) == (
+        codes.TOO_LARGE if past and cap == "served days" else "",
+        codes.BREADTH_UNREAD if past and cap == "breadth" else "",
+    )
+    assert [(i.code, i.memory_id) for i in pin.items] == (
+        [] if past else [("served_often", _id(1))]
+    )
+
+
+# ---------------------------------------------------------------- the worker's records
+
+# A scope that reads a set of the shadow and not the other set the loader found there, and
+# one that reads every set the loader found.
+_MISSES_SET = LabelScope(
+    targets=(NS,),
+    shadows={_SHADOW: (_READ_SET,)},
+    loaded={_SHADOW: frozenset({_READ_SET, _READ_SET + 1})},
+)
+_READS_EVERY_SET = LabelScope(
+    targets=(NS,), shadows={_SHADOW: (_READ_SET,)}, loaded={_SHADOW: frozenset({_READ_SET})}
+)
+
+
+def _worked(hidden: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The newest pass row and the newest request row of a namespace in assist mode,
+    with `hidden` one more pending proposal, one the caller may not be served. The worker
+    has no caller and reads every row of the namespace: a pass counts that proposal, asks
+    the model about it, pays for the call and runs longer, and a request that names it
+    counts it among those asked about."""
+    n = 1 + int(hidden)
+    metadata = {
+        "mode": "assist",
+        "outcome": "time_bound" if hidden else "ok",
+        "counts": {"proposals": n},
+        "unavailable": {},
+        "maintenance": {"preview": 1, "matched": n},
+        "prompt_version": 1,
+        "model": "ok" if hidden else "not_called",
+        "llm_calls": n - 1,
+        "spend_usd": 0.002 * (n - 1),
+        "opinions": [],
+        "unanswered": [],
+        "questions": {"counts": {"draftable": n}},
+        "corrections": {"counts": {codes.CORRECTION_NOT_NEEDED: n}},
+    }
+    newest = _pass(60, metadata=json.dumps(metadata)) | {"duration_ms": 1500 + 15_000 * (n - 1)}
+    closed = _closed("done", n, asked=n, model="over_cap" if hidden else "ok")
+    return newest, _request(900, "completed", json.dumps(closed))
+
+
+async def _with_work(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> CuratorStatusOutput:
+    newest, request = _worked(hidden)
+    _store(monkeypatch, mode="assist", newest=newest, request=request)
+    return await _status(sections=["opinions"])
+
+
+def _labels_possible(monkeypatch: pytest.MonkeyPatch, labelled: bool) -> None:
+    """`label_scope.may_hold_labelled_rows` answers `labelled` for the org."""
+
+    async def possible(org: str) -> bool:
+        assert org == ORG
+        return labelled
+
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+
+
+# The caller of the tests below, a namespace admin, as the op requires.
+_ADMIN = principal("admin", org=ORG, namespaces=(NS,))
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [_HIDES_REMOVAL, _UNREAD, _MISSES_SET],
+    ids=["removal unheld", "label state unread", "a shadow set unread"],
+)
+async def test_the_workers_figures_are_withheld_where_labels_may_hide_a_row(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    """Two worlds, with and without a proposal the caller is not served: fails when the
+    last pass or the newest request tells the caller what the worker counted, asked
+    about, called a model for, spent, how long it ran or how it ended. The worker reads
+    every row of the namespace, so each of those differs between the two worlds, and a
+    caller whose label scope may hide a row reads the same answer in both: the row's
+    id, start, status and mode, the request's id, filing time and state, and
+    `counts_withheld`. A label state that cannot be read hides every row that carries a
+    removal, so it withholds too. The org may hold no labelled row, so the scope alone
+    withholds the request's figures."""
+    _scoped(monkeypatch, scope)
+    _labels_possible(monkeypatch, labelled=False)
+    with acting_as(_ADMIN):
+        with_hidden = await _with_work(monkeypatch, hidden=True)
+        without = await _with_work(monkeypatch, hidden=False)
+    assert with_hidden.model_dump() == without.model_dump()
+    assert with_hidden.last_pass is not None
+    assert with_hidden.last_pass.model_dump() == {
+        "run_id": pass_run_id(NOW - 60),
+        "started_at": _iso(NOW - 60),
+        "status": "completed",
+        "outcome": "",
+        "duration_ms": 0,
+        "mode": "assist",
+        "counts": {},
+        "model": "",
+        "llm_calls": 0,
+        "spend_usd": 0.0,
+        "questions": [],
+        "corrections": [],
+        "counts_withheld": True,
+    }
+    assert with_hidden.opinions is not None and with_hidden.opinions.request is not None
+    assert with_hidden.opinions.request.model_dump() == {
+        "request_id": request_run_id(NOW - 900),
+        "state": "done",
+        "filed_at": _iso(NOW - 900),
+        "asked": 0,
+        "answered": 0,
+        "calls": 0,
+        "usd": None,
+        "model": "",
+        "model_title": "",
+        "counts_withheld": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("scope", "caller"),
+    [(_READS_EVERY_SET, _ADMIN), (None, None)],
+    ids=["reads every set", "no caller"],
+)
+async def test_a_caller_whose_labels_hide_no_row_reads_the_workers_figures(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, caller: AuthInfo | None
+) -> None:
+    """Fails when the figures are withheld from a caller whose label scope keeps every row
+    of the namespace and of its shadow, in an org that may hold no labelled row, or from a
+    request with no caller: each reads what the worker recorded."""
+    _scoped(monkeypatch, scope)
+    _labels_possible(monkeypatch, labelled=False)
+    with acting_as(caller):
+        out = await _with_work(monkeypatch, hidden=True)
+    assert out.last_pass is not None and out.last_pass.model_dump() == {
+        "maintenance": {"preview": 1, "matched": 2},
+        "run_id": pass_run_id(NOW - 60),
+        "started_at": _iso(NOW - 60),
+        "status": "completed",
+        "outcome": "time_bound",
+        "duration_ms": 16_500,
+        "mode": "assist",
+        "counts": {"proposals": 2},
+        "model": "ok",
+        "llm_calls": 1,
+        "spend_usd": 0.002,
+        "questions": [
+            {"code": "draftable", "title": codes.QUESTION_TITLES["draftable"], "count": 2}
+        ],
+        "corrections": [
+            {
+                "code": codes.CORRECTION_NOT_NEEDED,
+                "title": codes.CORRECTION_TITLES[codes.CORRECTION_NOT_NEEDED],
+                "count": 2,
+            }
+        ],
+        "counts_withheld": False,
+    }
+    assert out.opinions is not None and out.opinions.request is not None
+    assert out.opinions.request.model_dump() == {
+        "request_id": request_run_id(NOW - 900),
+        "state": "done",
+        "filed_at": _iso(NOW - 900),
+        "asked": 2,
+        "answered": 2,
+        "calls": 2,
+        "usd": 0.004,
+        "model": "over_cap",
+        "model_title": codes.REQUEST_MODEL_TITLES["over_cap"],
+        "counts_withheld": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("caller", "labelled", "request_served"),
+    [(True, False, True), (True, True, False), (False, True, True)],
+    ids=["a caller, no labelled row", "a caller, labelled rows possible", "no caller"],
+)
+async def test_a_requests_figures_need_an_org_that_may_hold_no_labelled_row(
+    monkeypatch: pytest.MonkeyPatch, caller: bool, labelled: bool, request_served: bool
+) -> None:
+    """Fails when a request's figures go to a caller whose scope keeps every row it
+    loaded, in an org that may hold a labelled row. The request's `asked` can count a
+    proposal of the shadow under a set removed since the request was filed, which the
+    scope no longer loads, so the loaded sets cannot vouch for the count, and the row
+    names no proposal to judge again. The pass's figures stay served, and a request with
+    no caller is served both."""
+    _scoped(monkeypatch, _READS_EVERY_SET)
+    _labels_possible(monkeypatch, labelled)
+    with acting_as(_ADMIN if caller else None):
+        out = await _with_work(monkeypatch, hidden=True)
+    assert out.last_pass is not None and not out.last_pass.counts_withheld
+    assert (out.last_pass.counts, out.last_pass.llm_calls) == ({"proposals": 2}, 1)
+    assert out.opinions is not None and out.opinions.request is not None
+    request = out.opinions.request
+    assert request.counts_withheld is not request_served
+    figures = (request.asked, request.answered, request.calls, request.usd, request.model)
+    assert figures == ((2, 2, 2, 0.004, "over_cap") if request_served else (0, 0, 0, None, ""))
 
 
 # ---------------------------------------------------------------- the drafts decided
