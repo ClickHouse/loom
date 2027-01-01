@@ -38085,7 +38085,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       A rollback needs no step. `tests/unit/test_inspect_served_findings.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-||||||| 0128d53f0ba
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

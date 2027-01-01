@@ -181,8 +181,12 @@ async def not_withheld(
     them, for a caller that judges what the scope serves there."""
     out: set[Address] = set()
     for ns, uris in by_namespace(targets).items():
-        scope = await documents.judged_scope(org, ns) if scoped else None
-        out |= {(ns, uri) for uri in await copy_freshness.served(org, ns, uris, scope=scope)}
+        if scoped:
+            scope = await documents.judged_scope(org, ns)
+            kept = await copy_freshness.served(org, ns, uris, scope=scope)
+        else:
+            kept = await copy_freshness.served(org, ns, uris)
+        out |= {(ns, uri) for uri in kept}
     return out
 
 
