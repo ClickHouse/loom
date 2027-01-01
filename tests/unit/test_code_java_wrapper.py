@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from typing import Any, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from server.code.app.search.definitions import _SYMBOLS_PER_NAME, _definition_leg
 from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
 from server.code.app.search.related_methods import place_related
 from server.code.app.search.serve import _serve_page
@@ -332,7 +333,17 @@ def test_a_no_argument_override_can_also_be_selected() -> None:
 
 
 @pytest.mark.parametrize("prefix", ["", "I have a `Library source`. ", "I use a Library. "])
-@pytest.mark.parametrize("suffix", [" {", "\n {", "\n throws IOException {", "\n ) {"])
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        " {",
+        "\n {",
+        "\n throws IOException {",
+        "\n ) {",
+        "Option... flags) {",
+        "Option\n ... flags) {",
+    ],
+)
 async def test_another_factory_can_appear_only_in_a_class_outline(prefix: str, suffix: str) -> None:
     rows = _rows()
     signature = "buffered(" if ")" in suffix else "buffered()"
@@ -378,9 +389,55 @@ async def test_a_named_class_can_hide_a_factory_signature(setup: str, signature:
     assert not state.body_group
 
 
+@pytest.mark.parametrize("collision", ["none", "other", "limit", "missing"])
+async def test_only_a_unique_lookup_can_clear_an_opaque_outline(collision: str) -> None:
+    rows, st = _rows(), _state(1, 2)
+    rows[1].body = "class InputKey {\n @Deprecated\n # … body elided …\n}\n"
+    assert not select_java_wrapper(rows, _QUERY, [])
+    method = dict(
+        name="buffered", qualified_name=rows[7].symbol, path=rows[7].path, kind="function"
+    )
+    other = dict(method, qualified_name="pkg.InputKey::InputKey.buffered", path=rows[1].path)
+    if collision == "other":
+        names = [method, other]
+    elif collision == "limit":
+        names = [method, *[dict(other, path=f"other{i}.py") for i in range(_SYMBOLS_PER_NAME - 1)]]
+    else:
+        names = [] if collision == "missing" else [method]
+    repo = AsyncMock()
+    repo.symbols_named.return_value = names
+    repo.definition_chunks.return_value = []
+    await _definition_leg(
+        repo,
+        "o",
+        "n",
+        "m",
+        query=_QUERY,
+        long_report=False,
+        run=True,
+        work={},
+        path_prefix="",
+        scope=None,
+        java_methods=st.java_methods,
+    )
+    repo.symbols_named.assert_awaited_once()
+    order = await place_related(st, rows, _QUERY, [])
+    if collision == "none":
+        assert [u.unit_id for u in order[3:5]] == ["7", "5"]
+        assert not select_java_wrapper(
+            rows, "My source is an InputKey. " + _QUERY, [], st.java_methods
+        )
+        rows[1].body = "class InputKey {\n public Cache buffered(Option... flags) {\n}\n"
+        assert not select_java_wrapper(rows, _QUERY, [], st.java_methods)
+    else:
+        assert order is rows
+
+
 def test_an_invocation_in_a_class_outline_is_not_a_factory_declaration() -> None:
     rows = _rows()
     rows[0].body = "class Library {\n  Source value = make().buffered();\n}\n"
+    assert select_java_wrapper(rows, _QUERY, []) == (7, 5)
+    rows[0].body = "@interface Library {\n  boolean buffered() default true;\n}\n"
     assert select_java_wrapper(rows, _QUERY, []) == (7, 5)
 
 

@@ -53,6 +53,7 @@ def _assignment_types(before: str, wrapper: str, source: str) -> set[str] | None
     names = set(
         re.findall(rf"\b([A-Z]\w*)(?:<[\w, ]+>)? (?:{wrapper}|{source}) *(?=[;.,])", before)
     )
+    names.update(re.findall(rf"\b{source} (?:is (?:an? )?|has type |of type )([A-Z]\w*)\b", before))
     if not clause or re.fullmatch(r"(?:I|we) (?:set|assign|have)|(?:final )?var", clause, re.I):
         return names
     declared = re.fullmatch(r"(?:final )?([A-Z]\w*)(?:<[\w, ]+>)?", clause)
@@ -274,15 +275,17 @@ def _competing_factory(unit: CodeUnit, factory: str, named: set[str]) -> bool:
     source = _INERT.sub(" ", unit.body)
     if mentioned and (unit.elided or not _signatures(unit.body)):
         return True
-    # The next line can contain the brace, throws clause or the rest
-    # of the parameter list. Ignore calls through a different object.
-    return bool(
-        re.search(rf"(?<![\w$.]){re.escape(factory)}\s*\(\s*(?:#|\)\s*(?:throws\b|[{{;#]))", source)
-    )
+    # Even a nonempty parameter list can accept no arguments through
+    # varargs. An outline can cut the declaration before the ellipsis.
+    # An annotation element with a default is not a factory.
+    return bool(re.search(rf"(?<![\w$.]){re.escape(factory)}\s*\((?!\s*\)\s*default\b)", source))
 
 
 def select_java_wrapper(
-    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    indexed: dict[str, tuple[str, str] | None] | None = None,
 ) -> tuple[int, ...]:
     """Choose two bodies only when the receiver and returned type agree."""
     if not ranked or len(ranked) + len(duplicates) > 3 * _POOL or not (calls := _calls(query)):
@@ -318,7 +321,13 @@ def select_java_wrapper(
     matches: dict[str, int] = {}
     declarations: list[CodeUnit] = []
     setup = query.partition("=")[0].replace("`", "")
+    # A live symbol can identify the method hidden by an annotation.
+    # A visible competing signature still wins over an index match.
     named = set(re.findall(r"\b[A-Z]\w*\b", setup))
+    if indexed and factory in indexed:
+        if indexed[factory] != (path, found.symbol):
+            return ()
+        named.clear()
     for i, u in enumerate(rows):
         if u.namespace:
             return ()

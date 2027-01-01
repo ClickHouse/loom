@@ -202,7 +202,7 @@ async def place_related(
         selected = select_java_members(ranked, query, duplicates)
         if selected:
             return _place(st, ranked, query, duplicates, selected, fixed=3)
-        if wrapper := select_java_wrapper(ranked, query, duplicates):
+        if wrapper := select_java_wrapper(ranked, query, duplicates, st.java_methods):
             return _place(
                 st,
                 ranked,
