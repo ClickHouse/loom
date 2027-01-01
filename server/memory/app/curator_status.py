@@ -1287,8 +1287,8 @@ def _shown(
 def _findings(
     org: str, ns: str, section: _Section | None, revisions: Mapping[Any, dict[str, Any]]
 ) -> CuratorFindings | None:
-    """A section's findings (`_shown`), each with its key and the write that applies it;
-    None for a section that was not asked for."""
+    """A section's findings (`_shown`), each with its key and the write that applies it,
+    where there is one; None for a section that was not asked for."""
     if section is None:
         return None
     items = [

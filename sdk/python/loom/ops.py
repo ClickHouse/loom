@@ -20318,7 +20318,7 @@ class CuratorFlagged(TypedDict, total=False):
 
 
 class CuratorFinding(TypedDict, total=False):
-    "One fact that needs a second look, and the write that applies the finding."
+    "One fact that needs a second look, with the write that applies it, if any."
 
     memory_id: Required[str]
     memory_key: Required[str]

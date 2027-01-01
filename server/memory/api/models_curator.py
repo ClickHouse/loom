@@ -2,7 +2,8 @@
 queue's counts, the accepted facts that were reported harmful or failed graded runs, the
 facts whose linked code or source document changed, the startup budget the guide and the
 pinned facts spend, and the facts to pin or unpin, each finding with the write that
-applies it; whether the curator's scheduled pass runs in the namespace, with its newest
+applies it, where there is one; whether the curator's scheduled pass runs in the
+namespace, with its newest
 pass, how many repeated questions that pass gave each code and what the curator still
 needs there; the opinions a pass in `assist` mode stored
 on the pending proposals; the namespace's daily cost cap with the curator's share of
@@ -36,7 +37,9 @@ class CuratorStatusInput(PerItemInput, AudienceInput):
     whose cited document the request's label condition keeps, with the question it
     answers and the passage it quotes.
     Read-only, for a namespace admin: nothing is changed, no model is called, and
-    each finding names the write that applies it for a person to run."""
+    each finding names the write that applies it for a person to run, where there is
+    one. A `dangling_link` finding has none: its `apply` is null even when the fact
+    has a content hash."""
 
     org: str
     namespace: str
@@ -155,7 +158,7 @@ class CuratorCorrectionLink(BaseModel):
 
 
 class CuratorFinding(BaseModel):
-    """One fact that needs a second look, and the write that applies the finding."""
+    """One fact that needs a second look, with the write that applies it, if any."""
 
     # The fact's stable id, the one `memory.update_by_id` is addressed by.
     memory_id: str
@@ -198,12 +201,14 @@ class CuratorFinding(BaseModel):
     # namespace; for `dangling_link`, `memory:` and the key of the first deleted or
     # expired memory its links name.
     ref: Annotated[str, CONTENT] = ""
-    # The write that applies the finding. For a flagged or stale fact and for a pin
-    # candidate it carries the content hash memory.get serves for the fact, and leaves
-    # the value to the person. Null for such a fact whose hash a report does not cite: a
-    # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
-    # carries no hash and is complete; it is null when another copy a write could reach
-    # holds the pin's id, such as a person's kept version beside the shared row.
+    # The write that applies the finding. Null for a `dangling_link` finding, even when
+    # its fact has a content hash: no one write fixes it. For a flagged or other stale
+    # fact and for a pin candidate it carries the content hash memory.get serves for the
+    # fact, and leaves the value to the person. Null for such a fact whose hash a report
+    # does not cite: a high-sensitivity fact, or a value over
+    # `namespace_report_hash_max_bytes`. An unpin carries no hash and is complete; it is
+    # null when another copy a write could reach holds the pin's id, such as a person's
+    # kept version beside the shared row.
     apply: TuneApply | None = None
     # For `problem_reported`, the correction that changed last among those that name
     # the report in `ref`, whoever opened it. Null when no correction names the report,

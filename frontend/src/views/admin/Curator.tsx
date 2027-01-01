@@ -82,7 +82,8 @@ const CITING_RULE =
 
 /** Why the "Out of date" card shows no fact for a link to a deleted memory, by the server's code. */
 const LINKS_UNAVAILABLE: Record<string, string> = {
-  too_large: "More facts link to a deleted or expired memory than this list reads, so they are not shown.",
+  too_large:
+    "This namespace has more such links, or more facts with them, than this list reads, so facts linked to a deleted or expired memory are not shown.",
   unavailable: "The links between memories could not be read, so facts linked to a deleted one are not shown.",
 };
 /** A code this build has no words for still says those facts are not shown. */
