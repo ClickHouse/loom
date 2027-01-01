@@ -11,13 +11,13 @@ python3 -m examples.software_factory plan --pilot-task pallets__flask-4230
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --pilot-task pallets__flask-4230 --max-spend-usd 30 --output ./factory-pilot
 ```
 
-Harbor runs its built-in Claude Code agent in a normal checkout. Claude follows
-shared project instructions and chooses its tool calls, edits, test commands and
-stopping point, unless a per-attempt budget cap ends the session first. The
-evaluator supplies the original issue, a shared submission note, and the
-environment, then grades the submitted implementation in a separate container. It
-adds no coding loop, custom source tools or completion review. The Loom arms run
-Loom's Claude Code plugin as a user installs it, hooks and skills included.
+Harbor runs Claude Code in a normal checkout. Claude follows shared project
+instructions and chooses its tool calls, edits, test commands and stopping point,
+unless a per-attempt budget cap ends the session first. The evaluator supplies the
+original issue, a shared submission note, and the environment, then grades the
+submitted implementation in a separate container. It adds no coding loop, custom
+source tools or completion review. The Loom arms run Loom's Claude Code plugin as a
+user installs it, hooks and skills included.
 
 The comparison has five arms:
 
@@ -48,15 +48,14 @@ tests and linked history. Claude chooses its tools. The baseline uses the
 common image and local tools. The protocol freezes the instruction text and
 hash. Published runs retain the guidance from their serving revision.
 
-Every arm runs one solver: the factory's subclass of Harbor's Claude Code agent,
-which loads the plugin with `--plugin-dir` when the attempt's task env holds its
-settings. A Loom
-attempt's settings name the server, the attempt's token, its org and, for a memory
-arm, its memory namespace; the baseline's task holds none. The plugin's hooks add
-Loom context when the session starts and with the prompt, and its session-end hook
-writes to the attempt's memory namespace. Reports record startup connection state,
-advertised Loom tools, the plugin, its Loom skills and its startup context
-separately from selected calls.
+Every arm runs one solver: the factory's subclass of Harbor's Claude Code agent, which
+loads the plugin with `--plugin-dir` when the attempt's task env holds its settings. A
+Loom attempt's settings name the server, the attempt's token, its org and, for a
+memory arm, its memory namespace; the baseline's task holds none. The plugin runs at
+its defaults, as a user runs it, except that session memory is off ([what the hooks
+do](../../docs/features/integrations/claude-code.md#what-the-hooks-do)). Reports
+record startup connection state, advertised Loom tools, the plugin, its Loom skills
+and its startup context separately from selected calls.
 
 Setup checks, with a separate credential that has the same grants, that the plugin
 finds the attempt's code scope and that its MCP endpoint returns source from the

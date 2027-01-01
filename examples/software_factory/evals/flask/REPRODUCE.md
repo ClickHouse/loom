@@ -55,17 +55,17 @@ qualified with [qualify.py](qualify.py): each one's visible tests pass at the ba
 its failing tests fail there, and the reference patch makes every selected test pass
 ([historical-candidates.json](historical-candidates.json)).
 
-[Historical cases](memory/historical_cases.json) pair those exact issues with
-[the historical corpus](memory/historical_memories.json). Every note names its
-public sources; source hashes and chronology are checked before ingestion.
-Only history-seeded arms receive the 30 seeded facts. Neither the issue nor the
-source or test contract changes between arms. The study contains no authored
-replacement issues. Native links are checked at the task's actual indexed base.
-Every Loom arm exposes the same native coding tool roster. The two memory
-arms write their dated notes into private namespaces after indexing the task
-base. Setup reads all 30 notes back and requires fresh anchors on the 14
-code-linked notes. The source receipt binds both index tiers and all note
-anchors to the pre-fix commit in the solver checkout.
+[Historical cases](memory/historical_cases.json) pair those exact issues with [the
+historical corpus](memory/historical_memories.json). Every note names its public
+sources; source hashes and chronology are checked before ingestion. Only
+history-seeded arms receive the 30 seeded facts. Neither the issue nor the source or
+test contract changes between arms. The study contains no authored replacement issues.
+Native links are checked at the task's actual indexed base. Code-only arms list the
+plugin's code tools; memory arms list its code and memory tools. The two memory arms
+write their dated notes into private namespaces after indexing the task base. Setup
+reads all 30 notes back and requires fresh anchors on the 14 code-linked notes. The
+source receipt binds both index tiers and all note anchors to the pre-fix commit in
+the solver checkout.
 
 The indexed text roots are `src/flask`, `tests` and `docs`, for every Loom arm.
 They contain only the original Git revision; evaluator patches are absent.
@@ -92,15 +92,15 @@ the first edit, shell or delegated tool request in the main session. This
 records event order and treats shell reads as possible edits. A pilot describes
 one issue without an uncertainty bound.
 
-Harbor runs its built-in `claude-code` agent, pinned by
-[agent.json](../../harbor/agent.json), through one solver for every arm that loads
-the Loom plugin when the attempt's task env holds its settings. Every arm receives
-the original public issue and the same submission note in an ordinary shallow
-checkout at its buggy base. The note scopes changes to the implementation and its
-tests. Claude chooses its reads, edits, commands, retrieval, subagents and
-stopping point, unless a per-attempt budget cap ends the session first. There is no
-factory coding loop, forced Loom call or final review turn. In the Loom arms the
-plugin's hooks add Loom context as they do for a user.
+Every arm runs one solver, the factory's subclass of Harbor's `claude-code` agent,
+pinned by [agent.json](../../harbor/agent.json); it loads the Loom plugin when the
+attempt's task env holds its settings. Every arm receives the original public issue
+and the same submission note in an ordinary shallow checkout at its buggy base. The
+note scopes changes to the implementation and its tests. Claude chooses its reads,
+edits, commands, retrieval, subagents and stopping point, unless a per-attempt budget
+cap ends the session first. There is no factory coding loop, forced Loom call or final
+review turn. In the Loom arms the plugin runs at its defaults, as it does for a user,
+except that session memory is off.
 
 All four Loom arms receive the same [retrieval guidance](../../harbor/project-guidance.md)
 in `/workspace/CLAUDE.md`. It routes unchanged indexed source and linked history

@@ -64,40 +64,46 @@ def plugin_env(protocol: dict, slot: dict) -> dict[str, str]:
     """The Loom plugin's settings for a corrections attempt. The plugin brings its own
     MCP entry, so the task declares none. No LOOM_SESSION_END_WAIT: Claude Code cuts a
     waiting SessionEnd hook off, and the detached sender is what the drain waits for."""
-    binding = binding_for(protocol, slot)
     if not slot["plugin"]:
         return {}
-    env = {
-        "LOOM_BASE_URL": protocol["loom_url"],
-        "LOOM_API_KEY": "${" + token_variable(slot["order"]) + "}",
-        "LOOM_ORG": binding["org"],
-        "LOOM_NAMESPACE": binding["memory_namespace"],
-    }
+    env = loom_env(protocol, slot)
     if not slot["session_memory"]:
         env["LOOM_SESSION_MEMORY"] = "off"
     return env
 
 
-def attempt_env(protocol: dict, slot: dict) -> dict[str, str]:
-    """A factory attempt's task env: the plugin's settings for a Loom arm, none for the
-    baseline. The token stays a reference that the solver resolves from the controller's
-    environment (`load_credentials`); the code-only arm has no memory namespace, and its
-    endpoint serves the code plane alone."""
-    if slot["mode"] == "baseline":
-        return {}
+def loom_env(protocol: dict, slot: dict) -> dict[str, str]:
+    """The plugin's server, token, org and memory namespace for a Loom attempt of either
+    study. The token stays a reference that the solver resolves from the controller's
+    environment (`load_credentials`)."""
     binding = binding_for(protocol, slot)
-    endpoint = plugin_endpoint(protocol["loom_url"], plugin_mode(slot))
-    settings = {"pluginConfigs": {PLUGIN_NAME: {"options": {"server_url": endpoint}}}}
     env = {
         "LOOM_BASE_URL": protocol["loom_url"],
         "LOOM_API_KEY": "${" + token_variable(slot["order"]) + "}",
         "LOOM_ORG": binding["org"],
-        "LOOM_AUTO_SIGNUP": "off",
-        PLUGIN_SETTINGS: json.dumps(settings, separators=(",", ":")),
     }
     if binding.get("memory_namespace") is not None:
         env["LOOM_NAMESPACE"] = binding["memory_namespace"]
     return env
+
+
+def attempt_env(protocol: dict, slot: dict) -> dict[str, str]:
+    """A factory attempt's task env: the plugin's settings for a Loom arm, none for the
+    baseline. The code-only arm has no memory namespace, and its endpoint serves the code
+    plane alone. Session memory is off: an attempt's namespace is its own and no later
+    session reads it, so what the plugin learns from the session would change no result,
+    and the server's extraction of it is billed under no attempt's token. The corrections
+    study measures session memory."""
+    if slot["mode"] == "baseline":
+        return {}
+    endpoint = plugin_endpoint(protocol["loom_url"], plugin_mode(slot))
+    settings = {"pluginConfigs": {PLUGIN_NAME: {"options": {"server_url": endpoint}}}}
+    return {
+        **loom_env(protocol, slot),
+        "LOOM_AUTO_SIGNUP": "off",
+        "LOOM_SESSION_MEMORY": "off",
+        PLUGIN_SETTINGS: json.dumps(settings, separators=(",", ":")),
+    }
 
 
 def env_settings(protocol: dict, slot: dict) -> str:

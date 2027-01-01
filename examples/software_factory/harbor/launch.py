@@ -211,7 +211,8 @@ def plan(
             "memory_namespaces": memory_attempts,
             "seeded_memory_attempts": seeded_attempts,
             "memory_disabled_primary_attempts": cases * repeats * len(PRIMARY) - memory_attempts,
-            "delivery": "The Loom plugin as a user runs it: optional tools and its hooks",
+            "delivery": "The Loom plugin at its defaults, session memory off: optional tools "
+            "and its hooks",
         },
         "paid_requests": False,
     }

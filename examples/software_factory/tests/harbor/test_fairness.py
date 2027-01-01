@@ -235,6 +235,9 @@ class NativeTreatment(TestCase):
             self.assertEqual(env["LOOM_API_KEY"], token)
             self.assertEqual(env["LOOM_ORG"], "org")
             self.assertEqual(env["LOOM_AUTO_SIGNUP"], "off")
+            # No later session reads an attempt's namespace; the corrections study
+            # measures session memory.
+            self.assertEqual(env["LOOM_SESSION_MEMORY"], "off")
         self.assertNotIn("LOOM_NAMESPACE", code_env)
         self.assertEqual(memory_env["LOOM_NAMESPACE"], "mem")
         endpoint = "http://owned-loom:7777/mcp?toolset=coding&schema_profile=plugin"
@@ -252,7 +255,7 @@ class NativeTreatment(TestCase):
         code = {"tool_names": ["loom_code_grep", "loom_code_search"]}
         for names, expected in (
             (["loom_code_grep"], True),
-            # A session that lists its deferred tools later lists none at start.
+            # Listing no Loom tool is native_mcp_available's refusal, not this one's.
             ([], True),
             (["loom_code_grep", "loom_memory_set"], False),
             (None, False),

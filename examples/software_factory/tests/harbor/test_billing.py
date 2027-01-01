@@ -73,6 +73,37 @@ class NativeBilling(unittest.TestCase):
                 self.assertEqual(proof["proof_status"], "unknown")
                 self.assertIsNone(proof["loom_provider_cost_usd"])
 
+    def test_a_plugin_sessions_calls_under_no_namespace_are_billed(self):
+        """The plugin's hooks and its MCP connection call as the attempt's token: a call
+        that names no namespace is filed under "-" and billed; a row in a namespace
+        outside the attempt's grants leaves the billing unknown."""
+        rows = [
+            {**self.row, "request_id": "repos", "namespace": "-", "operation": "code.repos"},
+            {**self.row, "request_id": "init", "namespace": "-", "operation": "mcp.initialize"},
+            {**self.row, "request_id": "recall", "namespace": "memory", "operation": "memory.get"},
+            {**self.row, "request_id": "tool", "operation": "code.search", "success": True},
+        ]
+        receipt = audit_provider_costs(
+            self.protocol,
+            self.entries,
+            ledger_loader=lambda *_: {"events": rows, "memory_rows_written": 0},
+        )
+        proof = receipt["attempts"]["1"]
+        self.assertEqual(proof["proof_status"], "known")
+        self.assertEqual(proof["physical_requests_matched"], 4)
+        self.assertAlmostEqual(proof["loom_provider_cost_usd"], 0.12)
+        with tempfile.TemporaryDirectory() as directory:
+            receipt = audit_provider_costs(
+                {**self.protocol, "output_root": directory},
+                self.entries,
+                ledger_loader=lambda *_: {
+                    "events": [*rows, {**self.row, "request_id": "x", "namespace": "memory-2"}],
+                    "memory_rows_written": 0,
+                },
+            )
+        self.assertEqual(receipt["attempts"]["1"]["proof_status"], "unknown")
+        self.assertEqual(receipt["attempts"]["1"]["reason"], "ValueError")
+
     def test_saved_ledger_change_is_refused(self):
         audit_provider_costs(
             self.protocol,

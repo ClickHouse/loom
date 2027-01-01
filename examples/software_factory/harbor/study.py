@@ -337,7 +337,8 @@ def prepare(
         "input_protocol_sha256": digest(original),
         "execution": (
             "Harbor native Docker agent environments and separate Docker verifiers; "
-            "Harbor's built-in Claude Code agent, loading the Loom plugin in Loom arms."
+            "the factory's subclass of Harbor's Claude Code agent, loading the Loom plugin "
+            "in Loom arms."
         ),
         "unchanged": [
             "model_id",

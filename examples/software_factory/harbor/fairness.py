@@ -45,7 +45,8 @@ def plugin_treatment(result, tree, frozen, *, loaded, memory):
 def plugin_plane(result, qualified):
     """The Loom tools the session listed at start are all in the catalog setup qualified
     for the attempt's plane: a code-only session that listed a memory tool ran the
-    plugin on the wrong plane. A session that lists its deferred tools later lists none."""
+    plugin on the wrong plane. An empty list passes here; `native_mcp_available` refuses
+    a Loom session that listed no Loom tool."""
     names = result.get("loom_tool_names")
     return names is not None and set(names) <= set(qualified.get("tool_names") or ())
 

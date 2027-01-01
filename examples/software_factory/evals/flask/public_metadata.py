@@ -60,9 +60,8 @@ def public_reproduction(lock, protocol):
             "availability": "Code-only arms run the Loom plugin on its code plane, with no "
             "historical memory namespace or memory write permission; "
             "the two memory arms receive historical facts and the plugin's memory plane",
-            "delivery": "The Loom plugin as a user runs it: optional tools, hooks that add "
-            "recalled memory and code context to the session, and a code hook that answers "
-            "a whole-file read of a large indexed file or a one-file symbol search from the index",
+            "delivery": "The Loom plugin at its defaults, as a user runs it, with session "
+            "memory off: its optional tools and the hooks it enables by default",
             "measures": (
                 "Historical knowledge and native memory capability versus code indexing alone; "
                 "not linking in isolation"
