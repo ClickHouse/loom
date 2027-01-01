@@ -382,14 +382,19 @@ async def test_a_named_match_cannot_change_a_promotion_on_cursor_retry(
 
 
 @pytest.mark.parametrize("query", [_MARKER, _METHOD])
+@pytest.mark.parametrize("position", ["page", "later", "without_hint"])
 async def test_two_implementations_of_the_public_function_in_one_package_keep_the_order(
     query: str,
+    position: str,
 ) -> None:
     rows = _pool() if query == _MARKER else _method_pool()
-    rows[2] = _unit(
-        "field", 3, "src/record/legacy.py", 'def field():\n    """Generate __format__."""\n'
-    )
-    rows[2].unit_id = "second-definition"
+    source = "" if position == "without_hint" else 'def field():\n    """Generate __format__."""\n'
+    other = _unit("field", 9 if position == "later" else 3, "src/record/legacy.py", source)
+    other.unit_id = "second-definition"
+    if position == "later":
+        rows.append(other)
+    else:
+        rows[2] = other
     assert await _window(_state(), rows, query) == await _window(_state(), rows, query, allow=False)
 
 

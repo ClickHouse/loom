@@ -34,6 +34,9 @@ _QUALIFIED = re.compile(r"(?<![\w.:>])([a-z]\w*)\.([a-z]\w*)\s*(\([^()]*\))")
 
 def _target(query: str, ranked: list[CodeUnit]) -> tuple[str, str, str, CodeUnit] | None:
     """Connect the question's public spelling to one implementation package."""
+    if "```" in query:
+        return None
+    query = " ".join(query.split())
     if "?" not in query or _LOOKUP.search(query) or not asks_for_implementation(query):
         return None
     names, _ = spelled_names(query, _MAX_NAMES + 1)
@@ -66,19 +69,22 @@ def _target(query: str, ranked: list[CodeUnit]) -> tuple[str, str, str, CodeUnit
         public = {api}
     if asks_for_named_callers(query, method or name):
         return None
+    # A second definition remains ambiguous even off the page or without
+    # a docstring describing the generated method.
     candidates = [
-        u
-        for u in ranked[:_FIRST_PAGE]
+        (i, u)
+        for i, u in enumerate(ranked)
         if u.kind == "function"
-        and u.via == "both"
         and u.path.endswith(".py")
         and u.symbol.partition("::")[0] == module_scope(u.path)
         and u.symbol.partition("::")[2] in public
-        and (not method or name in u.body[:MAX_BODY_CHARS])
     ]
-    if len({u.path for u in candidates}) != 1:
+    if len({u.path for _, u in candidates}) != 1:
         return None
-    return name, method, owner, candidates[0]
+    for i, u in candidates:
+        if i < _FIRST_PAGE and u.via == "both" and (not method or name in u.body[:MAX_BODY_CHARS]):
+            return name, method, owner, u
+    return None
 
 
 def _bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Counter[str]:
