@@ -330,7 +330,8 @@ with `memory.search(memory_type="reflection")`.
   many sessions. Keep the wait shorter than `reflection_distill_lookback_days`: a session
   still waiting when its digest leaves the lookback is never labelled. It pairs confidently
   failed sessions with their nearest successful ones and distils the difference. The
-  reflection it writes is a proposal, and the conflict check judges it as any write, in the
+  reflection it writes is a proposal, or the `duplicate` of an accepted row that holds its
+  text (below), and the conflict check judges it as any write, in the
   [label scope](../../architecture/labels.md#reading-labelled-rows) of no principal: beside
   only the rows every reader of the namespace reads, so a stored reflection that carries a
   lapsed removal entry neither takes it in nor refuses it as a close pinned peer.
@@ -374,10 +375,11 @@ session's own reflection beside such a row once; after that, its own reflection 
 session out.
 
 The pass writes every reflection under the run `process:session_contrast`, the name of its
-actor. A reflection whose text matches word for word an accepted row at another key that
-every reader reads, such as the session's earlier reflection moved to that key, is then
-stored at the session's own key as that row's `duplicate`, as any run's write is
-([writing](./writing.md)). Merged into that row, it would store nothing at the key, and
+actor, an id the server [reserves](../runs.md#ids-the-server-reserves) so that no caller's
+run takes these reflections as its own. A reflection whose text matches word for word an
+accepted row at another key that every reader reads, such as the session's earlier
+reflection moved to that key, is then stored at the session's own key as that row's
+`duplicate`, as any run's write is ([writing](./writing.md)). Merged into that row, it would store nothing at the key, and
 the pass would call the model for the session again on every pass.
 
 ## Learnings review queue

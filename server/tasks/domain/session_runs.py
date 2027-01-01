@@ -1,7 +1,8 @@
 """The run ids the server keeps for itself, which `run.begin` never hands out: an MCP
 session's implicit run, which the transport makes (`server/transport/mcp_runs.py`), a
-curator pass's row and the row of a request for the curator's opinions. Also the key a
-run row names its session's run under."""
+curator pass's row, the row of a request for the curator's opinions, and the run a
+pipeline of the server's own writes its memories under. Also the key a run row names its
+session's run under."""
 
 from __future__ import annotations
 
@@ -22,6 +23,10 @@ _PASS_RUN_ID = re.compile(r"cur-[0-9]{10}")
 # `curq-` and the second a request for opinions was filed: a range of its own, past the
 # end of the `cur-` prefix (`cur.`), so no read of passes takes a request.
 _REQUEST_RUN_ID = re.compile(r"curq-[0-9]{10}")
+# `process:` and a name: the run a pipeline of the server's own writes its memories under,
+# as it names their actor (`session_outcomes.CONTRAST_PROCESS`). It has no row, and no
+# caller opens or closes a run under it, which would take the pipeline's rows as its own.
+PROCESS_RUN_PREFIX = "process:"
 # The lowest `version` of a pass's row and of a request's: the base plus the server's
 # nanosecond clock. A request path writes that clock alone, or less for a session run's
 # first begin, and the sum stays under 2^63. A row under an id of either shape with a
@@ -88,10 +93,17 @@ def is_curator_run_id(run_id: str) -> bool:
     return is_pass_run_id(run_id) or is_request_run_id(run_id)
 
 
+def is_process_run_id(run_id: str) -> bool:
+    """Whether `run_id` is the run a pipeline of the server's own writes its memories
+    under (`PROCESS_RUN_PREFIX`)."""
+    return run_id.startswith(PROCESS_RUN_PREFIX)
+
+
 def is_reserved_run_id(run_id: str) -> bool:
-    """Whether `run_id` is one the server keeps for itself, an MCP session's run or a
-    curator's row: no caller opens or closes one, and none has live state."""
-    return is_session_run_id(run_id) or is_curator_run_id(run_id)
+    """Whether `run_id` is one the server keeps for itself, an MCP session's run, a
+    curator's row or a pipeline's run: no caller opens or closes one, and none has live
+    state."""
+    return is_session_run_id(run_id) or is_curator_run_id(run_id) or is_process_run_id(run_id)
 
 
 def pass_run_id(started_s: int) -> str:

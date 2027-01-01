@@ -168,7 +168,7 @@ Three writers write the row, each a whole row with every column:
   then the close has credited the run's usage, which a retry would count again, and
   every reader takes the status from the run row.
 
-An MCP session's run and a curator's (`is_reserved_run_id` in
+An MCP session's run, a curator's and a pipeline's (`is_reserved_run_id` in
 `server/tasks/domain/session_runs.py`) get no row.
 
 A begin or a report that names a Loom task id (a UUID) also stores the task's inbox in
@@ -299,9 +299,9 @@ message, never 403, so an answer never confirms that such a run exists:
   a writer, so a run of another namespace is one of these);
 - a run outside a narrowed token's read scope (`_run_in_scope` in
   `server/tasks/app/run.py`);
-- an MCP session's run or a curator's (`is_reserved_run_id`), which the server opens
-  and which has no live state; their ids are refused before any read
-  (`refuse_reserved`).
+- an MCP session's run, a curator's or a pipeline's (`is_reserved_run_id`), which the
+  server opens or writes under and which has no live state; their ids are refused before
+  any read (`refuse_reserved`).
 
 ## States
 

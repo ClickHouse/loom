@@ -35,12 +35,16 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels
-from server.core import label_scope
+from server.core import label_scope, pg
+from server.core.datetimes import naive_utc_now
+from server.core.hashing import sha256_value
 from server.core.label_scope import Primitives, Removal
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import pin_guard
 from server.memory.app import session_outcomes as so
-from server.memory.store import conflict_candidates, reads
-from server.memory.store.rows import Identity
+from server.memory.app import write as write_mod
+from server.memory.store import pg_memory, reads
+from server.memory.store.rows import build_first_version_row
 from server.settings import settings
 from tests.unit.clickhouse_local import (
     CLICKHOUSE,
@@ -328,25 +332,37 @@ async def _removals_unread(org: str) -> namespace_labels._Removals:
     return namespace_labels._Removals(None, unread=True)
 
 
-async def _pin_blocker(*rows: str) -> str | None:
+async def _pin_blocker(monkeypatch: pytest.MonkeyPatch, *rows: str) -> str | None:
     """The row the pin guard of the pass's write names in its refusal beside `rows`, ''
-    for one it may not read; None where it refuses nothing. The guard's own read
-    (`conflict_candidates.pinned_key_holders`, as `write._key_holder` sends it for an
-    unlabelled write that does not pin), in the scope the write is judged in, judged for a
-    text no row holds."""
+    for one it may not read; None where it refuses nothing. The pass's writer
+    (`session_outcomes.write_contrast_reflection`) sends its input, inside the binding it
+    takes, to a `memory.set` that runs the guard's read (`write._key_holder`) and its
+    verdict on that text over no served row (`pin_guard.refusing`), as
+    `write._guard_existing_row` does."""
     ch: Any = LocalCH(*_SETUP, *rows)
-    writer = Identity(org=ORG, namespace=NS, agent=AGENT, user_id=USER, session_id=BAD)
-    with label_scope.judged_as(namespace_labels.unattended_loader()):
-        holders = await conflict_candidates.pinned_key_holders(
-            ch,
-            writer,
-            [KEY],
-            ["everywhere"],
-            written=pin_guard.written_label(None),
-            held_now=pin_guard.entries_held,
-        )
-    blocking = pin_guard.refusing(holders.get((KEY, "everywhere")), "0" * 64, valid_to=None)
-    return None if blocking is None else pin_guard.blocker_id(blocking)
+    named: list[str | None] = []
+
+    async def pin_guarded(input: MemorySetInput, **_: Any) -> None:
+        holder = await write_mod._key_holder(input, input.tags, ch, label=input._label)
+        sha = sha256_value(input.value)
+        blocking = pin_guard.refusing(holder, sha, None, valid_to=input.valid_to)
+        named.append(None if blocking is None else pin_guard.blocker_id(blocking))
+
+    monkeypatch.setattr(write_mod, "handle_memory_set", pin_guarded)
+    await so.write_contrast_reflection(
+        org=ORG,
+        namespace=NS,
+        agent=AGENT,
+        user_id=USER,
+        neg_session=BAD,
+        pos_session=GOOD,
+        lessons=["Run the tests before stopping."],
+        what_failed="Stopped.",
+        confidence=0.9,
+        pair_similarity=0.9,
+    )
+    (blocker,) = named
+    return blocker
 
 
 # Pinned `active` or `conflicted` rows at the key that the scope of no principal leaves out,
@@ -398,9 +414,57 @@ async def test_a_session_whose_key_holds_a_pinned_row_the_write_may_not_read_is_
     pinned = _row_at_key(**fields, pinned=1)
     left = await _pass(monkeypatch, pinned)
     missing = await _pass(monkeypatch)
-    assert await _pin_blocker(pinned) == "" and not await _guard(pinned)
+    assert await _pin_blocker(monkeypatch, pinned) == "" and not await _guard(pinned)
     assert (left["written"], left["counts"], left["model_calls"]) == ([], (1, 0, 0, 1), 0)
     assert left["statements"] == missing["statements"][:-1]
     unpinned = _row_at_key(**fields)
-    assert await _pin_blocker(unpinned) is None
+    assert await _pin_blocker(monkeypatch, unpinned) is None
     assert await _pass(monkeypatch, unpinned) == missing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [1, 0])
+async def test_under_the_postgres_authority_the_check_before_the_model_call_reads_the_pinned_heads(
+    monkeypatch: pytest.MonkeyPatch, pinned: int
+) -> None:
+    """Under the Postgres authority the pin guard's read takes the authority's heads
+    (`pg_memory.pinned_key_heads`), as the write's does: a pinned head at the key whose
+    removal lapsed, which the fact guard's read of the heads does not serve, skips the
+    session before the model call; the same head unpinned does not."""
+    head = build_first_version_row(
+        {
+            "org": ORG,
+            "namespace": NS,
+            "agent": "other",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": KEY,
+            "memory_type": "reflection",
+            "value": "{}",
+            "value_json": "{}",
+            "content_sha256": sha256_value("{}"),
+            "actor": "",
+            "source_class": "asserted",
+            "confidence": 1.0,
+            "pinned": pinned,
+            "reach_removed": [LAPSED],
+            "memory_id": "00000000-0000-0000-0000-000000000001",
+            "version": 3,
+        },
+        now=naive_utc_now().replace(microsecond=0),
+    )
+    read: list[tuple[str, ...]] = []
+
+    async def pinned_key_heads(org: str, label: Any, keys: Any) -> list[dict[str, Any]]:
+        read.append(tuple(keys))
+        return [head] if head["memory_key"] in keys and head["pinned"] else []
+
+    async def holds_readable_fact(org: str, namespace: str, key: str) -> bool:
+        return False  # the scope of no principal is served no head whose removal lapsed
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "pinned_key_heads", pinned_key_heads)
+    monkeypatch.setattr(pg_memory, "holds_readable_fact", holds_readable_fact)
+    neg = {"org": ORG, "namespace": NS, "agent": AGENT, "user_id": USER, "session_id": BAD}
+    assert await so._key_holds_fact(None, neg) is bool(pinned)
+    assert read == [(KEY,)]

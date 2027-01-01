@@ -37306,27 +37306,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       checks N's side; the mixed-version gate does not check this rule.
 
 1399. **`reflection_distill` writes its contrast reflections under the run
-      `process:session_contrast`, and skips a session whose key holds a pinned row its
-      write's pin guard reads** (no migration, no setting, no wire field;
-      `session_outcomes.CONTRAST_PROCESS`, `session_outcomes._key_holds_fact`). N writes
-      each contrast reflection with `run_id` `process:session_contrast`, so one that
-      restates word for word an accepted row at another key, written under another run or
-      none, is stored at the session's key as that row's `duplicate`
-      (`conflicts.merge_or_run_duplicate`). N-1 writes under no run, and the same write
-      merges into that row and stores nothing at the key. Before the model call, N also
-      sends its pin guard's read (`conflict_candidates.pinned_key_holders`) in the label
-      scope of no principal, and skips the session when a pinned `active` or `conflicted`
-      row holds its key, counted `keys_holding_facts`; N-1 sends the session to the model
-      and meets the pin guard's 409 `PINNED_CONFLICT`. While both serve, a pass N-1 runs
-      still makes a model call for a session in either case on each pass. A pass N runs
-      stores the duplicate once, after which the pick of either build leaves the session
-      out by its own reflection, and makes no model call in the pinned case. The rows N
-      writes carry that `run_id`; a read of either build that names no run serves them as
-      before, and one that names another run served no contrast reflection before either.
-      A rollback needs no step: N-1 writes under no run again, and a duplicate N stored
-      stays and still leaves the session out. `tests/unit/test_reflection_pick_label_scope.py`
-      and `tests/unit/test_worker_write_label_scope.py` check N's side; the mixed-version
-      gate does not check this rule.
+      `process:session_contrast`, which no caller's run takes, and skips a session whose
+      key holds a pinned row its write's pin guard reads** (no migration, no setting, no
+      wire field; `session_outcomes.CONTRAST_PROCESS`, `session_outcomes._key_holds_fact`,
+      `session_runs.is_reserved_run_id`). N writes each contrast reflection with `run_id`
+      `process:session_contrast`, so one that restates word for word an accepted row at
+      another key, written under another run or none, is stored at the session's key as
+      that row's `duplicate` (`conflicts.merge_or_run_duplicate`). N-1 writes under no run,
+      and the same write merges into that row and stores nothing at the key. Before the
+      model call, N also sends its pin guard's read (`conflict_candidates.pinned_key_holders`)
+      in the label scope of no principal, and skips the session when a pinned `active` or
+      `conflicted` row holds its key, counted `keys_holding_facts`; N-1 sends to the model a
+      session whose key holds a pinned row that scope leaves out, and meets the pin guard's
+      409 `PINNED_CONFLICT`. While both serve, a pass N-1 runs still makes a model call for
+      such a session on each pass: in the first case until a pass N stores the duplicate,
+      after which the pick of either build leaves the session out by its own reflection,
+      and in the second for as long as the pinned row holds the key. A pass N runs makes no
+      model call in the pinned case. The rows N writes carry that `run_id`; a read of either
+      build that names no run serves them as before, and one that names another run served
+      no contrast reflection before either. N reserves every run id that starts `process:`
+      as it does a curator's: a `run.begin` under one opens the caller's run under an id of
+      its own, and a `run.complete`, a `run.progress` or a brief save on one answers as for
+      a run that does not exist. N-1 opens and closes a caller's run under such an id, and a
+      run it opened there is closed by the idle close on N. A rollback needs no step: N-1
+      writes under no run again and accepts those ids, and a duplicate N stored stays and
+      still leaves the session out. `tests/unit/test_reflection_pick_label_scope.py`,
+      `tests/unit/test_worker_write_label_scope.py` and `tests/unit/test_pass_run_id.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
