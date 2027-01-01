@@ -3796,10 +3796,10 @@ is refused at the commit of its tombstone, and a metadata edit of one at the com
 its row, and each answers the same 409 with the reason, or that of a moved head, by the
 same reads, whether or not its caller is served the head: the tombstone or the row could
 land only by replacing that head, which no read serves. The one case: a
-`knowledge.delete` at an address that holds a served document under each name
-([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
-served, and answers that 409 when the commit refuses the tombstone of the other, which
-stays live, and a read of the address serves it next. Another writer of the source (an
+`knowledge.delete` or `knowledge.bulk_delete` at an address that holds a served document
+under each name ([labels](labels.md#one-current-version-per-key)) deletes and records the
+one it is served, and answers that 409 when the commit refuses the tombstone of the other,
+which stays live, and a read of the address serves it next. Another writer of the source (an
 ingest's publish, a source worker's batch, a move, a restore) is refused at its commit
 with the 409 of a moved head: there a 409 that repeats after a fresh read of the source is
 a head not yet published, and the caller does not retry it.
