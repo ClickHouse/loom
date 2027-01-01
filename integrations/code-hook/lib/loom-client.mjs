@@ -748,8 +748,8 @@ export function resolveProject(cwd, { top } = {}) {
  *  `host/owner/name`, the first three of its `identityParts`, and the id, 10
  *  hex of sha256 over that text. null when the remote has no repository
  *  identity, names no host/owner/name, is longer than a reference may be, or
- *  holds a `/` or a square bracket, written or percent-encoded, in the text
- *  before its host (`hostInLogin`): git reads its host by them. */
+ *  is one git reads the host of from the text before the host it names
+ *  (`hostInLogin`). */
 export function repoIdentity(remoteUrl) {
   if (hostInLogin(remoteUrl)) return null;
   const parts = identityParts(remoteUrl);
@@ -928,10 +928,10 @@ export function resolveRemote(cwd, opts = {}) {
  *  remote over `origin`, so a fork and an upstream checkout tag their
  *  memories with one `repo:<id>`; else the first remote, so a checkout that
  *  names its remotes otherwise has an identity whether or not an index match
- *  is cached. A remote whose text before its host holds a `/` or a square
- *  bracket names no repository (`repoIdentity`), and no other remote is read
- *  in its place. `timeoutMs` bounds each git read (`git`'s default when
- *  unset). */
+ *  is cached. A remote git reads the host of from the text before the host
+ *  it names is named by no repository (`repoIdentity`), and no other remote
+ *  is read in its place. `timeoutMs` bounds each git read (`git`'s default
+ *  when unset). */
 export function checkoutRemote(cwd, { tmp = tmpdir(), top, timeoutMs } = {}) {
   const dir = dirOf(cwd);
   return (

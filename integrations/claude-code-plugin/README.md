@@ -856,7 +856,9 @@ go on. Such a session says so when it starts:
   `http` or `https`, its user info and any login the reduction drops after it;
   in a remote with no scheme, the text up to the last `@` before its first
   `/`), so a host with a login inside its
-  brackets (`[git@git.example]:acme/api.git`) is not read. git reads a remote
+  brackets (`[git@git.example]:acme/api.git`) is not read. Nor is a URL whose
+  scheme is `http`, `https`, `ftp` or `ftps` where the login the reduction
+  drops before its host holds a `?` or a `#`. git reads a remote
   as written, so a remote is no candidate either when its URL, as the lookup
   reads it from the line `git remote -v` prints, holds a character that
   renders as nothing or white space at an end (a URL stored with U+FEFF or a
@@ -1437,7 +1439,12 @@ once the host is read after its last `@` (`https://host/owner/name@v2`,
 text before its host holds a `/`, a `[` or a `]`, written or percent-encoded (`%2F`, `%5B`,
 `%5D`): in a URL whose scheme is not `http` or `https`, its user info and any login the
 reduction drops after it; in a remote with no scheme, the text up to the last `@` before its
-first `/` (`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`). No
+first `/` (`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`).
+Neither does a remote with no scheme where a `:` stands before the last `@` of the text before
+its first `/` and no host in square brackets follows that `@`
+(`ci:made-up@git.example:acme/api.git`), or a URL whose scheme is `http`, `https`, `ftp` or
+`ftps` where the login the reduction drops before its host holds a `?` or a `#`
+(`https://ci?git@git.example/acme/api.git`). No
 other remote is read in its place. Such a checkout carries no `repo:` tag: it
 sends no `X-Loom-Repo` header, an empty `repo` with `run.begin`, none with `run.intent` and
 no `repo_id` or `repo_slug` with its run or its observations, the

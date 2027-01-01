@@ -914,7 +914,7 @@ def _checkout_slug(cwd: Path) -> str | None:
     fragment is a part of it, and an origin whose path has one part is named by its
     host and name. "" outside a git repo and without an origin; None for an origin with
     no repository identity (a path on the machine, written with `/` or with `\\`,
-    included), for one whose text before its host holds a `/` or a square bracket
+    included), for one git reads the host of from the text before the host it names
     (`checkout_reference`), or whose reduction is one part (a host alone), which names
     no repository."""
     try:

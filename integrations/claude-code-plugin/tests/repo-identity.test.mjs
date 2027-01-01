@@ -258,9 +258,14 @@ test("a reference names the host/owner/name and the id the server derives from i
   assert.ok(named.length >= 10 && IDENTITIES.length - named.length >= 20);
   for (const [reference, text] of IDENTITIES) {
     const shown = JSON.stringify(reference);
+    // The reduction of a reference names the row's host/owner/name.
+    const parts = identityParts(reference);
+    assert.equal(parts.length >= 3 ? parts.slice(0, 3).join("/") : "", text, shown);
+    // Read as the remote of a checkout, the reference names the same, and no
+    // repository where the rule of a checkout's remote holds for it.
     const identity = repoIdentity(reference);
-    assert.equal(identity?.canonical ?? "", text, shown);
-    if (!text) continue;
+    assert.equal(identity?.canonical ?? "", hostInLogin(reference) ? "" : text, shown);
+    if (!identity) continue;
     // The id is 10 hex of sha256 over the text, as the server hashes it.
     assert.equal(identity.id, createHash("sha256").update(text).digest("hex").slice(0, 10), shown);
     assert.equal(identity.slug, text.slice(text.indexOf("/") + 1), shown);
@@ -344,7 +349,7 @@ test("repoSlug is the last two parts of a reference's reduction, for every row o
   assert.equal(repoSlug("https://[2001:db8::1]/api.git"), "[2001:db8::1]/api");
 });
 
-test("the remote of a checkout names the host/owner/name of its row of the shared section, and none where the text before its host holds a `/` or a square bracket", () => {
+test("the remote of a checkout names the host/owner/name of its row of the shared section, and no repository where its row names none", () => {
   const unnamed = REMOTES.filter(([, text]) => text === "");
   assert.ok(unnamed.length >= 17 && REMOTES.length - unnamed.length >= 10);
   for (const [remote, named] of REMOTES) {
@@ -357,7 +362,7 @@ test("the remote of a checkout names the host/owner/name of its row of the share
   }
 });
 
-test("a checkout whose remote holds a `/` or a square bracket before its host carries no repo tag and names no repository", () => {
+test("a checkout whose remote names no repository carries no repo tag", () => {
   const saved = { ...process.env };
   process.env.LOOM_API_KEY = "";
   delete process.env.LOOM_PROJECT_SCOPE;
@@ -368,6 +373,9 @@ test("a checkout whose remote holds a `/` or a square bracket before its host ca
       "ssh://[2001:db8::1]@git.example:2222/acme/api.git",
       "[2001:db8::1]@git.example:acme/api.git",
       "ssh://ci:git/team@git.example/acme/api.git",
+      "ci:made-up@git.example:acme/api.git",
+      "1x-proto://ci%2Fteam@git.example/acme/api.git",
+      "https://ci?git@git.example/acme/api.git",
     ]) {
       const scopes = [resolveScope(tmpRepo(url))];
       // The same value in the variable names no repository either, and the
@@ -396,7 +404,7 @@ test("a checkout whose remote holds a `/` or a square bracket before its host ca
       execFileSync("git", ["-C", root, "remote", "add", "mirror", "https://git.example/acme/api.git"]);
       assert.equal(resolveScope(root).repo, null, url);
     }
-    // A remote with none of them before its host keeps its tag.
+    // A remote that names a repository carries its tag.
     const named = resolveScope(tmpRepo("ssh://git@git.example:2222/acme/api.git"));
     assert.deepEqual(named.tags, [`project:${named.project}`, "repo:f838eeb29e"]);
   } finally {

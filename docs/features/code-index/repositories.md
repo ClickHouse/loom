@@ -1760,6 +1760,11 @@ and the login the reduction drops after it: a run with no `/` up to an `@`, then
 any `/` that follows, the text up to the last `@` before the next `/`. In a remote with
 no scheme it is the text up to the last `@` that stands before its first `/`
 (`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`).
+A remote with no scheme also names no repository where a `:` stands before the last
+`@` of the text before its first `/` and no host in square brackets follows that `@`
+(`ci:made-up@git.example:acme/api.git`), and a URL whose scheme is `http`, `https`,
+`ftp` or `ftps` names none where the login the reduction drops before its host holds a
+`?` or a `#` (`https://ci?git@git.example/acme/api.git`).
 In such a checkout, pass `--repo`, or write the remote without that text. A
 remote-helper prefix (`<helper>::`) is no part of the reduction, so
 `helper::https://host/owner/name.git` names `host/owner/name`. A host written in

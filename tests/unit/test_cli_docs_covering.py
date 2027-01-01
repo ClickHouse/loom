@@ -532,9 +532,12 @@ NOT_NAMED_LINE = (
     "repository; pass --repo with the host and path of the repository (no @, ? or #), "
     "its repo:<id> or its code namespace\n"
 )
+# Two of the references above, written with no scheme and a `:` in the login: the origin
+# of such a checkout names no repository, so the cases that read an origin leave them out.
+COLON_LOGIN = ["ci:made-up@git.example/acme/api", "ci:made-up@git.example/api"]
 
 
-@pytest.mark.parametrize("origin", WITH_A_LOGIN)
+@pytest.mark.parametrize("origin", [o for o in WITH_A_LOGIN if o not in COLON_LOGIN])
 def test_the_checkouts_repository_is_asked_for_and_named_by_its_host_owner_and_name(
     wired: Wire,
     capsys: pytest.CaptureFixture[str],
@@ -681,8 +684,44 @@ def test_a_repository_is_asked_for_and_named_by_a_text_both_builds_read_as_the_o
     assert repos == ([sent] if given else [])
 
 
-@pytest.mark.parametrize("reference", NOT_NAMED)
-@pytest.mark.parametrize("named", ["origin", "--repo"])
+@pytest.mark.parametrize("origin", COLON_LOGIN)
+@pytest.mark.parametrize(
+    "asked", [(FILE,), (FILE, "--json"), ("--changed",)], ids=("path", "json", "changed")
+)
+def test_a_checkout_whose_origin_names_no_repository_is_asked_for_repo(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
+    asked: tuple[str, ...],
+) -> None:
+    """Fails when `loom docs covering`, with no `--repo` in a checkout whose origin has
+    no scheme and a `:` in its login, sends a request, prints a part of the origin, or
+    ends otherwise than with exit 2 and the line that asks for `--repo`."""
+    root = tmp_path / "widgets"
+    changed_checkout(root)
+    git(root, "remote", "set-url", "origin", origin)
+    monkeypatch.chdir(root)
+    server = wired(NoRepository())
+    assert docs(capsys, "covering", *asked) == (
+        2,
+        "",
+        "loom docs covering: name the repository with --repo; this directory is not a "
+        "checkout of one\n",
+    )
+    assert server.bodies == {}
+
+
+@pytest.mark.parametrize(
+    ("reference", "named"),
+    [
+        (reference, named)
+        for reference in NOT_NAMED
+        for named in ("origin", "--repo")
+        if named == "--repo" or reference not in COLON_LOGIN
+    ],
+)
 @pytest.mark.parametrize(
     "asked", [(FILE,), (FILE, "--json"), ("--changed",)], ids=("path", "json", "changed")
 )

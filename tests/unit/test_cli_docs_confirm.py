@@ -920,10 +920,23 @@ NOT_NAMED = [
     "https://git.example/acme/api.git?name=made-up",
     "git.example/acme/api#made-up",
 ]
+# Two of the references above, written with no scheme and a `:` in the login: the origin
+# of such a checkout names no repository, so the cases that read an origin leave them out.
+COLON_LOGIN = ["ci:made-up@git.example/acme/api", "ci:made-up@git.example/api"]
 
 
-@pytest.mark.parametrize("reference", WITH_A_LOGIN)
-@pytest.mark.parametrize("named", ["origin", "--repo"])
+def _read_as(references: list[str]) -> list[tuple[str, str]]:
+    """Each of `references` as a `--repo`, and as the origin of a checkout where such an
+    origin names a repository."""
+    return [
+        (reference, named)
+        for reference in references
+        for named in ("origin", "--repo")
+        if named == "--repo" or reference not in COLON_LOGIN
+    ]
+
+
+@pytest.mark.parametrize(("reference", "named"), _read_as(WITH_A_LOGIN))
 def test_commit_asks_for_and_names_a_repository_with_a_login_by_its_name_alone(
     wired: Wire,
     capsys: pytest.CaptureFixture[str],
@@ -981,8 +994,33 @@ def test_commit_names_a_repository_whose_path_has_more_than_two_parts_by_every_p
     assert not holds_user_info(server, out, err)
 
 
-@pytest.mark.parametrize("reference", NOT_NAMED)
-@pytest.mark.parametrize("named", ["origin", "--repo"])
+@pytest.mark.parametrize("origin", COLON_LOGIN)
+@pytest.mark.parametrize("option", [(), ("--json",)], ids=("text", "json"))
+def test_commit_in_a_checkout_whose_origin_names_no_repository_asks_for_repo(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
+    option: tuple[str, ...],
+) -> None:
+    """Fails when `confirm --commit`, with no `--repo` in a checkout whose origin has no
+    scheme and a `:` in its login, sends a request, prints a part of the origin, or ends
+    otherwise than with exit 2 and the line that asks for `--repo`."""
+    checkout(tmp_path / "api", origin, {"a.md": "# A\n"})
+    monkeypatch.chdir(tmp_path / "api")
+    server = wired(NoRepository())
+    args = ["--commit", COMMIT, "--moved", "--note", "x", *option]
+    assert docs(capsys, "confirm", *args) == (
+        2,
+        "",
+        "loom docs confirm: name the repository with --repo; this directory is not a "
+        "checkout of one\n",
+    )
+    assert server.bodies == {}
+
+
+@pytest.mark.parametrize(("reference", "named"), _read_as(NOT_NAMED))
 @pytest.mark.parametrize("option", [(), ("--json",)], ids=("text", "json"))
 def test_commit_sends_and_prints_nothing_of_a_reference_that_names_no_host_owner_and_name(
     wired: Wire,
