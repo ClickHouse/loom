@@ -39431,7 +39431,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_audience_count.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1459. **The access rows a read or review by the id of a per-item decision leaves under its
+1460. **The access rows a read or review by the id of a per-item decision leaves under its
       collection name the decision's key and carry the entry of its item** (no
       migration, no setting, no wire field; `decision_mirror.note_admitted_item`,
       `request_work.note_access_item`, `restricted_access.note_restricted_access`,
