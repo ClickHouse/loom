@@ -35913,8 +35913,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       read skips the granules holding none of the ids; the mixed-version gate does not check
       this rule.
 
-1354. **A purge records the label a purged decision counts by, and the cascade's counts
-      leave out a decision moved out of its caller's reach** (migration 553 adds
+1357. **A purge records the label a purged decision counts by, and the cascade's counts
+      leave out a decision moved out of its caller's reach** (migration 554 adds
       `loom.decision_sources.purged_label`; no setting, no wire field;
       `decision_sources.cascade_counts`, `decision_sources.cascade_by_sources`,
       `decision_sources.kept_edges`, `decision_sources.record_purged_labels`,
