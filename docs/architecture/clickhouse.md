@@ -397,11 +397,12 @@ window, or a Postgres that does not answer; [storage authority](storage-authorit
 the fetch ran on a replica that does not hold it yet
 ([read-your-writes](#read-your-writes)). The next read lists a key that is still live
 at its head. What a caller pages by comes from the located rows: `rows_read` and
-`truncated` of `memory.list` and `next_before_version` of `conflicts.list` count a row
-that was left out, so a page can hold fewer rows than its limit and the next page starts
-where the located one ended. `conflicts.list` and `memory.inspect` do not fetch a high
-row's value and list every high row they located; `memory.list` fetches a high row's
-preview with the page's and leaves the row out like any other.
+`truncated` of `memory.list` and `next_before_version` and `next_row_cursor` of
+`conflicts.list` count a row that was left out, so a page can hold fewer rows than its
+limit and the next page starts where the located one ended. `conflicts.list` and
+`memory.inspect` do not fetch a high row's value and list every high row they located;
+`memory.list` fetches a high row's preview with the page's and leaves the row out like
+any other.
 
 ## Content hashes
 
