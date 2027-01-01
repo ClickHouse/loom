@@ -46,6 +46,7 @@ from tests.integration.test_mcp_session_run_scope import (  # noqa: E402
 from tests.integration.test_mcp_session_run_scope import (  # noqa: E402
     _mint as _session_token,
 )
+from tests.integration.test_past_time_get import _row as _memory_row  # noqa: E402
 from tests.integration.test_read_receipts import (  # noqa: E402
     ORG,
     _landed,
@@ -274,6 +275,7 @@ async def test_a_cut_answer_keeps_the_reported_item_and_the_highest_versions(
 
     ns = _ns("cut")
     now = datetime.now(UTC).replace(microsecond=0)
+    _store_memories(ch_client, ORG, (ns, "many"), *((ns, f"item-{i:03d}") for i in range(500)))
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         await a.memory.set("reported_first", FIRST, memory_type="semantic")
         run = await _begin(a)
@@ -429,6 +431,17 @@ def _store(ch: Any, rows: list[list[Any]]) -> None:
     ch.insert("loom.read_receipts", rows, column_names=_RECEIPT_COLUMNS)
 
 
+def _store_memories(ch: Any, org: str, *at: tuple[str, str]) -> None:
+    """A memory at each (namespace, key) of `at`: the answer lists a memory item only
+    while a row is stored at its key."""
+    hour_ago = _this_second() - timedelta(hours=1)
+    rows = [
+        _memory_row({"org": org, "namespace": ns}, key, f"{FIRST} ({ns}, {key})", hour_ago)
+        for ns, key in at
+    ]
+    ch.insert("loom.memory", [list(r.values()) for r in rows], column_names=list(rows[0]))
+
+
 def _this_second() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)
 
@@ -553,6 +566,7 @@ async def test_a_named_namespace_the_caller_cannot_read_refuses_the_call(
     await m.share()
     secret = f"secret-{uuid.uuid4().hex[:6]}"
     run = await m.begin()
+    _store_memories(ch_client, m.org, (m.team, "handbook"))
     _store(ch_client, [_receipt(m.org, m.team, "handbook", run, _this_second())])
 
     async def listed() -> bool:
@@ -582,6 +596,7 @@ async def test_without_namespaces_the_answer_is_the_runs_namespace(
     )
     run = await m.begin()
     at = _this_second()
+    _store_memories(ch_client, m.org, (m.home, "own"), (m.team, "theirs"))
     _store(
         ch_client,
         [_receipt(m.org, m.home, "own", run, at), _receipt(m.org, m.team, "theirs", run, at)],
@@ -612,6 +627,7 @@ async def test_the_run_row_must_be_in_the_addressed_namespace(
     await m.share()
     begun = await _ok(m.base, m.owner, "run.begin", **m.scope, agent="a", goal="a team run")
     run = str(begun["run_id"])
+    _store_memories(ch_client, m.org, (m.team, "theirs"))
     _store(ch_client, [_receipt(m.org, m.team, "theirs", run, _this_second())])
 
     async def listed_in_its_own() -> bool:
@@ -645,6 +661,7 @@ async def test_another_namespaces_item_with_a_reported_key_takes_no_reported_pla
     begun = await _ok(control_plane_url, token, "run.begin", **mine, agent="a", goal="answer")
     run = str(begun["run_id"])
     now = _this_second()
+    _store_memories(ch_client, org, *((team, key) for team in teams for key in reported))
     rows = [_receipt(org, home, key, run, now - timedelta(hours=2), version=7) for key in reported]
     rows += [_receipt(org, team, key, run, now, version=9) for team in teams for key in reported]
     _store(ch_client, rows)
@@ -684,6 +701,12 @@ async def test_receipts_of_a_named_namespace_outside_the_runs_window_are_not_lis
     run = await m.begin()
     now = _this_second()
     before, after = now - timedelta(hours=1), now + timedelta(hours=1)
+    _store_memories(
+        ch_client,
+        m.org,
+        *((m.team, key) for key in ("before_the_begin", "while_open", "after_the_close")),
+        *((m.home, key) for key in ("own_before_the_begin", "own_after_the_close")),
+    )
     _store(
         ch_client,
         [
@@ -723,6 +746,8 @@ async def test_the_session_runs_receipts_in_a_named_namespace_are_listed(
         begun = await _op(c, token, session, "run.begin", namespace=home, goal="answer")
         run = begun["run_id"]
         now = _this_second()
+        keys = ("by_the_session", "by_the_session_before", "by_another_session", "by_the_run")
+        _store_memories(ch_client, org, *((team, key) for key in keys))
         _store(
             ch_client,
             [
@@ -769,6 +794,7 @@ async def test_an_erased_readers_receipts_in_a_named_namespace_leave_the_answer(
     ) as admin:
         run = await _begin(admin)
         now = _this_second()
+        _store_memories(ch_client, org, (team, "read_by_the_erased"), (team, "read_by_both"))
         _store(
             ch_client,
             [
@@ -803,6 +829,7 @@ async def test_a_grant_lowered_after_the_token_was_minted_refuses_the_named_name
     m = _Member(control_plane_url, mint_test_token, "rel-revoked")
     await m.share()
     run = await m.begin()
+    _store_memories(ch_client, m.org, (m.team, "handbook"))
     _store(ch_client, [_receipt(m.org, m.team, "handbook", run, _this_second())])
 
     async def listed() -> bool:
@@ -907,7 +934,11 @@ async def test_reliance_over_a_hundred_namespaces_reads_only_the_runs_receipts(c
     set_query_tag(tag)
     try:
         label = runs_store.run_label(run, (now - timedelta(hours=1), now))
-        served, cut = await runs_store.receipted_items(ch, org, "aa-home", label, [], others=named)
+        served, cut = runs_store.cut_receipts(
+            await runs_store.receipted_items(
+                ch, org, "aa-home", label, [], others=named, memory_in=["aa-home", *named]
+            )
+        )
     finally:
         set_query_tag("")
 
@@ -920,12 +951,14 @@ async def test_reliance_over_a_hundred_namespaces_reads_only_the_runs_receipts(c
 
 
 @pytest.mark.usefixtures("ch_target_required")
-async def test_reliance_over_the_ceiling_says_what_narrows_it(
+async def test_reliance_past_a_caller_shaped_ceiling_is_not_refused(
     ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A read over a caller-shaped ceiling is refused, never cut, and its message says
-    what makes it smaller when other namespaces were named."""
-    from server.core.errors import ValidationError
+    """The receipt read groups the receipts of every key under the run's labels, those of
+    keys the caller is not served too, so no caller-shaped row ceiling refuses it: a read
+    of 40,000 receipts past a ceiling of 1,000 rows answers, cut as an answer keeps it.
+    kb-1's receipts are a second later than kb-0's, so the items kept are the first of
+    kb-1's in key order."""
     from server.settings import settings
     from server.tasks.store import runs as runs_store
 
@@ -935,8 +968,8 @@ async def test_reliance_over_the_ceiling_says_what_narrows_it(
         """
         INSERT INTO loom.read_receipts
             (ts, org, namespace, kind, item_key, version, operation, run_id)
-        SELECT {at:DateTime}, {org:String}, concat('kb-', toString(number % 2)), 'memory',
-               concat('item-', toString(number)), 1, 'memory.get', {run:String}
+        SELECT {at:DateTime} + number % 2, {org:String}, concat('kb-', toString(number % 2)),
+               'memory', concat('item-', toString(number)), 1, 'memory.get', {run:String}
         FROM numbers(40000)
         """,
         {"org": org, "run": run, "at": now - timedelta(minutes=30)},
@@ -944,13 +977,21 @@ async def test_reliance_over_the_ceiling_says_what_narrows_it(
     window = (now - timedelta(hours=1), now)
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", 1000)
 
-    with pytest.raises(ValidationError) as refused:
+    served, cut = runs_store.cut_receipts(
         await runs_store.receipted_items(
-            ch, org, "aa-home", runs_store.run_label(run, window), [], others=["kb-0", "kb-1"]
+            ch,
+            org,
+            "aa-home",
+            runs_store.run_label(run, window),
+            [],
+            others=["kb-0", "kb-1"],
+            memory_in=["aa-home", "kb-0", "kb-1"],
         )
+    )
 
-    assert refused.value.status_code == 422
-    assert "fewer namespaces" in str(refused.value)
+    expected = sorted(f"item-{n}" for n in range(1, 40000, 2))[: runs_store.DERIVED_LIMIT]
+    assert cut is True
+    assert [(item.namespace, item.key) for item in served] == [("kb-1", k) for k in expected]
 
 
 # ------------------------------------------------------------ the version a report names

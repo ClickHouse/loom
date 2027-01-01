@@ -5,11 +5,13 @@ create no org row and send no org statement.
 
 An org's set under a model lives on the cell's ClickHouse (`loom.content_org_lists`), and
 each chunk's code row under its org list on its shard (`vector_codes_org`). A check of the
-org (`check`), under the org's lease and started by a writer's training check, does one
-step of what is due for each model its namespaces serve:
+org (`check`), under the org's lease and started by a writer's training check, deletes the
+set of a model no namespace serves any more, generation by generation, in step 1's order,
+then does one step of what is due for each model its namespaces serve:
 
 1. a generation neither complete nor being built, what a stopped training or an older
-   complete one left, is deleted;
+   complete one left, is deleted: its own and `COMPLETE` rows first, then its rows on every
+   shard of the org, then the rest;
 2. a generation being built re-lists each namespace serving the model on each of its shards
    (`relist`), records those serving it once none is left to re-list (`SWEPT`), and is
    complete once the masking pass covered each of those still serving it (each serving one,
@@ -41,7 +43,15 @@ from typing import Any
 
 import numpy as np
 
-from server.core import background, ch, content_directory, leases, rmt_carry, tenant_pool
+from server.core import (
+    background,
+    ch,
+    content_directory,
+    leases,
+    org_registry,
+    rmt_carry,
+    tenant_pool,
+)
 from server.core.content_directory import Entry
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import ivf
@@ -221,8 +231,14 @@ async def run(org: str, org_id: int) -> None:
         return
     if lease is None:
         return
+
+    def held() -> bool:
+        # A move that fences the org stops the check: the cell that serves the org next
+        # checks it. So does a shut cell gate, when this process may not have read the fence.
+        return lease.held and not org_registry.gate_shut() and not org_registry.fenced(org)
+
     try:
-        await check(org, org_id, held=lambda: lease.held)
+        await check(org, org_id, held=held)
     except Exception as e:  # noqa: BLE001 — a failed check must not fail the writer
         log.warning("content org lists of %s failed: %s: %s", org, type(e).__name__, e)
     finally:
@@ -230,7 +246,7 @@ async def run(org: str, org_id: int) -> None:
 
 
 class Stopped(Exception):
-    """The check's lease was lost."""
+    """The check's lease was lost, a move fenced its org, or the cell gate shut."""
 
 
 def _slices(entries: Sequence[Entry], model: str) -> dict[int, list[Entry]]:
@@ -244,24 +260,31 @@ def _slices(entries: Sequence[Entry], model: str) -> dict[int, list[Entry]]:
 
 
 async def check(org: str, org_id: int, *, held: Callable[[], bool] = lambda: True) -> None:
-    """One check of the org's sets (the module docstring), under its lease (`held`)."""
+    """One check of the org's sets (the module docstring), under its lease (`held`), which
+    it asks before its first write and before each model's step."""
 
     def stop() -> None:
         if not held():
             raise Stopped()
 
+    stop()
     entries = [e for e in await content_directory.org_entries(org) if e.state == "active"]
     state = await store.state(org_id)
     await _count(org, org_id, entries, state.counts)
     present = await store.present(org_id)
     models = sorted({e.models[0] for e in entries if e.models})
+    shards = {s for e in entries for s in e.shard_ids()}
     for model in sorted({m for (m, _) in present} - set(models)):
-        # No namespace serves the model any more: its set goes.
-        await _drop_model(org, org_id, model, entries)
+        # No namespace serves the model any more: its set goes generation by generation, in
+        # step 1's order.
+        stop()
+        left = sorted(n for (m, n) in present if m == model)
+        await _drop_left(org, org_id, model, left, (), state, shards)
     for model in models:
         stop()
         left = sorted(n for (m, n) in present if m == model)
-        await _check_model(org, org_id, model, _slices(entries, model), state, left, stop)
+        slices = _slices(entries, model)
+        await _check_model(org, org_id, model, slices, shards, state, left, stop)
     _STATES.pop(org_id)
 
 
@@ -286,32 +309,26 @@ async def _count(
     )
 
 
-async def _drop_model(org: str, org_id: int, model: str, entries: Sequence[Entry]) -> None:
-    """Delete the org's set under `model` and its rows on every shard of the org."""
-    await store.drop_model(org, org_id, model)
-    await asyncio.sleep(_wait_s())
-    for shard in sorted({s for e in entries for s in e.shard_ids()}):
-        client = await content_directory.writer_client(shard)
-        await store.drop_other(client, org_id, model, ())
-
-
 async def _check_model(
     org: str,
     org_id: int,
     model: str,
     slices: Mapping[int, list[Entry]],
+    shards: Collection[int],
     state: OrgState,
     present: Sequence[int],
     stop: Callable[[], None],
 ) -> None:
     """One step for `model` (the module docstring); `present` are its generations with a
-    row on the cell, their own row or not."""
+    row on the cell, their own row or not. A generation is deleted on every shard of the
+    org (`shards`), not only those serving the model now: a deletion cut short may have left
+    rows on a shard whose namespaces have moved to another model since."""
     found = state.of(model)
     done, built = vector_lists.newest_complete(found, model), vector_lists.training(found, model)
     keep = {g.generation for g in (done, built) if g is not None}
     left = [n for n in present if n not in keep]
     if left:
-        await _drop_left(org, org_id, model, left, keep, state, slices)
+        await _drop_left(org, org_id, model, left, keep, state, shards)
         return
     if built is not None:
         await _advance(org, org_id, model, built, slices, stop)
@@ -346,17 +363,18 @@ async def _drop_left(
     left: Sequence[int],
     keep: Collection[int],
     state: OrgState,
-    slices: Mapping[int, list[Entry]],
+    shards: Collection[int],
 ) -> None:
-    """Delete generations no writer codes into and no search reads. Their own and complete
-    rows go first and the rest last, once every reader has read the state again and every
-    send that coded into them has landed; a deletion cut short between them leaves rows
-    with no generation row, which the next check finds (`store.present`)."""
+    """Delete generations no writer codes into and no search reads, with their rows on
+    `shards`. Their own and complete rows go first and the rest last, once every reader has
+    read the state again and every send that coded into them has landed; a deletion cut
+    short between them leaves rows with no generation row, which the next check finds
+    (`store.present`)."""
     for n in left:
         if (model, n) in state.generations:
             await store.drop_levels(org, org_id, model, n, [GENERATION, COMPLETE])
     await asyncio.sleep(_wait_s())
-    for shard in sorted(slices):
+    for shard in sorted(shards):
         client = await content_directory.writer_client(shard)
         await store.drop_other(client, org_id, model, keep)
     for n in left:
@@ -437,8 +455,10 @@ async def train(
     finally:
         os.close(lock)
     del sample
-    # Rows of no generation the cell holds, what a dropped set left (`after_restore`), go
-    # before the new one's lists reuse their ids.
+    # Rows of no generation on the shards that serve, what a dropped set left
+    # (`after_restore`), go before the new one's lists reuse their ids. A shard restore
+    # deletes its restored namespaces' rows on each of their shards when it drops the set
+    # (`after_shard_restore`).
     keep = () if done is None else (done.generation,)
     for shard in sorted(slices):
         client = await content_directory.writer_client(shard)
@@ -763,10 +783,19 @@ async def retire(c: ch.ContentShardClient, shard: int, entries: Sequence[Entry])
 
 
 async def _subtract_namespaces(
-    c: ch.ContentShardClient, shard: int, org: str, org_id: int, model: str, ns_ids: Sequence[int]
+    c: ch.ContentShardClient,
+    shard: int,
+    org: str,
+    org_id: int,
+    model: str,
+    ns_ids: Sequence[int],
+    *,
+    keys: tuple[int, int] | None = None,
+    step: str = "retired",
 ) -> int:
     """Subtract every summed member of the namespaces `ns_ids` under `model` on the shard,
-    reading their versions from their vectors a page at a time, each version in one page."""
+    of the documents whose first 8 key bytes run over `keys` when given, reading their
+    versions from their vectors a page at a time, each version in one page."""
     run = secrets.randbits(63)
     limit = settings.content_relist_page_rows
     done, batch = 0, 0
@@ -774,14 +803,33 @@ async def _subtract_namespaces(
     while True:
         pass_context.check_stop()
         page, full = await store.namespace_versions(
-            c, org_id, model, ns_ids, limit=limit, after=after
+            c, org_id, model, ns_ids, limit=limit, after=after, keys=keys
         )
         if page:
             names = {org_id: org}
-            done += await subtract(c, shard, names, page, run=run, step="retired", batch=batch)
+            done += await subtract(c, shard, names, page, run=run, step=step, batch=batch)
         if not full:
             return done
         after, batch = page[-1], batch + 1
+
+
+async def take_out(
+    c: ch.ContentShardClient, shard: int, entry: Entry, keys: tuple[int, int]
+) -> int:
+    """Return how many versions it took out of the sums: the summed members on the shard of
+    `entry`'s documents whose first 8 key bytes run from `keys[0]` to `keys[1]`, under each
+    model whose sets hold the namespace there. A split's source drops those documents'
+    rows next (`content_move`)."""
+    if entry.org_id not in await store.holders({entry.org_id}):
+        return 0
+    state = await store.state(entry.org_id)
+    held = {g.model for g in state.generations.values() if (shard, entry.ns_id) in g.relisted}
+    done = 0
+    for model in sorted(held):
+        done += await _subtract_namespaces(
+            c, shard, entry.org, entry.org_id, model, [entry.ns_id], keys=keys, step="moved"
+        )
+    return done
 
 
 async def holds(entry: Entry, model: str) -> bool:
@@ -907,23 +955,39 @@ async def after_restore() -> None:
     _LEAVES.clear()
 
 
-async def after_shard_restore(orgs: Mapping[int, str]) -> None:
-    """After a restore of `orgs`' rows (org id to name) on a content shard: the sets of
-    those that hold one go, since their sums may count members the restored rows lack; each
-    org trains again. As in `_drop_left`, their own and complete rows go first and the rest
-    once every writer and search has read the state again, so a writer that read it before
-    still finds the lists it codes into. A run cut short between them, or a check or a
-    masking run that wrote to a set meanwhile, leaves rows of no generation, which the
-    org's next check deletes."""
+async def after_shard_restore(
+    orgs: Mapping[int, str],
+    client: ch.ContentShardClient,
+    shard: int,
+    restored: Sequence[Entry],
+) -> None:
+    """After a restore of `orgs`' rows (org id to name) on content shard `shard`, behind
+    `client`, which brings back the namespaces `restored`: the sets of those orgs that hold
+    one go, since their sums may count members the restored rows lack, and each org trains
+    again. As in `_drop_left`, their own and complete rows go first and the rest once every
+    writer and search has read the state again; a run cut short between them, or a check or
+    a masking run that wrote to a set meanwhile, leaves rows of no generation, which the
+    org's next check deletes. Then every `vector_codes_org` row of `orgs` behind `client`
+    goes, and every one of `restored` on their other shards: no set holds them, and a
+    training deletes them only where a namespace of the org serves
+    (docs/architecture/content-shards.md#org-lists)."""
     held = await store.holders(orgs.keys())
-    if not held:
-        return
-    sets = {org_id: orgs[org_id] for org_id in held}
-    await store.drop_orgs(sets, [GENERATION, COMPLETE])
-    for org_id in held:
-        _STATES.pop(org_id)
-    await asyncio.sleep(_wait_s())
-    await store.drop_orgs(sets)
+    if held:
+        sets = {org_id: orgs[org_id] for org_id in held}
+        await store.drop_orgs(sets, [GENERATION, COMPLETE])
+        for org_id in held:
+            _STATES.pop(org_id)
+        await asyncio.sleep(_wait_s())
+        await store.drop_orgs(sets)
+    await store.drop_restored(client, orgs.keys())
+    elsewhere: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for e in restored:
+        for other in e.shard_ids():
+            if other != shard:
+                elsewhere[(other, e.org_id)].append(e.ns_id)
+    for (other, org_id), ns_ids in sorted(elsewhere.items()):
+        c = await content_directory.writer_client(other)
+        await store.drop_restored_namespaces(c, org_id, ns_ids)
 
 
 async def space_deleted(entry: Entry, model: str) -> None:
@@ -954,5 +1018,6 @@ __all__ = [
     "start_check",
     "subtract",
     "sum_relisted",
+    "take_out",
     "train",
 ]

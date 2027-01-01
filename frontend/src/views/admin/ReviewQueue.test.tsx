@@ -175,10 +175,9 @@ vi.mock("../../api/definitions", () => ({
   allowBoth: vi.fn(),
   confirmDisagreement: vi.fn(),
 }));
-// The Curator tab's read, which no other tab makes, beside how many findings it asks for:
-// the module's own constant, and nothing else of it.
+// The Curator and Proposals tabs' read: the module's own exports, with `curator.status` stubbed.
 vi.mock("../../api/curator", async (importOriginal) => ({
-  CURATOR_FINDINGS_MAX: (await importOriginal<typeof import("../../api/curator")>()).CURATOR_FINDINGS_MAX,
+  ...(await importOriginal<typeof import("../../api/curator")>()),
   curatorStatus: vi.fn(async () => ({})),
 }));
 const confirmAction = vi.hoisted(() => vi.fn(async (_options: { signal?: AbortSignal }) => true));
@@ -8885,6 +8884,25 @@ describe("ReviewQueue", () => {
     expect(screen.getAllByText("Restored")).toHaveLength(1);
   });
 
+  it("offers Undo for a row retired behind a memory the reader may not read", async () => {
+    // memory.statuses names no successor the reader may not read, so nothing says the row
+    // moved: the guarded restore checks the memory it is retired behind.
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAutoResolved).mockResolvedValue(
+      page([
+        retired("hidden", { current: { status: "superseded", superseded_by: "" } }),
+        retired("failed", { current: { status: "superseded", superseded_by: "" } }),
+      ]),
+    );
+    vi.mocked(listUnsuperseded).mockResolvedValue(new Map([["id-failed", "2026-10-02T10:00:00Z"]]));
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await openBrowse(/Auto-resolved/);
+    expect(await screen.findByRole("button", { name: "Undo retirement of hidden" }, WAIT)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo retirement of failed" })).toBeTruthy();
+    expect(screen.queryByText("Restored")).toBeNull();
+  });
+
   it("offers Undo for a row whose state could not be read, whatever its records say", async () => {
     // A repeat Undo of a restored row answers restored, so offering it is harmless.
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
@@ -10224,6 +10242,10 @@ describe("ReviewQueue", () => {
   });
 
   it("counts the queue under its heading and shows each conflict's time as a list time", async () => {
+    // A list time names the year of a date outside this one.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => void vi.useRealTimers());
+    vi.setSystemTime(new Date("2026-12-23T12:00:00Z"));
     vi.mocked(countReview).mockResolvedValue({ total: 4 });
     vi.mocked(listConflicts).mockResolvedValue({
       rows: [conflict("k/one"), conflict("k/two")],

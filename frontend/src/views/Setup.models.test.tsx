@@ -54,6 +54,7 @@ beforeEach(() => {
     admitted_host: "",
     admitted_private: false,
     note: "",
+    generation: 0,
     updated_by: "",
     updated_at: null,
   }));
@@ -67,7 +68,7 @@ afterEach(() => {
 
 describe("Settings › Models & keys", () => {
   it("offers an org admin on its own token the org's embedding endpoint, and not the deployment's models", async () => {
-    seed({ roles: ["org_admin"] });
+    seed({ roles: ["org_admin"], org_reach: true });
     render(<Setup />);
     expect(await screen.findByRole("tab", { name: "Models & keys" }, WAIT)).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "Embedding endpoint" }, WAIT)).toBeInTheDocument();
@@ -80,7 +81,7 @@ describe("Settings › Models & keys", () => {
   });
 
   it("names both scopes in the header when the tab holds the deployment's models and the org's endpoint", async () => {
-    seed({ roles: ["org_admin", "platform_admin"] });
+    seed({ roles: ["org_admin", "platform_admin"], org_reach: true });
     render(<Setup />);
     expect(await screen.findByRole("heading", { name: "Deployment models" }, WAIT)).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "Embedding endpoint" }, WAIT)).toBeInTheDocument();
@@ -88,10 +89,21 @@ describe("Settings › Models & keys", () => {
     expect(screen.getByText("acme")).toBeInTheDocument();
   });
 
-  it("offers no embedding endpoint to an org admin's scoped or delegated token, which the server refuses", async () => {
+  it("offers a platform admin who opened another org the deployment's models and not that org's endpoint", async () => {
+    // An org admin of ops opens acme from Admin → Orgs: their reach is over ops alone.
+    seed({ org: "ops", roles: ["org_admin", "platform_admin"], org_reach: true });
+    render(<Setup />);
+    expect(await screen.findByRole("heading", { name: "Deployment models" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Embedding endpoint" })).toBeNull();
+    expect(api.getOrgEmbeddingEndpoint).not.toHaveBeenCalled();
+  });
+
+  it("offers no embedding endpoint to an org admin's scoped, delegated or third-party token, which the server refuses", async () => {
     for (const whoami of [
-      { roles: ["org_admin"], ns_roles: { team: "admin" } },
-      { roles: ["org_admin"], delegated: true },
+      { roles: ["org_admin"], ns_roles: { team: "admin" }, org_reach: false },
+      { roles: ["org_admin"], delegated: true, org_reach: false },
+      // A sign-in session in a third-party client: whoami answers no org admin's own reach.
+      { roles: ["org_admin"], org_reach: false },
     ]) {
       seed(whoami as Partial<WhoAmI>);
       render(<Setup />);

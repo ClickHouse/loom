@@ -14,6 +14,7 @@ import {
   PRIVATE_TEAMS_WORDS,
   REMOVAL_WORDS,
   silentLine,
+  SOURCE_COUNTS_WITHHELD,
   STORE_WORDS,
   storeHeldLines,
   type KnowledgeSource,
@@ -3030,6 +3031,51 @@ describe("SourcesList", () => {
     expect(sources.knowledgeSourceHeld).not.toHaveBeenCalled();
   });
 
+  // Fails when a namespace source whose held count was not read, as past the count's rows
+  // budget, leaves its admin no way to its held list: its row has no link, so its menu
+  // opens the list. A counted source, and one from a server that answers no count, get none.
+  it.each([
+    [null, true],
+    [3, false],
+    [undefined, false],
+  ])("offers an admin Held values… on a namespace source whose held_now is %s: %s", async (n, offered) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const base = LISTED.sources[0]!;
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...base, sync: n === undefined ? base.sync : { ...base.sync, held_now: n } }],
+    });
+    sources.knowledgeSourceHeld.mockResolvedValue({
+      items: [],
+      next_cursor: "",
+      item_id: "",
+      state: "",
+      rewritten: false,
+      revision: 0,
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+    if (n === null) expect(within(row).queryByRole("button", { name: /^Held/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    const labels = within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent);
+    if (!offered) {
+      expect(labels).not.toContain("Held values…");
+      return;
+    }
+    expect(labels.indexOf("Held values…")).toBe(labels.indexOf("Privacy and retention…") - 1);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Held values…" }));
+    expect(await screen.findByText("No held values.")).toBeInTheDocument();
+    expect(sources.knowledgeSourceHeld).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "design-docs",
+      {},
+      expect.anything(),
+    );
+  });
+
   it("shows a reader no held link, and a mirrored source's admin no link but a menu entry", async () => {
     const base = LISTED.sources[0]!;
     const list = {
@@ -3800,6 +3846,22 @@ describe("a source's retention", () => {
     const viewed = await row();
     expect(viewed).toHaveTextContent("214 meeting transcripts will be deleted at 14:00 UTC (in 58 min)");
     expect(within(viewed).queryByRole("button", { name: /^Cancel/ })).toBeNull();
+  });
+
+  // Fails when the zeros of a source whose counts the server withheld read as no document
+  // with no date, or a change that found nothing reads as "0 documents will be deleted".
+  it("says withheld counts were not counted, and a change that found nothing by what it reaches", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-13T13:02:00Z") });
+    admin();
+    const none = { ...PENDING, documents: 0, by_type: {} };
+    sources.listKnowledgeSources.mockResolvedValue(
+      listed({ pending_changes: [none], retention_unknown_time: 0, counts_withheld: true }),
+    );
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const r = await row();
+    expect(within(r).getByText(SOURCE_COUNTS_WITHHELD)).toBeInTheDocument();
+    expect(r).toHaveTextContent("the documents past retention will be deleted at 14:00 UTC (in 58 min)");
+    expect(r).not.toHaveTextContent("0 documents");
   });
 
   // Fails when Keep it sends anything, when Stop the deletion sends more than the change's

@@ -23,7 +23,7 @@ holds none of the person's words while the revision below does: the meeting is c
 In a namespace whose mirrored chat source keeps its copy of a thread in the namespace's
 mirror, a mirror line the request includes loses the person's words in every row of the
 mirror while the other author's stay, the census counts none left, and the receipt's line
-counts the copy for a platform admin alone. A line the request leaves keeps the mirror's
+withholds the count even from a platform admin. A line the request leaves keeps the mirror's
 copies as they were, and the namespace's own thread is erased all the same. When the
 person's message in a thread is deleted and posted again corrected between the preview
 and the confirmation, the confirmation refuses nothing, and no row of the thread holds
@@ -141,6 +141,13 @@ class _Meetings:
         params = {"org": self.org, "ns": self.ns, "uri": uri}
         return [str(c) for (c,) in self.ch.query(_ROWS, parameters=params).result_rows]
 
+    def kept(self, uri: str) -> list[str]:
+        """The document's texts in every revision stored and in every chunk: a merge can
+        drop a replaced revision at any time, and its chunks stay until their own purge."""
+        params = {"org": self.org, "ns": self.ns, "uri": uri}
+        chunks = self.ch.query(_ROWS.replace("loom.documents", "loom.chunks"), parameters=params)
+        return self.rows(uri) + [str(c) for (c,) in chunks.result_rows]
+
     def head(self, uri: str) -> str:
         params = {"org": self.org, "ns": self.ns, "uri": uri}
         return str(self.ch.query(_HEAD, parameters=params).result_rows[0][0])
@@ -200,7 +207,7 @@ def test_a_passage_gone_from_the_head_since_the_preview_is_purged_from_every_rev
     # The next sync of the first meeting holds Ben's line alone; the revision below keeps
     # Ana's.
     meetings.sync(first, [("Ben Ortiz", DEMO)], [BEN], 1)
-    assert any(SHIP in content for content in meetings.rows(gone))
+    assert any(SHIP in content for content in meetings.kept(gone))
 
     started = _speakers.post(control_plane_url, admin, "erasure.request", sent)
     status = _speakers.finished(control_plane_url, admin, org, started["erasure_id"])
@@ -209,6 +216,7 @@ def test_a_passage_gone_from_the_head_since_the_preview_is_purged_from_every_rev
     assert (status["copies_purged"], status["already_removed"]) == (1, 0), status
     rows = meetings.rows(gone)
     assert rows and all(SHIP not in content and DEMO in content for content in rows), rows
+    assert all(SHIP not in content for content in meetings.kept(gone))
     assert status["unattributed"] == UNATTRIBUTED_CLAUSE
     assert status["scope_sentence"] == SCOPE_SENTENCES["namespace_admin"]
 
@@ -271,7 +279,7 @@ def test_a_meeting_deleted_after_the_person_left_it_is_purged_with_its_restorabl
         {"org": org, "namespace": ns, "source_uri": gone},
     )
     assert deleted["deleted"] is True, deleted
-    assert any(SHIP in content for content in meetings.rows(gone))
+    assert any(SHIP in content for content in meetings.kept(gone))
 
     started = _speakers.post(control_plane_url, admin, "erasure.request", sent)
     status = _speakers.finished(control_plane_url, admin, org, started["erasure_id"])
@@ -279,6 +287,7 @@ def test_a_meeting_deleted_after_the_person_left_it_is_purged_with_its_restorabl
     assert status["residue_count"] == 0, status
     assert (status["copies_purged"], status["already_removed"]) == (1, 0), status
     assert meetings.rows(gone) == []
+    assert all(SHIP not in content for content in meetings.kept(gone))
 
 
 # A thread of Ana and Ben, as a chat source of the namespace keeps it and as a mirrored
@@ -359,13 +368,13 @@ def _erased(url: str, token: str, org: str, sent: dict[str, Any]) -> dict[str, A
     return status
 
 
-def test_an_included_mirror_line_loses_the_persons_words_and_counts_for_a_platform_admin(
+def test_an_included_mirror_line_loses_the_persons_words_and_hides_counts_from_a_platform_admin(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     org, ns = unique_org("speaker-mirror"), f"eng-{uuid.uuid4().hex[:8]}"
     chats = _Chats(ch_client, org, ns)
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
-    # The platform role adds the mirror counts to a member's read of the receipt.
+    # The platform role grants no extra visibility into a mirror.
     platform = mint_test_token(
         org=org, namespaces=[ns], roles=["admin", "platform_admin"], subject="root"
     )
@@ -383,7 +392,7 @@ def test_an_included_mirror_line_loses_the_persons_words_and_counts_for_a_platfo
     assert status["mirror_lines"] == [{**line, "count": None, "derived": None}], status
     read = {"org": org, "erasure_id": status["erasure_id"]}
     by_platform = _speakers.post(control_plane_url, platform, "erasure.status", read)
-    assert by_platform["mirror_lines"] == [{**line, "count": 1, "derived": 0}], by_platform
+    assert by_platform["mirror_lines"] == [{**line, "count": None, "derived": None}], by_platform
 
 
 def test_a_left_mirror_line_keeps_its_copies_and_the_namespace_is_still_erased(

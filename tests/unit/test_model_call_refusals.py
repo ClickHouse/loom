@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -120,7 +121,8 @@ class _Gateway:
 
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
-    c = ManualClock(t=1000.0)
+    # from now, when the process-wide copies were read (`_revocation_snapshot_loaded`)
+    c = ManualClock(t=time.monotonic())
     monkeypatch.setattr(gateway.time, "monotonic", c.monotonic)
     return c
 

@@ -136,7 +136,7 @@ async def test_a_restatement_cannot_restore_an_old_timer(
                 existing=read,
                 memory_row=repeated,
                 inserted=False,
-                input=SimpleNamespace(if_match_sha256=""),
+                input=SimpleNamespace(if_match_sha256="", _revises=None),
             )
             await set_commit._land_plain_clickhouse(point, ch, high=False)
     insert.assert_not_awaited()
@@ -881,7 +881,7 @@ async def test_a_candidate_is_expired_from_the_authoritys_head(
     async def _authority(found: list[MemoryRow]) -> list[MemoryRow | None]:
         return [heads[r.memory_key] for r in found]
 
-    monkeypatch.setattr("server.memory.store.lifecycle.authority_heads", _authority)
+    monkeypatch.setattr("server.memory.store.authority_heads", _authority)
     res = await X.run_pass(X.ExpiryConfig(dry_run=True))
     assert (res.scanned, res.moved_skipped, res.tombstoned) == (4, 2, 2)
     assert sorted(s["memory_key"] for s in res.sample) == ["rewritten", "same"]

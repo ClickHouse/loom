@@ -286,7 +286,7 @@ async def test_refused_text_withheld(client, me) -> None:
         if op == "memory.ask":
             # No hit has a text to answer from: an abstention, and no model is called.
             assert (out["source"], out["abstain"], out["answer"]) == ("abstained", True, "")
-            assert out["synth_model"] == "" and out["memory_keys"] == ["copy"]
+            assert out["synth_model"] == "" and out["memory_keys"] == []
 
 
 # ---------------------------------------------------------------- filters and the rule
@@ -739,6 +739,11 @@ async def test_basis_knowledge_time_equals_known_as_of(client, me, ch_client) ->
     a = await _search(client, me, "launch Tuesday", known_as_of=k)
     b = await _search(client, me, "launch Tuesday", as_of=k, as_of_basis="knowledge_time")
     assert a["results"] == b["results"] and _keys(a) == ["plan"]
+    # Each process picks the scan by its last reading of the table's patch parts.
+    for block in (a["coverage"], b["coverage"]):
+        for leg in block["legs"]:
+            for scope in leg["vector"]:
+                assert scope.pop("method") in {"exact", "codes_first"}, leg
     assert a["coverage"] == b["coverage"]
 
 

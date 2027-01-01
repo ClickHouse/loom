@@ -12,8 +12,9 @@ Verifies:
   - namespace erasure deletes the namespace's memory + chunks, leaving no tombstone
   - other namespaces unaffected
   - a completed erasure carries its receipt: to the signed-in caller without its counts
-    (`counts_withheld`), and in its ledger row and erasure.completed audit row a zero
-    census that the two repeat, and that it deleted
+    (`counts_withheld`) but those an org admin is told of a namespace, and in its ledger
+    row and erasure.completed audit row a zero census that the two repeat, and that it
+    deleted
   - a request that names the removed `purge` hears it in `ignored_args`
   - `memory.delete` still tombstones: delete is not erase
   - a ledger row past 89 days is not served

@@ -294,7 +294,16 @@ describe("with no namespace picked", () => {
 
   it("Usage badges an org admin's usage as the org's, and its empty state names the org", async () => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },
+      // An org admin's own token: whoami answers its reach.
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "acme",
+        roles: ["org_admin"],
+        namespaces: [],
+        reads_org: true,
+        org_reach: true,
+      },
     });
     answers = { "cost.summary": { rows: [] } };
     render(<Spending />);
@@ -316,7 +325,16 @@ describe("with no namespace picked", () => {
 
   it("Usage reads an org admin's usage by namespace across the org, the one breakdown it offers", async () => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },
+      // An org admin's own token: whoami answers its reach.
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "acme",
+        roles: ["org_admin"],
+        namespaces: [],
+        reads_org: true,
+        org_reach: true,
+      },
     });
     const row = { day: "2000-01-01", namespace: "team", operation: "", ops: 3, errors: 0, tokens: 10 };
     answers = {

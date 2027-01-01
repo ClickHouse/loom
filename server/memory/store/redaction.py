@@ -35,6 +35,17 @@ the text of a version, and what this module scrubs:
     value of the key (a superseded or deleted row, or one the worker has not
     relinked yet) may hold `suggestion`, a rewrite of that value's text; it is
     blanked. The links made from the live head's value keep theirs.
+  loom.derived_facts, the operands a `memory.bulk_set` entry states beside a version's
+    value (`derived`), each stamped with the content hash of the memory row it was
+    stated beside. The facts of the key stamped with the redacted version's hash are
+    deleted, under whichever memory of the key and whichever version they were stated,
+    and those stamped with none, as a build that does not name the column stores them:
+    such a fact goes with any redaction of its key, one written from the live head too,
+    and only an entry that writes a version of the key stores it again. The facts stated
+    beside any other text of the key stay. No fact goes while the key's live head still
+    holds the redacted text; a redaction of the copy that is left deletes them. Nothing
+    is rebuilt, since no column tells a stated operand from an extracted one
+    (`derived_fact_scrub`).
   loom.shared and loom.shared_versions, a copy promoted from the key: every version
     whose `value` is the redacted text is scrubbed in both tables and the key's search
     rows (scope 'shared') below the next shared version after the copy, or all of them
@@ -104,9 +115,10 @@ Out of scope, with the reason:
     a replay of the same request with the same key, by its own caller; an
     erasure removes them.
 
-The version rows are rewritten with ALTER UPDATE (mutations_sync = 2). Each
-derived-row purge has a count twin over the same predicate, so
-a second run finds nothing.
+The version rows are rewritten with ALTER UPDATE (mutations_sync = 2), which stamps
+each with the redaction's time and reason; a row an `anonymize` expiry stamped keeps
+its stored reason (`_REDACTED_REASON`). Each derived-row purge has a count twin over
+the same predicate, so a second run finds nothing.
 """
 
 from __future__ import annotations
@@ -124,6 +136,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -183,11 +196,20 @@ _PROPOSALS_OF_KEY = (
     "AND base_record_id IN {ids:Array(String)}"
 )
 _LINKS_SCRUB = "ALTER TABLE loom.memory_code_links UPDATE suggestion = '', judged_hash = ''"
+# A fact is deleted whole, as the key's search rows are.
+_FACTS_PURGE = "DELETE FROM loom.derived_facts"
 _SHARED_SCRUB = """ALTER TABLE loom.shared UPDATE value = '"[REDACTED]"'"""
 # The history of shared copies holds each version too: `loom.shared_versions_mv` copies
 # an insert, never a mutation.
 _SHARED_VERSIONS_SCRUB = """ALTER TABLE loom.shared_versions UPDATE value = '"[REDACTED]"'"""
-_MARK_REDACTED = ", redacted_at = {ts:DateTime}, redaction_reason = {rb:String}"
+# A row an `anonymize` expiry stamped: its stored reason starts with the expiry's marker.
+# The version the expiry wrote holds it, and so does each copy of that version.
+_EXPIRY_STAMPED = "startsWith(redaction_reason, {anonymized:String})"
+# The reason a stamped row takes: its stored one, whole, on a row an expiry stamped, the
+# call's on any other (`expire_reasons.redacted_reason`). An assignment of an
+# ALTER ... UPDATE reads the stored row, so the test is of the reason the row held.
+_REDACTED_REASON = f"if({_EXPIRY_STAMPED}, redaction_reason, {{rb:String}})"
+_MARK_REDACTED = f", redacted_at = {{ts:DateTime}}, redaction_reason = {_REDACTED_REASON}"
 # The memory's versions on its key, and the named one.
 _KEY = (
     "namespace = {ns:String} AND agent = {agent:String} AND user_id = {u:String}"
@@ -195,11 +217,12 @@ _KEY = (
 )
 _NAMED = _KEY + " AND version = {v:UInt64}"
 # Under Postgres a version already redacted keeps its first time and reason, as its Postgres
-# rows do (storage-authority.md, "Redaction").
-_STAMPS_ANEW = "redacted_at IS NULL OR (" + _NAMED + ")"
+# rows do (storage-authority.md, "Redaction"). A row an expiry stamped takes each call's
+# time, as its Postgres rows do (`pg_memory._redacted_in`).
+_STAMPS_ANEW = "redacted_at IS NULL OR (" + _NAMED + ") OR " + _EXPIRY_STAMPED
 _MARK_FIRST_REDACTED = (
     f", redacted_at = if({_STAMPS_ANEW}, {{ts:DateTime}}, redacted_at)"
-    f", redaction_reason = if({_STAMPS_ANEW}, {{rb:String}}, redaction_reason)"
+    f", redaction_reason = if({_STAMPS_ANEW}, {_REDACTED_REASON}, redaction_reason)"
 )
 # The user's profile versions whose trace names the memory among those they were
 # built from (`profile.fold:<label>:<id>,<id>,...`, a move's marker after it).
@@ -211,13 +234,17 @@ _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:St
   AND startsWith(source_trace, 'profile.fold:')
   AND has(splitByRegexp('[:,]', {TRACE_BODY_SQL}), toString({{mid:UUID}}))"""
 # A version the scrub has yet to clear: not redacted, or redacted with its rejection
-# reason left, as a build one release behind leaves it.
-_UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '')"
+# reason left, as a build one release behind leaves it, or one an `anonymize` expiry
+# stamped, which holds the columns a redaction clears. A row an expiry stamped keeps its
+# reason, so it stays such a version: every call that reaches it rewrites it and stamps it
+# with its own time, as it does the named version.
+_UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '' OR " + _EXPIRY_STAMPED + ")"
 # The named version and the later versions of its key that copy its text, by the key; the
 # profile versions built from the memory. The copies (`redaction_lineage.later_copies`) are
 # a contiguous run of the key's versions, so they bind as a range ending at {last}: a list
-# outgrows a form field. The named version takes the latest call's time and reason; a copy
-# or a profile version already scrubbed keeps its first.
+# outgrows a form field. The named version takes the latest call's time and reason
+# (`_REDACTED_REASON`), and so does a copy or a profile version an expiry stamped; any other
+# copy or profile version already scrubbed keeps its first.
 _REDACTED_ROWS = (
     "org = {org:String}\n"
     "  AND ((" + _KEY + " AND (version = {v:UInt64}"
@@ -374,9 +401,10 @@ async def keys_redacted(
 async def delete_ask_precedents_by_key(
     org: str, memory_key: str, *, namespace: str, ch: _CHClient | None = None
 ) -> int:
-    """`memory.redact`: every precedent of the org whose window or citations held the
-    redacted key. Answers the number of them an ask of `namespace`, the redacted
-    memory's, stored, as `delete_llm_response_cache_by_key` does."""
+    """`memory.redact`: every precedent of the org that lists the redacted key, for a
+    row of its window, a ranked row its window leaves out or a citation. Answers the
+    number of them an ask of `namespace`, the redacted memory's, stored, as
+    `delete_llm_response_cache_by_key` does."""
     return await delete_by_key(
         "loom.memory_ask_precedents",
         "org = {org:String} AND has(arrayConcat(window_keys, cited_keys), {key:String})",
@@ -402,7 +430,10 @@ async def redact_versions(
     on loom.memory and memory_versions. Under Postgres its rows are scrubbed first, only
     while the key's live head is still `head`, with the heads of `profiles` locked: the
     (session_id, memory_key) of the user's profile keys built from the memory
-    (`profile_keys_built_from`). Returns the later copies scrubbed."""
+    (`profile_keys_built_from`). A row it stamps takes `reason_blob`, or keeps its stored
+    reason where an `anonymize` expiry stamped it (`_REDACTED_REASON`); such a row, the
+    named version, a copy or a profile version, is cleared and stamped with `when` by every
+    call, under either authority. Returns the later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
@@ -438,6 +469,7 @@ async def redact_versions(
         "last": max(copies, default=version),
         "ts": when,
         "rb": reason_blob,
+        "anonymized": ANONYMIZED_REASON,
     }
     for update in (_MEMORY_SCRUB, _VERSIONS_SCRUB):
         await mutate_org(
@@ -906,6 +938,52 @@ async def key_derivative_scrubs(
     ]
 
 
+def derived_fact_scrub(key: IdentityKey, sha: str) -> Scrub:
+    """The purge of the derived facts stated beside the redacted text on `key`: the rows
+    of `loom.derived_facts` at the key stamped with `sha`, the redacted version's content
+    hash, under whichever memory of the key and whichever version they were stated, and
+    those stamped with none, as a build that does not name the column stores them. A fact
+    stated beside any other text of the key stays, the live head's among them. A `sha`
+    that is not a real content hash (`is_content_hash`) names no text: it is not bound,
+    and only the facts stamped with none go. The table sorts by (org, namespace, subject,
+    predicate, category), so the count and the delete each read every row of the
+    namespace in the columns they name; the delete is sent only when the count finds a
+    fact (`run_scrubs`)."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    stated = "content_sha256 = ''"
+    params = {
+        "org": org,
+        "ns": namespace,
+        "a": agent,
+        "u": user_id,
+        "s": session_id,
+        "k": memory_key,
+    }
+    if is_content_hash(sha):
+        stated = "content_sha256 IN ('', {sha:String})"
+        params["sha"] = sha
+    return Scrub(
+        "loom.derived_facts",
+        _FACTS_PURGE,
+        "org = {org:String} AND namespace = {ns:String} AND agent = {a:String} "
+        "AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:String} "
+        f"AND {stated}",
+        params,
+    )
+
+
+async def purge_derived_facts(key: IdentityKey, sha: str, *, ch: _CHClient | None = None) -> int:
+    """Delete the derived facts stated beside the text of content hash `sha` on `key` and
+    those of the key stored with no hash (`derived_fact_scrub`); returns how many the
+    count found. The count, which decides whether the delete runs, reads sequentially, as
+    `delete_code_answers_by_key` does. It finds the facts the table holds on the replica
+    it reads: `write_derived_facts` does not wait for its rows to reach the table, and a
+    repeat of the redaction deletes a fact stored later."""
+    with sequential_reads():
+        counts = await run_scrubs([derived_fact_scrub(key, sha)], apply=True, ch=ch)
+    return counts["loom.derived_facts"]
+
+
 class SharedCopy(NamedTuple):
     """A loom.shared version promoted from the redacted key: its key and version, the
     key's next shared version from any source (0 when it is the newest), and its stored
@@ -1028,14 +1106,20 @@ async def scrub_shared_copies(
 
 async def redacted_since(after: datetime, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """The versions a redaction scrubbed in ClickHouse after `after`: (org, memory_id,
-    version, redaction_reason), oldest redaction first. A scan of the history mirror, for
-    `loom reconcile` after a Postgres restore."""
+    version, redaction_reason), oldest redaction first. A version an `anonymize` expiry
+    stamped is listed only where a redaction scrubbed its value. A scan of the history
+    mirror, for `loom reconcile` after a Postgres restore."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         "SELECT org, toString(memory_id) AS memory_id, version, redaction_reason "
         "FROM loom.memory_versions WHERE redacted_at > {after:DateTime} "
+        f"AND NOT ({_EXPIRY_STAMPED} AND value != {{redacted:String}}) "
         "ORDER BY redacted_at, org, memory_id, version",
-        params={"after": after.replace(microsecond=0)},
+        params={
+            "after": after.replace(microsecond=0),
+            "anonymized": ANONYMIZED_REASON,
+            "redacted": REDACTED_VALUE,
+        },
     )
     return [dict(r) for r in rows]
 
@@ -1045,6 +1129,7 @@ __all__ = [
     "REDACTED_VALUE",
     "Scrub",
     "SharedCopy",
+    "derived_fact_scrub",
     "key_derivative_scrubs",
     "key_versions",
     "kind_record_scrubs",
@@ -1052,6 +1137,7 @@ __all__ = [
     "purge_kind_records",
     "set_chunk_count",
     "profile_keys_built_from",
+    "purge_derived_facts",
     "redact_versions",
     "redacted_since",
     "run_scrubs",

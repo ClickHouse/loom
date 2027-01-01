@@ -335,10 +335,14 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_sql", "INSERT INTO", "{table}"): 1,
     },
     # A namespace's move between content shards: the copy of its rows into the table of
-    # the same name on the target shard's own database.
+    # the same name on the target shard's own database, and a split's delete of the moved
+    # buckets' rows from the table of that name, and of their originals from
+    # `document_blobs`, on the source shard's own database.
     "server/knowledge/store/content_moves.py": {
         ("copy_sql", "INSERT INTO", "{name}"): 1,
         ("whole_sql", "INSERT INTO", "{quote_identifier(table)}"): 1,
+        ("drop_sql", "DELETE FROM", "{quote_identifier(table.name)}"): 1,
+        ("drop_blobs_sql", "DELETE FROM", "{_BLOBS}"): 1,
     },
     # `loom deployment move`: its staging copies and the target's partitions of the copied
     # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each
@@ -589,6 +593,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "UPDATE", "{_CORRECTIONS}"): 1,
         ("_head_page", "UPDATE", "{heads}"): 1,
         ("_rewrite_commits", "UPDATE", "{journal}"): 1,
+        # The writer of a delivery and of a delivery marker (`_WRITER_ROWS`).
+        ("_rewrite_writers_sql", "UPDATE", "{table}"): 1,
         ("_delete_run_rows", "DELETE FROM", "{table}"): 1,
         ("", "DELETE FROM", "{table}"): 1,
     },
@@ -614,6 +620,16 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
+    },
+    # Each document's newest labels (`TABLE`, loom.document_label_heads): a refresh's
+    # delete of the addresses a delete of their documents touched and its copy of the
+    # newest row each still stores, the fill's copy of the rows the view never saw, and
+    # the fill's marker row.
+    "server/knowledge/store/document_label_heads.py": {
+        ("clear", "DELETE FROM", "{TABLE}"): 1,
+        ("rewrite", "INSERT INTO", "{TABLE}"): 1,
+        ("_fill_copy", "INSERT INTO", "{TABLE}"): 1,
+        ("", "INSERT INTO", "{TABLE}"): 1,
     },
     # A retired extractor version's or a removed source's audit samples and labels
     # (`AUDIT_TABLE`, loom.link_audit_labels), each live row written again as removed.
@@ -897,11 +913,13 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
     # The held values a document's new revision no longer holds, those a write whose
-    # document row did not land put in, the older versions of a purged value's row, and
-    # the decisions a purge of a document's older versions stores again at its floor.
+    # document row did not land put in, the older versions of a purged value's row, the
+    # decisions a purge of a document's older versions stores again at its floor, and
+    # the rows a document relabelled in place stores again under its new label.
     "server/knowledge/store/held_items.py": {
         ("carry_decisions", "INSERT INTO", "{TABLE}"): 1,
         ("drop_superseded", "DELETE FROM", "{TABLE}"): 1,
+        ("relabel", "INSERT INTO", "{TABLE}"): 1,
         ("restore", "DELETE FROM", "{TABLE}"): 1,
         ("retire_absent", "DELETE FROM", "{TABLE}"): 1,
     },

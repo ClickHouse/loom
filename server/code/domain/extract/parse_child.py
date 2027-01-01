@@ -2,7 +2,9 @@
 started and fed by `bounded_parse`. Each request on stdin is a header (`HEADER`: the
 grammar's name length, the source length, CPU seconds, address-space bytes), the grammar
 (`module:function`) and the source; the address space is what the parse may take past
-the process's own when it starts. The process parses it, reading the source in chunks
+the process's own when it starts. On macOS the child first sends the absolute resident
+limit (`RESIDENT_LIMIT`) so the parent can enforce it between input reads.
+The process parses it, reading the source in chunks
 until the CPU seconds are spent, and answers one byte: `DONE` (read in full and finished
 within the CPU seconds, a tenth of them at most between reads or after the last) or
 `STOPPED` (past them), uppercase when the process then exits (it grew, or nears an
@@ -30,6 +32,7 @@ if sys.platform != "win32":
     import resource
 
 HEADER = struct.Struct("<IIdQ")
+RESIDENT_LIMIT = struct.Struct("<Q")
 DONE, STOPPED = b"d", b"s"
 CHUNK = 256
 _PR_SET_DUMPABLE = 4
@@ -41,7 +44,8 @@ class _ProcTaskInfo(ctypes.Structure):
     # libproc fills the whole proc_taskinfo record defined in sys/proc_info.h.
     _fields_ = [
         ("virtual_size", ctypes.c_uint64),
-        ("timings_and_resident", ctypes.c_uint64 * 5),
+        ("resident_size", ctypes.c_uint64),
+        ("timings", ctypes.c_uint64 * 4),
         ("counters", ctypes.c_int32 * 12),
     ]
 
@@ -62,7 +66,12 @@ def language(grammar: str) -> Any:
     return tree_sitter.Language(getattr(importlib.import_module(module), function)())
 
 
-def _parse(parser: Any, source: bytes, budget: float) -> bytes:
+def _peak_bytes() -> int:
+    # On macOS, malloc can fill reserved pages without increasing virtual size.
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss if sys.platform == "darwin" else 0
+
+
+def _parse(parser: Any, source: bytes, budget: float, *, peak_limit: int = 0) -> bytes:
     last_read = time.thread_time()
     deadline = last_read + budget
     stopped = whole = False
@@ -70,6 +79,10 @@ def _parse(parser: Any, source: bytes, budget: float) -> bytes:
 
     def read(offset: int, _point: Any) -> bytes:
         nonlocal stopped, whole, last_read, longest
+        if peak_limit and _peak_bytes() > peak_limit:
+            # The child aborts on an allocation failure. Stop reading on this one too.
+            stopped = True
+            return b""
         now = time.thread_time()
         longest, last_read = max(longest, now - last_read), now
         if offset >= len(source):
@@ -81,6 +94,9 @@ def _parse(parser: Any, source: bytes, budget: float) -> bytes:
         return source[offset : offset + CHUNK]
 
     parser.parse(read)
+    # Native work after the last read also counts, even if the tree was freed.
+    if peak_limit and _peak_bytes() > peak_limit:
+        raise MemoryError
     # The server's repeat holds the GIL between reads and after the last: a stretch past a
     # tenth of the deadline is refused (real files take a few milliseconds at most).
     end = time.thread_time()
@@ -108,15 +124,20 @@ def _cpu() -> float:
     return usage.ru_utime + usage.ru_stime
 
 
+def task_info(pid: int) -> _ProcTaskInfo:
+    """The parser process's virtual and resident sizes on macOS, in bytes."""
+    info = _ProcTaskInfo()
+    size = ctypes.sizeof(info)
+    received = _proc_pidinfo()(pid, _PROC_PIDTASKINFO, 0, ctypes.byref(info), size)
+    if received != size or not info.virtual_size:
+        raise OSError(ctypes.get_errno() or errno.EIO, "Cannot read parser memory usage")
+    return info
+
+
 def _address_space() -> int:
     """Current virtual size in bytes, as counted by the kernel's address-space limit."""
     if sys.platform == "darwin":
-        info = _ProcTaskInfo()
-        size = ctypes.sizeof(info)
-        received = _proc_pidinfo()(os.getpid(), _PROC_PIDTASKINFO, 0, ctypes.byref(info), size)
-        if received != size or not info.virtual_size:
-            raise OSError(ctypes.get_errno() or errno.EIO, "Cannot read parser virtual size")
-        return int(info.virtual_size)
+        return int(task_info(os.getpid()).virtual_size)
     try:
         pages = int(Path("/proc/self/statm").read_text().split()[0])
     except OSError:
@@ -139,6 +160,7 @@ def main() -> int:
     inherited_as = resource.getrlimit(resource.RLIMIT_AS)
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
     start = _address_space()
+    initial_peak = _peak_bytes()
     parsers: dict[str, Any] = {}
     while header := stdin.read(HEADER.size):
         grammar_len, source_len, budget, memory = HEADER.unpack(header)
@@ -151,8 +173,14 @@ def main() -> int:
         space = _within(_address_space() + memory, inherited_as)
         resource.setrlimit(resource.RLIMIT_CPU, (cpu, inherited_cpu[1]))
         resource.setrlimit(resource.RLIMIT_AS, (space, inherited_as[1]))
+        peak_limit = 0
+        if sys.platform == "darwin":
+            # Charge this parse from its live footprint, even after a larger parse.
+            peak_limit = task_info(os.getpid()).resident_size + memory
+            stdout.write(RESIDENT_LIMIT.pack(peak_limit))
+            stdout.flush()
         try:
-            answer = _parse(parsers[grammar], source, budget)
+            answer = _parse(parsers[grammar], source, budget, peak_limit=peak_limit)
         except Exception:  # noqa: BLE001 — any error mid-parse ends it, as a limit hit does
             os.abort()
         # the next request is read under the limits this process started with
@@ -161,6 +189,7 @@ def main() -> int:
         # Memory a parse freed stays mapped and would raise the next limit: one grown more
         # than `_RETIRE_GROWTH` past its start (its grammars included) retires.
         retire = _address_space() > start + _RETIRE_GROWTH
+        retire = retire or _peak_bytes() > initial_peak + _RETIRE_GROWTH
         # and one near an inherited CPU limit, so the next parse gets its whole deadline
         need = _cpu_limit(budget)
         retire = retire or _within(need, inherited_cpu) < need

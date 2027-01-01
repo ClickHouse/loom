@@ -192,7 +192,7 @@ def token_set_is_near_duplicate(
     containment = inter / len(c)
     if containment >= containment_threshold:
         return True
-    union = len(c | k)
+    union = len(c) + len(k) - inter
     jaccard = inter / union if union else 0.0
     return jaccard >= jaccard_threshold
 

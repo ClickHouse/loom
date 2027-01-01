@@ -93,6 +93,7 @@ def _row(key: str, n: int, **over: Any) -> MemoryRow:
 def _link(n: int, state: str, **over: Any) -> dict[str, Any]:
     """A link made from memory `n` as `_columns` stores it."""
     return code_link_reads.store.LINK_COLS | {
+        **_WHO,
         "memory_id": _mid(n),
         "code_namespace": "code-a",
         "path": "src/a.py",
@@ -162,6 +163,21 @@ async def test_a_page_reads_its_links_once_and_each_memory_takes_its_worst_state
     }
     assert [a["state"] for a in states[_mid(1)].links] == ["changed", "fresh", "moved"]
     assert links.reads == [[_mid(1), _mid(2), _mid(4), _mid(5)]]  # memory 3 names no repository
+
+
+@pytest.mark.asyncio
+async def test_a_restored_memory_takes_only_its_own_code_links(links) -> None:
+    # A restore preserves both the memory id and the inputs used to match a link.
+    links.rows = [_link(1, "changed"), _link(2, "missing"), _link(2, "fresh", namespace="copy")]
+    originals = [_row("one", 1), _row("two", 2)]
+    copies = [_row("one", 1, namespace="copy"), _row("two", 2, namespace="copy")]
+    source = await code_state.read_states("skill.evidence", "o", originals)
+    restored = await code_state.read_states("skill.evidence", "o", copies)
+    assert {mid: s.code_state for mid, s in source.items()} == {
+        _mid(1): "changed",
+        _mid(2): "missing",
+    }
+    assert {mid: s.code_state for mid, s in restored.items()} == {_mid(2): "fresh"}
 
 
 @pytest.mark.asyncio
@@ -342,6 +358,41 @@ async def test_a_bulk_get_reads_links_for_the_fields_that_serve_them(links, stor
     assert len(links.reads) == 2
     await _bulk(fields=["value"])
     assert len(links.reads) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_listed_memory_takes_no_link_of_its_kept_version(
+    links, stored, monkeypatch
+) -> None:
+    """A person's kept version in the derived shadow holds the listed row's id and its
+    inputs: the list, the bulk read and the read by id serve the listed row's links alone,
+    whether the kept version's links are stored beside them or not."""
+
+    async def served() -> list[Any]:
+        listed = (await _listed()).entries
+        bulk = (await _bulk()).results["changed"]
+        with monkeypatch.context() as m:
+            m.setattr(pg, "enabled", lambda: True)  # the read by id goes to the authority
+            by_id = await _by_id()
+        return [
+            *[_coded(e) for e in listed],
+            _coded(bulk),
+            [(c.path, c.state) for c in bulk.code],
+            _coded(by_id),
+        ]
+
+    alone = await served()
+    kept = {"namespace": "n~derived", "path": "src/b.py", "changed_since": "d" * 40}
+    links.rows.append(_link(1, "missing", **kept))
+    beside = await served()
+    assert alone == [
+        _CHANGED,
+        {},
+        _CHANGED,
+        [("src/a.py", "changed"), ("src/a.py", "fresh")],
+        _CHANGED,
+    ]
+    assert beside == alone
 
 
 @pytest.mark.asyncio

@@ -120,8 +120,8 @@ class InspectView(BaseModel):
     # the read ran.
     newest: list[InspectRow] = Field(default_factory=list)
     # True when `newest` lists every row of the view and the view's counts were read, and,
-    # under Postgres, ClickHouse held what the namespace committed (else `skipped` names
-    # `projection`).
+    # under Postgres, ClickHouse held what the namespace committed that the caller's label
+    # scope admits (else `skipped` names `projection`).
     complete: bool = True
 
 

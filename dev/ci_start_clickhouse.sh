@@ -6,10 +6,11 @@
 # `services:` start BEFORE checkout and can't mount repo files, so CI runs the
 # container as a post-checkout step via this script. The same image as
 # compose.yaml, the latest release, so CI validates what a default install runs.
-# Three mounts are CI's own: dev/clickhouse-ci/log_queries_readonly.xml and
-# custom_settings_prefixes.xml, each as ClickHouse Cloud runs, and backups.xml,
+# Four mounts are CI's own: dev/clickhouse-ci/log_queries_readonly.xml and
+# custom_settings_prefixes.xml, each as ClickHouse Cloud runs; backups.xml,
 # the local disk tests/integration/test_backup_patch_parts.py backs up to and
-# restores from.
+# restores from; and replica_down_cluster.xml, a cluster with a replica that
+# never answers.
 #
 # A second ClickHouse beside a running one (one per worktree) takes its own
 # name and host ports: LOOM_CH_CONTAINER, LOOM_CH_HOST_PORT, LOOM_CH_NATIVE_HOST_PORT.
@@ -61,6 +62,7 @@ docker run -d --pull "$PULL" --name "$NAME" \
   -v "$ROOT/dev/clickhouse-ci/log_queries_readonly.xml:/etc/clickhouse-server/users.d/log_queries_readonly.xml:ro" \
   -v "$ROOT/dev/clickhouse-ci/custom_settings_prefixes.xml:/etc/clickhouse-server/config.d/custom_settings_prefixes.xml:ro" \
   -v "$ROOT/dev/clickhouse-ci/backups.xml:/etc/clickhouse-server/config.d/backups.xml:ro" \
+  -v "$ROOT/dev/clickhouse-ci/replica_down_cluster.xml:/etc/clickhouse-server/config.d/replica_down_cluster.xml:ro" \
   ${BACKUPS[@]+"${BACKUPS[@]}"} \
   "$IMAGE"
 # named_collections.xml is intentionally omitted: it's gitignored (built from a

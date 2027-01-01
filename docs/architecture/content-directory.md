@@ -32,11 +32,18 @@ A directory row's `shard` is a list of entries, each a range of writer buckets a
 that holds them. A new namespace has one entry covering its one bucket. A document's bucket
 comes from the first 8 bytes of its 16-byte `doc_key`, read big-endian (`doc_bucket`):
 buckets are equal ranges of that number, so doubling the count splits each range in two.
-`check_ranges` refuses entries that do not cover the buckets once, in order, or a count past
-16 on one shard or 64 spread over shards; `set_state` checks a move's target with it. A
-change of count (`set_writer_buckets`, made while the namespace's [writers are
-stopped](content-writers.md#a-change-of-bucket-count)) rescales each entry over the same
-keys, so no document changes shard, and inserts the new buckets' lease rows released.
+`check_ranges` refuses entries that do not cover the buckets once, in order, with one
+contiguous entry a shard, and a count a namespace's shards cannot take: 1 to 16 on one
+shard; spread over shards, a multiple of their count with at most 64 on any one and no cap
+on the total ([a namespace larger than a
+shard](content-shards.md#a-namespace-larger-than-a-shard)); `set_state` checks a move's
+target with it. A change of count (`set_writer_buckets`, made while the namespace's [writers
+are stopped](content-writers.md#a-change-of-bucket-count), and refused while a move of the
+namespace is unfinished) rescales each entry over the same keys, so no document changes
+shard, and inserts the new buckets' lease rows released. `loom content buckets --namespace
+<org>/<namespace> --count <n>` runs it (`content_writer.change_buckets`); its dry run prints
+the shard entries the new count gives, or the refusal the run would give before it stops a
+writer (`bucket_plan`).
 
 A row's `state` is `active`, `moving` (its `target` holds the move's entries, in `shard`'s
 form), `restoring` or `dropping`; `target` is empty in every state but `moving`. A move's
@@ -59,7 +66,13 @@ cell's Postgres sequence (`loom.content_org_ids`, `loom.content_ns_ids`) the low
 sequence never goes back, so a cell never issues an id twice, and no two cells issue the same
 one. An org moved to another cell keeps its ids. A cell behind a router (`LOOM_CELL` set)
 issues no id while its number is 0, the default, since two cells left at 0 would issue the
-same ids.
+same ids. A content shard's id is built the same way from `loom.content_shard_ids`, so one
+id names one shard in the fleet. A shard that two cells reach is registered at the second
+with `loom content shard add --shard <id>`, under the id the first gave it: an org moves
+between two cells only over shards both hold under one id
+([moving an org](cells.md#content-shards)). The registry refuses an id it holds, a drawn one
+included, which a rewound sequence draws again, and a given one that carries the cell's own
+number, which only its sequence draws.
 
 A shard's `placement` rows outlive the directory rows that named them: a deleted org's rows,
 and the row a namespace leaves on a shard it moved away from, stay as `dropped` rows with
@@ -156,8 +169,10 @@ dedicated ones, when none of the active ones step 2 draws from is under its targ
 placement then takes one past it, and the set needs another shard. And both name each active
 shard step 2 leaves out because its totals trail the newest in its set by more than an hour,
 with the hour of its totals: a shard that is down or whose metering stopped takes no new
-namespace until the worker records it again. Both read what the worker last metered, so they
-lag a namespace's growth by at most an hour and a pass.
+namespace until the worker records it again. A namespace that holds more chunks on one shard
+than a shard holds is named by both, to
+[spread over shards](content-shards.md#a-namespace-larger-than-a-shard). Both read what the
+worker last metered, so they lag a namespace's growth by at most an hour and a pass.
 
 ## The shards' `placement` rows
 
@@ -276,12 +291,27 @@ sized for the writes, not for the searches.
 single-service warehouse, such as a self-managed shard's one server, names its one endpoint
 in both roles, and that service takes every statement and runs the merges beside the
 searches. The registry row holds the writer service's endpoint, then the search service's.
+`register_warehouse` refuses an endpoint that is not `host:port`. Where a row edited by hand
+holds one, each statement routed to that service fails as one sent to a service that does
+not answer does: a request answers 503, and a search leaves the shard out and answers
+`partial`. A step that waits for a service that does not answer (an org deletion's
+pooled-shard read and cache drop, a set-back's source read) fails on it instead, and the org
+deletion logs the shard or warehouse and the endpoint.
 
 The row also records the search service's least and most replicas (`search_replicas`, one
 and one by default), which `register_warehouse` refuses below one or with the most under the
 least. They are a record of the bounds the service's own autoscaling is set to: no Loom
 process reads them, and Loom runs no scaler. No statement names a replica, waits for one to
 start or for its cache to fill, so no answer depends on which replica serves it.
+
+It records how many replicas the writer service runs, too (`writer_replicas`, one when the
+warehouse is registered), which `loom content warehouse set` changes
+(`set_writer_replicas`, which refuses fewer than one). The compaction pass reads it: while
+fewer of the writer's replicas answer, it starts no rewrite on the warehouse's shards
+([content shards](content-shards.md#with-a-writer-replica-down)). A warehouse records the
+least replicas its writer service's autoscaling keeps, a single-service warehouse its
+`search_replicas` least: with more recorded, whenever autoscaling runs fewer, each of its
+shards' rewrites waits to one interval past the shard's bound, and `loom doctor` warns.
 
 Each replica's filesystem cache holds what its searches use and fills by use; the writer
 service's cache also fills as it writes, since its profile keeps

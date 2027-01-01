@@ -128,6 +128,7 @@ class OrgDirectory(Protocol):
         receipt_sha256: str = "",
         due: bool = False,
         reissue: bool = False,
+        version: int | None = None,
     ) -> dict[str, Any]: ...
 
     async def list_rows(
@@ -222,6 +223,7 @@ class _Router:
         receipt_sha256: str = "",
         due: bool = False,
         reissue: bool = False,
+        version: int | None = None,
     ) -> dict[str, Any]:
         body = {
             "name": name,
@@ -232,6 +234,7 @@ class _Router:
             "delete_receipt_sha256": receipt_sha256,
             "due": due,
             "reissue": reissue,
+            "version": version,
         }
         return await ask_directory(name, "org delete", "POST", "/delete", json=body)
 

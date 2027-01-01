@@ -23,8 +23,7 @@ import {
   type NamespaceInfo,
 } from "../../api";
 import { useStore, useIdentity } from "../../lib/state";
-import { hasOrgAdminClaim } from "../../lib/role";
-import { canUpdateNamespace, restrictedReason } from "../../lib/namespaceUpdate";
+import { canUpdateNamespace, readsOrgWhole, restrictedReason } from "../../lib/namespaceUpdate";
 import { NO_NAMESPACE_PICKED, needsRole, serverDecides } from "../../lib/namespaceRole";
 import { holdsDirectRow, roleGap, scopedUnseen, unreadLine } from "../../lib/callReason";
 import { invalidateShared, sharedBudgetStatus } from "../../lib/sharedReads";
@@ -197,18 +196,18 @@ function SpendTab() {
   const [reload, setReload] = useState(0);
   const phone = useMedia(PHONE_QUERY);
 
-  // Org-wide breakdown is meaningful only for ORG_ADMIN+ (the operator); for
-  // anyone below, resolve_org_scope narrows it to their own namespaces, so we
-  // don't offer it.
-  const isOrgAdmin = hasOrgAdminClaim(whoami);
+  // The org-wide breakdown reads the org whole only for the readers `resolve_org_scope`
+  // reads it for (`readsOrgWhole`); for anyone else the server narrows it to their own
+  // namespaces, so it is not offered as the org's.
+  const orgWhole = readsOrgWhole(whoami, identity.org);
   // A picked turn breakdown the server no longer lists falls back to the default.
   const picked: Breakdown =
     isTurn(pickedBreakdown) && !served.includes(TURN_DIM[pickedBreakdown]) ? "operation" : pickedBreakdown;
-  // With no namespace picked the org-wide breakdown is the only one with a scope, so an org
-  // admin reads that and anyone else reads nothing.
+  // With no namespace picked the org-wide breakdown is the only one with a scope, so a
+  // reader of the whole org reads that and anyone else reads nothing.
   const breakdown: Breakdown = identity.namespace ? picked : "namespace";
   const turnBy = isTurn(breakdown) ? breakdown : null;
-  const readsUsage = !!identity.namespace || isOrgAdmin;
+  const readsUsage = !!identity.namespace || orgWhole;
   const where = turnBy ? "the namespaces you read" : BREAKDOWN_QUERY[breakdown].orgWide ? "the org" : "this namespace";
   // The cap editor round-trips namespace.register, whose update path needs ADMIN on the
   // namespace or the owner of an auto-registered row, and on a restricted row a named,
@@ -491,7 +490,7 @@ function SpendTab() {
         </div>
       )}
 
-      {/* With no namespace picked an org admin reads the org's usage, badged as the org's. */}
+      {/* With no namespace picked a reader of the whole org reads its usage, badged as the org's. */}
       {!identity.namespace &&
         (readsUsage ? (
           <div className="mb-3">
@@ -654,7 +653,7 @@ function SpendTab() {
               {!!identity.namespace && <Select.Item value="bot">By bot</Select.Item>}
               {!!identity.namespace && <Select.Item value="source">By source</Select.Item>}
               {!!identity.namespace && <Select.Item value="group">By identity-provider group</Select.Item>}
-              {isOrgAdmin && <Select.Item value="namespace">By namespace (org-wide)</Select.Item>}
+              {orgWhole && <Select.Item value="namespace">By namespace (org-wide)</Select.Item>}
               {!!identity.namespace &&
                 (Object.keys(TURN_DIM) as TurnBreakdown[]).map(
                   (by) =>
@@ -947,10 +946,7 @@ function MeasuresSection({ org, namespace }: { org: string; namespace: string })
       .catch(setError)
       .finally(() => setBusy(false));
   };
-  const { from_date: windowStart, to_date: windowEnd } = lastDays(MEASURE_DAYS);
-  // The first day compute counts: past the window when the org's ledger retention lets no
-  // day of it count.
-  const computeFrom = answer?.compute_from ?? null;
+  const windowStart = lastDays(MEASURE_DAYS).from_date;
   const estimated = answer?.estimated === true;
   // A server a release behind answers the ledger sums alone and names `measures` as ignored.
   const unsupported = !!answer && notApplied(answer, ["measures"]).length > 0;
@@ -978,14 +974,9 @@ function MeasuresSection({ org, namespace }: { org: string; namespace: string })
       {!busy && !error && answer && !unsupported && (
         <>
           {estimated && <p className="m-0 mb-2 text-xs text-text-muted">Estimated at this deployment's unit prices.</p>}
-          {!!computeFrom && computeFrom > windowEnd && (
+          {!!answer.compute_from && answer.compute_from > windowStart && (
             <p className="m-0 mb-2 text-xs text-text-muted">
-              No day of the last {MEASURE_DAYS} counts compute: compute counts from {computeFrom}.
-            </p>
-          )}
-          {!!computeFrom && computeFrom > windowStart && computeFrom <= windowEnd && (
-            <p className="m-0 mb-2 text-xs text-text-muted">
-              Compute counts from {computeFrom}; earlier days count none.
+              The query log holds compute from {answer.compute_from}; earlier days count none.
             </p>
           )}
           <Table

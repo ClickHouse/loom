@@ -4,13 +4,17 @@ added or removed (docs/architecture/source-governance.md).
 A rule fetches nothing from the moment it is saved: its row is written under the lease,
 after the pending change that holds back its deletion and before any candidate. A rule
 that matches stored items deletes them for good an hour after the confirm (a pending
-change `cancel_pending` stops), a `document` rule at once; adding one needs a dry run's
+change `cancel_pending` stops), a `document` rule at once; in an org that may hold a
+labelled row every other rule waits the hour, whatever it matches
+(`served_counts.plan_decides`). Adding one that deletes needs a dry run's
 `preview_sha256` and the source's name in `confirm`, and removing any rule needs the
 name; sending a stored `document` rule again finishes a removal an earlier confirm left
 undone (`_unswept`). Every scan, count and hash is read outside the namespace's sources
 lease; under it the op re-reads the rules and the change rows, compares them with what
 the plan read and writes (`preview_stale` when they moved). A held document is no reason
-to refuse a rule: its deletion is deferred on the hold.
+to refuse a rule: its deletion is deferred on the hold. A `document` rule of a source
+whose copies live in its namespace names a copy the caller's label scope keeps: one it
+leaves out is refused as an address that holds no document (`_resolve_documents`).
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from server.core import request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
@@ -31,6 +36,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.identity.app import admin_mail
 from server.knowledge.api.models_sources import (
     KnowledgeSourceSetRulesInput,
@@ -44,6 +50,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import (
     document_removals,
     mirrors,
+    served_counts,
     source_controls,
     source_draw,
     source_rules,
@@ -63,6 +70,7 @@ from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.removal_request import requester_of
+from server.knowledge.domain.served_counts import LABELS_FIELD
 from server.knowledge.domain.source_controls import (
     PENDING_DELAY,
     PREVIEW_TTL,
@@ -80,6 +88,7 @@ from server.knowledge.domain.source_controls import (
     rule_removed_sentence,
     swept_of,
     utc_instant,
+    withheld_bucket,
 )
 from server.knowledge.domain.source_rules import (
     MAX_RULES,
@@ -124,6 +133,34 @@ async def handle_knowledge_source_set_rules(
 ) -> KnowledgeSourceSetRulesOutput:
     name = domain.normalize_name(input.name)
     _require_shape(input)
+    # Its counts are of every stored item a rule reaches, whatever the caller reads:
+    # whether they are answered is decided before the first statement, by the label
+    # state alone.
+    await served_counts.held_back(input.org)
+    withheld = not await served_counts.counts_whole(
+        input.org, input.namespace, op="knowledge.source.set_rules"
+    )
+    out = await _rules_call(input, name, withheld=withheld)
+    return withheld_view(out) if withheld else out
+
+
+def withheld_view(out: KnowledgeSourceSetRulesOutput) -> KnowledgeSourceSetRulesOutput:
+    """An answer to a caller whose labels may hide a document of the namespace: each
+    rule's tallies, each opened change's count and types, and what a removed rule's
+    exclusions give back are of every stored item, so none is answered."""
+    return out.model_copy(
+        update={
+            "rules": source_rules.untallied(out.rules),
+            "pending_changes": [source_controls.uncounted(c) for c in out.pending_changes],
+            "returns_now": None,
+            "returns_now_exact": True,
+        }
+    )
+
+
+async def _rules_call(
+    input: KnowledgeSourceSetRulesInput, name: str, *, withheld: bool
+) -> KnowledgeSourceSetRulesOutput:
     if input.cancel_pending:
         return await _cancel_call(input, name)
     # Everything below reads outside the sources lease; a dry run never takes it.
@@ -131,29 +168,24 @@ async def handle_knowledge_source_set_rules(
         src = await source_ops._source_or_404(input.org, input.namespace, name)
     require_governable(src)
     src = await mirrors.homed(src)
+    scope = await _copies_scope(src, input)
     rows = await _rule_rows(src)
     ruleset, bad = source_rules.decoded(src, rows)
     state = await read_state(src)
     if not state.changes_readable:
         raise source_controls._change_unreadable(state)
-    parsed = await _resolve_documents(src, [_parsed(src, i, r) for i, r in enumerate(input.add)])
-    if not input.dry_run:
-        await source_rules.require_rules_fleet(parsed)
-        if any(r.reason or r.requester for r in parsed):
-            await source_rules.require_privacy_fleet()
-    removed = [_existing(src, ruleset, rows, bad, rid) for rid in input.remove]
-    added, duplicates = _without_duplicates(parsed, ruleset, input.remove)
-    if len(ruleset.rules) + len(bad) - len(removed) + len(added) > MAX_RULES:
-        raise BadConfigError(_LIMIT, reason="rule_limit")
-    await _require_rule_credentials(src, added)
+    added, removed, duplicates = await _asked(src, input, ruleset, rows, bad, scope)
     docs = [a for a in added if a.kind == "document"]
     copies = await _require_live_copies(src, docs)
-    held = await source_controls._held(src)
     scanned = [a for a in added if a.kind != "document"]
-    matches = await source_rules.stored_matches(src, scanned) if scanned else StoredMatches()
+    # A withheld caller is answered no count: its stored items are scanned only once its
+    # confirm passed, for the changes to record them.
+    scans = bool(scanned) and not withheld
+    matches = await source_rules.stored_matches(src, scanned) if scans else StoredMatches()
     matches = matches.with_documents(docs, copies, kind=src.kind)
     hashed = _hashed(matches)
-    returns_now, returns_exact = await _returns_now(src, state, removed)
+    # A withheld caller is answered no count of what a removed rule kept out.
+    returns_now, returns_exact = (0, True) if withheld else await _returns_now(src, state, removed)
     values = {
         "op": "set_rules",
         "source_id": src.source_id,
@@ -164,12 +196,35 @@ async def handle_knowledge_source_set_rules(
     now = utc_now()
     as_of = bucket_of(now)
     previews = _previews(
-        input, added, removed, duplicates, matches, titled=src.access not in domain.MIRROR_ACCESS
+        input,
+        added,
+        removed,
+        duplicates,
+        matches,
+        titled=src.access not in domain.MIRROR_ACCESS,
+        withheld=withheld,
     )
+    # What a rule deletes is answered, and confirmed, for every added rule of a withheld
+    # caller, whatever it matches, so neither tells what the namespace holds.
+    deletes = bool(added) if withheld else bool(hashed)
+    if input.dry_run and withheld:  # no count, so no hold is read either
+        return await _answer(
+            src,
+            previews=previews,
+            would_delete=(
+                source_controls.withheld_answer(values, as_of, with_hash=True) if deletes else None
+            ),
+            returns_now=returns_now,
+            returns_now_exact=returns_exact,
+            changed=False,
+        )
+    held = await source_controls._held(src)
     if input.dry_run:
         would = (
-            await _would_delete(src, matches, held, as_of, values, hashed, with_hash=True)
-            if hashed
+            await _would_delete(
+                src, matches, held, as_of, values, hashed, with_hash=True, withheld=withheld
+            )
+            if deletes
             else None
         )
         return await _answer(
@@ -183,16 +238,23 @@ async def handle_knowledge_source_set_rules(
     redo, redo_copies = await _unswept(src, ruleset, duplicates)
     if not added and not removed:  # every rule asked for is stored already
         matches = matches.with_documents(redo, redo_copies, kind=src.kind)
-        deleted = await _deleted_now(src, redo, matches, held, as_of)  # before the purge
+        # before the purge
+        deleted = await _deleted_now(src, redo, matches, held, as_of, withheld=withheld)
         await _tell_admins(src, await _remove_documents(src, redo, matches, held))
         return await _answer(src, previews=previews, would_delete=deleted, changed=bool(redo))
-    await _confirmed(src, input, matches, held, now, values, hashed, removed)
+    await _confirmed(
+        src, input, matches, held, now, values, hashed, removed, deletes=deletes, withheld=withheld
+    )
+    if withheld and scanned:
+        matches = await source_rules.stored_matches(src, scanned)
+        matches = matches.with_documents(docs, copies, kind=src.kind)
     written, changes, cancelled, matches = await _under_lease(
-        src, input, planned, added, removed, matches, held
+        src, input, planned, added, removed, matches, held, scope, withheld=withheld
     )
     matches = matches.with_documents(redo, redo_copies, kind=src.kind)
     docs = [*redo, *written]
-    deleted = await _deleted_now(src, docs, matches, held, as_of)  # counted before the purge
+    # counted before the purge
+    deleted = await _deleted_now(src, docs, matches, held, as_of, withheld=withheld)
     await _after_lease(src, docs, changes, cancelled, matches, held)
     ids = {a.rule_id: w.rule_id for a, w in zip(added, written, strict=True)}
     return await _answer(
@@ -203,6 +265,33 @@ async def handle_knowledge_source_set_rules(
         removed=_removal_sentence(removed),
         changed=True,
     )
+
+
+async def _asked(
+    src: KnowledgeSource,
+    input: KnowledgeSourceSetRulesInput,
+    ruleset: RuleSet,
+    rows: Sequence[Mapping[str, Any]],
+    bad: Sequence[str],
+    scope: LabelScope | None,
+) -> tuple[list[Rule], list[RemovedRule], dict[int, str]]:
+    """The rules the call adds, less those a kept rule already says, the stored rules it
+    removes, and {index: the id that says it} of the repeated ones, each checked: a
+    `document` rule resolved under `scope` (`_resolve_documents`), a write that waits for
+    the fleet, the rule limit, and the credential an added rule reads with."""
+    parsed = await _resolve_documents(
+        src, [_parsed(src, i, r) for i, r in enumerate(input.add)], scope
+    )
+    if not input.dry_run:
+        await source_rules.require_rules_fleet(parsed)
+        if any(r.reason or r.requester for r in parsed):
+            await source_rules.require_privacy_fleet()
+    removed = [_existing(src, ruleset, rows, bad, rid) for rid in input.remove]
+    added, duplicates = _without_duplicates(parsed, ruleset, input.remove)
+    if len(ruleset.rules) + len(bad) - len(removed) + len(added) > MAX_RULES:
+        raise BadConfigError(_LIMIT, reason="rule_limit")
+    await _require_rule_credentials(src, added)
+    return added, removed, duplicates
 
 
 async def _require_rule_credentials(src: KnowledgeSource, added: Sequence[Rule]) -> None:
@@ -236,17 +325,37 @@ async def _rule_rows(src: KnowledgeSource) -> list[dict[str, Any]]:
         return await store.read_active(src.org, src.namespace, [src.name])
 
 
-async def _resolve_documents(src: KnowledgeSource, rules: Sequence[Rule]) -> list[Rule]:
+async def _copies_scope(
+    src: KnowledgeSource, input: KnowledgeSourceSetRulesInput
+) -> LabelScope | None:
+    """The caller's label scope of the namespace where the call's `document` rules name
+    copies, its store figures held back first (`request_work.scope_and_withhold`): a copy
+    it leaves out is no document (`_resolve_documents`). None for a call that adds no
+    `document` rule, and for a source whose copies live in the mirror, which carry no
+    label column."""
+    if src.access != domain.NAMESPACE_ACCESS or all(r.kind != "document" for r in input.add):
+        return None
+    return await request_work.scope_and_withhold(src.org, [src.namespace])
+
+
+async def _resolve_documents(
+    src: KnowledgeSource, rules: Sequence[Rule], scope: LabelScope | None
+) -> list[Rule]:
     """Each parsed `document` rule's value, a stored address or a Drive or Slack link,
     resolved to the stored address in one read, so only the address is stored and
-    matched; `unknown_document` when no document of the namespace has it."""
+    matched; `unknown_document` when no document of the namespace has it. A document the
+    caller's label scope `scope` leaves out (`_copies_scope`) is none: its rule is refused
+    as one on an address that holds nothing, before any copy, count or sample is read, so
+    every later read of the call names only addresses the caller reads."""
     asked = [str(r.value["address"]) for r in rules if r.kind == "document"]
     if not asked:
         return list(rules)
     found: Mapping[str, str | None] = {}  # a namespace with no mirror holds no mirrored copy
     if domain.has_home(src):
         namespace, _tag = domain.home(src)
-        found = await source_ops.document_addresses_in(src.org, namespace, asked, src=src)
+        found = await source_ops.document_addresses_in(
+            src.org, namespace, asked, src=src, scope=scope
+        )
     return [_resolved(src, r, found) if r.kind == "document" else r for r in rules]
 
 
@@ -372,9 +481,10 @@ async def _unswept(
 
 
 async def _require_live_copies(src: KnowledgeSource, docs: Sequence[Rule]) -> dict[str, StoredItem]:
-    """Each `document` rule's live copy of this source: one read. A resolved address that
-    is no live copy (a tombstone in its restore window, another writer's document) has
-    nothing to delete."""
+    """Each `document` rule's live copy of this source: one read, at the addresses
+    resolved under the caller's label scope (`_resolve_documents`). A resolved address
+    that is no live copy (a tombstone in its restore window, another writer's document)
+    has nothing to delete."""
     # not served: the copies are read without their content
     if not docs:
         return {}
@@ -404,10 +514,14 @@ async def _under_lease(
     removed: Sequence[RemovedRule],
     matches: StoredMatches,
     held: HeldSet,
+    scope: LabelScope | None,
+    *,
+    withheld: bool,
 ) -> tuple[list[Rule], list[Change], list[str], StoredMatches]:
     """Under the sources lease: re-read the source, its rules and its state, compare them
     with `planned`, then write (`_write_rules`, `_sync_after_rules`). Rules or changes
-    that moved since the plan refuse (`_refusal_on_rules`, read after the lease)."""
+    that moved since the plan refuse (`_refusal_on_rules`, read after the lease, under
+    the caller's label scope `scope`)."""
     async with source_ops.sources_lease(input.org, input.namespace):
         with sequential_reads():
             again = await source_ops._source_or_404(input.org, input.namespace, src.name)
@@ -416,7 +530,7 @@ async def _under_lease(
         if (fresh_rules.versions, tuple(fresh_bad), fresh.fingerprint()) == planned:
             # Under the lease: the rules keep matching items out from now (Gate.recheck).
             written, changes, cancelled, keyed = await _write_rules(
-                src, added, removed, fresh, matches, held
+                src, added, removed, fresh, matches, held, withheld=withheld
             )
             if cancelled:
                 await source_controls._add_unsettled(src, cancelled)
@@ -425,7 +539,9 @@ async def _under_lease(
                 src, full_turn=bool(removed), clear=() if left else (RULES_UNREADABLE,)
             )
             return written, changes, cancelled, keyed
-    raise await _refusal_on_rules(replace(again, mirror=src.mirror), fresh, input, held)
+    raise await _refusal_on_rules(
+        replace(again, mirror=src.mirror), fresh, input, held, scope, withheld=withheld
+    )
 
 
 def _matched_items(matches: StoredMatches) -> list[StoredItem]:
@@ -442,9 +558,13 @@ async def _would_delete(
     hashed: Sequence[str],
     *,
     with_hash: bool,
+    withheld: bool,
 ) -> WouldDelete:
     """The counts of the items the rules remove whole, held ones apart; the hash over
-    `hashed`."""
+    `hashed`. None of them for a `withheld` caller, and a hash over `values` alone
+    (`source_controls.withheld_answer`)."""
+    if withheld:
+        return source_controls.withheld_answer(values, as_of, with_hash=with_hash)
     items = _matched_items(matches)
     unheld = [i for i in items if not held.covers(src.name, i.uri)]
     unfrozen = frozen = 0
@@ -468,6 +588,7 @@ async def _would_delete(
         unknown_time=0,
         shortened=0,  # a rule removes an item whole
         shortened_on_hold=0,
+        counts_withheld=False,
         as_of=as_of,
         expires_at=as_of + PREVIEW_TTL,
         preview_sha256=sha,
@@ -481,6 +602,8 @@ async def _deleted_now(
     matches: StoredMatches,
     held: HeldSet,
     as_of: datetime,
+    *,
+    withheld: bool,
 ) -> WouldDelete | None:
     """What the call's `document` rules deleted at once (a held copy waits for its hold),
     without a hash; None without one."""
@@ -488,7 +611,7 @@ async def _deleted_now(
     if not docs:
         return None
     mine = StoredMatches(matches={k: v for k, v in matches.matches.items() if k in docs})
-    return await _would_delete(src, mine, held, as_of, {}, [], with_hash=False)
+    return await _would_delete(src, mine, held, as_of, {}, [], with_hash=False, withheld=withheld)
 
 
 async def _bucket_of_hash(
@@ -517,25 +640,38 @@ async def _confirmed(
     values: Mapping[str, Any],
     hashed: Sequence[str],
     removed: Sequence[RemovedRule],
+    *,
+    deletes: bool,
+    withheld: bool,
 ) -> None:
-    """A removal, or a rule that deletes, needs the source's name; one that deletes also
-    a hash one of the live buckets still answers."""
-    if not removed and not hashed:
+    """A removal, or a rule that `deletes`, needs the source's name; one that deletes also
+    a hash one of the live buckets still answers, of the values alone for a `withheld`
+    caller."""
+    if not removed and not deletes:
         return
     as_of = bucket_of(now)
     if domain.normalize_name(input.confirm) != src.name:
         extra: dict[str, Any] = {}
-        if hashed:
-            would = await _would_delete(src, matches, held, as_of, values, hashed, with_hash=False)
+        if deletes:
+            would = await _would_delete(
+                src, matches, held, as_of, values, hashed, with_hash=False, withheld=withheld
+            )
             extra["would_delete"] = would.model_dump(mode="json")
         raise ValidationError(
             f"Type the source's name ({domain.shown(src.name)}) in `confirm` to "
-            + ("delete these documents." if hashed else "remove the rule."),
+            + ("delete these documents." if deletes else "remove the rule."),
             code="CONFIRM_REQUIRED",
             **extra,
         )
-    if hashed and await _bucket_of_hash(values, hashed, now, input.preview_sha256) is None:
-        would = await _would_delete(src, matches, held, as_of, values, hashed, with_hash=False)
+    sha = input.preview_sha256
+    if deletes and (
+        withheld_bucket(values, now, sha) is None
+        if withheld
+        else await _bucket_of_hash(values, hashed, now, sha) is None
+    ):
+        would = await _would_delete(
+            src, matches, held, as_of, values, hashed, with_hash=False, withheld=withheld
+        )
         raise PreconditionFailedError(
             _STALE, reason="preview_stale", would_delete=would.model_dump(mode="json")
         )
@@ -546,14 +682,24 @@ async def _refusal_on_rules(
     fresh: SourceState,
     input: KnowledgeSourceSetRulesInput,
     held: HeldSet,
+    scope: LabelScope | None,
+    *,
+    withheld: bool,
 ) -> Exception:
     """The refusal of a confirm whose rules or changes moved after its plan: an unreadable
-    change, else `preview_stale` with the counts of the rules as they read now."""
+    change, else `preview_stale` with the counts of the rules as they read now, a
+    document `scope` leaves out counted as none (`_resolve_documents`); no count for a
+    `withheld` caller."""
     # not served: the refusal answers counts only
     if not fresh.changes_readable:
         return source_controls._change_unreadable(fresh)
+    now = utc_now()
+    if withheld:
+        return source_controls.withheld_stale({}, now)
     ruleset, _ = source_rules.decoded(src, await _rule_rows(src))
-    parsed = await _resolve_documents(src, [_parsed(src, i, r) for i, r in enumerate(input.add)])
+    parsed = await _resolve_documents(
+        src, [_parsed(src, i, r) for i, r in enumerate(input.add)], scope
+    )
     added, _ = _without_duplicates(parsed, ruleset, input.remove)
     docs = [a for a in added if a.kind == "document"]
     scanned = [a for a in added if a.kind != "document"]
@@ -562,9 +708,8 @@ async def _refusal_on_rules(
         src.org, *domain.home(src), [str(d.value["address"]) for d in docs]
     )
     matches = matches.with_documents(docs, copies, kind=src.kind)
-    now = utc_now()
     would = await _would_delete(
-        src, matches, held, bucket_of(now), {}, _hashed(matches), with_hash=False
+        src, matches, held, bucket_of(now), {}, _hashed(matches), with_hash=False, withheld=False
     )
     return PreconditionFailedError(
         _STALE, reason="preview_stale", would_delete=would.model_dump(mode="json")
@@ -583,15 +728,20 @@ async def _write_rules(
     fresh: SourceState,
     matches: StoredMatches,
     held: HeldSet,
+    *,
+    withheld: bool,
 ) -> tuple[list[Rule], list[Change], list[str], StoredMatches]:
     """The added rules under their `r_<n>` ids and the removed ones blanked, in one
-    insert, between two change inserts: before it each added rule's pending change (one
-    with matches or partial items, other than a `document` rule), after it each removed
-    rule's pending change cancelled. A change whose rule is not active deletes nothing,
-    so a write that fails part way deletes nothing early, and governance, which reads
-    rules before changes, never sees a rule without the change that holds it back. At
-    most seven statements. Answers the written rules, the opened changes, the cancelled
-    change ids and `matches` keyed by the written ids."""
+    insert, between two change inserts: before it each added rule's pending change, after
+    it each removed rule's pending change cancelled. A change opens for every added rule
+    but a `document` rule for a `withheld` caller and in an org that may hold a labelled
+    row (`served_counts.plan_decides`), since every reader lists a pending change, so
+    whether it opens tells nothing of what the rule matched; elsewhere for one with
+    matches or partial items alone. A change whose rule is not active deletes nothing, so
+    a write that fails part way deletes nothing early, and governance, which reads rules
+    before changes, never sees a rule without the change that holds it back. At most
+    seven statements. Answers the written rules, the opened changes, the cancelled change
+    ids and `matches` keyed by the written ids."""
     actor, now = writer_actor(), utc_now()
     written: list[Rule] = []
     if added:
@@ -607,10 +757,12 @@ async def _write_rules(
             for k, r in enumerate(added)
         ]
     keyed = matches.keyed({a.rule_id: w.rule_id for a, w in zip(added, written, strict=True)})
+    every = withheld or not served_counts.plan_decides()
     opened = [
         w
         for w in written
-        if w.kind != "document" and (keyed.matches.get(w.rule_id) or keyed.partial.get(w.rule_id))
+        if w.kind != "document"
+        and (every or keyed.matches.get(w.rule_id) or keyed.partial.get(w.rule_id))
     ]
     gone = {r.rule_id for r in removed}
     to_cancel = [
@@ -802,10 +954,13 @@ def _previews(
     matches: StoredMatches,
     *,
     titled: bool,
+    withheld: bool,
 ) -> list[RulePreview]:
     """One preview per entry of `add` (a duplicate names the stored rule), then one per
     removed rule. Without `titled` (a mirrored or observed source) a sample names no
-    title: the copy's title is for the readers its access admits, not every admin."""
+    title: the copy's title is for the readers its access admits, not every admin. A
+    `withheld` caller's added rule answers no count, sample, over_half warning or meeting
+    id, only what the rule itself says (`name_only`)."""
     by_index = {_index(a): a for a in added}
     out: list[RulePreview] = []
     for i in range(len(input.add)):
@@ -815,12 +970,26 @@ def _previews(
             )
             continue
         rule = by_index[i]
+        named: list[Any] = (
+            ["name_only"] if rule.kind == "participant" and "speaker_name" in rule.value else []
+        )
+        if withheld:
+            out.append(
+                RulePreview(
+                    index=i,
+                    kind=rule.kind,
+                    matches=None,
+                    partial=None,
+                    unchecked=None,
+                    warnings=named,
+                    counts_withheld=True,
+                )
+            )
+            continue
         hits = len(matches.matches.get(rule.rule_id, []))
         partial = len(matches.partial.get(rule.rule_id, []))
         count, reason = matches.unchecked.get(rule.rule_id, (0, ""))
-        warnings: list[Any] = []
-        if rule.kind == "participant" and "speaker_name" in rule.value:
-            warnings.append("name_only")
+        warnings: list[Any] = list(named)
         if matches.total and (hits + partial) * 2 > matches.total:
             warnings.append("over_half")
         out.append(
@@ -1054,8 +1223,14 @@ def set_rules_audit_subject(input: KnowledgeSourceSetRulesInput, response: Any) 
         "removed": removed,
         "change_ids": [c.get("id", "") for c in response.get("pending_changes") or []]
         or ([input.cancel_pending] if input.cancel_pending else []),
-        "matches": sum(int(p.get("matches") or 0) for p in previews),
-        "documents": int(would.get("documents") or 0),
+        # Recorded whole, with the lapsed removal entries they were decided under, and null
+        # where the answer counted nothing: each reader of the namespace's audit is served
+        # them where its labels hide no document they count (`served_counts.audit_subject`).
+        "matches": None
+        if any(p.get("counts_withheld") for p in previews)
+        else sum(int(p.get("matches") or 0) for p in previews),
+        "documents": None if would.get("counts_withheld") else int(would.get("documents") or 0),
+        LABELS_FIELD: served_counts.labels(),
         "changed": bool(response.get("changed")),
     }
 

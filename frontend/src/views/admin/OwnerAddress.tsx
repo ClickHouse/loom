@@ -1,17 +1,15 @@
 /**
  * Users › Operator access › Owner address: the email the org's owner claim was made for,
  * which org.create named or a self-service sign-up verified. After that only the org's own
- * admins change it, each on their own sign-in: org.owner.set refuses a token of another org
- * and a platform admin's token of this one, which other pages count as an org admin's, so
- * the panel shows such a token the address without the change.
+ * admins change it, each on their own sign-in: org.owner.set takes only an org admin's own
+ * token of the org (`authz.org_reach`). With sign-in off the address reads and the change
+ * is refused, so the panel offers no change.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import type { WhoAmI } from "../../api";
 import { getOrgOwner, setOrgOwner } from "../../api/orgOwner";
 import { ApiError } from "../../lib/errors";
-import { holdsOrgAdmin } from "../../lib/namespaceUpdate";
 import { useAbortableEffect } from "../../lib/hooks";
 import { toast, toastError } from "../../components/Toast";
 import { TableSkeleton } from "../../components/Skeleton";
@@ -24,7 +22,7 @@ function noDirectory(e: unknown): boolean {
   return e instanceof ApiError && e.code === "ORG_REGISTRY_UNAVAILABLE";
 }
 
-export function OwnerAddress({ org, whoami }: { org: string; whoami: WhoAmI | null }) {
+export function OwnerAddress({ org, signInOff }: { org: string; signInOff: boolean }) {
   const [owner, setOwner] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reads, setReads] = useState(0);
@@ -78,7 +76,9 @@ export function OwnerAddress({ org, whoami }: { org: string; whoami: WhoAmI | nu
               {owner ? <span className="font-mono">{owner}</span> : `${org} has no owner address.`}
             </p>
           )}
-          {holdsOrgAdmin(whoami, org) ? (
+          {signInOff ? (
+            <p className="mt-3 text-sm text-text-muted">Changing it needs a server with sign-in on.</p>
+          ) : (
             <div className="mt-3 flex flex-wrap items-end gap-3">
               <TextField
                 id="owner-address"
@@ -97,10 +97,6 @@ export function OwnerAddress({ org, whoami }: { org: string; whoami: WhoAmI | nu
                 Save address
               </Button>
             </div>
-          ) : (
-            <p className="mt-3 text-sm text-text-muted">
-              Only an org admin of {org}, signed in on their own token, changes it.
-            </p>
           )}
         </>
       )}

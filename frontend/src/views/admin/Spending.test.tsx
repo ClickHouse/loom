@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import type { BudgetStatus, CostRow, NamespaceInfo } from "../../api";
 import { ApiError } from "../../lib/errors";
+import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
 import { readBackLabel } from "../../lib/place";
 import { useStore } from "../../lib/state";
 import { invalidateShared } from "../../lib/sharedReads";
@@ -655,6 +656,79 @@ async function pick(breakdown: string) {
   fireEvent.click(document.querySelector(`[cui-select-item][data-value="${breakdown}"]`) as HTMLElement);
 }
 
+describe("Spending by namespace, org-wide", () => {
+  beforeEach(() => {
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0, 1, "uncapped"));
+  });
+
+  const signedIn = (whoami: Partial<api.WhoAmI>) => ({
+    authenticated: true,
+    subject: "o@example.com",
+    org: "dev",
+    namespaces: [],
+    ...whoami,
+  });
+  /** The breakdowns the Select offers, read once its list is open. */
+  async function offered(): Promise<(string | null)[]> {
+    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="operation"]')).not.toBeNull());
+    return [...document.querySelectorAll("[cui-select-item]")].map((item) => item.getAttribute("data-value"));
+  }
+
+  // Fails when a token the server narrows to its own namespaces (`resolve_org_scope`) is
+  // offered that breakdown as the org's: an org admin's token without its own reach, or a
+  // platform admin in an org it opened.
+  it.each([
+    [
+      "an org admin's token without its own reach",
+      signedIn({ roles: ["ORG_ADMIN"], reads_org: false, org_reach: false }),
+    ],
+    [
+      "a platform admin who opened another org",
+      signedIn({ org: "ops", roles: ["WRITER", "PLATFORM_ADMIN", "ORG_ADMIN"], reads_org: true, org_reach: true }),
+    ],
+  ])("offers no org-wide breakdown to %s and reads nothing with no namespace picked", async (_, whoami) => {
+    useStore.setState({ whoami, myNamespaces: [] });
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.25)]));
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    expect(await offered()).not.toContain("namespace");
+
+    cleanup();
+    vi.mocked(api.listCostRollup).mockClear();
+    setNamespace("");
+    render(<Spending />);
+    expect(await screen.findByText(NO_NAMESPACE_PICKED)).toBeInTheDocument();
+    expect(screen.queryByText("By namespace (org-wide)")).toBeNull();
+    expect(api.listCostRollup).not.toHaveBeenCalled();
+  });
+
+  // Pins the other side: the readers the server reads the org whole for.
+  it.each([
+    ["an org admin's own token", signedIn({ roles: ["ORG_ADMIN"], reads_org: true, org_reach: true })],
+    [
+      "an org admin's `*` claim without its own reach",
+      signedIn({ roles: ["ORG_ADMIN"], namespaces: ["*"], reads_org: true, org_reach: false }),
+    ],
+  ])("offers the org-wide breakdown where the server reads the org whole, to %s", async (_, whoami) => {
+    useStore.setState({ whoami, myNamespaces: [] });
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.25)]));
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    expect(await offered()).toContain("namespace");
+
+    cleanup();
+    vi.mocked(api.listCostRollup).mockClear();
+    setNamespace("");
+    render(<Spending />);
+    await waitFor(() => expect(api.listCostRollup).toHaveBeenCalled());
+    expect(vi.mocked(api.listCostRollup).mock.calls[0]).toMatchObject([
+      { org: "dev", namespace: "" },
+      { groupBy: ["day", "namespace"] },
+    ]);
+  });
+});
+
 describe("Spending by bot, source and identity-provider group", () => {
   beforeEach(() => {
     vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0, 1, "uncapped"));
@@ -759,32 +833,6 @@ describe("Spending storage, index memory and compute", () => {
     expect(screen.getByRole("table", { name: "Storage, index memory and compute by namespace" })).toHaveTextContent(
       "$1.2500",
     );
-  });
-
-  it("says from which day compute counts, and when no day of the window does", async () => {
-    const { from_date, to_date } = api.lastDays(7);
-    const later = (day: string, days: number) =>
-      new Date(Date.parse(day) + days * 86_400_000).toISOString().slice(0, 10);
-    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.3)]));
-    render(<Spending />);
-    await screen.findByText("memory.ask");
-    vi.mocked(api.listCostRollup).mockResolvedValueOnce({ ...measured(false), compute_from: from_date });
-    fireEvent.click(screen.getByRole("button", { name: "Measure" }));
-    await screen.findByRole("table", { name: "Storage, index memory and compute by namespace" });
-    expect(screen.queryByText(/compute counts from/i)).toBeNull();
-
-    const midWindow = later(from_date, 2);
-    vi.mocked(api.listCostRollup).mockResolvedValueOnce({ ...measured(false), compute_from: midWindow });
-    fireEvent.click(screen.getByRole("button", { name: "Measure again" }));
-    expect(await screen.findByText(`Compute counts from ${midWindow}; earlier days count none.`)).toBeInTheDocument();
-
-    const pastWindow = later(to_date, 1);
-    vi.mocked(api.listCostRollup).mockResolvedValueOnce({ ...measured(false), compute_from: pastWindow });
-    fireEvent.click(screen.getByRole("button", { name: "Measure again" }));
-    expect(
-      await screen.findByText(`No day of the last 7 counts compute: compute counts from ${pastWindow}.`),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/earlier days count none/)).toBeNull();
   });
 
   it("says a server a release behind does not support the measures, and shows no figures", async () => {

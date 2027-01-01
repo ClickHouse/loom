@@ -131,7 +131,8 @@ async def test_a_postings_range_is_bounded_and_copied_under_the_statement_settin
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The read of a range's last key on the source and the range's copy on the target
-    each take the setting as their deadline, the copy announced to end that far on."""
+    each take the setting as their deadline, the copy announced to end that far on, of
+    `postings` and of `pair_postings`."""
     run, seen = _timed(monkeypatch)
 
     async def tables(_t: Any, _s: Any, names: list[str]) -> list[moves.Table]:
@@ -141,7 +142,8 @@ async def test_a_postings_range_is_bounded_and_copied_under_the_statement_settin
     monkeypatch.setattr(moves, "postings_bound", _statement(seen, "bound", None))
     monkeypatch.setattr(moves, "copy_postings", _statement(seen, "copy", 10))
     await content_move._postings(run)
-    assert seen == [("bound", float(SECONDS)), ("announce", UNTIL), ("copy", float(SECONDS))]
+    one = [("bound", float(SECONDS)), ("announce", UNTIL), ("copy", float(SECONDS))]
+    assert seen == one * 2
 
 
 async def test_each_page_of_replayed_postings_is_announced_for_the_statement_setting(
@@ -152,12 +154,18 @@ async def test_each_page_of_replayed_postings_is_announced_for_the_statement_set
     run, seen = _timed(monkeypatch)
 
     async def replay(
-        c: Any, entry: Entry, since: datetime, before_page: Callable[[], Awaitable[None]]
-    ) -> int:
+        c: Any,
+        entry: Entry,
+        since: datetime,
+        before_page: Callable[[], Awaitable[None]],
+        _buckets: Any,
+        *,
+        recode: bool,
+    ) -> content_restore.Logged:
         assert (c, entry, since) == ("dst", ENTRY, T0)
         await before_page()
         await before_page()
-        return 3
+        return content_restore.Logged(postings=3)
 
     monkeypatch.setattr(content_restore, "replay_postings", replay)
     await content_move._postings_since(run, T0)

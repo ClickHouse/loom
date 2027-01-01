@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
@@ -162,6 +162,97 @@ describe("Recent change-driven refresh", () => {
     await screen.findByText("s2");
     expect(screen.getByText("s1")).toBeInTheDocument();
     expect(screen.getByLabelText("Search and filters")).toHaveTextContent("1–2 of 2");
+  });
+
+  it("takes a row the list dropped off the page and leaves the rows that stay as they are", async () => {
+    const entry = (k: string) => ({ memory_key: k, value: k, tags: [], agent: "a", memory_type: "fact" }) as never;
+    vi.mocked(listMemories)
+      .mockResolvedValueOnce({
+        entries: [entry("k2"), entry("k1"), entry("k0")],
+        truncated: false,
+        total: 3,
+        today: 0,
+        namespace_version: "1",
+      })
+      .mockResolvedValue({
+        entries: [entry("k2"), entry("k0")],
+        truncated: false,
+        total: 2,
+        today: 0,
+        namespace_version: "2",
+      });
+    seed({ ...viewer, roles: ["ADMIN"] }, [row("reporter-public", "admin")]);
+    render(<Recent />);
+    const stays = await screen.findByRole("button", { name: "k0" });
+    // A tick on a row that stays and one on the row that leaves; the focus on one that stays.
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select k0" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select k1" }));
+    stays.focus();
+    await vi.advanceTimersByTimeAsync(8000);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "k1" })).toBeNull());
+    // The same card, not a new one: the focus, and the scroll that rests on it, stay.
+    expect(screen.getByRole("button", { name: "k0" })).toBe(stays);
+    expect(document.activeElement).toBe(stays);
+    expect(screen.getByRole("checkbox", { name: "Select k0" })).toHaveAttribute("aria-checked", "true");
+    // The tick of the row that left went with it: a bulk action acts on rows in view.
+    expect(screen.getByLabelText("Search and filters")).toHaveTextContent("1 selected");
+  });
+
+  describe("over the rows that stay", () => {
+    const entry = (k: string, version_text = "1", value = `text of ${k}`) =>
+      ({ memory_key: k, value, version_text, tags: [], agent: "a", memory_type: "fact" }) as never;
+    const listing = (entries: never[], namespace_version: string) => ({
+      entries,
+      truncated: false,
+      total: entries.length,
+      today: 0,
+      namespace_version,
+    });
+    const order = () =>
+      [...document.querySelectorAll("[data-card] .list-row-open")].map((el) => el.getAttribute("aria-label"));
+    const ticked = (k: string) => screen.getByRole("checkbox", { name: `Select ${k}` }).getAttribute("aria-checked");
+
+    it("keeps the ticks and the focus when a refresh brings a row at another version", async () => {
+      // A tick selects the memory, not the text it had when ticked: a ticked row the refresh
+      // shows at a newer version keeps its tick, the page shows its current text, and a bulk
+      // action's version check compares with the version the page shows.
+      vi.mocked(listMemories)
+        .mockResolvedValueOnce(listing([entry("k2"), entry("k1"), entry("k0")], "1"))
+        .mockResolvedValue(listing([entry("k2"), entry("k1", "2", "k1, written again"), entry("k0")], "2"));
+      seed({ ...viewer, roles: ["ADMIN"] }, [row("reporter-public", "admin")]);
+      render(<Recent />);
+      const written = await screen.findByRole("button", { name: "k1" });
+      fireEvent.click(await screen.findByRole("checkbox", { name: "Select k1" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select k0" }));
+      written.focus();
+      await vi.advanceTimersByTimeAsync(8000);
+      await screen.findByText("k1, written again");
+      // The same card with its new text: the focus stays on it, and both ticks stay.
+      expect(screen.getByRole("button", { name: "k1" })).toBe(written);
+      expect(document.activeElement).toBe(written);
+      expect([ticked("k2"), ticked("k1"), ticked("k0")]).toEqual(["false", "true", "true"]);
+      expect(screen.getByLabelText("Search and filters")).toHaveTextContent("2 selected");
+    });
+
+    it("keeps the ticks and the focus when a refresh brings two rows in each other's place", async () => {
+      vi.mocked(listMemories)
+        .mockResolvedValueOnce(listing([entry("k2"), entry("k1"), entry("k0")], "1"))
+        .mockResolvedValue(listing([entry("k1"), entry("k2"), entry("k0")], "2"));
+      seed({ ...viewer, roles: ["ADMIN"] }, [row("reporter-public", "admin")]);
+      render(<Recent />);
+      const up = await screen.findByRole("button", { name: "k1" });
+      fireEvent.click(await screen.findByRole("checkbox", { name: "Select k1" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select k2" }));
+      // On the row that goes up: its card stays in the document while the other is put after it.
+      up.focus();
+      await vi.advanceTimersByTimeAsync(8000);
+      await waitFor(() => expect(order()).toEqual(["k1", "k2", "k0"]));
+      // The same cards in the answer's order, each with its tick.
+      expect(screen.getByRole("button", { name: "k1" })).toBe(up);
+      expect(document.activeElement).toBe(up);
+      expect([ticked("k1"), ticked("k2"), ticked("k0")]).toEqual(["true", "true", "false"]);
+      expect(screen.getByLabelText("Search and filters")).toHaveTextContent("2 selected");
+    });
   });
 
   it("drops a new row's 4 s highlight timer when the list unmounts", async () => {

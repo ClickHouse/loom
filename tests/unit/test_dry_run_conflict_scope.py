@@ -28,6 +28,7 @@ def _write(dry_run: bool) -> Any:
         embedding=[0.1, 0.2],
         memory_row={},
         existing=None,
+        label=None,
         peer_rows=None,
         max_distance=0.0,
         held=False,

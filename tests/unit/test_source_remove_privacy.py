@@ -117,7 +117,11 @@ def test_a_mirrored_source_is_removed_for_good_from_the_mirror_with_its_count_wi
     [stamp] = stamps
     assert fake.changes[0]["changed_at"] == datetime.fromisoformat(stamp)
     assert datetime.fromisoformat(stamp).microsecond % 1000 == 0  # as the row keeps it
-    assert (out.documents_pending, out.documents_withheld) == (0, True)
+    assert (out.documents_pending, out.documents_on_hold, out.documents_withheld) == (
+        None,
+        None,
+        True,
+    )
     assert fake.mailed[0]["withheld"] is True
 
 
@@ -162,6 +166,13 @@ def test_a_removal_for_good_waits_for_the_fleet_and_writes_nothing(
 
 
 def test_the_audit_row_names_a_principal_and_only_the_keyed_hash_of_an_address() -> None:
+    asyncio.run(_audited())
+
+
+async def _audited() -> None:
+    from server.knowledge.app import served_counts
+
+    await served_counts.held_back(ORG)  # an org with no labelled row records the counts
     answer = {"name": NAME, "documents_pending": 3, "documents_on_hold": 1, "change_id": "pc_7"}
     kept = app.source_remove_audit_subject(_remove(), answer)
     assert kept == {"org": ORG, "namespace": NS, "name": NAME, "delete_documents": False}

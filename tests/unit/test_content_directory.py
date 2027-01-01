@@ -23,7 +23,14 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_load, content_placement, grant_cache, naming
+from server.core import (
+    ch_errors,
+    content_directory,
+    content_load,
+    content_placement,
+    grant_cache,
+    naming,
+)
 from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
     KIND,
@@ -330,20 +337,95 @@ def test_a_documents_bucket_is_the_first_8_bytes_of_its_shard_key() -> None:
     assert content_directory.doc_bucket(bytes([0x40]) + bytes(15), 4) == 1
 
 
-def test_writer_buckets_take_up_to_16_on_one_shard_and_64_spread() -> None:
-    with pytest.raises(ShardRefused):
+def test_writer_buckets_take_up_to_16_on_one_shard_and_64_on_each_shard_spread() -> None:
+    with pytest.raises(ShardRefused, match="1 to 16"):
         content_directory.check_ranges(content_directory.one_entry(5, 17), 17)
-    with pytest.raises(ShardRefused):
-        content_directory.check_ranges((ShardRange(0, 64, 5), ShardRange(65, 65, 6)), 66)
-    # Entries that split the buckets on one shard count as one shard.
-    with pytest.raises(ShardRefused, match="on 1 shard"):
-        content_directory.check_ranges((ShardRange(0, 31, 5), ShardRange(32, 63, 5)), 64)
-    content_directory.check_ranges((ShardRange(0, 7, 5), ShardRange(8, 15, 5)), 16)
-    content_directory.check_ranges((ShardRange(0, 31, 5), ShardRange(32, 63, 6)), 64)
+    with pytest.raises(ShardRefused, match="at most 64"):
+        content_directory.check_ranges((ShardRange(0, 64, 5), ShardRange(65, 129, 6)), 130)
+    # No cap on the total: three shards of 64.
+    spread = (ShardRange(0, 63, 5), ShardRange(64, 127, 6), ShardRange(128, 191, 7))
+    content_directory.check_ranges(spread, 192)
+    content_directory.check_ranges((ShardRange(0, 7, 5), ShardRange(8, 47, 6)), 48)
+    with pytest.raises(ShardRefused, match="a multiple of 3"):
+        content_directory.check_ranges(
+            (ShardRange(0, 9, 5), ShardRange(10, 19, 6), ShardRange(20, 31, 7)), 32
+        )
+    # A shard holds one contiguous range: two entries on one shard are refused, apart or
+    # side by side.
+    with pytest.raises(ShardRefused, match="one contiguous range"):
+        content_directory.check_ranges((ShardRange(0, 7, 5), ShardRange(8, 15, 5)), 16)
+    with pytest.raises(ShardRefused, match="one contiguous range"):
+        content_directory.check_ranges(
+            (ShardRange(0, 7, 5), ShardRange(8, 15, 6), ShardRange(16, 23, 5)), 24
+        )
     with pytest.raises(ShardRefused, match="once, in order"):
         content_directory.check_ranges((ShardRange(0, 3, 5), ShardRange(5, 7, 6)), 8)
     with pytest.raises(ShardRefused, match="every writer bucket"):
         content_directory.check_ranges((ShardRange(0, 3, 5),), 8)
+
+
+def test_a_bucket_ranges_keys_are_those_its_documents_begin_with() -> None:
+    """A split's copies, checks and drop select a range's rows by the first 8 bytes of
+    their document keys, so the range's keys are exactly those `doc_bucket` places in it."""
+    for n, first, last in ((16, 8, 15), (48, 24, 31), (48, 0, 0), (7, 3, 5), (64, 63, 63)):
+        lo, hi = content_directory.bucket_keys(first, last, n)
+
+        def bucket(key8: int, n: int = n) -> int:
+            return content_directory.doc_bucket(key8.to_bytes(8, "big") + bytes(8), n)
+
+        assert (bucket(lo), bucket(hi)) == (first, last)
+        if first:
+            assert bucket(lo - 1) == first - 1
+        if last < n - 1:
+            assert bucket(hi + 1) == last + 1
+    assert content_directory.bucket_keys(0, 15, 16) == (0, (1 << 64) - 1)
+
+
+def test_a_split_moves_the_start_or_the_end_of_one_shards_range() -> None:
+    entry = _entry(shards=content_directory.one_entry(5, 16), writer_buckets=16)
+    assert content_directory.moved_ranges(entry, 8, 15, 6) == (
+        ShardRange(0, 7, 5),
+        ShardRange(8, 15, 6),
+    )
+    assert content_directory.moved_ranges(entry, 0, 7, 6) == (
+        ShardRange(0, 7, 6),
+        ShardRange(8, 15, 5),
+    )
+    assert content_directory.moved_ranges(entry, 0, 15, 6) == (ShardRange(0, 15, 6),)
+    with pytest.raises(ShardRefused, match="start or end"):
+        content_directory.moved_ranges(entry, 4, 11, 6)
+    with pytest.raises(ShardRefused, match="on that shard already"):
+        content_directory.moved_ranges(entry, 8, 15, 5)
+    spread = _entry(shards=(ShardRange(0, 23, 5), ShardRange(24, 47, 6)), writer_buckets=48)
+    assert content_directory.moved_ranges(spread, 32, 47, 7) == (
+        ShardRange(0, 23, 5),
+        ShardRange(24, 31, 6),
+        ShardRange(32, 47, 7),
+    )
+    with pytest.raises(ShardRefused, match="one shard's entry"):
+        content_directory.moved_ranges(spread, 20, 27, 7)
+    with pytest.raises(ShardRefused, match="on that shard already"):
+        content_directory.moved_ranges(spread, 32, 47, 5)
+    # 15 buckets cannot spread over two shards: a bucket count that is not a multiple of the
+    # shards is refused.
+    odd = _entry(shards=content_directory.one_entry(5, 15), writer_buckets=15)
+    with pytest.raises(ShardRefused, match="a multiple of 2"):
+        content_directory.moved_ranges(odd, 8, 14, 6)
+
+
+def test_a_shard_owns_the_keys_of_its_buckets_of_a_spread_namespace() -> None:
+    one = _entry(shards=content_directory.one_entry(5, 16), writer_buckets=16)
+    spread = _entry(ns_id=12, shards=(ShardRange(0, 7, 5), ShardRange(8, 15, 6)), writer_buckets=16)
+    assert one.owned(5) is None
+    assert spread.owned(5) == content_directory.bucket_keys(0, 7, 16)
+    assert spread.owned(6) == content_directory.bucket_keys(8, 15, 16)
+    assert spread.owned(7) is None
+    assert content_directory.owned_keys([one, spread], 6) == {12: spread.owned(6)}
+
+
+def test_neighbouring_entries_on_one_shard_merge() -> None:
+    ranges = (ShardRange(0, 7, 5), ShardRange(8, 11, 5), ShardRange(12, 15, 6))
+    assert content_directory.merged(ranges) == (ShardRange(0, 11, 5), ShardRange(12, 15, 6))
 
 
 def test_a_namespaces_writer_leases_name_each_bucket() -> None:
@@ -373,6 +455,7 @@ class _Conn:
         self.warehouses = set(warehouses)
         self.loads = loads or {}
         self.inserted: list[tuple[Any, ...]] = []
+        self.drawn = 0
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         if "WHERE warehouse = $1" in sql:
@@ -390,9 +473,12 @@ class _Conn:
     async def fetchval(self, sql: str, *args: Any) -> Any:
         if "FROM loom.content_warehouses" in sql:
             return args[0] in self.warehouses or None
-        if "INSERT INTO loom.content_shards" in sql:
-            self.inserted.append(args)
-            return 100 + len(self.inserted)
+        if "FROM loom.content_shards WHERE shard = $1" in sql:
+            return any(s.shard == args[0] for s in self.shards) or None
+        if "nextval('loom.content_shard_ids')" in sql:
+            # The cell's number above the sequence's next value.
+            self.drawn += 1
+            return [(args[0] << content_directory.ID_BITS) | (100 + self.drawn)]
         if "INSERT INTO loom.cache_generations" in sql or "cache_generations" in sql:
             return 1
         raise AssertionError(sql)
@@ -662,7 +748,38 @@ async def test_register_shard_writes_a_dedicated_row_with_its_org_and_a_pooled_w
     w = content_directory.Writing(conn)
     assert await content_directory.register_shard(w, "dedicated", "acme", "w2", "db9", 5) == 101
     assert await content_directory.register_shard(w, "pooled", "", "w1", "db8", 5) == 102
-    assert conn.inserted == [("acme", "dedicated", "w2", "db9", 5), ("", "pooled", "w1", "db8", 5)]
+    assert conn.inserted == [
+        ("acme", 101, "dedicated", "w2", "db9", 5),
+        ("", 102, "pooled", "w1", "db8", 5),
+    ]
+
+
+async def test_a_new_shard_id_carries_the_cells_number_and_another_cells_id_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cell's new shard id has its number above the sequence, as an org's id does, so no
+    two cells give one id to two shards; a shard another cell registered keeps that cell's
+    id here. An id this registry holds already is refused, a drawn one too, and so is one
+    with this cell's number, which its own sequence draws."""
+    monkeypatch.setattr(settings, "cell_number", 3)
+    conn = _Conn(SHARDS, warehouses=("w1",))
+    w = content_directory.Writing(conn)
+    assert (
+        await content_directory.register_shard(w, "pooled", "", "w1", "db8", 5) == (3 << 48) | 101
+    )
+    theirs = (5 << 48) | 7
+    kept = await content_directory.register_shard(w, "pooled", "", "w1", "db9", 5, shard_id=theirs)
+    assert kept == theirs and conn.drawn == 1
+    with pytest.raises(ShardRefused, match="registered here already"):
+        await content_directory.register_shard(w, "pooled", "", "w1", "db7", 5, shard_id=1)
+    mine = (3 << 48) | 200
+    with pytest.raises(ShardRefused, match="carries this cell's number"):
+        await content_directory.register_shard(w, "pooled", "", "w1", "db7", 5, shard_id=mine)
+    # A sequence rewound by a restore draws an id it gave before.
+    conn.shards.append(_shard((3 << 48) | 102))
+    with pytest.raises(ShardRefused, match="registered here already"):
+        await content_directory.register_shard(w, "pooled", "", "w1", "db7", 5)
+    assert conn.drawn == 2 and len(conn.inserted) == 2
 
 
 WRITER = "writer.internal:8443"
@@ -670,7 +787,10 @@ SEARCH = "search.internal:8443"
 
 
 def _warehouse_row(
-    services: list[str], replicas: tuple[int, int] = (1, 1), cloud_service: str = ""
+    services: list[str],
+    replicas: tuple[int, int] = (1, 1),
+    cloud_service: str = "",
+    writer_replicas: int = 1,
 ) -> dict[str, Any]:
     least, most = replicas
     return {
@@ -679,6 +799,7 @@ def _warehouse_row(
         "search_replicas_min": least,
         "search_replicas_max": most,
         "cloud_service": cloud_service,
+        "writer_replicas": writer_replicas,
     }
 
 
@@ -734,6 +855,43 @@ async def test_register_warehouse_refuses(
     assert conn.inserted == []
 
 
+class _Replicas(_Conn):
+    """A connection whose one warehouse row is `w1`'s, recording the writer replicas set."""
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        if sql.startswith("UPDATE loom.content_warehouses SET writer_replicas = $2"):
+            self.inserted.append(args)
+            return args[0] if args[0] == "w1" else None
+        return await super().fetchval(sql, *args)
+
+
+async def test_a_warehouse_records_how_many_replicas_its_writer_service_runs() -> None:
+    """Fails when the count is not written, the registry's generation is not bumped so
+    processes keep the old count, or the registry does not read it back."""
+    conn = _Replicas()
+    w = content_directory.Writing(conn)
+    await content_directory.set_writer_replicas(w, "w1", 2)
+    assert conn.inserted == [("w1", 2)] and w.notices
+    read = content_directory._warehouse(_warehouse_row([WRITER, SEARCH], writer_replicas=2))
+    assert read == Warehouse("w1", WRITER, SEARCH, writer_replicas=2)
+    # A warehouse is registered with one, which waits for no replica.
+    assert Warehouse("w1", WRITER, SEARCH).writer_replicas == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "replicas", "refusal"),
+    [("w1", 0, "at least 1"), ("w2", 2, "not registered")],
+)
+async def test_the_writer_replicas_refuse_fewer_than_one_and_an_unregistered_warehouse(
+    name: str, replicas: int, refusal: str
+) -> None:
+    conn = _Replicas()
+    w = content_directory.Writing(conn)
+    with pytest.raises(ShardRefused, match=refusal):
+        await content_directory.set_writer_replicas(w, name, replicas)
+    assert not w.notices
+
+
 @pytest.mark.parametrize("services", [[], [WRITER], [WRITER, SEARCH, "other.internal:8443"]])
 def test_a_registry_row_without_exactly_two_services_raises(services: list[str]) -> None:
     with pytest.raises(ValueError):
@@ -761,13 +919,39 @@ def test_a_single_service_warehouse_serves_both_roles_from_its_one_endpoint() ->
         assert content_directory.search_route(shard, one) == route
 
 
+def _refused_for_its_endpoint(e: BackendUnavailableError) -> None:
+    """The error of a service that does not answer (a request answers 503), whose cause
+    tells a step that waits for one (`ch_errors.shard_cause`) that this one will not answer
+    later either."""
+    assert e.status_code == 503
+    cause = ch_errors.shard_cause(e)
+    assert isinstance(cause, ShardRefused)
+    assert "'no-port'" in str(cause)
+    assert not ch_errors.no_answer(cause)
+
+
 @pytest.mark.parametrize("route", [content_directory.writer_route, content_directory.search_route])
 def test_a_service_with_no_host_port_endpoint_refuses_its_statements(
     route: Callable[[Shard, Warehouse], tuple[str, int, str]],
 ) -> None:
     with pytest.raises(BackendUnavailableError, match="host:port") as e:
         route(_shard(1), Warehouse("w1", "no-port", "no-port"))
-    assert e.value.status_code == 503
+    _refused_for_its_endpoint(e.value)
+
+
+async def test_a_client_of_a_service_with_no_host_port_endpoint_refuses_as_its_routes_do(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def get_warehouse(name: str) -> Warehouse:
+        return Warehouse(name, "no-port", "no-port")
+
+    monkeypatch.setattr(content_directory, "get_warehouse", get_warehouse)
+    with pytest.raises(BackendUnavailableError, match="host:port") as e:
+        await content_directory.warehouse_client("w1")
+    _refused_for_its_endpoint(e.value)
+    with pytest.raises(BackendUnavailableError, match="host:port") as e:
+        await content_directory.endpoint_client("no-port")
+    _refused_for_its_endpoint(e.value)
 
 
 class _Endpoint:
@@ -1164,7 +1348,7 @@ def test_only_the_directory_module_writes_the_directory_tables() -> None:
 # every search statement. A new caller fails `test_each_caller_resolves_its_pinned_role`
 # until it is pinned here with the role its statements need.
 CALLER_ROLES = {
-    ("server/core/content_directory.py", "_refuse_held"): "writer",
+    ("server/core/content_directory.py", "writer_on"): "writer",
     ("server/core/content_directory.py", "writer_client"): "writer",
     ("server/core/content_directory.py", "search_client"): "search",
     ("server/core/content_placement.py", "insert_placement"): "writer",
@@ -1173,11 +1357,12 @@ CALLER_ROLES = {
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "compact_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "_bounds"): "writer",
+    ("server/erasure/app/content_compaction.py", "rewrite_shard"): "writer",
     ("server/erasure/app/content_retired_purge.py", "purge_shard"): "writer",
     ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
     ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
-    ("server/knowledge/app/content_capacity.py", "_org_chunks"): "writer",
+    ("server/knowledge/app/content_capacity.py", "_namespace_chunks"): "writer",
     ("server/knowledge/app/content_shard_add.py", "add"): "writer",
     ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
@@ -1194,9 +1379,14 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
     ("server/knowledge/app/content_move_abort.py", "drop_aborted"): "writer",
     ("server/knowledge/app/content_move.py", "_check_target"): "writer",
+    # The placement rows of each shard the namespace spans, which the flip moves to the
+    # next generation.
+    ("server/knowledge/app/content_move.py", "_drain"): "writer",
+    ("server/knowledge/app/content_move.py", "_next_generation"): "writer",
     ("server/knowledge/app/content_move.py", "_open"): "writer",
     # The source writer service's endpoint, which the target reads it at.
     ("server/knowledge/app/content_move.py", "_reach"): "writer",
+    ("server/knowledge/app/content_recount.py", "_shard_marked"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
     ("server/knowledge/app/content_recount.py", "_unembedded_marks"): "writer",
     ("server/knowledge/app/content_metering.py", "meter_shard"): "writer",
@@ -1219,8 +1409,9 @@ CALLER_ROLES = {
     ("server/knowledge/app/org_lists.py", "_code_rows"): "writer",
     ("server/knowledge/app/org_lists.py", "_count"): "writer",
     ("server/knowledge/app/org_lists.py", "_drop_left"): "writer",
-    ("server/knowledge/app/org_lists.py", "_drop_model"): "writer",
     ("server/knowledge/app/org_lists.py", "_sample"): "writer",
+    # The restored namespaces' org list rows on their other shards.
+    ("server/knowledge/app/org_lists.py", "after_shard_restore"): "writer",
     ("server/knowledge/app/org_lists.py", "relist"): "writer",
     ("server/knowledge/app/org_lists.py", "space_deleted"): "writer",
     ("server/knowledge/app/org_lists.py", "train"): "writer",
@@ -1251,7 +1442,7 @@ _RESOLVERS = {
 _RAW = {"content_shard_client", "ContentShardClient", "apply_at"}
 RAW_CLIENTS = {
     ("server/core/ch.py", "content_shard_client"),
-    ("server/core/content_directory.py", "_refuse_held"),
+    ("server/core/content_directory.py", "writer_on"),
     ("server/core/content_directory.py", "writer_client"),
     ("server/core/content_directory.py", "search_client"),
     # A warehouse's writer service, before a restore names a shard on it.

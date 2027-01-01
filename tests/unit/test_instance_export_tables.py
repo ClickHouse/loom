@@ -107,9 +107,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         }
     ),
     "derived from a document's text, original or source as the target ingests it: its "
-    "parses, turns, anchors, facets, mined decisions and uploader, the links its source's "
-    "rules assert and both ends of every link, a source's listings and stats, and the "
-    "directory groups an org identity source's turns load (the addresses a user erasure "
+    "parses, turns, anchors, facets, label head, mined decisions and uploader, the links its "
+    "source's rules assert and both ends of every link, a source's listings and stats, and "
+    "the directory groups an org identity source's turns load (the addresses a user erasure "
     "keeps out of the directory are counted)": (
         frozenset(
             {
@@ -121,6 +121,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
                 "loom.document_anchors",
                 "loom.document_facet_items",
                 "loom.document_facets",
+                "loom.document_label_heads",
                 "loom.document_link_targets",
                 "loom.document_parses",
                 "loom.item_derivations",
@@ -139,6 +140,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.agent_spend_hourly",
             "loom.decision_mining_spend",
             "loom.memory_exposure_breadth_hourly",
+            "loom.memory_folds",
             "loom.memory_reinforcement",
             "loom.memory_usage_totals",
             "loom.subject_last_seen",
@@ -215,6 +217,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.citation_credits",
             "loom.compliance_exports",
             "loom.consolidation_runs",
+            "loom.content_batch_logs",
             "loom.document_mark_events",
             "loom.events",
             "loom.knowledge_gaps",

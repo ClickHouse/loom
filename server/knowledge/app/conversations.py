@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth import authz
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.fanout import namespaces_to_search
 from server.clients._http_errors import (
     ConfigurationRefused,
@@ -116,6 +116,11 @@ from server.knowledge.domain.conversations import (
     THREAD_EXCERPT_CHARS,
     clickhouse_refuses,
     metadata_object,
+)
+from server.knowledge.domain.data_uris import (
+    SENSITIVITY_CHANGE,
+    SensitivityChange,
+    elide_data_uris,
 )
 from server.knowledge.domain.session_reach import delete_verdict
 from server.knowledge.domain.session_refs import (
@@ -822,6 +827,14 @@ async def _append_turn(
             return ConversationAppendOutput(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
             )
+    # A mapped writer marks a stored turn that an instance transfer moves: its text stays.
+    if mapped_writer is None:
+        # Derive the id from the original turn. Different images can have the same header.
+        try:
+            content = await asyncio.to_thread(elide_data_uris, input.content)
+        except SensitivityChange as exc:
+            raise ValidationError(SENSITIVITY_CHANGE) from exc
+        input = input.model_copy(update={"content": content})
     never_embedded = await _never_embedded_reason(input.role, input.content)
     meta = dict(input.metadata)
     if source_class:
@@ -2204,10 +2217,11 @@ async def deletable_sessions(
     if not sessions:
         return set()
     namespaces = sorted({namespace for namespace, _ in sessions})
-    found, admin_flags = await asyncio.gather(
-        session_lexical.session_writers(org, sorted(sessions)),
-        asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
-    )
+    with keeping_unverified():
+        found, admin_flags = await asyncio.gather(
+            session_lexical.session_writers(org, sorted(sessions)),
+            asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
+        )
     admin_of = {ns for ns, admin in zip(namespaces, admin_flags, strict=True) if admin}
     return {
         session

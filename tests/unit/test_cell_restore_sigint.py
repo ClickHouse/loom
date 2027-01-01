@@ -10,6 +10,8 @@ import textwrap
 
 import pytest
 
+from tests._inner_run import INNER_TIMEOUT_S
+
 
 async def test_sigint_prints_retry_diagnostic_before_exiting() -> None:
     script = textwrap.dedent("""
@@ -44,9 +46,10 @@ async def test_sigint_prints_retry_diagnostic_before_exiting() -> None:
     )
     try:
         assert process.stdout is not None
-        assert await asyncio.wait_for(process.stdout.readline(), 5) == b"RESTORE_READY\n"
+        first = await asyncio.wait_for(process.stdout.readline(), INNER_TIMEOUT_S)
+        assert first == b"RESTORE_READY\n"
         process.send_signal(signal.SIGINT)
-        _, stderr = await asyncio.wait_for(process.communicate(), 60)
+        _, stderr = await asyncio.wait_for(process.communicate(), INNER_TIMEOUT_S)
         assert process.returncode != 0
         assert (
             b"loom cell restore: the outcome is unknown; "
@@ -100,7 +103,7 @@ async def test_native_child_fatal_does_not_stop_restore_loop_before_owner_close(
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), 60)
+        stdout, stderr = await asyncio.wait_for(process.communicate(), INNER_TIMEOUT_S)
         assert process.returncode == 0, stderr.decode()
         assert stdout.splitlines() == [
             b"PUBLIC_CLOSE_DONE",
@@ -152,7 +155,7 @@ async def test_native_public_close_fatal_returns_to_supervising_task() -> None:
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), 60)
+        stdout, stderr = await asyncio.wait_for(process.communicate(), INNER_TIMEOUT_S)
         assert process.returncode == 0, stderr.decode()
         assert stdout.splitlines() == [
             b"ABORT",
@@ -235,7 +238,7 @@ async def test_public_restore_transports_identical_native_fatal_after_cleanup(ph
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), 60)
+        stdout, stderr = await asyncio.wait_for(process.communicate(), INNER_TIMEOUT_S)
         assert process.returncode == 0, stderr.decode()
         # A fatal close is aborted by pg.close_owned and again by the owner.
         closed = [b"ABORT", b"ABORT"] if phase == "close" else [b"PUBLIC_CLOSE_DONE"]

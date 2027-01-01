@@ -73,8 +73,11 @@ from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
+from tests._run_record_gate import _run_reads_gate_never_opened  # noqa: E402, F401 — a fixture
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from server.clients.upstream_draw import DrawScope
     from tests.unit.claims_fake import FakeLockTable
     from tests.unit.clock_fake import ManualClock
@@ -121,6 +124,24 @@ def no_key_versions(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def no_cell_move_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An org's move between cells finds no content: its content leg, which
+    `test_cell_move_content.py` tests, stops nothing and writes nothing."""
+    from server.cli import cell_move_content
+
+    async def none(*_a: Any) -> list[Any]:
+        return []
+
+    async def no_rows(*_a: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(cell_move_content, "blockers", none)
+    monkeypatch.setattr(cell_move_content, "writers", none)
+    monkeypatch.setattr(cell_move_content, "take_over", no_rows)
+    monkeypatch.setattr(cell_move_content, "leave", no_rows)
+
+
+@pytest.fixture
 def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """An evidence export's caller reads every row its chunks and links name: the reads of
     the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none, and no live row
@@ -135,6 +156,21 @@ def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(memory_repo, "hidden_keys", no_keys)
     monkeypatch.setattr(memory_repo, "withheld_writer_keys", no_writers)
+
+
+@pytest.fixture
+def list_counts_day(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    """`memory.list` reads its clock at the time returned, noon of one UTC day. The key of
+    a remembered count ends in the UTC day (`query._list_counts_cache`), so a case that
+    asserts a count is remembered, or read again, takes this fixture: its lists fall on
+    one day, and it moves the day itself by setting `query.naive_utc_now` again."""
+    from datetime import datetime
+
+    from server.memory.app import query
+
+    noon = datetime(2031, 5, 1, 12)
+    monkeypatch.setattr(query, "naive_utc_now", lambda: noon)
+    return noon
 
 
 @pytest.fixture(autouse=True)
@@ -396,28 +432,6 @@ def _copy_count_not_due() -> Iterator[None]:
     vector_copy_state._due = math.inf
     yield
     vector_copy_state._due = due
-
-
-@pytest.fixture(autouse=True)
-def _run_reads_gate_never_opened() -> Iterator[None]:
-    """No process of the deployment has found the run record's gate open: its key reads
-    absent and takes no write, with no statement, and no test carries this process's
-    answer to the next; a test of the gate replaces `run_reads.store.gate_opened` and
-    `note_gate_opened`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
-    from server.memory.app import run_reads
-    from server.memory.store import run_reads as store
-
-    async def absent() -> bool:
-        return False
-
-    async def no_write() -> None:
-        return None
-
-    real = store.gate_opened, store.note_gate_opened
-    store.gate_opened, store.note_gate_opened = absent, no_write  # type: ignore[assignment]
-    yield
-    store.gate_opened, store.note_gate_opened = real  # type: ignore[assignment]
-    run_reads._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -1348,23 +1362,22 @@ def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
     and answers it. No `monkeypatch`, as above."""
     from server.memory.store import operator_edges
 
-    names = ("counted_edges", "edges_into", "counted_edge_window", "window_end", "any_counted_edge")
+    names = ("counted_edges", "edges_into", "edge_window", "any_counted_edge")
     before = {name: getattr(operator_edges, name) for name in names}
     if not request.node.get_closest_marker("upstream_edges"):
 
         async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
             return []
 
-        async def _no_window(*_args: Any, **_kwargs: Any) -> None:
-            return None
+        async def _no_window(*_args: Any, **_kwargs: Any) -> operator_edges.EdgeWindow:
+            return operator_edges.EdgeWindow([], None)
 
         async def _no_edge(*_args: Any, **_kwargs: Any) -> bool:
             return False
 
         operator_edges.counted_edges = _none  # type: ignore[assignment]
         operator_edges.edges_into = _none  # type: ignore[assignment]
-        operator_edges.counted_edge_window = _none  # type: ignore[assignment]
-        operator_edges.window_end = _no_window  # type: ignore[assignment]
+        operator_edges.edge_window = _no_window  # type: ignore[assignment]
         operator_edges.any_counted_edge = _no_edge  # type: ignore[assignment]
     yield
     for name, read in before.items():
@@ -3747,8 +3760,9 @@ def memory_insert_keeper(monkeypatch):
     monkeypatch.setattr(working_memory, "_admission_wait_s", lambda: 0.0)
     # Domain tests fail fast on deliberate contention; waiting has explicit coverage.
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
-    # A forget's ordered take refuses a zero wait; uncontended it never waits.
-    monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 1.0)
+    # A forget's ordered take refuses a zero wait. Uncontended it never waits, but the
+    # bound runs on the real clock, so it leaves room for a stall of a busy machine.
+    monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 10.0)
     return keeper
 
 

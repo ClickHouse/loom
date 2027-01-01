@@ -38,6 +38,7 @@ from server.core.errors import (
     ErasureUnfinished,
     GovernanceOutboxUnavailable,
     HoldsUnreadableError,
+    NamespaceRestoring,
     caller_text,
 )
 from server.core.governance_fields import FiledOn
@@ -49,7 +50,7 @@ from server.erasure.api.erasure import (
     _ErasureStepResult,
 )
 from server.erasure.app import backends as erasure_backends
-from server.erasure.app import import_guard, label_reach, owner_notices, speaker_saga
+from server.erasure.app import count_state, import_guard, label_reach, owner_notices, speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
     DOCUMENT_PEOPLE_STEP,
@@ -134,7 +135,9 @@ def _gives_back_attempt(e: BaseException) -> bool:
     while the erasure's ledger row is open every intake send of its scope refuses at its
     policy read, so no new one appears. Nor does a step that could not read the legal
     holds of its scope (`HoldsUnreadableError`): an outage never abandons a deletion. Nor
-    does a user saga's hypothesis status step that waits for another unfinished erasure
+    does a step refused while a namespace is being restored (`NamespaceRestoring`): a
+    restore ends, or waits for an operator, so it never abandons a deletion. Nor does a user
+    saga's hypothesis status step that waits for another unfinished erasure
     (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
     does a step whose write another unfinished erasure holds back (`ErasureUnfinished`, a
     speaker rewrite in a namespace under erasure): no namespace, list or session step
@@ -151,6 +154,8 @@ def _gives_back_attempt(e: BaseException) -> bool:
     if isinstance(cause, (WaitsForErasure, ErasureUnfinished)):
         return True
     if isinstance(e, HoldsUnreadableError) or isinstance(cause, HoldsUnreadableError):
+        return True
+    if isinstance(cause, NamespaceRestoring):
         return True
     if isinstance(cause, CleanupProgressed):
         return True
@@ -987,6 +992,11 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     except GovernanceOutboxUnavailable as e:
         return await _receipt_refused(run, e)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
+    # The count state the request recorded, read again now its steps ran and stamped with
+    # this completion: what decides which counts each reader is told.
+    row["detail"] = await count_state.recorded_again(
+        row["detail"], input.org, input.scope_type, input.scope_value, completed_at=completed_at
+    )
     # Before the completed row: a read or the write of the waiting rows that fails here
     # leaves this erasure open, and its next run ends the waits. After that row no run
     # would.
@@ -1597,7 +1607,7 @@ async def _saga_namespace(
     await _step(
         "verify.residue",
         _marked,
-        lambda o, ns: _step_verify_residue(o, "namespace", ns, verify),
+        lambda o, ns: _step_verify_residue(o, "namespace", ns, verify, row),
     )
     return results
 
