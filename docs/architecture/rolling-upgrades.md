@@ -36187,7 +36187,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_governance_counts_served.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1365. **The scans that `context.pack`, `profile.render` and `memory.stack` read beside a
+1366. **The scans that `context.pack`, `profile.render` and `memory.stack` read beside a
       search hold the request's store figures back as rule 1169's reads do** (no
       migration, no setting, no stored form, no wire field;
       `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`,
