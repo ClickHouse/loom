@@ -111,7 +111,7 @@ async def _order_window(
     # distinct units run out.
     if exclude_unit_ids:
         ranked = _exclude(ranked, exclude_unit_ids, work)
-    ranked, duplicates = _diversify(ranked, top_k)
+    ranked, distinct, duplicates = _diversify(ranked, top_k)
 
     # ---- per-file saturation (code_search_file_saturation; 0 = off): the 2nd, 3rd...
     # unit from one path decays by decay^excess so a single file cannot fill the window
@@ -156,6 +156,7 @@ async def _order_window(
         sort_by,
         min_fan_in,
         allow_forwarded=allow_forwarded,
+        distinct=distinct,
         duplicates=duplicates,
     )
 
@@ -178,14 +179,17 @@ async def _focus_window(
     min_fan_in: int,
     *,
     allow_forwarded: bool,
-    duplicates: list[CodeUnit] | None,
+    distinct: list[CodeUnit],
+    duplicates: list[CodeUnit],
 ) -> list[CodeUnit]:
     if allow_forwarded:
+        refillable = bool(duplicates) and len(distinct) < _POOL_KEEP
+        original = ranked
         ranked = await place_imported(repo, org, ns, st, ranked, query)
         # A cursor retry can expand the prefix that decides file saturation.
         # Keep the ordinary order if a named symbol can change that decision.
         if (
-            duplicates is not None
+            not refillable
             and ranked
             and ranked[0].path.endswith(".py")
             and not _saturation_skip_reason(
@@ -194,8 +198,13 @@ async def _focus_window(
         ):
             ranked = await place_python_behavior(repo, org, ns, st, ranked, query, duplicates)
         ranked = place_forwarded(st, ranked, query)
-        if duplicates is None:
-            return ranked
+        if refillable:
+            # On a wider retry the same prefix can acquire a tail of repeated
+            # symbols. Only reorder that prefix, without adding or reading hits.
+            if ranked is not original or not _stable_prefix(st, distinct, duplicates, query):
+                return ranked
+            related = place_related(st, distinct, query, duplicates)
+            return ranked if related is distinct else related + ranked[len(distinct) :]
         ranked = await place_called(repo, org, ns, st, ranked, query)
         # A deeper cursor can find a name that turns file saturation off.
         # Place helpers only if the first hit already settles that decision
@@ -251,8 +260,27 @@ def _exclude(units: list[CodeUnit], ids: list[str], work: dict[str, int]) -> lis
     return kept
 
 
-def _diversify(ranked: list[CodeUnit], top_k: int) -> tuple[list[CodeUnit], list[CodeUnit] | None]:
-    """Return hidden definitions, or None when a cursor retry can refill duplicates."""
+def _stable_prefix(
+    st: _SearchState, distinct: list[CodeUnit], duplicates: list[CodeUnit], query: str
+) -> bool:
+    # Decay can mix the tail back into the prefix unless the first hit
+    # already guarantees the same skip at every page size.
+    if 0.0 < settings.code_search_file_saturation < 1.0 and not _saturation_skip_reason(
+        route=st.result.route, path_prefix="", query=query, head=distinct[:1]
+    ):
+        return False
+    ids = {u.unit_id for u in distinct}
+    for u in duplicates:
+        if not u.unit_id or u.unit_id in ids or u.namespace:
+            return False
+        ids.add(u.unit_id)
+    return True
+
+
+def _diversify(
+    ranked: list[CodeUnit], top_k: int
+) -> tuple[list[CodeUnit], list[CodeUnit], list[CodeUnit]]:
+    """Separate repeated definitions from the prefix shared by all pages."""
     seen: set[tuple[str, str]] = set()
     unique: list[CodeUnit] = []
     dupes: list[CodeUnit] = []
@@ -260,8 +288,7 @@ def _diversify(ranked: list[CodeUnit], top_k: int) -> tuple[list[CodeUnit], list
         key = (u.path, u.symbol or f"#{u.start_line}")
         (dupes if key in seen else unique).append(u)
         seen.add(key)
-    hidden = dupes if not dupes or len(unique) >= _POOL_KEEP else None
-    return (unique if len(unique) >= top_k else unique + dupes), hidden
+    return (unique if len(unique) >= top_k else unique + dupes), unique, dupes
 
 
 def _same_path_in_window(ranked: list[CodeUnit], top_k: int) -> int:
