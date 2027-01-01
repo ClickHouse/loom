@@ -3,7 +3,11 @@
 masking pass (`content_masking`): ClickHouse-only and Loom Lite never import this module.
 
 A pass runs once a `content_compaction_interval_hours`. Each run of a shard, on its writer
-service, over the namespaces the masking pass works on:
+service, first runs the masking pass's daily step (`content_masking.mask_postings`): the
+postings and pairs of the ended versions the hourly runs handed over leave, so step 6 of the
+same run rewrites them out of their parts when the shard's bound is due. The step waits for
+no writer replica: its bound is an erasure's, as the hourly deletes' is. Then, over the
+namespaces the masking pass works on:
 
 1. Each slice with a version erased since its `compaction` watermark, up to the earliest
    head time a masking run of the namespace can still stage from
@@ -66,7 +70,14 @@ from typing import Any
 
 from server.core import ch, content_directory
 from server.core.content_directory import Entry
-from server.erasure.app.content_masking import EPOCH, NO_NONCE, placements, starts_from, within
+from server.erasure.app.content_masking import (
+    EPOCH,
+    NO_NONCE,
+    mask_postings,
+    placements,
+    starts_from,
+    within,
+)
 from server.erasure.app.hold_waits import DONE_KEPT_DAYS
 from server.erasure.domain import compaction_bound
 from server.erasure.store import content_passes as store
@@ -101,6 +112,8 @@ _BELOW = timedelta(milliseconds=1)
 class Result:
     shards: int = 0
     namespaces: int = 0
+    # Handed masking runs whose postings and pairs the daily step deleted.
+    handed: int = 0
     # Slices whose centres were recomputed, and those a live training held.
     centres: int = 0
     training: int = 0
@@ -167,9 +180,11 @@ async def _guarded(shard_id: int, result: Result, work: Callable[[], Awaitable[N
 
 
 async def compact_shard(shard_id: int, result: Result, bound_hours: int) -> None:
-    """One run of shard `shard_id` (steps 1 to 8), whose compaction bound is `bound_hours`."""
+    """One run of shard `shard_id` (the daily step, then steps 1 to 8), whose compaction
+    bound is `bound_hours`."""
     ch.set_query_tag("content_compaction")
     c = await content_directory.writer_client(shard_id)
+    result.handed += await mask_postings(c)
     now = await store.now(c)
     found = await placements(c, shard_id)
     entries = found.active

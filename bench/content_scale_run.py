@@ -740,15 +740,17 @@ async def _loaded(
 async def mask_ended(shard: int, entries: Iterable[content_directory.Entry]) -> None:
     """When a deletion ended a version in one of `entries`' namespaces, as an earlier run's
     last sections do, the masking pass run on `shard` once that version is past the
-    recount's settle time, up to which the pass stages heads: it takes the version's code
-    rows, postings and chunk terms, and of a pass that run cut short, what that pass left.
-    The pass leaves a deleted version's org list rows (`census.CONTENT_MASKS`). A run that
-    ended nothing runs no pass, as a fresh run runs none before its last sections."""
+    recount's settle time, up to which the pass stages heads, then its daily step: they take
+    the version's code rows, chunk terms, postings and pairs, and of a pass that run cut
+    short, what that pass left. The pass leaves a deleted version's org list rows
+    (`census.CONTENT_MASKS`). A run that ended nothing runs no pass, as a fresh run runs none
+    before its last sections."""
     if not await load.any_ended(shard, entries):
         return
     # A second past the settle time, so the servers' clock puts the heads before the cutoff.
     await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
     await masking_pass(shard)
+    await content_masking.mask_postings(await content_directory.writer_client(shard))
 
 
 async def masking_pass(shard: int) -> None:

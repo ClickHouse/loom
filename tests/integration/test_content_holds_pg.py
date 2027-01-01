@@ -688,8 +688,8 @@ async def _finish() -> int:
 
 
 async def _version_rows(c: ch.ContentShardClient, entry: Any, uri: str, version: int) -> int:
-    """The document version's chunk terms and postings, which masking deletes once a version
-    is superseded."""
+    """The document version's chunk terms and postings, which the masking pass and its daily
+    step delete once a version is superseded."""
     key = {"o": entry.org_id, "n": entry.ns_id, "v": version}
     by_key = "org_id = {o:UInt64} AND ns_id = {n:UInt64} AND content_version = {v:UInt64}"
     terms = await c.query_one(
@@ -729,6 +729,7 @@ async def test_the_masking_pass_masks_a_held_namespace_as_any_other(shards: Shar
 
     result = content_masking.Result()
     await content_masking.mask_shard(shard_id, result)
+    assert await content_masking.mask_postings(c) == 1
     assert result.namespaces >= 1
     assert not await _version_rows(c, entry, HELD, old.content_version)
     assert await _segments(c, entry, HELD, old.content_version) == 1
