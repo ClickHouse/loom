@@ -532,31 +532,50 @@ def test_run_reliance_lists_a_deleted_document_and_no_item_no_row_holds(
     ]
 
 
-# A copy of another assigned source of `n`, which holds no stamp past the bound.
-VERIFIED = assigned_uri("7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e", "doc-2")
+# A copy of another assigned source of `n`, verified now.
+VERIFIED_SOURCE = "7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e"
+VERIFIED = assigned_uri(VERIFIED_SOURCE, "doc-2")
 
 
-@pytest.mark.parametrize("stamps", ["read", "unread"])
-def test_run_reliance_lists_no_copy_a_read_withholds(ledger, monkeypatch, caplog, stamps) -> None:
+def _cards_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read of the withhold cards of native sources fails (`copy_freshness._native`)."""
+    from server.knowledge.app import copy_freshness
+
+    async def unread(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("the withhold cards are not read")
+
+    monkeypatch.setattr(copy_freshness.catalog_store, "withholding_cards", unread)
+
+
+@pytest.mark.parametrize("state", ["read", "stamps-unread", "cards-unread"])
+def test_run_reliance_lists_no_copy_a_read_withholds(ledger, monkeypatch, caplog, state) -> None:
     """Fails when run.reliance lists a copy of an assigned source nobody verified within the
     bound, which every read withholds (`copy_freshness.served`), or leaves out a copy of a
     source verified within it; or when the run that read the withheld copy answers, counts
     statements, logs or notes otherwise than the run had it never read it. Where the
     stamps cannot be read, no copy is listed and `degraded` says so, as a read of either
-    answers it missing."""
+    answers it missing; where the withhold cards of native sources cannot be read, the
+    copies are judged by their stamps and `degraded` says so."""
+    from server.core.datetimes import utc_now
     from server.knowledge.app import copy_freshness
 
     fake, _, h = ledger
     caplog.set_level(logging.DEBUG)
-    if stamps == "read":
-        withheld = withhold("o", "n")
-    else:
+    if state == "stamps-unread":
         withheld = assigned_uri(SOURCE_ID, "doc-1")
 
         async def unread(*_a: Any, **_k: Any) -> Any:
             raise RuntimeError("the stamps are not read")
 
         monkeypatch.setattr(copy_freshness.store, "assigned_in", unread)
+    else:
+        withheld = withhold("o", "n")
+        # Beside the stale stamp `withhold` keeps, VERIFIED's source verified now.
+        stale = copy_freshness._cache.get(("o", "n"), ())
+        fresh = copy_freshness.SourceStamp(VERIFIED_SOURCE, utc_now())
+        copy_freshness._cache.put(("o", "n"), (*stale, fresh))
+    if state == "cards-unread":
+        _cards_unread(monkeypatch)
     _items_stored(monkeypatch)
     _counted_reads(fake)
     rest = [_item(VERIFIED, 5, kind=DOCUMENT), CATCH_UP]
@@ -566,9 +585,10 @@ def test_run_reliance_lists_no_copy_a_read_withholds(ledger, monkeypatch, caplog
         answers.append(_answered(h, caplog, run_id="r1"))
     assert answers[0] == answers[1]
     out, _, _, notes = answers[0]
-    served = [("n", VERIFIED, "returned")] if stamps == "read" else []
+    served = [] if state == "stamps-unread" else [("n", VERIFIED, "returned")]
     assert _listed(out) == [*served, ("n", "dir:src", "returned")]
-    assert notes == ([] if stamps == "read" else ["knowledge: copy_stamps_unread"])
+    noted = {"stamps-unread": "copy_stamps_unread", "cards-unread": "source_withhold_unread"}
+    assert notes == ([f"knowledge: {noted[state]}"] if state in noted else [])
 
 
 @pytest.mark.parametrize("case", ["below-writer", "fenced"])
@@ -615,17 +635,21 @@ def test_run_reliance_lists_no_skill_a_read_of_its_revisions_finds_nothing_of(
         assert _listed(out) == [("n", "old-skill", "returned"), ("n", "dir:src", "returned")]
 
 
+@pytest.mark.parametrize("cards", ["cards-read", "cards-unread"])
 @pytest.mark.parametrize("keys", [[], ["docs://secret"]], ids=["every", "keys"])
 def test_a_request_whose_receipts_are_all_of_hidden_documents_answers_as_one_that_holds_none(
-    ledger, monkeypatch, caplog, keys
+    ledger, monkeypatch, caplog, keys, cards
 ) -> None:
     """Fails when run.reliance by request id finds a request whose only receipts, under the
     keys named and without them, are of a document and a skill hidden from the caller, or
-    answers it otherwise than a request that holds no receipt, in `found`, the statements
-    and the logs."""
+    answers it otherwise than a request that holds no receipt, in `found`, the statements,
+    the logs and the `degraded` notes, also while the withhold cards of native sources
+    cannot be read: the withhold bound is applied to the documents served alone."""
     fake, _, h = ledger
     caplog.set_level(logging.DEBUG)
     _removal_unheld(monkeypatch)
+    if cards == "cards-unread":
+        _cards_unread(monkeypatch)
     _items_stored(monkeypatch, SECRET)
     _counted_reads(fake)
 
@@ -642,6 +666,7 @@ def test_a_request_whose_receipts_are_all_of_hidden_documents_answers_as_one_tha
         answers.append(_answered(h, caplog, request_id="q1", keys=keys))
     assert answers[0] == answers[1]
     assert answers[0][0]["found"] is False
+    assert answers[0][3] == []
     reads = [params.get("keys", []) for params in _receipt_reads(fake)]
     assert reads == ([keys, []] if keys else [[]]) * 2
 

@@ -1779,8 +1779,10 @@ answers without the session's reads while a rolling upgrade lasts
   head: the run read it. A document reads withhold is not listed while they withhold it: a
   copy of a source whose connection nobody verified within the bound
   ([withheld copies](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
-  and a document of a source past its deletion bound. Where that state cannot be read, no
-  such document is listed and `degraded` says so. A skill is listed by the rule of a read of its
+  a document of a source past its deletion bound, and one of a source past the deadline of
+  an acknowledgement or a declaration it lacks. Where that state cannot be read, the
+  documents it decides are not listed and `degraded` names `knowledge: copy_stamps_unread`
+  or `knowledge: source_withhold_unread`. A skill is listed by the rule of a read of its
   revisions: while one of its acts is stored, your labels hide none of them and, below
   writer, a revision is served now. A skill whose every revision was deleted stays listed
   to a writer, as a deleted document does. No skill of a namespace is listed while an

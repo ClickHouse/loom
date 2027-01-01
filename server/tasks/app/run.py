@@ -772,23 +772,25 @@ async def _served_hits(org: str, namespace: str, hits: Collection[TraceHit]) -> 
 
 async def _documents_read(org: str, namespace: str, uris: Collection[str]) -> set[str]:
     """Of `uris`, the documents of `namespace` a read of one serves the caller, by the rule
-    of a read of its passages at a past time (`past_time.passages_as_served`): each address
-    the read of the namespace does not withhold under the request's label scope of it
-    (`copy_freshness.served`), so not a copy of an assigned source nobody verified within
-    the bound, with a head, a deleted one included, that the scope admits under the
-    namespace or a derived shadow it reads (`source_claims.served_heads`). A document whose
+    of a read of its passages at a past time (`past_time.passages_as_served`): each with a
+    head, a deleted one included, that the request's label scope admits under the
+    namespace or a derived shadow it reads (`source_claims.served_heads`), at an address
+    the read of the namespace does not withhold under that scope (`copy_freshness.served`),
+    such as a copy of an assigned source nobody verified within the bound. A document whose
     newest row the label condition leaves out answers as missing, and so does one no row
-    holds now: nothing tells whether the rows removed were labelled. The bound fails
-    closed: an address whose withhold state cannot be read is left out, and `degraded` says
-    so. No head is noted (`audit_label.unnoted`): a receipt names a document and the answer
-    serves none of its rows, so the request's ledger row keeps its arguments, as for a
-    memory item or a skill. Private work: which reads run, and what they read, follow the
-    addresses named and the rows hidden."""
+    holds now: nothing tells whether the rows removed were labelled. The bound is applied
+    after the heads, to the documents served alone, so its reads and the `degraded` notes
+    of a withhold state that cannot be read follow no document hidden from the caller.
+    Each step judges an address alone, so the order changes no answer. The bound fails
+    closed: an address whose withhold state cannot be read is left out. No head is noted
+    (`audit_label.unnoted`): a receipt names a document and the answer serves none of its
+    rows, so the request's ledger row keeps its arguments, as for a memory item or a skill.
+    Private work: which reads run, and what they read, follow the addresses named and the
+    rows hidden."""
     with private_work(logs_after=True), op_named(), audit_label.unnoted():
+        heads = await source_claims.served_heads(org, namespace, sorted(uris), own_write=False)
         scope = await label_scope.scope(org, [namespace])
-        served = await copy_freshness.served(org, namespace, sorted(uris), scope=scope)
-        heads = await source_claims.served_heads(org, namespace, served, own_write=False)
-    return set(heads)
+        return set(await copy_freshness.served(org, namespace, list(heads), scope=scope))
 
 
 async def _skills_read(org: str, namespace: str, names: Collection[str]) -> set[str]:
