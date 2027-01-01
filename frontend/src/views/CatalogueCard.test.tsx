@@ -190,11 +190,16 @@ describe("CatalogueCard", () => {
   });
 
   // Fails when a card whose count is withheld from the caller shows a dash, as for copies
-  // not counted yet, rather than saying it is withheld, or a counted card says so.
+  // not counted yet, rather than saying it is withheld, or a counted card, or one whose
+  // copies were not counted yet, says so.
   it("says a withheld document count is withheld", () => {
     expect(show({ ...RUNBOOKS, documents: null, counts_withheld: true })).toHaveTextContent(DOCUMENTS_WITHHELD);
     cleanup();
     expect(show(RUNBOOKS)).not.toHaveTextContent(DOCUMENTS_WITHHELD);
+    cleanup();
+    const row = within(show({ ...RUNBOOKS, documents: null })).getByText("Documents").nextElementSibling;
+    expect(row).toHaveTextContent("—");
+    expect(row).not.toHaveTextContent(DOCUMENTS_WITHHELD);
   });
 
   // Fails when the spend or rate shows without the answer carrying it, the rate reads in

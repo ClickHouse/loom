@@ -503,6 +503,7 @@ def _thirty_days(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
         "bot_threads_exclude": 0,
         "bot_threads_keep_channels": [],
         "bot_threads_keep_authors": [],
+        "bot_threads_keep_channel_prefixes": [],
         "backfill_days": None,
         "disclosure": "",
         "version": 1,

@@ -29,7 +29,7 @@ import { linkPatternLine } from "../lib/sourceContract";
 
 export const DESCRIPTION_WITHHELD = "Description withheld: it fails the card lint (see findings).";
 export const TAGS_PENDING = "Tags are being applied to copies.";
-export const DOCUMENTS_WITHHELD = "Withheld: some of its documents may be hidden from you";
+export const DOCUMENTS_WITHHELD = "Withheld: your labels may hide documents of this namespace, or could not be read.";
 
 const STATE_TONE: Readonly<Record<string, BadgeState>> = {
   current: "success",
