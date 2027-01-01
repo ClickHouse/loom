@@ -31,7 +31,7 @@ from server.core.state_keys import scope_key
 from server.memory.app.code_link_pass import PassResult
 from server.memory.domain import code_change
 from server.memory.store import code_links as store
-from server.memory.store.code_links import ChangedCallee, DepsWrite, LinkRow
+from server.memory.store.code_links import ChangedCallee, DepsWrite, LinkRow, StoredAt
 
 # not settings: the callees a link names, the changed ones a pass looks for the callers of,
 # and the links it computes whole
@@ -245,7 +245,7 @@ class _Dependencies:
             if places or any((m["path"], m["name"]) in moved for m in a["deps_changed"]):
                 callees.append((a, places))
         heads = await self._heads([a for a, _ in callees])
-        callees = [(a, places) for a, places in callees if a["memory_id"] in heads]
+        callees = [(a, places) for a, places in callees if store.stored_at(a) in heads]
         anchored, left = await self._prints_at_anchors(callees, end)
         differ = sorted(
             {p for (*_, p), text in anchored.items() if text and changes[p].after not in ("", text)}
@@ -259,7 +259,7 @@ class _Dependencies:
             read = ((p, anchored.get((a["path"], a["anchored_commit"], p))) for p in places)
             texts = {p: text for p, text in read if text is not None}
             stored = [_placed(m, moved) for m in a["deps_changed"]]
-            shown = _shown({**a, "deps_changed": stored}, heads[a["memory_id"]])
+            shown = _shown({**a, "deps_changed": stored}, heads[store.stored_at(a)])
             marks = _by_place(stored)
             # no revert of a mark older than the anchor: the text there is the changed one
             reverted = {
@@ -336,7 +336,7 @@ class _Dependencies:
         known = [
             a
             for a in links
-            if a["memory_id"] in heads
+            if store.stored_at(a) in heads
             and a["anchored_commit"]
             and await self.files.has(a["anchored_commit"])
         ]
@@ -351,13 +351,13 @@ class _Dependencies:
             changes = await self._changes_of(a, places, head)
             if changes is not None:
                 changed = {c.now for c in changes}
-                kept = await self._marks_kept(a, heads[a["memory_id"]], changed, head)
+                kept = await self._marks_kept(a, heads[store.stored_at(a)], changed, head)
                 read.append((a, kept, [c for c in changes if c.now not in kept]))
         found = iter(await self._found([c for *_, changes in read for c in changes], head))
         now = naive_utc_now()
         rows: list[DepsWrite] = []
         for a, kept, changes in read:
-            memory = heads[a["memory_id"]]
+            memory = heads[store.stored_at(a)]
             said = code_change.last_said(*code_change.clear_times(memory))
             made = {
                 c.now: ChangedCallee(path=c.now[0], name=c.now[1], commit=commit, at=now)
@@ -527,9 +527,9 @@ class _Dependencies:
 
         return sorted(marks, key=age)[:room]
 
-    async def _heads(self, links: Sequence[LinkRow]) -> dict[str, dict[str, Any]]:
+    async def _heads(self, links: Sequence[LinkRow]) -> dict[StoredAt, dict[str, Any]]:
         ids = sorted({a["memory_id"] for a in links})
-        return {str(h["mid"]): h for h in await store.memory_heads(self.org, ids)}
+        return {store.stored_at(h): h for h in await store.memory_heads(self.org, ids)}
 
     async def _prints(
         self, commit: str, path: str, *, walked: bool = False
