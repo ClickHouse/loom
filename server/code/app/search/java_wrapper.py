@@ -45,15 +45,17 @@ def wrapper_request(query: str) -> str:
     return request if asks_about_behavior(request) or _POLAR.search(request) else ""
 
 
-def _assignment_types(before: str, wrapper: str, source: str) -> set[str] | None:
+def _assignment_types(text: str, before: str, wrapper: str, source: str) -> set[str] | None:
     # A typed declaration constrains the owner even when the factory on
     # that class was absent from retrieval. Do not infer from casts.
-    before = before.replace("`", "")
-    clause = re.split(r"[.;?!] +", before)[-1].strip()
-    names = set(
-        re.findall(rf"\b([A-Z]\w*)(?:<[\w, ]+>)? (?:{wrapper}|{source}) *(?=[;.,])", before)
-    )
-    names.update(re.findall(rf"\b{source} (?:is (?:an? )?|has type |of type )([A-Z]\w*)\b", before))
+    # Type information can follow the assignment in the explanation.
+    # Only its own declaration must immediately precede the binding.
+    text = text.replace("`", "")
+    clause = re.split(r"[.;?!] +", before.replace("`", ""))[-1].strip()
+    variable = rf"(?:{wrapper}|{source})"
+    names = set(re.findall(rf"\b([A-Z]\w*)(?:<[\w, ]+>)? {variable} *(?=[;.,](?: |$))", text))
+    description = r"(?: is (?:an? |of type |an instance of )?| has type | of type | *: *)"
+    names.update(re.findall(rf"\b{variable}{description}([A-Z]\w*)\b", text))
     if not clause or re.fullmatch(r"(?:I|we) (?:set|assign|have)|(?:final )?var", clause, re.I):
         return names
     declared = re.fullmatch(r"(?:final )?([A-Z]\w*)(?:<[\w, ]+>)?", clause)
@@ -73,7 +75,7 @@ def _calls(query: str) -> tuple[str, str, bool, set[str], set[str]] | None:
         return None
     wrapper, source, factory = binding.groups()
     before = text[: binding.start()]
-    declared = _assignment_types(before, wrapper, source)
+    declared = _assignment_types(text, before, wrapper, source)
     if source == wrapper or "?" in before or declared is None:
         return None
     # The assigned variable must receive both calls. A second qualifier
@@ -320,10 +322,9 @@ def select_java_wrapper(
     expected = {base, wrapper, f"{wrapper}.{method}"}
     matches: dict[str, int] = {}
     declarations: list[CodeUnit] = []
-    setup = query.partition("=")[0].replace("`", "")
     # A live symbol can identify the method hidden by an annotation.
     # A visible competing signature still wins over an index match.
-    named = set(re.findall(r"\b[A-Z]\w*\b", setup))
+    named = set(re.findall(r"\b[A-Z]\w*\b", query))
     if indexed and factory in indexed:
         if indexed[factory] != (path, found.symbol):
             return ()

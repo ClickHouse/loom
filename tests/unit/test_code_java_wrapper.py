@@ -323,6 +323,28 @@ async def test_another_declared_type_can_own_the_missing_factory(declaration: st
     assert await place_related(_state(0), rows, query, []) is rows
 
 
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "My source is a Library.",
+        "My source is an instance of Library.",
+        "The `source` has type `Library`.",
+        "Library source;",
+        "My ready is a Library.",
+    ],
+)
+async def test_explicit_types_apply_on_both_sides_of_the_assignment(where: str, kind: str) -> None:
+    rows, state = _rows(), _state(0)
+    state.java_methods["buffered"] = (rows[7].path, rows[7].symbol)
+    setup = f"{kind} {_SETUP}" if where == "before" else f"{_SETUP} {kind}"
+    query = f"{setup} {_QUESTIONS}"
+    assert not select_java_wrapper(rows, query, [], state.java_methods)
+    order = await _order(state, rows, query)
+    assert rows[4].unit_id in {u.unit_id for u in order[:5]}
+    assert not state.body_group
+
+
 def test_a_no_argument_override_can_also_be_selected() -> None:
     rows = _rows()
     rows[5].body = "@Override public int size() { return 3; }\n"
