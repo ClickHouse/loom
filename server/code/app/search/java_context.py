@@ -59,6 +59,9 @@ def _method(i: int, u: CodeUnit) -> _Method | None:
     if not source:
         return None
     declaration, _, body = source.partition("{")
+    # An unqualified call inside another class can name a different method.
+    if re.search(r"\b(?:class|interface|enum|record)\s+\w+|\bnew\s+[^;{}]+\)\s*{", body):
+        return None
     # Whitespace or a removed comment after a dot cannot turn a qualified
     # invocation into a call on the current receiver.
     return _Method(i, match[1], match[2], declaration, re.sub(r" *\. *", ".", body))
@@ -270,7 +273,8 @@ def select_java_context(
     if (
         not _request(text)
         or not (asks_about_behavior(text) or _POLAR.search(text))
-        or any(token in text for token in ("::", "->", "/*", "//", "~~~"))
+        # Leave parameterized receiver declarations to the explicit type selector.
+        or any(token in text for token in ("::", "<", ">", "/*", "//", "~~~"))
         or re.search(r"\b[A-Z]\w* *\. *[a-z]|\bnew +\w+ *\(", text)
     ):
         return ()

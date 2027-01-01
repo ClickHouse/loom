@@ -190,6 +190,8 @@ def test_a_format_in_a_sentence_need_not_declare_a_variable() -> None:
     "declaration",
     [
         "I have a `FileTree tree`.",
+        "I have a `FileTree<?> tree`.",
+        "FileTree<String, List<Value>> tree = other.",
         "Here tree is a FileTree.",
         "I have FileTree tree = other.",
         "The tree has type FileTree.",
@@ -331,6 +333,8 @@ def test_configuration_readers_cannot_be_connected_by_text_alone(expression: str
         "emit();",
         "other.emit(); emit();",
         "other . emit(); emit();",
+        "class Worker { void emit() {} void run() { emit(); emit(); } } new Worker().run();",
+        "new Task() { void run() { emit(); emit(); } }.run();",
         "emit(1); emit(2);",
         'print("emit(); emit();");',
     ],
