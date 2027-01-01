@@ -231,12 +231,15 @@ writer service caches the compact parts it merges.
 Every replica that loads a table's parts, writer and search alike, holds their primary
 index, and the hourly masking delete reads every part of its namespace's partition, so lazy
 loading would not make it smaller. The index holds one entry a granule, of the key's leading
-columns up to the first whose values mostly differ from one granule to the next: 24 B for
-`(org_id, ns_id, term)` in `postings` and `pair_postings`, up to 46 B where a common term's
-rows span granules and the entry keeps `level` and `doc_key8` too. At granularity 256 that
+columns up to the first whose value changes at 90% or more of a part's granules
+(`primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns`, 0.9 by default). In
+`postings` and `pair_postings` that is 24 B for `(org_id, ns_id, term)`, 34 B where a common
+term's rows span granules and the entry keeps `level` and `doc_key8` too, and 46 B, the
+whole key, where `doc_key8` repeats across granules as well. At granularity 256 a 24 B entry
 is about 0.094 B a pair row, eight times a posting's at 2,048. At 123 pairs and 74 postings
-a chunk, a full shard of a billion chunks holds about 11.5 GB of `pair_postings` index, up
-to 22 GB, against 0.9 GB of `postings` index, which [the warehouse's
+a chunk, a full shard of a billion chunks holds about 11.5 GB of `pair_postings` index at
+24 B, 16 GB at 34 B and 22 GB at 46 B, against 0.9 GB, 1.2 GB and 1.7 GB of `postings`
+index, which [the warehouse's
 sizing](../operations/cell-administration.md#size-a-content-warehouses-services) counts.
 
 Each table sets `number_of_free_entries_in_pool_to_lower_max_size_of_merge` to the writer
