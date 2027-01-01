@@ -13,8 +13,9 @@ each fails the gate unless the gate lists it with the reason the stack cannot se
 A skipped case proved nothing, so every case must run: the file named is removed as the run
 starts and written only when the run finished, a case of the leakage file ran and none
 skipped. An interrupted run, or one with a skip, leaves no section, and the gate fails it as
-not measured; the run's summary names each skipped case with its reason. The run names the
-file whole and runs without xdist, whose workers deselect where this plugin cannot see it.
+not measured; the run's summary gives each skip reason once, with its cases under it. The
+run names the file whole and runs without xdist, whose workers deselect where this plugin
+cannot see it.
 """
 
 from __future__ import annotations
@@ -36,9 +37,9 @@ def _case(nodeid: str) -> str | None:
 
 
 def _skip_reason(report: pytest.TestReport) -> str:
-    """Why a case skipped, as pytest's `-rs` line says it. A skip's report holds (path,
-    line, 'Skipped: <reason>'); an expected failure, which pytest also reports as skipped,
-    holds a traceback, and its reason is in `wasxfail`."""
+    """The reason pytest gives a skip, or `xfail <reason>` for an expected failure, which
+    the report also marks skipped. A skip's report holds (path, line, 'Skipped: <reason>');
+    an expected failure's holds a traceback, and its reason is in `wasxfail`."""
     if isinstance(report.longrepr, tuple):
         return str(report.longrepr[2]).removeprefix("Skipped: ")
     return f"xfail {getattr(report, 'wasxfail', '')}".rstrip()
@@ -84,8 +85,14 @@ class _Count:
             "--deselect those it cannot run",
             red=True,
         )
+        # One line per reason, as a stack that lacks one thing skips many cases for it.
+        by_reason: dict[str, list[str]] = {}
         for nodeid, reason in sorted(self.skipped.items()):
-            terminalreporter.write_line(f"  {nodeid}: {reason}", red=True)
+            by_reason.setdefault(reason, []).append(nodeid.partition("::")[2])
+        for reason, cases in sorted(by_reason.items()):
+            terminalreporter.write_line(f"  {reason} ({len(cases)}):", red=True)
+            for case in cases:
+                terminalreporter.write_line(f"    {case}", red=True)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
