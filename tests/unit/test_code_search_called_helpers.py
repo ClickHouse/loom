@@ -433,6 +433,38 @@ def _callback() -> _Packets:
 _CALLBACK = "What does Queue.process return if my callback throws an exception?"
 
 
+async def test_a_missing_helper_cannot_let_the_outline_hide_the_named_method(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 1.0)
+    repo = _callback()
+    repo.root["content"] = repo.root["content"].replace(
+        "this.prepare(job);", "this.prepare(job); " * 12
+    )
+    outline = {
+        **_row(
+            "lib.queue::Queue",
+            19,
+            "class Queue {\n" + "  next(): void;\n" * 13 + "}\n",
+            "lib/queue.ts",
+        ),
+        "kind": "class_skeleton",
+    }
+    repo.leaders = [outline, repo.root, *repo.rows]
+    repo.edges_for_symbols = AsyncMock(side_effect=TimeoutError())
+    page = await _find(repo, _CALLBACK, bodies="auto", token_budget=0)
+    assert [u.symbol for u in page.units][:2] == [outline["scope"], repo.root["scope"]]
+    cards, _ = budget_units(page.units, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [cards[0], page.units[1], *cards[2:]]))
+    assert budget_units(page.units, cap)[0][1].elided
+    with degradations.scoped():
+        short = await _find(repo, _CALLBACK, bodies="auto", token_budget=cap)
+        assert not degradations.keepable()
+    assert short.units[1].body == page.units[1].body
+    assert short.pool == page.pool
+    assert short.tokens_returned <= cap
+
+
 @pytest.mark.parametrize("modifier", ["", "async ", "public ", "private static async "])
 async def test_direct_return_with_type_arguments_can_reach_another_file(modifier: str) -> None:
     repo = _callback()
