@@ -1639,7 +1639,8 @@ yet. For a namespace it:
    (`vector_training.train_uncoded`), codes every live vector (`vector_training.cover`),
    recomputes the trained centres from their lists' rows, and rebuilds the bitmaps with
    their counts;
-5. recounts `term_df` and writes its rollup;
+5. recounts `term_df`, its term ranges at once as a [restore](#restore) does, and writes its
+   rollup;
 6. verifies the shard against main, whose rows the copy counts by reads of their own: the
    heads by state, a checksum of each live and deleted head's key, version, state and main's
    hash of its title and text, the documents, the segments (each copied version's chunks),
@@ -3043,6 +3044,37 @@ Each namespace, under its writer leases:
   every `placement` row of it, on the new shard after a whole shard's restore, and its
   leases are handed back.
 
+The `term_df` recount reads the term ranges of the [daily recount](#the-daily-recount), up
+to `knowledge_content_recount_now_concurrency` at a time (8 by default), and writes each
+range's corrections once it has read them. The ranges' terms are disjoint and each statement
+reads only its own terms' `term_df` rows, so every range writes the rows, under the
+deduplication token, it would write with the ranges read one after another. The first range
+that fails cancels the others, no range starts after it, and the run fails. A cancelled
+range's insert may have landed: the run started again reads that range as exact and writes
+nothing for it, and an insert sent again under its token adds nothing. A split's step 6 and
+a cutover recount the same way, and the namespace serves only once every range has ended.
+
+Reading the ranges at once is what brings a restored shard back within 4 hours, the bound
+the content scale gates hold a restore to (`bench/content_scale_gates.py`). A shard of 10^9
+chunks holds about 7.4×10^10 word postings, 74 a chunk (pair postings have no `term_df`
+row), and a range's statement reads about 2×10^6 postings a second on 8 threads: one range
+at a time takes about 37,000 s, 10.3 hours, and 8 at a time 4,625 s, 77 minutes. With the
+copy of a 5.6 TB shard, 93 minutes at 1 GB/s, and minutes of batch log replay, a restored
+shard serves in about 2.9 hours. The 4 hours leave the recount about 137 minutes, which
+needs about 9×10^6 postings a second, 5 ranges at once, so 8 keep about an hour of margin. A
+split of half a shard recounts 3.7×10^10 postings in about 39 minutes of its writers' pause.
+
+That rate holds only where each statement gets the 8 threads it was measured on: 8 at once
+need 64 vCPU and about 8 GB of memory, a statement peaking near 1 GB as its join and
+grouping spill past 256 MB. A restore's or a split's recount has the shard's writer replicas
+to itself, since a restored service serves nothing until its namespaces come back and a
+split's moved buckets' writers hold still. So a whole shard restores into a service whose
+writer replicas have at least 2 × 32 vCPU, scaled back once the run ends, and a split's
+target is scaled the same way before its step 4: about 192 vCPU-hours a shard restored. On
+writer replicas of 2 × 8 vCPU, 8 statements share 16 vCPU, at best about 4×10^6 postings a
+second, 5.1 hours for a whole shard whatever the setting, since more ranges on the same
+cores only queue.
+
 A failure leaves the namespaces not yet back `restoring` and named in `coverage`, and the
 run started again goes on. Every statement on a shard goes through its `ContentShardClient`,
 under the decision settings.
@@ -3336,8 +3368,8 @@ differ in these ways:
 - Step 6 copies `access_principal_groups` whole, whose rows hold groups of every bucket,
   then rebuilds every bitmap on the target from the copied groups and members. It copies no
   `term_df` row or metering hour: the target's `term_df` and live documents are recounted
-  from what it holds (`content_recount.recount_now`), and its term statistics written whole
-  from that count.
+  from what it holds (`content_recount.recount_now`, its term ranges at once as a
+  [restore](#restore)'s), and its term statistics written whole from that count.
 - The flip writes the target's `placement` row before the directory commits the new entries
   and every other shard's row `active` at the new generation after it, the source's
   included, and the move's row records the source's clock under every lease (`drop_before`).

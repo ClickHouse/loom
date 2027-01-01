@@ -501,24 +501,45 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
 
 async def recount_now(c: ch.ContentShardClient, org_id: int, ns_id: int, run: str) -> int:
     """Recount one namespace's `term_df` from its live postings at once: every step read
-    and its corrections written as soon as read, with no settle and no mark. Only for a
-    namespace no batch writes meanwhile: a restore's, which holds its writer leases. `run`
-    names the restore in the corrections' deduplication tokens. The corrections written."""
+    and its corrections written as soon as read, with no settle and no mark, up to
+    `knowledge_content_recount_now_concurrency` steps at a time. Only for a namespace no
+    batch writes meanwhile: a restore's, which holds its writer leases. `run` names the
+    restore in the corrections' deduplication tokens. The corrections written.
+
+    The steps' terms are disjoint and each statement reads only its own terms' `term_df`
+    rows, so a step's corrections do not depend on which others have landed. The first step
+    that fails cancels the others and is raised, and no step starts after it. A cancelled
+    step's insert may have landed: its token makes a retry of the same rows add nothing."""
     span = settings.knowledge_content_recount_range_postings
     found = await store.plan(c, org_id, ns_id, span)
-    written = 0
-    for step in recount_steps(found.postings, found.heavy, span, 0, LAST_TERM):
-        corrections = await _corrections(c, org_id, ns_id, step, math.inf)
-        rows = [
-            TermCount(org_id, ns_id, term, level, *counts)
-            for (term, level), counts in sorted(corrections.items())
-        ]
-        if rows:
-            digest = hashlib.sha256(repr(rows).encode()).hexdigest()[:32]
-            token = f"term_df:restore:{run}:{org_id}:{ns_id}:{step.lo}:{digest}"
-            await store.insert_term_counts(c, rows, token)
-            written += len(rows)
-    return written
+    steps = iter(recount_steps(found.postings, found.heavy, span, 0, LAST_TERM))
+
+    # Each runner takes its next step once its last is written. Under a semaphore, a failed
+    # step's release would start a waiting step before the group cancels it.
+    async def take_steps() -> int:
+        written = 0
+        for step in steps:
+            corrections = await _corrections(c, org_id, ns_id, step, math.inf)
+            rows = [
+                TermCount(org_id, ns_id, term, level, *counts)
+                for (term, level), counts in sorted(corrections.items())
+            ]
+            if rows:
+                digest = hashlib.sha256(repr(rows).encode()).hexdigest()[:32]
+                token = f"term_df:restore:{run}:{org_id}:{ns_id}:{step.lo}:{digest}"
+                await store.insert_term_counts(c, rows, token)
+                written += len(rows)
+        return written
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            runners = [
+                group.create_task(take_steps())
+                for _ in range(settings.knowledge_content_recount_now_concurrency)
+            ]
+    except ExceptionGroup as failed:
+        raise failed.exceptions[0] from None
+    return sum(runner.result() for runner in runners)
 
 
 def _count_token(org_id: int, ns_id: int, metric: str, began_ms: int, delta: int) -> str:

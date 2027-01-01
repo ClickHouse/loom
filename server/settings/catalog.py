@@ -4689,6 +4689,13 @@ class KnowledgeSettings(BaseModel):
     # range's statement also reads the namespace's live heads, so fewer, larger ranges read
     # fewer heads (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_range_postings: Annotated[int, LIVE] = Field(default=50_000_000, ge=1)
+    # Term ranges a restore's, a split's or a cutover's recount of one namespace reads at
+    # once; the daily pass reads one at a time. At about 2M postings a second a range, 8
+    # recount the 7.4×10^10 postings of a shard of 10^9 chunks in 77 min, and a restored
+    # shard serves in about 2.9 h; serving within 4 h takes at least 5. A range's statement
+    # takes 8 threads and up to 1 GB, so 8 keep that rate only on writer replicas of at
+    # least 2 x 32 vCPU (docs/architecture/content-shards.md#restore).
+    knowledge_content_recount_now_concurrency: Annotated[int, LIVE] = Field(default=8, ge=1)
     # Seconds one recount pass may run. A step's statements get half of what is left after
     # the settle wait, and a term read in slices is read within one step: at about 2M
     # postings a second, the default's 1,650 s read the corpus postings of a namespace of
