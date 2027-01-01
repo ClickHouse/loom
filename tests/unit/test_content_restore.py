@@ -1289,6 +1289,58 @@ def source_read(monkeypatch: pytest.MonkeyPatch) -> list[BaseException]:
     return failure
 
 
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "left_open"])
+async def test_a_set_back_of_a_renumbered_namespace_only_ends_its_move(
+    monkeypatch: pytest.MonkeyPatch, ended: bool
+) -> None:
+    """An erasure that gave the namespace a fresh id after the flip ended the move in that
+    transaction: a set-back that read the move before it commits finds the fresh id and the
+    move ended. One an older build's erasure left open it ends `dropped`. Either way it
+    writes nothing on either copy."""
+    calls: list[str] = []
+
+    async def org_entries(_org: str, _namespaces: Any) -> list[Entry]:
+        return [dataclasses.replace(_entry(state="active"), ns_id=10, generation=1)]
+
+    async def finish(move: content_moves.Move, step: str, **_kw: Any) -> content_moves.Move:
+        calls.append(f"finish:{step}")
+        if ended:
+            raise content_moves.MoveEnded("the move ended meanwhile")
+        return move
+
+    async def writer_client(shard_id: int) -> str:
+        calls.append(f"client:{shard_id}")
+        return f"shard{shard_id}"
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_moves, "finish", finish)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    assert not await restore._set_back(_move())
+    assert calls == ["finish:dropped"]
+
+
+async def test_a_set_back_whose_move_ended_meanwhile_still_counts_the_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace an earlier set-back placed back on its source, whose move an erasure
+    ended after this set-back read the namespace's row: the `reverted` end finds the move
+    ended and leaves it so, and the namespace counts as set back."""
+    ends: list[str] = []
+
+    async def org_entries(_org: str, _namespaces: Any) -> list[Entry]:
+        # Back on the move's source, shard 4.
+        return [dataclasses.replace(_entry(state="active"), shards=(ShardRange(0, 1, 4),))]
+
+    async def finish(move: content_moves.Move, step: str, **_kw: Any) -> content_moves.Move:
+        ends.append(step)
+        raise content_moves.MoveEnded("the move ended meanwhile")
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_moves, "finish", finish)
+    assert await restore._set_back(_move())
+    assert ends == ["reverted"]
+
+
 def _connect_failed(cause: BaseException) -> BackendUnavailableError:
     """`cause` as a content shard client's failed connect raises it (`connect_once`)."""
     wrapped = BackendUnavailableError("a content shard's ClickHouse service did not answer")

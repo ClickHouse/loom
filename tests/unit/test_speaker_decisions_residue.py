@@ -25,7 +25,10 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     async def rows_left(org: str, ns: str, keys: list[str]) -> dict[str, int]:
         seen["rows_left"].append((org, ns, list(keys)))
-        return {"loom.memory": 2, "loom.decision_reviews": 1} if ns == "eng" else {}
+        if ns == "eng":
+            return {"loom.memory": 2, "loom.decision_reviews": 1}
+        # A decision a labelled write stored in the derived shadow, with its history.
+        return {"loom.memory": 1, "loom.memory_versions": 3} if ns == "ops~derived" else {}
 
     async def edges(org: str, keys: list[Any]) -> dict[Any, list[Any]]:
         return {
@@ -50,13 +53,17 @@ async def test_clickhouse_rows_and_served_edges_count(
     monkeypatch.setattr(pg, "enabled", lambda: False)
     out = await speaker_decisions.residue("o", [_B, _A, _C, _A])
     assert out == {
-        "decisions:loom.memory": 2,
+        "decisions:loom.memory": 3,
+        "decisions:loom.memory_versions": 3,
         "decisions:loom.decision_reviews": 1,
         "decisions:loom.decision_sources": 2,
     }
+    # Under both names of each namespace: the purge takes the shadow's rows of the key too.
     assert calls["rows_left"] == [
         ("o", "eng", ["decision:a", "decision:b"]),
+        ("o", "eng~derived", ["decision:a", "decision:b"]),
         ("o", "ops", ["decision:c"]),
+        ("o", "ops~derived", ["decision:c"]),
     ]
     assert calls["pg"] == []
 
@@ -69,7 +76,7 @@ async def test_the_postgres_authority_counts_heads_and_revisions(
     out = await speaker_decisions.residue("o", [_A])
     assert out["decisions:pg:memory_current"] == 1
     assert out["decisions:pg:memory_journal"] == 2
-    assert calls["pg"] == [[("o", *_A)]]
+    assert calls["pg"] == [[("o", *_A), ("o", "eng~derived", *_A[1:])]]
 
 
 @pytest.mark.asyncio

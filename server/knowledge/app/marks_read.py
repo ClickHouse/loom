@@ -1041,8 +1041,8 @@ async def open_counts(org: str, namespace: str, uris: Sequence[str]) -> dict[str
 async def open_summary(org: str, namespace: str, now: datetime) -> tuple[int, int]:
     """How many marks are open in the namespace, and the whole days since the earliest
     opening of an open part that is not back to the text, as of `now` (0 when none): the
-    weekly reminder's count, which serves no caller and counts the namespace's own marks
-    whole (`document_marks.open_summary`)."""
+    weekly reminder's count, read in the scope of no principal, which counts the marks of
+    the documents every reader of its inbox reads (`document_marks.open_summary`)."""
     count, oldest = await document_marks.open_summary(org, namespace)
     if oldest is None:
         return count, 0

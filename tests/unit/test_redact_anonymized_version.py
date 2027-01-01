@@ -3,7 +3,7 @@
 An `anonymize` expiry writes a version whose `redaction_reason` starts with
 `expired:anonymize`, followed by `|<expire_reason>` when the expired write gave one. A
 copy of that version (a delete's tombstone, a later version of a profile) carries the
-stamp, and each holds the columns a redaction clears. A redaction of the expiry's version,
+stamp, and each can hold the columns a redaction clears. A redaction of the expiry's version,
 once it is no longer the key's live head, clears them on that version and on each row it
 chooses whose stored reason starts with the marker, stamps those rows with the call's time
 and leaves their stored reason whole, in `loom.memory` and `loom.memory_versions`, under
@@ -41,7 +41,7 @@ _KEY = ("o", "n", "a", "-", "-", "spend")
 # The writer's profile, one version of which a model built from the memory.
 _PROFILE = "structured_profile"
 _PROFILE_ID = "00000000-0000-0000-0000-0000000000f1"
-# The columns a redaction clears, as the versions an expiry stamped hold them.
+# The columns a redaction clears, as a version an expiry stamped can hold them.
 _EVIDENCE = "said: a Trek bike"
 _CONCEPTS = ["bikes"]
 _REJECTION = "wrong: it was a Giant"
@@ -62,7 +62,7 @@ _AUTHORITIES = pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 def _expired(
     version: int, stamped: str, *, rejected: bool = True, deleted: bool = False
 ) -> list[str]:
-    """Version `version` of `spend` as an `anonymize` expiry writes it, in the table of
+    """Version `version` of `spend` stamped by an `anonymize` expiry, in the table of
     heads and in the history: the marker value and its hash, the expiry's time, the reason
     `stamped` and the columns a redaction clears, with the rejection reason of a `rejected`
     head or with none over an active one. With `deleted`, the tombstone a delete writes
@@ -102,7 +102,7 @@ def _versions(stamped: str) -> list[str]:
 
 def _profile(version: int, stamped: str = "") -> list[str]:
     """Version `version` of the writer's profile, built from the memory, in both tables.
-    With `stamped`, as an `anonymize` expiry writes it: the marker value and its hash, the
+    With `stamped`, stamped by an `anonymize` expiry: the marker value and its hash, the
     expiry's time and that reason. Either holds the columns a redaction clears."""
     value, sha, at = (
         (ANONYMIZED_VALUE, ANONYMIZED_SHA, f"toDateTime({_EXPIRED_AT})")

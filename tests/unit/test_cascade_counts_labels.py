@@ -135,6 +135,15 @@ _EXPIRED_TOMBSTONE = (
 _PURGED_PLAIN = _edge("decision:purged-plain", 9, "", "deleted", label=(NS, ()))
 _PURGED_REMOVED = _edge("decision:purged-removed", 10, "", "deleted", label=(NS, (REMOVED,)))
 _PURGED_MOVED = _edge("decision:purged-moved", 11, "", "deleted", label=(SHADOW, ()))
+# A decision a labelled write stored in the shadow, whose purge is between its deletes and
+# its confirm: its rows under both names are gone, and its kept and retired edges record the
+# key's other name, which the purge's fence read off the tombstone the write left here.
+_PURGING_MOVED = (
+    _edge("decision:purging", 15, "l.md", "kept", label=(SHADOW, ())),
+    _edge("decision:purging", 15, "m.md", "retired", label=(SHADOW, ())),
+)
+# A plain decision at the same point of its purge: its retired edge records the plain label.
+_PURGING_PLAIN = _edge("decision:purging-plain", 16, "n.md", "retired", label=(NS, ()))
 # A decision a move took to another namespace: the move's purge wrote its edge here
 # `deleted` with the cause `moved`, recording the plain label of the head it read.
 _LEFT_BY_A_MOVE = _edge("decision:left", 13, "", "deleted", label=(NS, ()), cause=MOVED_CAUSE)
@@ -426,3 +435,29 @@ async def test_the_kept_edges_hold_the_store_figures_before_their_read(
     assert seen[0][0] == ["decision:deck", "decision:kept"]
     assert (seen[0][2], _held_at_statements(seen[0])) == (True, {True})
     assert seen[1] == seen[0]
+
+
+async def test_a_decision_purged_from_the_shadow_counts_for_no_caller_before_its_confirm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A purge took a decision's rows from the shadow, where a labelled write stored it, and
+    its edges wait for the confirm, each recording the label the purge read before any
+    delete: the key's other name. Fails when a caller whose scope leaves no row of `NS` out
+    counts its kept or retired edge as an edge with no row (`kept=3`, `retired=2`), whether
+    or not it reads the set the row was in, or when the statements or the hold differ from
+    a world without the decision: its rows were never served to a reader of `NS`'s own
+    rows, and its `deleted` edge will count for no caller. A plain decision at the same
+    point of its purge still counts for that caller, as every edge with no row does."""
+    seen = []
+    for setup in ((*_SERVED, *_PURGING_MOVED), _SERVED):
+        world = _World(monkeypatch, *setup, holds=True)
+        seen.append(await _seen(world, decision_lineage.cascade_counts("o", NS)))
+    assert seen[0][0] == CascadeTally(retired=1, kept=2)
+    assert seen[0][2] and _held_at_statements(seen[0]) == {True}
+    assert seen[1] == seen[0]
+    world = _World(monkeypatch, *_SERVED, *_PURGING_MOVED, holds=True, sets=(2,))
+    got = await _seen(world, decision_lineage.cascade_by_sources("o", NS, ["calls"]))
+    assert got[0] == {"calls": CascadeTally(retired=1, kept=1)}
+    world = _World(monkeypatch, *_SERVED, *_PURGING_MOVED, _PURGING_PLAIN, holds=True)
+    got = await _seen(world, decision_lineage.cascade_counts("o", NS))
+    assert got[0] == CascadeTally(retired=2, kept=2)
