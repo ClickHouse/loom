@@ -36268,6 +36268,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the two-world cases of each reader's own tests check N's side; the mixed-version
       gate does not check this rule.
 
+1369. **A read that keeps deleted documents judges a moved tombstone by the row in the
+      derived shadow** (no migration, no setting, no wire field; no stored row changes
+      shape; `source_claims.served_document`, `served_heads`,
+      `documents.list_with_chunk_counts`, `directory_entries`, `admitted_at`). On N,
+      `knowledge.get` with `include_superseded` (at a past time too), the read of a
+      run's served passages and `knowledge.list` with `include_superseded`, by time and
+      by folder, answer the tombstone a labelled write left under the namespace when it
+      moved a document into the shadow only where no live or newer row under the other
+      name outranks it, and a decision sample's item check judges an item's document as
+      `documents.known_uris` does. So for a caller who does not read the set of the
+      moved row, N answers the address as one that holds nothing, at every time, lists
+      no deleted document there, counts none under a folder prefix and counts the item
+      in `hidden_items`, where N-1 serves the tombstone and its older passages, lists
+      it and lists the item. A caller who reads the set, and every address whose shadow
+      holds no row the caller does not read, are answered the same on both builds. In
+      an org that may hold a labelled row, N's reads of deleted heads also read the
+      shadow, uncounted, and N's list statement with `include_superseded` carries the
+      judged term and holds the request's store figures back. Nothing is written
+      differently, so a rollback needs no step.
+      `tests/unit/test_label_one_document.py`, `tests/unit/test_deleted_list_labels.py`
+      and `tests/unit/test_decision_strata_sql.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

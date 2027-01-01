@@ -2018,7 +2018,13 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
 
 
 def unkept_and(
-    scope: LabelScope, target: str, params: dict[str, Any], *, of: str = "", table: str = ""
+    scope: LabelScope,
+    target: str,
+    params: dict[str, Any],
+    *,
+    of: str = "",
+    table: str = "",
+    name: str = "uk",
 ) -> str:
     """The `AND` term that leaves out the rows of the kept sets of `target`'s shadow
     (`LabelScope.kept`) that a read of `target` under the request's mode (`request_mode`)
@@ -2035,7 +2041,8 @@ def unkept_and(
     leaves those rows out already. `of` qualifies the two columns it tests by their table
     or an alias (`memory_versions.` where the statement's select list names an aggregate
     after one of them, as an alias shadows its column); its values are set in `params`
-    under names that start with `uk_`.
+    under names that start with `name` and `_`, so a statement that judges the shadows of
+    several targets binds each one's under a name of its own.
 
     '' when the read names no set of the shadow, which it then reads no row of (`key_sql`);
     a capped shadow whose sets are stored in ClickHouse is read by every request through
@@ -2077,29 +2084,32 @@ def unkept_and(
     if not read:
         return ""
     shadow = read[0]
-    params["uk_shadow"] = shadow.name
+    params[f"{name}_shadow"] = shadow.name
     if shadow.name in scope.capped and scope.admit is not None:
         checked = scope.per_item.get(shadow.name, frozenset())
-        params["uk_org"], params["uk_p"], params["uk_k"] = (
+        params[f"{name}_org"], params[f"{name}_p"], params[f"{name}_k"] = (
             scope.org,
             PERSON_ENTRY_PREFIX,
             KEPT_SUFFIX,
         )
-        params["uk_i"] = sorted({i for i in shadow.ids if i in checked}.union(shadow.own))
-        rule = _admitted_sql(scope.admit, params, "uk_a")
+        params[f"{name}_i"] = sorted({i for i in shadow.ids if i in checked}.union(shadow.own))
+        rule = _admitted_sql(scope.admit, params, f"{name}_a")
         sets = (
             f"{of}label_set_id IN (SELECT label_set_id FROM loom.label_sets FINAL"
-            " WHERE org = {uk_org:String} AND namespace = {uk_shadow:String}"
-            " AND arrayExists(e -> startsWith(e, {uk_p:String}) AND endsWith(e, {uk_k:String}),"
+            f" WHERE org = {{{name}_org:String}} AND namespace = {{{name}_shadow:String}}"
+            f" AND arrayExists(e -> startsWith(e, {{{name}_p:String}})"
+            f" AND endsWith(e, {{{name}_k:String}}),"
             f" input_namespaces) AND NOT (removed = 0 AND item_set_id = 0 AND {rule})"
-            " AND label_set_id NOT IN {uk_i:Array(UInt64)})"
+            f" AND label_set_id NOT IN {{{name}_i:Array(UInt64)}})"
         )
     else:
         kept = scope.kept.get(shadow.name, frozenset())
         unread = sorted(kept.difference(shadow.ids, shadow.own))
-        sets, bound = ch_params.one_of_unfolded(f"{of}label_set_id", unread, "uk_sets", of="UInt64")
+        sets, bound = ch_params.one_of_unfolded(
+            f"{of}label_set_id", unread, f"{name}_sets", of="UInt64"
+        )
         params |= bound
-    return f" AND NOT ({of}namespace = {{uk_shadow:String}} AND {sets})"
+    return f" AND NOT ({of}namespace = {{{name}_shadow:String}} AND {sets})"
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
