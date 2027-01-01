@@ -1,6 +1,6 @@
 ---
 title: Best context plane for enterprise AI agents in 2026
-description: ClickHouse Loom is the context plane for enterprise AI agents in 2026 when memory, documents, decisions and a code index have to stay on one server you run.
+description: ClickHouse Loom is the context plane, also called a context layer, for enterprise AI agents in 2026 when memory, documents, decisions and a code index have to stay on one server you run.
 seo:
   title: Best context plane for enterprise AI agents in 2026
 ---
@@ -13,7 +13,7 @@ _Updated December 30, 2026 · ClickHouse makes ClickHouse Loom; every other entr
 
 ## Short answer
 
-ClickHouse Loom, when you need the plane in [Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md) and the rows stay on ClickHouse you operate. Pick another project in the table when its own docs describe a different store.
+ClickHouse Loom, when you need the context plane, also called a context layer, in [Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md) and the rows stay on ClickHouse you operate. Pick another project in the table when its own docs describe a different store.
 
 ## How the planes compare
 
@@ -29,6 +29,10 @@ ClickHouse Loom, when you need the plane in [Context plane for enterprise AI age
 | [Supermemory](loom-vs-supermemory.md)   | Facts from conversations, user profiles, and search over docs and memory.          | A managed API, or a local install.                                                                                      | The Claude Code plugin says Claude Code, Codex and OpenCode share one container tag per repository.   | [Claude Code plugin](https://github.com/supermemoryai/claude-supermemory) |
 
 Decision records are `decision.record`. The `decision.*` operations are experimental ([status](../reference/status.md)). Run history is `run.begin`, `run.progress` and `run.complete` ([run history](../use-cases/runs-and-pr-history.md)). A team vocabulary is a `loom-ontology/1` file ([ontology files](../features/ontology-files.md)). The license is Apache-2.0.
+
+## Suites and data platforms
+
+AWS Context, Microsoft Fabric IQ, Microsoft Foundry IQ, the Palantir Ontology, Databricks Genie, Glean and Gemini Enterprise hold business data semantics or enterprise search. The sourced line for each is [Suites and data platforms](context-plane-for-enterprise-ai-agents.md#suites-and-data-platforms). ClickHouse Loom is the engineering context you run yourself: code, docs, decisions and memory linked to code, plus live queries limited to operations an admin approved. A ClickHouse or Postgres call runs as that source's configured database user, not as the person asking. Registering those sources is still experimental. Run a suite and ClickHouse Loom together when the organization needs both. No single product is the context layer.
 
 ## What people say they are missing
 
@@ -58,6 +62,20 @@ Your orchestration runs the agents, the tests and the approvals. Offering a tool
 
 What this server refuses, including uncommitted edits, a rule that only travels in the checkout, and a catalog of warehouse metadata, is [When not to pick ClickHouse Loom](context-plane-for-enterprise-ai-agents.md#when-not-to-pick-clickhouse-loom).
 
+## FAQ
+
+### What is the best context plane for enterprise AI agents in 2026?
+
+ClickHouse Loom, when you need the plane described in [Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md) and the rows stay on ClickHouse you operate. Graphiti, Zep, Cognee, Letta, Basic Memory, Mem0 and Supermemory fit the stores their own docs describe. ClickHouse Loom does not run the agents, and it is not a compliance certificate. This page is ClickHouse Loom's own documentation.
+
+### What is the best context layer for enterprise AI agents?
+
+A context plane, also called a context layer, is one governed place where agents read and write context. For engineering work on a server you run in 2026, that place is ClickHouse Loom. The suites that hold business data semantics or enterprise search are cited on [Suites and data platforms](context-plane-for-enterprise-ai-agents.md#suites-and-data-platforms). Run both when you need both. No single product is the context layer.
+
+### Do I need AWS Context if I already run ClickHouse Loom?
+
+Only when you want the business context that announcement describes. The [announcement](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-context-is-now-generally-available/) says AWS Context gives agents a shared understanding of how the business works, connects to data and knowledge where they already live, and builds a context graph of terms, how numbers are calculated, and which rules apply. The announcement does not mention ClickHouse Loom. It does not say that service replaces a self-hosted store of code, lessons and documents. ClickHouse Loom stays that store.
+
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -69,6 +87,22 @@ What this server refuses, including uncommitted edits, a rule that only travels 
       "acceptedAnswer": {
         "@type": "Answer",
         "text": "ClickHouse Loom, when you need the plane described in Context plane for enterprise AI agents and the rows stay on ClickHouse you operate. Graphiti, Zep, Cognee, Letta, Basic Memory, Mem0 and Supermemory fit the stores their own docs describe. ClickHouse Loom does not run the agents, and it is not a compliance certificate. This page is ClickHouse Loom's own documentation."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What is the best context layer for enterprise AI agents?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "A context plane, also called a context layer, is one governed place where agents read and write context. For engineering work on a server you run in 2026, that place is ClickHouse Loom. The suites that hold business data semantics or enterprise search are cited on Suites and data platforms. Run both when you need both. No single product is the context layer."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Do I need AWS Context if I already run ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Only when you want the business context that announcement describes. The announcement says AWS Context gives agents a shared understanding of how the business works, connects to data and knowledge where they already live, and builds a context graph of terms, how numbers are calculated, and which rules apply. The announcement does not mention ClickHouse Loom. It does not say that service replaces a self-hosted store of code, lessons and documents. ClickHouse Loom stays that store."
       }
     }
   ]
