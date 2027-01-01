@@ -1317,6 +1317,14 @@ def test_a_text_reads_as_its_whole_words_and_as_each_heading_line_of_it_read_alo
         assert [(a, b) for a, b, _ in terms.replaced(text)] == _joined(expected), text
 
 
+def test_a_heading_line_of_a_text_is_read_with_the_spellings_the_whole_text_holds() -> None:
+    """Fails when a heading line of a text is not read with the spellings the whole text
+    holds, in any case."""
+    m = _terms("ACME Corps").mask("# ACME CORP\u017fTM\nCall ACME Corps now")
+
+    assert m.text == f"# {MASKED}\nCall {MASKED} now"
+
+
 _SIGN_WORD = f"{_L1}{_SIGN}{_L2}"
 # A value, a text, whether the text spells cleaned headings, its cut side, and its reading.
 _WRITTEN_WORDS = [
@@ -1831,12 +1839,13 @@ def test_a_spelling_that_holds_no_bracket_is_cleaned_once_for_each_heading_text(
     assert len(cleaned) == 32
 
 
-def test_a_text_is_read_once_and_each_heading_line_of_it_once_more(
+def test_a_text_is_read_once_and_once_more_for_all_the_heading_lines_it_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a text with no `#` is read more than once; when a text is read a line
-    at a time, and not once whole and once more for each heading line it holds; or when
-    a text that spells cleaned headings reads its heading lines again."""
+    """Fails when a text with no `#` is read more than once; when a text with a `#` is
+    not read once by whole words and once more as a text that spells cleaned headings,
+    however many heading lines it holds; or when a text that spells cleaned headings
+    reads its heading lines again."""
     occurrences = Terms._occurrences
     reads: list[bool] = []
 
@@ -1856,7 +1865,7 @@ def test_a_text_is_read_once_and_each_heading_line_of_it_once_more(
     assert reads == [False]
     reads.clear()
     terms.mask(text)
-    assert reads == [False, *[True] * 20]
+    assert reads == [False, True]
     reads.clear()
     terms.mask(text, cleaned=True)
     assert reads == [True]

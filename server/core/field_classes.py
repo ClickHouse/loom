@@ -15,7 +15,7 @@ from __future__ import annotations
 import enum
 import functools
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from operator import itemgetter
 from typing import Final
@@ -355,22 +355,21 @@ class Terms:
     def _in_heading_lines(self, text: str, lowered: str, cut: Cut) -> list[tuple[int, int, str]]:
         """The ranges of `text` its heading lines hold (`_HEADING_LINE`), each line read
         as a text that spells cleaned headings, with the side of `cut` the line begins or
-        ends the text on."""
-        found: list[tuple[int, int, str]] = []
+        ends the text on. The text is scanned once as such a text, with the spellings the
+        whole text holds, and the ranges that start in a heading line are kept
+        (`_heading_lines`): a spelling holds no line break (`text_terms`) and no word is
+        written across one, so a range stands in one line, and the read costs one more
+        scan of the text, however many heading lines it holds."""
         if "#" not in text:
-            return found
-        for line in _HEADING_LINE.finditer(text):
-            start, stop = line.span()
-            part, low = text[start:stop], lowered[start:stop]
-            ranges = self._occurrences(part, low, cleaned=True)
-            sides = Cut.NONE
-            if start == 0:
-                sides |= cut & Cut.START
-            if stop == len(text):
-                sides |= cut & Cut.END
-            if sides:
-                ranges += self._edges(part, low, sides, cleaned=True)
-            found += [(start + a, start + b, cls) for a, b, cls in ranges]
+            return []
+        heading = _heading_lines(text)
+        found = [r for r in self._occurrences(text, lowered, cleaned=True) if heading(r[0])]
+        for side, at in ((Cut.START, 0), (Cut.END, text.rfind("\n") + 1)):
+            line = _HEADING_LINE.match(text, at) if cut & side else None
+            if line:
+                start, stop = line.span()
+                ranges = self._edges(text[start:stop], lowered[start:stop], side, cleaned=True)
+                found += [(start + a, start + b, cls) for a, b, cls in ranges]
         return found
 
     def _occurrences(
@@ -494,6 +493,24 @@ class Terms:
                     p -= 1
                 found.append((p, n, c))
         return found
+
+
+def _heading_lines(text: str) -> Callable[[int], bool]:
+    """Whether an offset of `text` is in a heading line (`_HEADING_LINE`), for offsets
+    asked in text order. The start of an offset's line is sought back to the offset asked
+    before it, so the characters between two offsets are read once, however long a line
+    is and however many offsets it holds."""
+    heading, asked = _HEADING_LINE.match(text) is not None, 0
+
+    def holds(offset: int) -> bool:
+        nonlocal heading, asked
+        line = text.rfind("\n", asked, offset) + 1
+        if line:
+            heading = _HEADING_LINE.match(text, line) is not None
+        asked = offset
+        return heading
+
+    return holds
 
 
 def _written(text: str) -> re.Pattern[str]:
