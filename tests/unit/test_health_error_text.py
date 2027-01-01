@@ -171,7 +171,7 @@ def test_the_rate_limiter_and_the_workers_blocks_name_the_kind(
     monkeypatch.setattr(rl, "get_limiter", _boom)
     monkeypatch.setattr(child, "current_runner", _boom)
     assert health._ratelimit_block() == {"error": "RuntimeError"}
-    assert health._workers_blocks()["workers"] == {"error": "RuntimeError"}
+    assert health._workers_blocks(platform_admin=True)["workers"] == {"error": "RuntimeError"}
 
 
 def test_an_unreadable_ledger_and_deployment_config_name_the_kind(
@@ -234,9 +234,12 @@ def test_the_sandbox_readiness_check_names_no_host_path(monkeypatch: pytest.Monk
     assert "/srv" not in check.reason
 
 
-def test_the_workers_block_shows_no_pass_text(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("caller", ["anyone", "a platform admin", "auth off"])
+def test_the_workers_block_shows_no_pass_text(monkeypatch: pytest.MonkeyPatch, caller: str) -> None:
     """An in-process supervisor's rows carry the registry's: `/v1/health` keeps the
-    error's class and an outcome's numbers, never a pass's text."""
+    error's class, never a pass's text, and an outcome's numbers, which count every org's
+    rows, only for a platform admin and with auth off. Fails when any other caller reads
+    them, or when either of those two does not."""
     from server.workers import child
 
     class _Runner:
@@ -246,14 +249,22 @@ def test_the_workers_block_shows_no_pass_text(monkeypatch: pytest.MonkeyPatch) -
                     "name": "memory_expiry_sweep",
                     "last_error": f"RuntimeError: {_DRIVER_TEXT}",
                     "last_error_kind": "RuntimeError",
+                    "consecutive_failures": 1,
                     "last_outcome": {"scanned": 3, "stopped": "other-org/ns 2026-11-01"},
                 }
             ]
 
     monkeypatch.setattr(child, "current_runner", lambda: _Runner())
-    (row,) = health._workers_blocks()["workers"]
+    auth_on = caller != "auth off"
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth_on)
+    blocks = health._included_blocks({"workers"}, platform_admin=caller == "a platform admin")
+    (row,) = blocks["workers"]
     assert "last_error" not in row and row["last_error_kind"] == "RuntimeError"
-    assert row["last_outcome"] == {"scanned": 3}
+    assert row["consecutive_failures"] == 1
+    if caller == "anyone":
+        assert "last_outcome" not in row
+    else:
+        assert row["last_outcome"] == {"scanned": 3}
 
 
 def test_a_polled_failure_is_logged_once_a_minute(caplog: pytest.LogCaptureFixture) -> None:

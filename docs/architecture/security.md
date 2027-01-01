@@ -3377,9 +3377,14 @@ org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace`
 strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
 every token caller while the orgs or one decision cannot be read, gets each worker with
 its state, its failure's class (`last_error_kind`), its counts and the numbers and flags
-of its outcome, as `/v1/health` and `ops.health` serve them. The error's text is in the
-server log, and the outcome's strings and the namespace are in `loom.worker_status` for
-an operator with database access. A namespace's rate limit (`ratelimit.set` with
+of its outcome. The error's text is in the server log, and the outcome's strings and the
+namespace are in `loom.worker_status` for an operator with database access. A figure that
+counts every org's rows goes to the same caller, to a platform admin and with auth off:
+`ops.health` serves the outcome's numbers and flags, the capacity class's counts and
+share and each table's rows to such a caller alone, and marks its checks
+`data.figures` `withheld` for any other; `/v1/health?include=workers`, which reads no
+token but a platform admin's, serves the outcome's numbers and flags to a platform admin
+and with auth off. A namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation

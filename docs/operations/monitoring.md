@@ -319,12 +319,13 @@ returns `status` (`ok`, `warn` or `fail`), `detail` and `repair`. A failed probe
 `last_error_kind` the error's class; the error's text is in the server log, and in
 `/v1/admin/workers.status` for a caller every org admits
 ([Worker status](#worker-status)). `/v1/health?include=workers` cuts its worker rows the same
-way when the in-process supervisor runs the workers: no `last_error`, outcome numbers
-and flags only.
+way when the in-process supervisor runs the workers: no `last_error`, and the outcome's
+numbers and flags only for a platform admin and with auth off, since they count every
+org's rows; any other caller's rows carry no `last_outcome`.
 
 | Check                       | Looks at                                                                                                                                                                                                                                                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `clickhouse_parts`          | active parts per table, and merges that failed in the last 15 minutes                                                                                                                                                                                                                                                    |
+| `clickhouse_parts`          | active parts and rows per table, and merges that failed in the last 15 minutes                                                                                                                                                                                                                                           |
 | `backups`                   | the restorable set of native backups: the migration head at which every group has a completed backup, each group's age from it and its recovery point ([native backups](./backup-and-recovery.md#native-backups)); a deployment with no backup row warns                                                                 |
 | `capacity_class`            | the deployment's vectors, documents and namespaces against the bounds of its admitted capacity class, and every published SLO's mark ([capacity class](#capacity-class))                                                                                                                                                 |
 | `memory_text_indexes`       | `memory_embeddings` parts without memory search's text indexes ([upgrades](./upgrades.md#memory-searchs-text-indexes))                                                                                                                                                                                                   |
@@ -350,6 +351,17 @@ Any other caller gets each of the three as `warn`, with `data.read` `not_permitt
 `unread` and nothing counted. `overall` leaves a `not_permitted` check out, since the
 caller's own reach is no health problem, and counts an `unread` one, a read that failed,
 as a warning.
+
+`capacity_class`, `clickhouse_parts` and `workers` hold figures that count every org's
+rows: the deployment's vectors, documents and namespaces, each table's rows, and each
+worker's outcome in `worker_status`. They go to a platform admin, with auth off, and to a
+caller that every org admits, decided as `/v1/admin/workers.status` decides who reads a
+pass's text ([Worker status](#worker-status)), so with one org its org admin reads them.
+Any other caller, and every caller while the orgs or one org's decision cannot be read,
+gets the three checks with their status, `data.figures` `withheld` and a detail that says
+the figures are withheld: `capacity_class` without its counts and share
+([capacity class](#capacity-class)), `clickhouse_parts` with each table's parts and no
+rows, and each worker row without `last_outcome`.
 
 ### Capacity class
 
@@ -395,8 +407,8 @@ reads:
 | `near_bound`    | past 80% of the bound, up to the bound | `warn` |
 | `above_class`   | past the bound                         | `warn` |
 
-Its `data` lists the bounds in force at each class, and every published SLO of each
-built class with its target and its mark:
+Its `data` lists the observed counts and the largest share, the bounds in force at each
+class, and every published SLO of each built class with its target and its mark:
 `admitted` only for the admitted class while the deployment is within its bound, and
 `not_admitted` otherwise. With no class admitted, every SLO reads `not_admitted`, and
 the check's detail names the class runs, one per memory authority, of the first class
@@ -413,10 +425,20 @@ vectors and its namespaces bounds is told it needs a class that admits more name
 and that none is defined, though vectors are its bound used, since `100m` admits more
 vectors. A bound past 80% that the next class keeps is named with it: a `10m`
 deployment past its vectors bound at 85% of its namespaces is sent to the `100m` class
-runs and told that `100m` does not raise the namespaces bound. Deployment settings in
-the dashboard shows the class, its state and the marks; Health shows a warning row while
-the `capacity_class` readiness check fails, which lags by up to the five minutes that
-check caches its answer for (below).
+runs and told that `100m` does not raise the namespaces bound.
+
+The counts are every org's rows, so only a caller that reads every org's figures
+([`ops.health`](#opshealth)) gets them. Any other caller gets the check's status, the
+class, its state, the bounds and the marks, with `data.figures` `withheld`, no count or
+share, and a detail that names none. Past 80% of the bound its detail, `data` and repair
+still name the bound used and the class runs the next class needs, which the readiness
+reason below tells any caller. Within the bound, or with no class admitted, they name
+neither, since the first class whose bounds the deployment does not exceed tells its size.
+
+Deployment settings in the dashboard shows the class, its state and the marks, and its
+share of the bound only to a caller that reads every org's figures; Health shows a
+warning row while the `capacity_class` readiness check fails, which lags by up to the
+five minutes that check caches its answer for (below).
 
 Past 80% of the bound, the non-required readiness check `capacity_class` fails, and
 [`ops.incidents`](#opsincidents) lists it as a `readiness` incident of severity `warn`

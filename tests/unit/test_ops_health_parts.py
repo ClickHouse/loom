@@ -52,6 +52,8 @@ def _parts_check(monkeypatch: pytest.MonkeyPatch, ch: _CH) -> Any:
     import server.core.ch as _ch
 
     monkeypatch.setattr(_ch, "get_client", lambda: ch)
+    # With auth off the caller reads each table's rows (test_ops_health_deployment_figures).
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     out = asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org="o")))
     return next(c for c in out.checks if c.name == "clickhouse_parts")
 
@@ -221,6 +223,7 @@ def test_a_worker_held_for_an_llm_is_no_failed_worker(
     monkeypatch.setattr(_ch, "get_client", lambda: _CH(parts=[], failed=[]))
     monkeypatch.setattr(settings, "llm_provider", provider)
     monkeypatch.setattr(settings, "llm_model", "gpt-6-luna" if provider == "openai" else "")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     registry = get_registry()
     registry.reset()
     try:

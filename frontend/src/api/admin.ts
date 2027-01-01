@@ -861,7 +861,9 @@ export interface CapacitySlo {
 }
 
 /** The `capacity_class` check's data block: the deployment's admitted capacity class, its
- *  state against the class's bounds, the class run the next class needs, and the marks. */
+ *  state against the class's bounds, the class run the next class needs, and the marks.
+ *  `withheld`: the caller does not read the figures that count every org's rows, so the
+ *  share is null, and the bound used and the next class are null within the bound. */
 export interface CapacityClassData {
   class: string | null;
   state: "none_admitted" | "within" | "near_bound" | "above_class";
@@ -871,6 +873,7 @@ export interface CapacityClassData {
   next_class: string | null;
   next_run: string;
   slos: CapacitySlo[];
+  withheld: boolean;
 }
 
 const CAPACITY_STATES: readonly CapacityClassData["state"][] = ["none_admitted", "within", "near_bound", "above_class"];
@@ -919,6 +922,7 @@ export function parseCapacityClass(d: unknown): CapacityClassData | null {
     next_class,
     next_run: d.next_run,
     slos: slos.filter((s): s is CapacitySlo => s !== null),
+    withheld: d.figures === "withheld",
   };
 }
 

@@ -380,16 +380,23 @@ def _ratelimit_block() -> dict[str, Any]:
         return {"error": _shown_error(e, "the rate limiter's status")}
 
 
-def _workers_blocks() -> dict[str, object]:
+def _workers_blocks(*, platform_admin: bool) -> dict[str, object]:
+    """This process's supervisor rows and its workers lease. A pass runs for every org: its
+    text and an outcome's strings can name another org, so no caller reads them, and an
+    outcome's numbers count every org's rows, so only a platform admin reads them while
+    auth is on (`/v1/health` serves no other token more than an anonymous caller)."""
     from server.workers import leader as _leader
 
     out: dict[str, object] = {}
     try:
         from server.workers import child as _workers_child
-        from server.workers.status import shown_worker_row
+        from server.workers.status import figureless_worker_row, shown_worker_row
 
-        # Without a token: a pass's text and outcome strings can name another org.
-        out["workers"] = [shown_worker_row(r) for r in _workers_child.current_runner().status()]
+        rows = [shown_worker_row(r) for r in _workers_child.current_runner().status()]
+        if platform_admin or not settings.auth_actually_required():
+            out["workers"] = rows
+        else:
+            out["workers"] = [figureless_worker_row(r) for r in rows]
     except Exception as e:  # noqa: BLE001 — health must not fail on workers
         out["workers"] = {"error": _shown_error(e, "the workers' status")}
     lease = _leader.current()
@@ -459,7 +466,7 @@ def _included_blocks(requested: set[str], *, platform_admin: bool) -> dict[str, 
     """The opt-in subsystems `?include=` names, each reported on its own."""
     out: dict[str, object] = {}
     if "workers" in requested:
-        out.update(_workers_blocks())
+        out.update(_workers_blocks(platform_admin=platform_admin))
     if "langfuse" in requested:
         out["langfuse"] = _langfuse_block()
     if "events" in requested:

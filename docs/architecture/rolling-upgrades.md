@@ -39303,6 +39303,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_assistant_receipts.py` and `tests/unit/test_insights_doc_sets.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1457. **The figures of `ops.health` that count every org's rows go only to a caller that
+      reads them** (no migration, no setting, no stored form; one value added, `figures`
+      `withheld` in the `data` of the `capacity_class`, `clickhouse_parts` and `workers`
+      checks; `ops._figures_shown`, `capacity_class.uncounted_summary`,
+      `status.figureless_worker_row`, `health._workers_blocks`). N serves the capacity
+      class's vectors, documents, namespaces and share, each table's rows and each worker
+      row's `last_outcome` to a platform admin, with auth off and to a caller every org of
+      the namespace directory admits (`every_org_admits`). Any other caller, and every
+      caller while the orgs or one org's decision cannot be read, gets the three checks
+      with their status, a detail that names no count and `figures` `withheld`, and worker
+      rows without `last_outcome`. N's `/v1/health?include=workers` serves `last_outcome`
+      to a platform admin and with auth off alone. N-1 serves every figure to every org
+      admin, and the outcome's numbers and flags to any caller of `/v1/health`. While both
+      serve, an org admin of one org among several reads the figures from an N-1 replica
+      and not from an N one. N's dashboard answered by N-1 shows the share as before; N-1's
+      dashboard answered by N with the figures withheld shows a declared class without its
+      share, in the words it uses for no class admitted. For a token that is not a
+      platform admin's, N's `ops.health` sends one statement more, the namespace
+      directory's orgs (the statement `/v1/admin/workers.status` sends), and asks each
+      org's decision until one refuses; with auth off it sends none. Nothing is stored, so
+      a rollback needs no step. `tests/unit/test_ops_health_deployment_figures.py` and
+      `tests/unit/test_health_error_text.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

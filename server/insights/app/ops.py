@@ -50,6 +50,10 @@ PARTS_THROW_DEFAULT = 3000
 PARTS_FAIL_AT = int(PARTS_THROW_DEFAULT * 0.9)
 PARTS_WARN_AT = int(PARTS_THROW_DEFAULT * 0.5)
 
+# What a check whose figures count every org's rows says to a caller that does not read
+# them (`_figures_shown`); its `data.figures` is `withheld`.
+FIGURES_WITHHELD = "the figures that count every org's rows are withheld"
+
 REQUIRED_SCHEMA_COLUMNS: dict[str, tuple[str, ...]] = {
     "memory_embeddings": (
         "org",
@@ -356,7 +360,7 @@ def _read_schema_sql() -> str:
     return SCHEMA_SQL.read_text()
 
 
-async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
+async def _clickhouse_parts_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
     """Parts and the merges that should be shrinking them.
     A merge that failed in the last quarter hour, or a table within 10 % of
     parts_to_throw_insert, is `fail` with the error code and the repair; half
@@ -364,7 +368,9 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
     system.parts is `fail` too — the check that cannot run is not a check.
     system.part_log is replica-local and does not exist on a fresh server
     until its first flush, so its read is guarded on its own: absent means
-    "no failures seen", said in `data["part_log"]`, never a failure."""
+    "no failures seen", said in `data["part_log"]`, never a failure. A table's rows count
+    every org's, so a caller that does not read those figures (`shown` false) gets each
+    table's parts alone."""
 
     try:
         parts = await ops_store.active_parts_by_table(ch=ch)
@@ -410,12 +416,15 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
                 if max_parts >= PARTS_WARN_AT
                 else ""
             )
+        data: dict[str, Any] = {"failed_merges": failed, "part_log": part_log}
+        if shown:
+            data["top_tables"] = parts
+        else:
+            data["top_tables"] = [{k: v for k, v in r.items() if k != "rows"} for r in parts]
+            data["figures"] = "withheld"
+            detail = f"{detail}; {FIGURES_WITHHELD}"
         return OpsHealthCheck(
-            name="clickhouse_parts",
-            status=status,
-            detail=detail,
-            data={"top_tables": parts, "failed_merges": failed, "part_log": part_log},
-            repair=repair,
+            name="clickhouse_parts", status=status, detail=detail, data=data, repair=repair
         )
     except Exception as e:  # noqa: BLE001 — an unreadable system.parts is a fail check, never raised
         return OpsHealthCheck(
@@ -456,10 +465,13 @@ async def _backups_check(ch: Any) -> OpsHealthCheck:
     return OpsHealthCheck(name="backups", status=status, detail=detail, data=data, repair=repair)
 
 
-async def _capacity_class_check(ch: Any) -> OpsHealthCheck:
+async def _capacity_class_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
     """The deployment's size against `capacity_class`: `warn` past 80% of the admitted
     class's bound, naming the run the next class needs; `ok` within it and with no class
-    admitted. Every count in it is the deployment's: no org's name or row."""
+    admitted. Every count in it is the deployment's, every org's rows, so a caller that
+    does not read those figures (`shown` false) gets the status, the class, the state and
+    the SLO marks, and the bound used and the next class only where the readiness reason
+    names them to any caller (`capacity_class.uncounted_summary`)."""
     try:
         j = await capacity_class_app.judge_now(ch)
     except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
@@ -473,11 +485,16 @@ async def _capacity_class_check(ch: Any) -> OpsHealthCheck:
             ),
         )
     warn = capacity_class.warns(j)
+    if shown:
+        detail, data = capacity_class.detail(j), capacity_class.summary(j)
+    else:
+        detail = f"{capacity_class.uncounted_detail(j)}; {FIGURES_WITHHELD}"
+        data = {**capacity_class.uncounted_summary(j), "figures": "withheld"}
     return OpsHealthCheck(
         name="capacity_class",
         status="warn" if warn else "ok",
-        detail=capacity_class.detail(j),
-        data=capacity_class.summary(j),
+        detail=detail,
+        data=data,
         repair=capacity_class.next_run(j) if warn else "",
     )
 
@@ -828,6 +845,30 @@ def _probe_error(check: str, e: Exception) -> str:
     return caller_text(e)
 
 
+async def _figures_shown() -> bool:
+    """Whether the caller reads the figures that count every org's rows: with auth off,
+    for a platform admin, and for a caller every org admits (`every_org_admits`, which
+    also decides who reads a pass's text in `/v1/admin/workers.status`). False while the
+    orgs or one org's decision cannot be read, and for a request with no principal while
+    auth is on, as `org_whole_read` reads one."""
+    from server.auth.authz import is_platform_admin
+    from server.auth.context import current_auth
+    from server.insights.app.admin_routes import every_org_admits
+    from server.settings import settings
+
+    auth = current_auth()
+    if auth is None:
+        return not settings.auth_actually_required()
+    if is_platform_admin(auth):
+        return True
+    try:
+        return await every_org_admits(auth)
+    except Exception as e:  # noqa: BLE001 — the health answers with the figures withheld
+        # The 503 of an org list or a decision that cannot be read lands here too.
+        log.warning("ops.health: deployment figures withheld (%s)", type(e).__name__)
+        return False
+
+
 def _not_counted(name: str, read: OrgRead) -> OpsHealthCheck:
     """A whole-org count left out for a caller that does not read the org whole
     (`not_permitted`), or whose reach could not be told (`unread`)."""
@@ -899,13 +940,15 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
     leaves out when the caller may not read the org (`not_permitted`), since its own reach
     is no health problem, and counts as a warning when its reach could not be told
-    (`unread`), a read that failed."""
+    (`unread`), a read that failed. The figures that count every org's rows (the capacity
+    class's size, each table's rows, each worker's outcome) go only to a caller that reads
+    them (`_figures_shown`); any other gets those checks with `data.figures` `withheld`."""
     from server.auth.authz import check_authorized, is_platform_admin
     from server.auth.context import current_auth
     from server.core.ch import get_client
     from server.core.errors import AuthInsufficientError
     from server.operations.base import Role
-    from server.workers.status import get_registry, shown_worker_row
+    from server.workers.status import figureless_worker_row, get_registry, shown_worker_row
 
     if input.namespace:
         try:
@@ -913,6 +956,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
         except PermissionError as e:
             raise AuthInsufficientError(str(e)) from e
     counted: OrgRead = "read" if input.namespace else (await org_whole_read(input.org))[0]
+    shown = await _figures_shown()
     ch = get_client()
     checks: list[OpsHealthCheck] = await _schema_checks()
 
@@ -943,9 +987,9 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             )
 
     checks += [
-        await _clickhouse_parts_check(ch),
+        await _clickhouse_parts_check(ch, shown=shown),
         await _backups_check(ch),
-        await _capacity_class_check(ch),
+        await _capacity_class_check(ch, shown=shown),
     ]
     checks.append(await _memory_text_index_check(ch))
     checks.append(await _code_text_index_check(ch))
@@ -1024,10 +1068,13 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             )
 
     # The registry is the process's, every org's passes in it: an org admin reads each
-    # worker's error kind and its outcome's counts, never an error's text or a string
-    # that names another org (`/v1/admin/workers.status` has those).
+    # worker's error kind, and its outcome's counts only where it reads every org's figures,
+    # never an error's text or a string that names another org (`/v1/admin/workers.status`
+    # has those).
     worker_status = {name: shown_worker_row(row) for name, row in get_registry().snapshot().items()}
-    checks.append(_workers_check(worker_status))
+    if not shown:
+        worker_status = {name: figureless_worker_row(row) for name, row in worker_status.items()}
+    checks.append(_workers_check(worker_status, shown=shown))
 
     if is_platform_admin(current_auth()):
         checks += [_governance_bypass_check(), await _governance_journal_check()]
@@ -1043,10 +1090,11 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     return OpsHealthOutput(checks=checks, worker_status=worker_status, overall=overall)
 
 
-def _workers_check(worker_status: dict[str, dict[str, Any]]) -> OpsHealthCheck:
+def _workers_check(worker_status: dict[str, dict[str, Any]], *, shown: bool) -> OpsHealthCheck:
     """`warn` naming the workers of this process's registry with a failure streak. A worker
     held for an LLM is left out, as `ops.incidents` leaves it out: it runs no pass that
-    could end its streak."""
+    could end its streak. With `shown` false the rows carry no outcome, which the check's
+    data marks `withheld`."""
     from server.workers.registry import llm_held_worker_names
 
     held = llm_held_worker_names()
@@ -1055,11 +1103,15 @@ def _workers_check(worker_status: dict[str, dict[str, Any]]) -> OpsHealthCheck:
         for name, row in worker_status.items()
         if row.get("consecutive_failures", 0) and name not in held
     ]
+    detail = "workers healthy" if not failed else "workers have recent failures"
+    data: dict[str, Any] = {"failed_workers": failed}
+    if not shown:
+        detail, data["figures"] = f"{detail}; {FIGURES_WITHHELD}", "withheld"
     return OpsHealthCheck(
         name="workers",
         status="ok" if not failed else "warn",
-        detail="workers healthy" if not failed else "workers have recent failures",
-        data={"failed_workers": failed},
+        detail=detail,
+        data=data,
         repair="inspect worker logs and rerun the failed worker pass" if failed else "",
     )
 
