@@ -517,7 +517,8 @@ def budget_units(
     token_budget: int,
     *,
     bodies: str = "auto",
-    preferred_bodies: tuple[int, ...] = (),
+    preferred_body: int | None = None,
+    body_group: tuple[int, ...] = (),
 ) -> tuple[list[CodeUnit], int]:
     """Two-pass budget fill; zero means unlimited. Returns (units, tokens_used).
 
@@ -554,22 +555,25 @@ def budget_units(
         used += cost
 
     # A short definition can cost less than its card. Account for all
-    # such savings before deciding whether the whole group fits.
-    if preferred_bodies:
+    # such savings before deciding whether the whole group fits. The named
+    # call can still qualify on its own if its helpers are too long.
+    single = (preferred_body,) if preferred_body is not None else ()
+    for group in (body_group, single):
+        if not group:
+            continue
         proposed = used
         selected = {}
         for index, unit, reserved in candidates:
-            if choice := _body_within(
-                unit, token_budget if index in preferred_bodies else reserved
-            ):
+            if choice := _body_within(unit, token_budget if index in group else reserved):
                 selected[index], cost = choice
                 proposed += cost - reserved
-        if proposed <= token_budget and all(i in selected for i in preferred_bodies):
+        if proposed <= token_budget and all(i in selected for i in group):
             for index, unit in selected.items():
                 out[index] = unit
             used = proposed
             candidates = [c for c in candidates if c[0] not in selected]
             candidates.sort(key=lambda c: c[1].kind == "class_skeleton")
+            break
     for index, unit, reserved in candidates:
         if choice := _body_within(unit, token_budget - used + reserved):
             out[index], cost = choice

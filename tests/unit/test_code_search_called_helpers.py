@@ -433,8 +433,9 @@ def _callback() -> _Packets:
 _CALLBACK = "What does Queue.process return if my callback throws an exception?"
 
 
-async def test_a_missing_helper_cannot_let_the_outline_hide_the_named_method(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("reason", ["timeout", "page", "cost"])
+async def test_an_unavailable_group_cannot_let_the_outline_hide_the_named_method(
+    monkeypatch: pytest.MonkeyPatch, reason: str
 ) -> None:
     monkeypatch.setattr(settings, "code_search_file_saturation", 1.0)
     repo = _callback()
@@ -451,15 +452,26 @@ async def test_a_missing_helper_cannot_let_the_outline_hide_the_named_method(
         "kind": "class_skeleton",
     }
     repo.leaders = [outline, repo.root, *repo.rows]
-    repo.edges_for_symbols = AsyncMock(side_effect=TimeoutError())
-    page = await _find(repo, _CALLBACK, bodies="auto", token_budget=0)
+    query, top_k = _CALLBACK, 5
+    if reason == "timeout":
+        repo.edges_for_symbols = AsyncMock(side_effect=TimeoutError())
+    else:
+        query = _CALLBACK.replace("process", "process(job)")
+        top_k = 2 if reason == "page" else 3
+        helper = repo.defs[2]
+        helper["content"] = helper["content"].replace(
+            "return job();", "log(job); " * 18 + "return job();"
+        )
+    page = await _find(repo, query, top_k=top_k, bodies="auto", token_budget=0)
     assert [u.symbol for u in page.units][:2] == [outline["scope"], repo.root["scope"]]
+    if reason != "timeout":
+        assert page.pool[2].symbol == "lib.tasks::unwrap"
     cards, _ = budget_units(page.units, 0, bodies="none")
     cap = sum(map(estimate_unit_tokens, [cards[0], page.units[1], *cards[2:]]))
     assert budget_units(page.units, cap)[0][1].elided
     with degradations.scoped():
-        short = await _find(repo, _CALLBACK, bodies="auto", token_budget=cap)
-        assert not degradations.keepable()
+        short = await _find(repo, query, top_k=top_k, bodies="auto", token_budget=cap)
+        assert degradations.keepable() is (reason != "timeout")
     assert short.units[1].body == page.units[1].body
     assert short.pool == page.pool
     assert short.tokens_returned <= cap

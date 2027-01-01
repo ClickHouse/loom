@@ -300,7 +300,13 @@ def _owns_call(
     )
 
 
-def called_body(query: str, units: list[CodeUnit], *, page_size: int | None = None) -> int | None:
+def called_body(
+    query: str,
+    units: list[CodeUnit],
+    *,
+    page_size: int | None = None,
+    verified_export: int | None = None,
+) -> int | None:
     """Keep the one called function on a tight page, with its actual owner visible."""
     if "```" in query or "~~~" in query:
         return None
@@ -325,14 +331,22 @@ def called_body(query: str, units: list[CodeUnit], *, page_size: int | None = No
         return None
     # A stronger owner later in the ranking can rule out a re-export on this page.
     symbols = [unnumbered(u.symbol) for u in units]
-    targets = named_targets(query, symbols)
-    matches = [
-        i
-        for i, symbol in enumerate(symbols)
-        if (owners := targets.get(bare_name(symbol))) is not None
-        and (not owners or symbol in owners)
-    ]
-    if len(matches) != 1 or not (index := matches[0]) or index >= len(page):
+    if verified_export is not None:
+        # The package binding settles ownership, not the subject of the question.
+        index, qualified = verified_export, True
+    else:
+        targets = named_targets(query, symbols)
+        matches = [
+            i
+            for i, symbol in enumerate(symbols)
+            if (owners := targets.get(bare_name(symbol))) is not None
+            and (not owners or symbol in owners)
+        ]
+        if len(matches) != 1:
+            return None
+        index = matches[0]
+        qualified = bool(targets[bare_name(symbols[index])])
+    if not 0 < index < len(page):
         return None
     unit = units[index]
     name = bare_name(symbols[index])
@@ -347,7 +361,7 @@ def called_body(query: str, units: list[CodeUnit], *, page_size: int | None = No
         unit.kind != "function"
         or not unit.body
         or called_names(query) != {name}
-        or not _owns_call(query, unit, parts, symbols, units)
+        or (verified_export is None and not _owns_call(query, unit, parts, symbols, units))
         # A name can occur in its own qualifier, as in parse.parse().
         or len(re.findall(rf"\b{re.escape(name)}\b(?!\s*(?:\.|::|->)\s*\w)", query)) != 1
         or unit.body.startswith(continuation_prefixes())
@@ -359,7 +373,7 @@ def called_body(query: str, units: list[CodeUnit], *, page_size: int | None = No
         or asks_for_named_callers(query, name)
     ):
         return None
-    return index if _call_context(query, page, qualified=bool(targets[name])) else None
+    return index if _call_context(query, page, qualified=qualified) else None
 
 
 def named_function(symbols: list[str], query: str) -> int | None:
