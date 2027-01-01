@@ -689,7 +689,7 @@ def test_the_journal_files() -> None:
         "553_memory_evidence_id_bloom.sql",
         "554_decision_purged_label.sql",
         "555_label_reach_turns_gate.sql",
-        "555_change_request_labels.sql",
+        "556_change_request_labels.sql",
     ]
 
 
