@@ -176,6 +176,11 @@ _BY_IDS: Final = tuple(
         "loom.memory_belief_sources",
     )
 )
+# The change requests of the ids written since a move's stamp, which its purge found the
+# other store lacks.
+_ASKS_SINCE: Final = _Copy(
+    "loom.memory_change_requests", f"{_OF_IDS} AND version > {{since:UInt64}}"
+)
 # Review records, a plain MergeTree: only those the target holds no copy of.
 _REVIEWS: Final = _Copy(
     "loom.decision_reviews",
@@ -438,6 +443,32 @@ async def copy_rows(
     return [c.table for c, p in copies if not await _whole(client, c, p)]
 
 
+async def copy_change_requests(
+    org: str,
+    memory_ids: Collection[str],
+    *,
+    from_namespace: str,
+    to_namespace: str,
+    to_key: str,
+    since: int,
+    ch: _CHClient | None = None,
+) -> bool:
+    """The change requests of `memory_ids` at a version newer than `since` again in
+    `to_namespace` at `to_key`, as `copy_rows` copies them: what a decision move carries
+    once its purge found the other store lacks one written since the move's stamp
+    (`decision_purge.AsksLeft`). Whether the insert wrote at least the rows its count read,
+    True with none to copy."""
+    params = {
+        "org": org,
+        "ns": from_namespace,
+        "to": to_namespace,
+        "to_key": to_key,
+        "ids": sorted(set(memory_ids)),
+        "since": since,
+    }
+    return await _whole(ch or _default_client(), _ASKS_SINCE, params)
+
+
 async def copy_edges(
     org: str,
     memory_key: str,
@@ -493,6 +524,7 @@ __all__ = [
     "KeyHistory",
     "chunk_rows",
     "copied_keys",
+    "copy_change_requests",
     "copy_edges",
     "copy_reviews",
     "copy_rows",

@@ -2467,13 +2467,47 @@ what an earlier one left.
   the one that moved first. The purge's names are pruned and its deletes run only while
   the mirror's head stands at the newest version the copy read, checked before the prune
   and again inside the fence that holds the key's writes back: a pin or an outcome, which
-  take no review lease, written since the copy leaves the key `busy`. The purge is called
-  again while its mutations run, for up to 30 seconds or the rest of the widening's
-  budget (else `purging`). A confirmed move leaves one hash-only `decision.version` audit
-  row in the namespace (action `moved`), which carries the label of the decision as the
-  move read it: the move copies the label columns, and a decision a narrowing carried into
-  the mirror keeps its removal entries. A key left is named `decisions_left` in the
-  assignment's `degraded`.
+  take no review lease, written since the copy leaves the key `busy`. Filing a change
+  request takes no review lease either, and the purge takes every request of the
+  decision's memory ids. The move draws a version stamp before its copy, once no request
+  of the mirror below it can still land (`decision_purge.request_stamp`): inside the fence
+  a forget takes over the mirror, which takes every stripe a request's write holds from
+  the version it draws until its insert lands, and under the Postgres authority, where a
+  request is a content send that takes no fence, before it reads and waits out the
+  mirror's content sends, each of which commits its delivery row before its request draws
+  a version. A busy fence or a send still in flight leaves the key `busy` with nothing
+  copied. The purge's ClickHouse deletes run only while the namespace holds, at a version
+  as new, each of the mirror's requests written since the stamp
+  (`change_requests.not_held_in`), read last before them: inside the fence, which holds a
+  request's write back, and under the Postgres authority once the wait for the namespace's
+  content sends let those in flight land. A request filed since the copy stops the purge
+  (`decision_purge.AsksLeft`); the move copies the key's requests written since the stamp
+  into the namespace, each labelled ask's label recorded there first, and purges again. A
+  request written before the stamp was in the mirror for the copy, so the namespace lacks
+  it only where a redaction there, which takes no lease either, deleted it since, and the
+  move does not bring it back. The move keeps its stamp in the control state
+  (`loom.control_state`, key `decision_move_stamp:<org>/<memory id>`) from before its copy
+  until the purge is confirmed or the copy removed; a key whose stamp is not stored is
+  `busy` with nothing copied. One the move cannot copy a request for is left `purging`,
+  the mirror's rows and the copy in place. Under ClickHouse alone nothing of the mirror
+  was deleted, and the next assignment moves the key again. Under the Postgres authority
+  the mirror's head went before the check, and the next assignment finishes the purge with
+  the stored stamp: it copies the requests written since, purges and deletes the stamp. A
+  purge finished with no stamp stored, as after a move to the Postgres authority, which
+  copies no control state, checks every request and copies none: a key whose request the
+  namespace lacks stays `purging`, named `decisions_left` by each assignment, the request
+  kept in the mirror. An ask or a person's decision on a change reads the memory's head
+  again once its write holds its place, its stripe of the fence or, under the Postgres
+  authority, its committed content delivery row, answers 404 when the head is gone, and
+  draws its version then (`change_requests.suggest`): the purge deletes the heads inside
+  the fence, and under the Postgres authority before its wait for the content sends, so
+  none lands in the mirror once they are gone. The purge is called again while its
+  mutations run, for up to 30 seconds or the rest of the widening's budget (else
+  `purging`). A confirmed move leaves one hash-only `decision.version` audit row in the
+  namespace (action `moved`), which carries the label of the decision as the move read it:
+  the move copies the label columns, and a decision a narrowing carried into the mirror
+  keeps its removal entries. A key left is named `decisions_left` in the assignment's
+  `degraded`.
 - **Copies left behind.** A move that stops after its copy began and before the mirror's
   deletes ran removes, under the same leases, what it copied: the decision purge of the
   namespace's rows of the key that carry a memory id or record id the mirror's rows of the
@@ -2485,7 +2519,13 @@ what an earlier one left.
   stores' stamps say nothing of which write came last. Any other head is a write made
   there since the copy, which keeps its rows; where it finds only the copy's edges, the
   removal writes those `deleted` and purges nothing, since the purge would take that
-  write's rows. A key that holds other decisions' history, records or edges with no row of
+  write's rows. A change request an agent filed in the namespace on the copy since the
+  move's stamp, whose head serves it there, is carried back to the mirror, where the
+  decision stays, before the removal's deletes run, as the mirror's purge carries one the
+  other way. The stamp stays stored while a copy is left, and the removal a later
+  widening makes carries with it; with none stored it carries none, and a copy holding a
+  request the mirror lacks is left there.
+  A key that holds other decisions' history, records or edges with no row of
   theirs is purged whole instead (`decision_moves.purge_left`), with what the decision's
   own earlier move left there, and only while it holds no head but the copy that move
   made: under the review lease of every memory id the key's versions and edges carry, so a

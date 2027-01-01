@@ -479,8 +479,10 @@ async def test_a_row_is_judged_in_the_memorys_session_and_in_the_askers(
     judged: list[Any] = []
 
     @asynccontextmanager
-    async def publication(_ch: Any, rows: Any, *, content: bool) -> AsyncIterator[None]:
-        assert content
+    async def publication(
+        _ch: Any, rows: Any, *, content: bool, admit: Any = None
+    ) -> AsyncIterator[None]:
+        assert content and admit is None
         judged.extend((r["user_id"], r["session_id"], json.loads(r["value"])) for r in rows)
         yield
 
@@ -520,7 +522,7 @@ async def test_a_lagging_read_closes_nothing(monkeypatch: pytest.MonkeyPatch) ->
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
         return [unpin, gone]
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     _stored_heads(monkeypatch, lambda: [_head(pinned=sequential_reads_active())])
@@ -553,7 +555,7 @@ async def test_the_limit_counts_a_change_filed_a_moment_ago(
         counts.append(sequential_reads_active())
         return list(waiting), {}
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         waiting.extend(_group(_MID, r["fingerprint"], r["asked_at"]) for r in rows)
 
     monkeypatch.setattr(app, "require_fleet_cached", passes)
@@ -782,7 +784,7 @@ def _waiting_change(
         await asyncio.sleep(0)
         return ([] if stored else [_group(_MID, "f" * 64, _AT)]), {}
 
-    async def put(rows: list[dict[str, Any]]) -> None:
+    async def put(rows: list[dict[str, Any]], **_: Any) -> None:
         await asyncio.sleep(0)
         stored.extend(rows)
         asked.insert(0, _decided(rows[0]["state"]))
@@ -979,7 +981,7 @@ async def test_a_change_is_asked_of_a_pin_stored_in_the_shadow_its_caller_reads(
     async def passes(*_: Any, **__: Any) -> None:
         return None
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
@@ -1071,7 +1073,7 @@ async def test_a_change_is_judged_shown_and_decided_on_the_shared_version_beside
         revised.append(head)
         return SimpleNamespace(updated=True)
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     monkeypatch.setattr(store, "open_page", page)
@@ -1142,7 +1144,7 @@ async def test_a_change_stays_open_while_both_names_hold_a_shared_head(
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
         return [change]
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     monkeypatch.setattr(store, "open_page", page)
@@ -1178,7 +1180,7 @@ async def test_a_suggestion_names_a_memory_carrying_a_removal_only_to_its_reader
     async def open_changes(*_: Any) -> Any:
         return [], {}
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         return None
 
     _stored_heads(monkeypatch, lambda: [_head(reach_removed=(_REMOVAL,))])
@@ -1210,7 +1212,7 @@ async def test_a_rejected_change_names_a_memory_carrying_a_removal_only_to_its_r
     async def waiting(*_: Any, **__: Any) -> Any:
         return [_group(_MID, "f" * 64, _AT)], {}
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         return None
 
     emitted: list[dict[str, Any]] = []
