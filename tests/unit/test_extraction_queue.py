@@ -28,6 +28,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.core.errors import ModelCallDeferred, ModelCallRefused, ProviderUnavailableError
+from server.embedding._provider import TokenEncoderUnavailable
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, replayed_read_scope
 from server.llm.gateway import GatewayUnavailable
 from server.llm.identity import IdentityUnread
@@ -1219,6 +1220,14 @@ async def test_a_failed_attempt_is_claimed_again_only_after_its_backoff() -> Non
     assert ch.inserts[-1][1][0]["lease_until"] == datetime(1970, 1, 1, tzinfo=UTC)
 
 
+def _unloaded(cause: BaseException | None) -> TokenEncoderUnavailable:
+    """What a cl100k count raises when the file does not load: from the load's failure
+    the first time, alone while that failure is answered from memory."""
+    error = TokenEncoderUnavailable("the cl100k encoding did not load")
+    error.__cause__ = cause
+    return error
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
@@ -1231,6 +1240,9 @@ async def test_a_failed_attempt_is_claimed_again_only_after_its_backoff() -> Non
         _status_error(502),
         _status_error(503),
         _status_error(504),
+        # The bulk write's inline embed counts with cl100k before it sends anything.
+        _unloaded(OSError("no such file")),
+        _unloaded(None),
     ],
 )
 async def test_an_unreachable_provider_spends_no_attempt(

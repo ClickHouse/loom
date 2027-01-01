@@ -9,19 +9,21 @@ and so does every superseded, deleted, erased or withdrawn version, whose postin
 masking pass leaves to its daily step; the search sends one candidate statement to the
 shard; a whole-org search over two shards sends one to each, every namespace's lexical reads
 cut at its own boundary and named, its tag naming the namespaces it reads; a candidate
-statement of both legs over 240 namespaces, a copy source withheld in each, runs under the
-server's default parse limits at the cut-ranges setting's default and its cap, with as many
-words read whole as the plan leaves room for beside its pair reads; a hedge's kill of a
-statement already ended is done on one server; and the glossary leg finds a passage that
-says only another name of a governed definition the query names, within the page's quarter
-and with its name, adds nothing for a name two namespaces define differently, never serves a
-passage the caller cannot read, and sends its names in the shard's one candidate statement.
-The definitions are the term leg's match, faked here as it serves them; the cell's glossary
-tests cover the match. A chunk that only the query's pair reaches within the budget is a
-lexical candidate with pairs, and comes first, and none without them."""
+statement of both legs for a query of 1,000 words and a definition of 100, over one
+namespace or 240, a copy source withheld in each, at the cut-ranges setting's default and
+its cap, and one of 40 words cut and 40 read to a limit in each of 240, answer over HTTP
+under the server's default parse and request limits with the words the search keeps; a
+hedge's kill of a statement already ended is done on one server; and the glossary leg finds
+a passage that says only another name of a governed definition the query names, within the
+page's quarter and with its name, adds nothing for a name two namespaces define differently,
+never serves a passage the caller cannot read, and sends its names in the shard's one
+candidate statement. The definitions are the term leg's match, faked here as it serves them;
+the cell's glossary tests cover the match. A chunk that only the query's pair reaches within
+the budget is a lexical candidate with pairs, and comes first, and none without them."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import uuid
@@ -42,12 +44,7 @@ from server.knowledge.app import content_erasure, content_glossary, content_sear
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.access_groups import namespace_group, principals
 from server.knowledge.domain.content_batch import Embedded, Entry, Op, Read
-from server.knowledge.domain.content_postings import (
-    PAIR_READ_WORDS,
-    STATEMENT_WORDS,
-    doc_key8,
-    term_id,
-)
+from server.knowledge.domain.content_postings import doc_key8, term_id
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.store import content_search as store
 from server.memory.app import stack_knowledge
@@ -63,12 +60,15 @@ from tests.integration.test_vector_leg_pg import CLUSTERS, _group, _query, _valu
 from tests.unit.test_content_search import (
     LEXICAL,
     WIDEST,
-    widest_bounds,
-    widest_glossary,
+    cut_everywhere,
+    cut_ranges_bounds,
+    fitted,
+    pair_reads_cap,
     widest_names,
-    widest_pairs,
-    widest_reads,
+    widest_plan,
+    widest_query,
     widest_scope,
+    widest_stats,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -446,40 +446,54 @@ async def test_a_chunk_only_its_pair_reaches_is_a_lexical_candidate_with_pairs_a
     }
 
 
-@pytest.mark.parametrize(("ranges", "pair_reads"), widest_bounds())
-async def test_a_candidate_statement_of_both_legs_over_hundreds_of_namespaces_runs(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch, ranges: int, pair_reads: int
-) -> None:
-    monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
-    entry = await _namespace(shards, "cs-wide")
+async def _answers(entry: content_directory.Entry, sql: str, params: dict[str, Any]) -> None:
+    """Send the candidate statement `sql` with `params` to the namespace's shard through the
+    server's own client, a request of the statement's values and settings whose field and
+    value limits clickhouse-local has none of, and check it answers without a row but the
+    namespace's placement."""
     shard = entry.shard_of_bucket(0)
-    # 240 namespaces on the shard, each a slice, a withheld copy source and five terms, read
-    # whole in the first and in each other four cut at a key and one limited, beside a
-    # definition's names, their words read whole, and the pair reads the plan sends, each
-    # bounded to the keys the shard owns: the pair-reads setting's cap, or one, with as many
-    # words as the plan leaves room for. The cut reads take the setting's ranges, at its
-    # default and at its cap, and the statement holds the server's default parse limits.
-    ns_ids = list(range(entry.ns_id, entry.ns_id + WIDEST))
-    scope = widest_scope(principals(), ns_ids)
-    slices, queries, reads, idfs = widest_reads(ns_ids, _query(entry, 0, 1))
-    names = widest_names(pair_reads)
-    leg, named = widest_glossary(ns_ids, names)
-    pairs = widest_pairs(ns_ids, {r.term for r in named})
-    sql, params, run_with = store.candidate_sql(
-        entry.org_id, ns_ids, slices, queries, scope, [*reads, *named], idfs, 10.0,
-        keep=10, lexical=1600, coarse=8, synonyms=leg, room=5, **pairs,
-    )  # fmt: skip
-    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST - 1
-    assert len(params["x_sought"]) == len(names)
-    whole = [k for k in params if k.startswith("xt")]
-    assert len(whole) == STATEMENT_WORDS - PAIR_READ_WORDS * pair_reads
-    assert len(params["x_pair_limits"]) == pair_reads
-    assert all(f"x_own_lo{r.ns_id - entry.ns_id}" in params for r in pairs["pair_reads"])
-    assert run_with == {}
     client = await content_directory.search_client(shard)
     candidate = store.candidate_settings(threads=4, min_rows=0, query_id="")
     found = await store.candidates(client, shard, entry.org_id, sql, params, candidate)
     assert not found.vector and not found.lexical and set(found.placed) == {entry.ns_id}
+
+
+@pytest.mark.parametrize("ranges", cut_ranges_bounds())
+@pytest.mark.parametrize("namespaces", [1, WIDEST])
+async def test_the_widest_statement_of_a_thousand_words_answers_over_http(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, namespaces: int, ranges: int
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_pair_reads", pair_reads_cap())
+    entry = await _namespace(shards, "cs-wide")
+    # A query of 1,000 words and a definition of 100 over the namespaces, a copy source
+    # withheld in each and each spread over shards: the search reads the rarest words, cut
+    # in the shard's ranges in four namespaces of five and read to a limit in the fifth,
+    # beside the pair reads that fit. One namespace reads every word; 240 drop the
+    # commonest.
+    ns_ids = list(range(entry.ns_id, entry.ns_id + namespaces))
+    query, names = widest_query(1000), widest_names(100)
+    access = widest_scope(principals(), ns_ids)
+    make, leg = widest_plan(widest_stats(ns_ids, query, names), query, names, access)
+    plan, (sql, params, run_with) = fitted(entry.org_id, access, make, leg, _query(entry, 0, 1))
+    assert bool(plan.dropped) == (namespaces > 1)
+    assert run_with == {}
+    await _answers(entry, sql, params)
+
+
+async def test_forty_words_cut_in_each_of_the_widest_namespaces_answer_over_http(
+    shards: Shards,
+) -> None:
+    entry = await _namespace(shards, "cs-cut")
+    # 40 words cut in each namespace and 40 read to a limit in each: the search drops the
+    # words whose reads would pass a value's bound.
+    ns_ids = list(range(entry.ns_id, entry.ns_id + WIDEST))
+    stats, words = cut_everywhere(ns_ids)
+    access = widest_scope(principals(), ns_ids)
+    make = functools.partial(content_search._lexical_plan, stats, words, [], None, {}, access)
+    plan, (sql, params, _) = fitted(entry.org_id, access, make, None, _query(entry, 0, 1))
+    assert plan.dropped > 0 and plan.bound == "value"
+    await _answers(entry, sql, params)
 
 
 # A `ch_cluster` of '', and one the test ClickHouse lists no cluster of: both kill on the

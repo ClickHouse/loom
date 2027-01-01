@@ -91,9 +91,10 @@ async def planned(
     memory_id, and either its `edits` (each a `start`, `end`, `old` and `new` over the
     text) with the `content_sha256` they are of, or the `reason` it gets none
     (`code_rename.REASONS` but `UNNAMED`). A high-sensitivity memory is not read: an
-    edit quotes its text."""
+    edit quotes its text. The rows are counted, so where every `moved` link listed has
+    left the authority's heads the read raises (`stale_links` with `counted`)."""
     moved = await code_link_reads.stale_links(
-        org, namespace, keys, limit=SCANNED, states=("moved",)
+        org, namespace, keys, limit=SCANNED, states=("moved",), counted=True
     )
     if not moved:
         return []
