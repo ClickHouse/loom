@@ -16,9 +16,9 @@ see what the wait published. The reader's read scope bounds every row counted or
 
 `notes_for_rows` never raises: a read that fails or outruns its slice (`SLICE_S` times
 `latency_budget_multiplier`, which leaves out the kept heads' statements, bounded by
-`KEPT_HEADS_S` times the multiplier instead), a history cut below the reference time, or a
-Postgres head the history still lacks after that wait answers `unknown`, never `changed`,
-and names `upstream_unavailable` in `degraded`.
+`KEPT_HEADS_S` instead), a history cut below the reference time, or a Postgres head the
+history still lacks after that wait answers `unknown`, never `changed`, and names
+`upstream_unavailable` in `degraded`.
 
 `edge_notes`, the worklist's read of many rows at once, `key_notes`, what
 `memory.set_aside` settles, and `still_changed`, which judges a row against a decision it
@@ -100,29 +100,33 @@ log = logging.getLogger(__name__)
 # a ClickHouse across a WAN needs more than a local round trip. A write that answers the
 # notes it settles reads them without it (`key_notes`).
 # Under the Postgres authority a request that reads a set of the shadow also sends one
-# Postgres statement for each 512 asked keys before the versions
-# (`pg_memory.kept_heads_at_keys`): for each namespace of the read, for each hop of
-# `_read_moves` that finds a key a row moved to, and again when the read is made once more
-# after the writes are published. Each plans and locks every journal partition, about 100
-# at the defaults and about 390 with weekly backups, since no constant bound on the commit
-# time keeps every owed or parked revision. The slice, sized for the ClickHouse statements
-# above, leaves them out: while one runs, the clock of the whole read's slice stops, for
-# every namespace of the read (`_outside_slice`). They share a budget of their own instead,
-# `KEPT_HEADS_S` times `latency_budget_multiplier` for one read of the notes, each
-# statement's wait for a pooled connection included. 300 ms is
-# chosen to cover planning and locking about 390 partitions with room to spare; it is not
-# measured here, and `tests/integration/test_past_time_heads_pg.py` checks one statement's
-# planning and execution against it. A statement past the budget, one that fails, and one
-# past the statement timeout every pooled connection pins (`pg_statement_timeout_ms`)
-# answer unknown, as a failed read inside the slice does. A statement is not sent beside
-# the versions: a revision delivered between the two reads would then be in neither
-# (`read_ladder`).
+# Postgres statement (`pg_memory.kept_heads_at_keys`) for each 512 asked keys before the
+# versions: for each namespace of the read, for each hop of `_read_moves` that finds a key
+# a row moved to, and again when the read is made once more after the writes are
+# published. Each plans and locks every journal partition, about 100 at the defaults and
+# about 390 with weekly backups, since no constant bound on the commit time keeps every
+# owed or parked revision. The slice, sized for the ClickHouse statements above, leaves
+# them out: while one runs, the clock of the whole read's slice stops, for every namespace
+# of the read (`_outside_slice`). They share a budget of their own instead, `KEPT_HEADS_S`
+# for one read of the notes, each statement's wait for a pooled connection included.
+# `latency_budget_multiplier` does not scale it: it bounds Postgres's own planning and
+# locking, not a ClickHouse round trip, and a WAN's multiplier would take it past the
+# statement timeout. 300 ms is chosen to cover planning and locking about 390 partitions
+# with room to spare: `tests/integration/test_past_time_heads_pg.py` checks one
+# statement's planning and execution against it at about 100 partitions, and about 390 is
+# not measured. A statement cut at the budget gives its connection back within the pool's
+# release bound (`pg._RELEASE_TIMEOUT_S`, 1 s), past the budget. A statement past the
+# budget, one that fails, and one past the statement timeout every pooled connection pins
+# (`pg_statement_timeout_ms`) answer unknown, as a failed read inside the slice does. A
+# statement is not sent beside the versions: a revision delivered between the two reads
+# would then be in neither (`read_ladder`).
 # not a setting: the most each pass of a read of the notes over its rows takes
 # (`_read_notes`, made once more after the writes are published), its kept heads'
 # statements apart (`KEPT_HEADS_S`); `latency_budget_multiplier` scales it
 SLICE_S: Final = 0.05
 # not a setting: the most the kept heads' statements of one read of the notes take in all;
-# `latency_budget_multiplier` scales it
+# no multiplier scales it, and a cut statement's connection is given back within the
+# pool's release bound past it
 KEPT_HEADS_S: Final = 0.3
 # not a setting: the changes memory.get lists, newest first
 GET_CHANGES: Final = 10
@@ -204,7 +208,7 @@ async def notes_for_rows(
         by_ns.setdefault(ref.namespace, []).append(ref)
     if not by_ns:
         return {}
-    kept = _KeptBudget(KEPT_HEADS_S * settings.latency_budget_multiplier)
+    kept = _KeptBudget(KEPT_HEADS_S)
     out, progress, failure = await _read_notes(org, by_ns, scope, slice_s, with_others, kept)
     behind = [ns for ns, p in progress.items() if p.unknown_reason == "projection_lag"]
     if behind and not failure and await _published(org, naming.every_key_name(behind)):
@@ -311,23 +315,29 @@ async def _outside_slice() -> AsyncIterator[None]:
     namespace of the read, and once the last one ends the slice has what it had left when
     the first began; the time between counts against the budget once, however many blocks
     overlap it. A slice that has run out, or a budget spent, raises `TimeoutError` before
-    the block, and a block that outruns the budget raises it too. Outside a slice the block
-    runs as it is."""
+    the block, a block that joins others under way included, so it sends nothing, and a
+    block that outruns the budget raises it too. Outside a slice the block runs as it is."""
     current = _SLICE.get()
     if current is None or not current.open:
         yield
         return
     loop = asyncio.get_running_loop()
     now = loop.time()
-    if not current.outside:
+    if current.outside:
+        budget = current.kept.left - (now - current.since)
+    else:
         current.left = cast(float, current.limit.when()) - now
-        if current.left <= 0 or current.kept.left <= 0:
+        budget = current.kept.left
+        if current.left <= 0:
             raise TimeoutError
+    if budget <= 0:
+        raise TimeoutError
+    if not current.outside:
         current.limit.reschedule(None)
         current.since = now
     current.outside += 1
     try:
-        async with asyncio.timeout(current.kept.left - (now - current.since)):
+        async with asyncio.timeout(budget):
             yield
     finally:
         current.outside -= 1

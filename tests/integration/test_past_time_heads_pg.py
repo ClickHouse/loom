@@ -17,6 +17,7 @@ heads are written to a Postgres database of the test's own, each as a commit sto
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -30,8 +31,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import upstream
 from server.memory.app.past_time import served_head
 from server.memory.store import past_time, pg_journal, pg_memory, reads
-from server.settings import settings
-from tests.integration._pg_database import own_database
+from tests.integration._pg_database import own_database, with_database
 from tests.integration._resources import unique_org
 from tests.integration._stored_memory import seal_as_boot
 from tests.unit.memory_rows import projection_row
@@ -940,9 +940,9 @@ async def test_a_kept_heads_statement_of_many_keys_reads_the_partitions_up_to_no
     a passing run's included (`record_property`): the measurement of what the asked keys'
     descents cost a read. It also prints the plan (shown under `-s` or `-rP`). Fails when a
     partition with rows is read by anything but that index, the deliveries by anything but
-    their primary key, or a partition ahead is read, and when the ladder's statement plans
-    and runs in more than the upstream notes give their kept heads' statements in all
-    (`upstream.KEPT_HEADS_S` times `latency_budget_multiplier`)."""
+    their primary key, or a partition ahead is read, and when the ladder's statement, on a
+    connection opened after the partitions are made, plans and runs in more than the
+    upstream notes give their kept heads' statements in all (`upstream.KEPT_HEADS_S`)."""
     org = unique_org("past-time-many-keys-pg")
     keys = [f"k{n}" for n in range(pg_memory.KEPT_KEYS_MAX)]
     await _write(
@@ -1015,13 +1015,27 @@ async def test_a_kept_heads_statement_of_many_keys_reads_the_partitions_up_to_no
     )
     for table in ("memory_current", "memory_deliveries", "memory_journal"):
         await heads.execute(f"ANALYZE loom.{table}")
-    await heads.execute("SET max_parallel_workers_per_gather = 0")
 
-    before = await heads.fetchval("SELECT now()")
-    plan = await _kept_heads_plan(heads, monkeypatch, read, org, keys, [UNREAD_SET], measured=True)
-    after = await heads.fetchval("SELECT now()")
+    import asyncpg
+
+    # Measured on a connection of its own, which has planned nothing over these partitions.
+    database = await heads.fetchval("SELECT current_database()")
+    fresh = await asyncpg.connect(with_database(os.environ["LOOM_PG_DSN"], database))
+    try:
+        await pg.init_connection(fresh)
+        await fresh.execute("SET max_parallel_workers_per_gather = 0")
+        before = await fresh.fetchval("SELECT now()")
+        plan = await _kept_heads_plan(
+            fresh, monkeypatch, read, org, keys, [UNREAD_SET], measured=True
+        )
+        after = await fresh.fetchval("SELECT now()")
+    finally:
+        await fresh.close()
     print(f"{read} kept heads statement, {len(keys)} keys, {_PAST_HOURS + 1} hours with rows:")
     _print_plan(plan)
+    planning, execution = plan["Planning Time"], plan["Execution Time"]
+    tag = "kept_heads_" + read.replace(" ", "_")
+    print(f"  {tag}_planning_ms={planning} {tag}_execution_ms={execution}")
     nodes = list(_nodes(plan["Plan"]))
     journal = [n for n in nodes if n.get("Relation Name", "").startswith("memory_journal")]
     read_partitions = {n["Relation Name"] for n in journal}
@@ -1062,5 +1076,4 @@ async def test_a_kept_heads_statement_of_many_keys_reads_the_partitions_up_to_no
     delivered = [n for n in nodes if n.get("Relation Name") == "memory_deliveries"]
     assert delivered and all(_through(n, {"memory_deliveries_pkey"}) for n in delivered)
     if read == "ladder":
-        budget_ms = upstream.KEPT_HEADS_S * settings.latency_budget_multiplier * 1000
-        assert plan["Planning Time"] + plan["Execution Time"] < budget_ms, plan
+        assert planning + execution < upstream.KEPT_HEADS_S * 1000, (planning, execution)

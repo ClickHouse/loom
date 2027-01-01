@@ -38,9 +38,9 @@ The digest match is one statement while its candidates fit one bound parameter
 (`server.core.ch_params.chunks`: 64 KiB, about 780 candidates). Which lengths and
 anchors of the refusal scope make candidates, and when an anchor lookup or a passage
 lookup follows, is the probe's own rule (`server.memory.store.refusals`): a long served
-text in a scope that holds deletions may send more statements. Under the Postgres
-memory authority the heads and the refusal probe are the authority's own statements:
-the authority's heads are read after the bounds statement, and the ledger alone; the
+text in a scope that holds deletions may send more statements. Under the Postgres memory
+authority the heads and the refusal probe are the authority's own statements: the
+authority's heads are read after the bounds statement, and the ledger is read alone; the
 probe reads the sizes of every served key's scopes in one statement and matches them in
 Postgres on one connection, one more statement per 2,000 pairs of user and fingerprint
 when a scope holds a deletion. A request that reads a set of the shadow sends one more

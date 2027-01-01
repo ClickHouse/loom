@@ -5,6 +5,7 @@ history answers, and the rank-down."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -379,6 +380,20 @@ async def test_a_kept_heads_read_past_its_budget_answers_unknown(
     assert degraded == [("memory.search", "upstream_unavailable", "TimeoutError")]
 
 
+async def test_the_multiplier_does_not_scale_the_kept_heads_budget(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `latency_budget_multiplier` scales the kept heads' budget: it scales the
+    ClickHouse slice, while the budget bounds Postgres's own planning and locking, so a
+    kept heads' read past the budget answers unknown however large the multiplier."""
+    monkeypatch.setattr(upstream, "KEPT_HEADS_S", 0.1)
+    sent = _kept_heads(monkeypatch, delay=0.3)
+    monkeypatch.setattr(upstream.settings, "latency_budget_multiplier", 20.0)
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "unknown" and sent == [NS] and store.ladder_reads == 0
+    assert degraded == [("memory.search", "upstream_unavailable", "TimeoutError")]
+
+
 async def test_the_budget_spans_the_read_made_again(
     store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -462,6 +477,25 @@ async def test_a_slice_that_ran_out_is_not_paused() -> None:
                 async with upstream._outside_slice():
                     pass
             limit.reschedule(loop.time() + 10)
+
+
+@pytest.mark.parametrize("joining", [False, True], ids=["first", "joining"])
+async def test_a_spent_budget_sends_no_kept_heads_statement(joining: bool) -> None:
+    """Fails when a kept heads' statement starts on a spent budget, the first one or one
+    joining another under way: it would take a connection and send its query before a
+    timeout of zero or less cuts it."""
+    budget = upstream._KeptBudget(1.0 if joining else 0.0)
+    entered: list[bool] = []
+    async with asyncio.timeout(10) as limit:
+        with upstream._in_slice(limit, budget):
+            async with contextlib.AsyncExitStack() as under_way:
+                if joining:
+                    await under_way.enter_async_context(upstream._outside_slice())
+                    budget.left = 0.0
+                with pytest.raises(TimeoutError):
+                    async with upstream._outside_slice():
+                        entered.append(True)
+    assert entered == []
 
 
 def _publication(monkeypatch: pytest.MonkeyPatch, published: Any) -> list[tuple]:
