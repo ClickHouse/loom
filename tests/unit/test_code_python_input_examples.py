@@ -665,6 +665,21 @@ async def test_spaces_within_the_single_target_are_unambiguous(reference: str) -
 
 
 @pytest.mark.parametrize(
+    "query",
+    [
+        "I have a document. " + _QUERY,
+        _QUERY.replace("tools.decode to read", "tools.decode. I read"),
+        _QUERY.replace("What value", "I need the result. What value"),
+        _QUERY.replace("I use", "I have new data. I use").replace("tools.decode", "`tools.decode`"),
+    ],
+)
+async def test_sentence_boundaries_do_not_create_qualified_names(query: str) -> None:
+    rows, st = _rows()
+    result = await _two_results(rows, st, query)
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+
+
+@pytest.mark.parametrize(
     "write",
     [
         "tools.Reader = alternative.Reader",
@@ -780,6 +795,14 @@ async def test_changed_defaults_cannot_supply_a_method(attribute: str) -> None:
         ("patch('tools.Reader', 'decode')", True),
         ("patch(target='tools.Reader', new='decode')", True),
         ("patch.object(tools, 'Reader', 'decode')", True),
+        ("patch.multiple(tools, **{'decode': alternative.decode})", False),
+        ("replace.multiple(tools, **{'Reader': alternative.Reader})", True),
+        ("patch.multiple(tools, **replacements)", False),
+        ("patch.multiple(tools, **{key: alternative.decode})", False),
+        ("patch.multiple(tools, **{**replacements})", False),
+        ("patch(**replacements)", False),
+        ("patch.object(tools, **replacements)", False),
+        ("patch.object(*args, 'Reader')", False),
     ],
 )
 async def test_only_the_patch_target_identifies_the_replaced_name(
@@ -793,6 +816,9 @@ from unittest.mock import patch
 def setup_module():
     replace = patch
     target = 'tools.decode'
+    key = 'decode'
+    args = (tools, key)
+    replacements = {{key: alternative.decode}}
     {call}.start()
 
 {_EXAMPLE}"""
@@ -800,3 +826,25 @@ def setup_module():
     result = await _two_results(rows, st)
     assert (result[1].unit_id == "test_choice_order") == reader_only
     assert not st.supporting_ids
+
+
+@pytest.mark.parametrize("syntax", [r"=>\n[", "=' '>[", r"\x3d\x3e\x5b"])
+async def test_the_matching_input_can_use_escapes_or_adjacent_literals(syntax: str) -> None:
+    source = _EXAMPLE.replace("=>[", syntax)
+    rows, st = _rows(source)
+    result = await _two_results(rows, st)
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+
+
+@pytest.mark.parametrize("syntax", [r"=>\n[", "=' '>[", r"\x3d\x3e\x5b"])
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_an_equivalent_literal_in_another_test_blocks_selection(
+    syntax: str, hidden: bool
+) -> None:
+    rows, st = _rows()
+    source = _EXAMPLE.replace("test_choice_order", "test_also").replace("=>[", syntax)
+    other = _unit("test_also", source, 60, rows[-1].path)
+    if not hidden:
+        rows.append(other)
+    assert await place_related(st, rows, _QUERY, [other] if hidden else []) is rows
+    assert not st.body_group

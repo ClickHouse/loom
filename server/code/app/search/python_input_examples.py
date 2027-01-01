@@ -39,7 +39,9 @@ from server.code.domain.units import CodeUnit
 # delimiter too, since accepting a sequence can differ from accepting a scalar.
 _SIGNS = r"[!$%&*+/:<=>?@^|~-]"
 _OPERATOR = re.compile(rf"(?<!{_SIGNS})({_SIGNS}{{2,}})\s*([\[({{])")
-_QUALIFIED = re.compile(r"\b\w+(?:\s*(?:\.|::)\s*\w+)+\b")
+# A period before a new sentence can separate two ordinary words.
+# Keep spaces within a reference, including a longer qualified target.
+_QUALIFIED = re.compile(r"\b\w+(?:\s*(?:\.(?!\s+[A-Z]\w*\s+\w)|::)\s*\w+)+\b")
 
 
 def _literal(value: ast.expr) -> bool:
@@ -111,6 +113,8 @@ def _asserts(
 
 def _patch_target(call: ast.Call, index: int, key: str) -> str:
     # The replacement can be a string too. Only the target specifies a write.
+    if any(isinstance(arg, ast.Starred) for arg in call.args[: index + 1]):
+        return ""
     arg = (
         call.args[index]
         if len(call.args) > index
@@ -119,6 +123,16 @@ def _patch_target(call: ast.Call, index: int, key: str) -> str:
     if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
         return arg.value.rpartition(".")[2]
     return ""
+
+
+def _patched_keyword(kw: ast.keyword, targets: set[str]) -> bool:
+    if kw.arg is not None:
+        return kw.arg in targets
+    # An unpacked mapping can replace any attribute unless every key is known.
+    return not isinstance(kw.value, ast.Dict) or any(
+        not isinstance(key, ast.Constant) or not isinstance(key.value, str) or key.value in targets
+        for key in kw.value.keys
+    )
 
 
 class _TestScope(NamedTuple):
@@ -144,19 +158,19 @@ class _TestScope(NamedTuple):
                     setters.add(node.func)
                 case ast.Global(names=names) if targets.intersection(names):
                     return True
-                case ast.Call(func=ast.Attribute(attr="multiple")) if any(
-                    k.arg in targets for k in node.keywords
-                ):
-                    return True
                 case ast.Call(func=ast.Name(id=fn) | ast.Attribute(attr=fn)) if fn in self.patches:
                     if not (target := _patch_target(node, 0, "target")) or target in targets:
                         return True
                 case ast.Call(
-                    func=ast.Attribute(
-                        value=ast.Name(id=fn) | ast.Attribute(attr=fn), attr="object"
-                    )
+                    func=ast.Attribute(value=ast.Name(id=fn) | ast.Attribute(attr=fn), attr=method)
                 ) if fn in self.patches:
-                    if not (target := _patch_target(node, 1, "attribute")) or target in targets:
+                    if method == "multiple" and any(
+                        _patched_keyword(kw, targets) for kw in node.keywords
+                    ):
+                        return True
+                    if method == "object" and (
+                        not (target := _patch_target(node, 1, "attribute")) or target in targets
+                    ):
                         return True
         return any(node not in setters and namespace_access(node) for node in self.nodes)
 
@@ -493,13 +507,17 @@ def select_input_example(
     if public.name != name or not _available(rows, package, name):
         return None
     syntax = operators[0]
+    # Escapes and adjacent literals can hide the operator in source. Only
+    # the parsed string in _asserts can distinguish competing examples.
     candidates = [
         i
         for i, u in enumerate(rows)
-        if len(u.body) <= MAX_BODY_CHARS
-        and name in u.body
-        and syntax[0] in u.body
-        and syntax in _OPERATOR.findall(u.body)
+        if u.kind == "function"
+        and len(u.body) <= MAX_BODY_CHARS
+        and (assertion := u.body.partition("assert")[2])
+        and package in assertion
+        and name in assertion
+        and "==" in assertion
     ]
     if len(candidates) > _FIRST_PAGE:
         return None
