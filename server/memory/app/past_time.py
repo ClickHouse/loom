@@ -40,10 +40,15 @@ anchors of the refusal scope make candidates, and when an anchor lookup or a pas
 lookup follows, is the probe's own rule (`server.memory.store.refusals`): a long served
 text in a scope that holds deletions may send more statements. Under the Postgres
 memory authority the heads and the refusal probe are the authority's own statements:
-the heads are read apart from the bounds and the ledger alone; the probe reads the sizes
-of every served key's scopes in one statement and matches them in Postgres on one
-connection, one more statement per 2,000 pairs of user and fingerprint when a scope
-holds a deletion.
+the heads are read after the bounds statement, which reads no head, and the ledger is
+read alone; the probe reads the sizes of every served key's scopes in one statement and
+matches them in Postgres on one connection, one more statement per 2,000 pairs of user
+and fingerprint when a scope holds a deletion. A request that reads a set of the shadow
+sends one more Postgres statement for each 512 keys before the bounds, which reads the
+shadow's heads under a kept set it does not read with the revisions the history lacks,
+and one after the heads, which reads the shadow's head versions: the bounds statement
+takes each such kept row key's head from the history, and a kept head the last read
+finds at another version gives none (`store.bounds_and_heads`).
 
 `scope_coverage` states what such a read of a namespace would cover, at one instant or
 at the two ends of a period, from the same inputs and with no key, value or row read.

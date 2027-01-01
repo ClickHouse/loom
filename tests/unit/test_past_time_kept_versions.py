@@ -356,6 +356,7 @@ async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_served_it_
         monkeypatch.setattr("server.core.pg.enabled", lambda: True)
         monkeypatch.setattr("server.memory.store.pg_memory.key_heads_by_name", heads)
         monkeypatch.setattr("server.memory.store.pg_memory.heads_with_undelivered", no_kept)
+        monkeypatch.setattr("server.memory.store.pg_memory.head_versions_at_keys", no_kept)
         assert await verdicts() == served
 
 
@@ -1186,6 +1187,7 @@ async def test_the_bounds_under_the_postgres_authority_leave_out_the_kept_versio
 
     monkeypatch.setattr("server.memory.store.pg_memory.key_heads_by_name", no_heads)
     monkeypatch.setattr("server.memory.store.pg_memory.heads_with_undelivered", no_kept)
+    monkeypatch.setattr("server.memory.store.pg_memory.head_versions_at_keys", no_kept)
 
     async def bounds(ch: _Local) -> tuple[Any, list[Any]]:
         served_by(ch, READER)

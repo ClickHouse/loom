@@ -30,7 +30,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, row_in_read_scope
 from server.memory.api.models_temporal import MemoryChangesInput
@@ -123,11 +123,13 @@ def _authority(
     ch: LocalCH | KeptCH,
     monkeypatch: pytest.MonkeyPatch,
     undelivered: Sequence[dict[str, Any]] = (),
+    written: Sequence[str] = (),
 ) -> list[str]:
-    """Installs the authority's two head reads over `ch`'s `loom.memory`, the shadow's row
-    key of `KEY_ID` with the `undelivered` revisions, for the past-time store alone, so the
-    erasure fence and the other reads stay on clickhouse-local, and returns the list each
-    read names itself on when it runs."""
+    """Installs the authority's three head reads over `ch`'s `loom.memory`, the shadow's
+    row key of `KEY_ID` with the `undelivered` revisions, for the past-time store alone,
+    so the erasure fence and the other reads stay on clickhouse-local, and returns the list
+    each read names itself on when it runs. The heads `written` are stored once the kept
+    heads are read, as writes committed between that read and the others."""
     calls: list[str] = []
 
     async def key_heads_by_name(
@@ -146,7 +148,7 @@ def _authority(
         org: str, namespace: str, ids: Sequence[Any], kept_sets: Sequence[int], *, scope: Any
     ) -> list[dict[str, Any]]:
         calls.append("heads_with_undelivered")
-        return [
+        found = [
             r | {"undelivered": list(undelivered) if _key_of(r) == KEY_ID else []}
             for r in await _stored(ch)
             if (r["org"], r["namespace"]) == (org, namespace)
@@ -154,11 +156,31 @@ def _authority(
             and int(r["label_set_id"] or 0) in kept_sets
             and row_in_read_scope(scope, r["user_id"], r["session_id"])
         ]
+        if written:
+            assert isinstance(ch, LocalCH)
+            ch.setup.extend(f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {r}" for r in written)
+        return found
+
+    async def head_versions_at_keys(
+        org: str, namespace: str, keys: Sequence[str], *, scope: Any, label: LabelScope
+    ) -> list[dict[str, Any]]:
+        calls.append("head_versions_at_keys")
+        return [
+            r
+            for r in await _stored(ch)
+            if r["org"] == org
+            and r["namespace"] in (namespace, naming.shadow_of(namespace))
+            and r["memory_key"] in keys
+            and row_in_read_scope(scope, r["user_id"], r["session_id"])
+        ]
 
     monkeypatch.setattr(store, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr("server.memory.store.pg_memory.key_heads_by_name", key_heads_by_name)
     monkeypatch.setattr(
         "server.memory.store.pg_memory.heads_with_undelivered", heads_with_undelivered
+    )
+    monkeypatch.setattr(
+        "server.memory.store.pg_memory.head_versions_at_keys", head_versions_at_keys
     )
     return calls
 
@@ -178,10 +200,12 @@ async def _judged(
     served_by: Any,
     monkeypatch: pytest.MonkeyPatch,
     undelivered: Sequence[dict[str, Any]] = (),
+    written: Sequence[str] = (),
 ) -> tuple[Any, ...]:
     """Each name's head of `KEY_ID` as its version and whether it is deleted, the verdict of
-    the one a read by key serves, the authority's reads and the statements sent."""
-    calls = _authority(ch, monkeypatch, undelivered)
+    the one a read by key serves, the authority's reads and the statements sent, with the
+    heads `written` between the kept heads' read and the others."""
+    calls = _authority(ch, monkeypatch, undelivered, written)
     served_by(ch, label)
     bounds, found, _ = await store.bounds_and_heads(
         ORG, NS, [KEY_ID], V4 + 1, scope=WHOLE_NAMESPACE
@@ -204,7 +228,7 @@ async def test_the_authority_heads_take_the_head_from_the_history(
     check drops the key."""
     read = await _judged(_kept(), READER, served_by, monkeypatch)
     assert read[:2] == ({KEY_ID: {SHADOW: (V2, True)}}, "serve")
-    assert read[2] == ["heads_with_undelivered", "key_heads_by_name"]
+    assert read[2] == ["heads_with_undelivered", "key_heads_by_name", "head_versions_at_keys"]
     assert read == await _judged(_never(), READER, served_by, monkeypatch)
     held = await _judged(_kept(), HOLDER, served_by, monkeypatch)
     assert held[:2] == ({KEY_ID: {SHADOW: (V3, False)}}, "serve")
@@ -221,6 +245,26 @@ async def test_an_authority_head_the_history_lacks_with_no_delivery_owing_it_giv
         _store(SHARED_LINE[:1], (KEPT_OVER,)), READER, served_by, monkeypatch
     )
     assert (heads, verdict) == ({}, "drop")
+
+
+async def test_a_kept_head_written_over_between_the_reads_gives_no_head(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another person's kept version is the row key's authority head when the kept heads
+    are read. Before the authority's heads are read, a shared write the history lacks and
+    another kept version over it commit, so the last read finds the row key's kept head at
+    another version. The row key gives no head under the shadow, and the head check drops
+    the key, as the ladder cuts such an identity: the history's head would stand for a line
+    whose newest version, the head a namespace that never held the kept versions holds,
+    the history lacks and the kept heads' read never saw. Fails when the kept head the
+    last read finds is not compared with the one the first read saw, so the history's
+    shared delete is served."""
+    over = _row(SHADOW, V4, "C", label=KEPT)
+    heads, verdict, calls, _ = await _judged(
+        _kept(), READER, served_by, monkeypatch, written=[over]
+    )
+    assert (heads, verdict) == ({}, "drop")
+    assert calls == ["heads_with_undelivered", "key_heads_by_name", "head_versions_at_keys"]
 
 
 # Another person's kept version is the row key's authority head while its own delivery is

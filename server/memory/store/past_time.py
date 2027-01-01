@@ -57,17 +57,19 @@ term leaves out, with the revisions of their row keys the history lacks, owed or
 it (`_authority_heads_taken`, a leg of the bounds statement), checked against the
 authority head's version, or the newest of those revisions the term keeps where it is
 newer, judged under the whole condition, so an undelivered delete drops the key and an
-undelivered write answers that the history is behind. The term is sent whenever the
-request reads a set of the shadow, with an empty list when the shadow holds no kept set
-it does not read, so whether the shadow holds one changes no statement and no column it
-reads, only the values it binds and, past one form field of sets, how many parameters
-bind them. Every other hidden version stays, and still hides the key under its name where
-it decides and labels it `high`, but moves none of the bounds above. The other statements
-read rows under the whole label condition, which leaves such a version out, or read the
-names alone for a fact no kept version changes: `version_rows`, `rows_today` and the
-change details read under the condition; `key_of_id` names a key, which a kept version
-shares with the shared one; `namespaces_of_id` names no shadow; the shared copies carry no
-label.
+undelivered write answers that the history is behind. A last Postgres statement reads the
+shadow's head versions after the authority's heads (`_shadow_versions`), and a kept head
+it finds at another version, written over between the reads, gives its row key no head.
+The term is sent whenever the request reads a set of the shadow, with an empty list when
+the shadow holds no kept set it does not read, so whether the shadow holds one changes no
+statement and no column it reads, only the values it binds and, past one form field of
+sets, how many parameters bind them. Every other hidden version stays, and still hides the
+key under its name where it decides and labels it `high`, but moves none of the bounds
+above. The other statements read rows under the whole label condition, which leaves such a
+version out, or read the names alone for a fact no kept version changes: `version_rows`,
+`rows_today` and the change details read under the condition; `key_of_id` names a key,
+which a kept version shares with the shared one; `namespaces_of_id` names no shadow; the
+shared copies carry no label.
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, named where the head the history had at the record
@@ -1085,10 +1087,13 @@ class _KeptLine(NamedTuple):
 class _AuthorityKept(NamedTuple):
     """`_authority_kept`'s answer: each key whose head in the shadow is another person's
     kept version, with the least version its history must hold, and of those whose history
-    lacks a revision the request does not leave out, the newest such revision."""
+    lacks a revision the request does not leave out, the newest such revision; and each
+    such kept head's own version, which the shadow's versions read after the heads must
+    still find (`_shadow_versions`)."""
 
     heads: list[tuple[KeyId, int]]
     undelivered: dict[KeyId, _KeptLine]
+    versions: dict[KeyId, int]
 
 
 def _undelivered_head(revision: Mapping[str, Any], shadow: str, label: LabelScope) -> _KeptLine:
@@ -1142,17 +1147,34 @@ async def _authority_kept(
     shadow = naming.shadow_of(namespace)
     heads: list[tuple[KeyId, int]] = []
     undelivered: dict[KeyId, _KeptLine] = {}
+    versions: dict[KeyId, int] = {}
     for head in await pg_memory.heads_with_undelivered(
         org, shadow, ids, sorted(unread), scope=scope
     ):
         version, revisions = int(head["version"]), head["undelivered"]
         owed = any(int(r["version"]) == version for r in revisions)
         heads.append((_key_id(head), 0 if owed else version))
+        versions[_key_id(head)] = version
         lacking = [r for r in revisions if int(r["label_set_id"] or 0) not in unread]
         if lacking:
             newest = max(lacking, key=lambda r: int(r["version"]))
             undelivered[_key_id(head)] = _undelivered_head(newest, shadow, label)
-    return _AuthorityKept(sorted(heads), undelivered)
+    return _AuthorityKept(sorted(heads), undelivered, versions)
+
+
+async def _shadow_versions(
+    org: str, namespace: str, ids: Sequence[KeyId], scope: ReadFilters, label: LabelScope
+) -> dict[KeyId, int]:
+    """The version of each shadow head at `ids` inside `scope`, whatever its label, read
+    by the names alone with no content (`pg_memory.head_versions_at_keys`), after the
+    authority's heads: a kept head `_authority_kept` saw that this read finds at another
+    version, or not at all, was written over between the reads. One statement, sent for
+    every request that reads a set of the shadow, whatever the shadow holds."""
+    shadow = naming.shadow_of(namespace)
+    rows = await pg_memory.head_versions_at_keys(
+        org, namespace, [i[3] for i in ids], scope=scope, label=label
+    )
+    return {_key_id(r): int(r["version"]) for r in rows if r["namespace"] == shadow}
 
 
 async def _authority_heads(
@@ -1195,7 +1217,11 @@ async def _authority_bounds_and_heads(
     row key whose history is behind its head with no delivery owing the versions between
     has no head, whatever revision it lacks: what the history lacks there is not known. A
     head the authority gives the shadow, one written over the kept version between the
-    reads, stands."""
+    reads, stands. A kept head that the shadow's versions, read last (`_shadow_versions`),
+    find at another version, or not at all, was written over between the reads by a version
+    the request may not read, above a revision the history may lack: its row key takes no
+    head from the history, as the ladder cuts such an identity
+    (`upstream_reads.heads_beside`)."""
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
     found = await _authority_kept(org, namespace, ids, scope, label)
@@ -1204,8 +1230,11 @@ async def _authority_bounds_and_heads(
     heads = await _authority_heads(org, namespace, ids, scope)
     if found is None:
         return bounds, heads
+    seen = await _shadow_versions(org, namespace, ids, scope, label)
     shadow = naming.shadow_of(namespace)
     for key, least in found.heads:
+        if seen.get(key) != found.versions[key]:
+            continue
         line = taken.get(key)
         if line is None:
             if least:
@@ -1240,7 +1269,9 @@ async def bounds_and_heads(
     reads the shadow's heads of those keys first (`_authority_kept`), with the revisions the
     history lacks; the bounds statement then takes the history's head of each kept one
     (`_authority_heads_taken`), which the newest revision of the row key the history lacks,
-    owed or parked, replaces where it is newer."""
+    owed or parked, replaces where it is newer. One more statement after the heads reads
+    the shadow's head versions (`_shadow_versions`): a kept head found at another version
+    there was written over between the reads, and its row key takes no head."""
     ch = ch or _default_client()
     if pg.enabled():
         if not ids:

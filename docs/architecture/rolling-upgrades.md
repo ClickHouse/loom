@@ -38908,9 +38908,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       head of a row key whose stored head is another person's kept version from its history,
       or from a newer revision the history lacks** (Postgres migration
       `218_memory_journal_by_key.sql`, an index; no setting, no wire field, no stored form;
-      `past_time._authority_kept`, `past_time._authority_heads_taken`, `past_time._changes`,
-      `past_time.heads_behind`, `pg_memory.heads_with_undelivered`,
-      `pg_memory.kept_heads_at_keys`, `upstream_reads.heads_beside`). For a request that
+      `past_time._authority_kept`, `past_time._authority_heads_taken`,
+      `past_time._shadow_versions`, `past_time._changes`, `past_time.heads_behind`,
+      `pg_memory.heads_with_undelivered`, `pg_memory.kept_heads_at_keys`,
+      `upstream_reads.heads_beside`). For a request that
       reads a set of the shadow and not the kept set, N sends one more Postgres statement
       for each 512 asked keys before the bounds statement of `bounds_and_heads`, behind a
       read by key, a list, the guards of `memory.history`, `read_versions`, `served_lives`
@@ -38918,8 +38919,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       kept set the request does not read, with the revisions their history lacks, owed or
       parked, the kept head's own included. The bounds statement takes the history's head of
       each such row key, and the newest such revision the request does not leave out is the
-      row key's head where it is newer, and none where the request may not read it. N's
-      change statement, behind `memory.changes`, its counts and
+      row key's head where it is newer, and none where the request may not read it. One
+      more Postgres statement after the authority's heads reads the shadow's head versions,
+      and a kept head it finds at another version, written over between the reads, gives
+      its row key no head. N's change statement, behind `memory.changes`, its counts and
       `namespace.history_coverage`, and its heads of the keys a list reads for a hidden
       version take such a row key's head from ClickHouse's history as on ClickHouse, and a
       page's keys are then judged against the heads above, so a change of the key is listed

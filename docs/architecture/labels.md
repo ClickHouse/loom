@@ -3368,12 +3368,17 @@ The other labelled tables follow the same placement:
   A row key whose history holds no version at or above the authority's kept head while no
   delivery owes that head, so that what the history lacks is not known, gives no head,
   whatever revision below it the history lacks, and a kept head whose set the loader did
-  not reach stays a hidden head: each way the key is dropped under the shadow. A page of
-  `memory.changes` is then judged against the authority's heads as a read by key judges
-  them (`app.changes._served`), so a page lists what a read by key serves, and the counts
-  and a list's gaps agree with it unless the authority's head is ahead of ClickHouse's. A
-  search
-  ranks the key by the as-of head the term leaves it, and then judges it under each name
+  not reach stays a hidden head: each way the key is dropped under the shadow. A last
+  statement, sent after the authority's heads for every request that reads a set of the
+  shadow, reads the shadow's head versions by the names alone
+  (`store.past_time._shadow_versions`): a kept head it finds at another version, or not
+  at all, was written over between the reads, by a version the request may not read above
+  a revision the history may lack, and its row key takes no head, as the ladder cuts such
+  an identity. A page of `memory.changes` is then judged against the authority's heads as
+  a read by key judges them (`app.changes._served`), so a page lists what a read by key
+  serves, and the counts and a list's gaps agree with it unless the authority's head is
+  ahead of ClickHouse's. A search ranks the key by the as-of head the term leaves it, and
+  then judges it under each name
   (`app.past_time.read_ranked`). A kept version under another name than the shared one
   leaves the shared one's head as it is. A holder whose past-time read reads the kept set
   is served the kept version or the shared one as a read by key picks across the names

@@ -571,7 +571,6 @@ journal, which may lack part of it: the commit raises `AdmissionMoved` and the w
 reaches its verdict again on peers read anew ([admission](#admission-under-concurrency)).
 
 A statement on the journal that does not name `committed_at` as a constant plans and locks
-A statement on the journal that does not name `committed_at` as a constant plans and locks
 every partition and its five indexes (`memory_journal_late` and `memory_journal_by_key`
 among them), six locks a partition; one that also reads a content key locks the 64
 partitions of `loom.content_keys` and their indexes, two locks each. A transaction holds
