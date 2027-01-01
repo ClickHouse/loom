@@ -499,13 +499,15 @@ async def known_uris(
     org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
 ) -> set[str]:
     """The sources among `source_uris` that have a document, deleted ones included, as
-    `get_many_by_uris` finds them but without reading any text: the version of each row
-    and head is all it reads, and the label columns too while the label condition leaves
-    rows of the namespace out, so a head it leaves out is unknown. A derived shadow's head
-    is judged under its target's scope (`label_hidden`). Its callers count deleted ones,
-    so a tombstone a row the condition leaves out in the derived shadow outranks is
-    unknown too, judged and read as `label_hidden` with `deleted_heads` judges and reads
-    it. The request's store figures are held back by that scope first (`judged_scope`)."""
+    `get_many_by_uris` finds them but without reading any text. Its callers count deleted
+    ones, so each source is judged and read as `label_hidden` with `deleted_heads` judges
+    and reads it: in an org that may hold a labelled row, by the version and label columns
+    of its newest rows under the namespace and its derived shadow, so a head the label
+    condition leaves out, or a tombstone a shadow row it leaves out outranks, is unknown;
+    in an org that holds none, by its row under the namespace alone, whose label columns
+    are read only while the condition leaves rows of the namespace out. A derived shadow's
+    head is judged under its target's scope (`label_hidden`). The request's store figures
+    are held back by that scope first (`judged_scope`)."""
     scope = await judged_scope(org, namespace)
     if not source_uris:
         return set()

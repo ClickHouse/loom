@@ -5118,9 +5118,10 @@ the tombstone. A person's kept version the reader does not read decides nothing,
 restore judges it: a shared document deleted beside another person's kept version is
 still a deleted document to that reader, as when no one kept a version. Each of those
 reads sends the label read under the namespace and under its shadow whatever the
-addresses hold, the shadow's uncounted in the request; in an org that holds no labelled
-row, while the scope leaves no row of the namespace out, it sends neither. A read of
-live heads alone needs none of this: the tombstone serves it nothing.
+addresses hold, the shadow's uncounted in the request. In an org that holds no labelled
+row no shadow row can outrank a tombstone: such a read sends neither while the scope
+leaves no row of the namespace out, and the namespace's alone while it leaves rows out.
+A read of live heads alone needs none of this: the tombstone serves it nothing.
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled

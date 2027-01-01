@@ -455,8 +455,6 @@ async def test_the_other_documents_read_leaves_out_a_document_a_labelled_write_m
     rows[("docs", "b.md")] = {**plain, "version": 1, "superseded_at": NOW}
     rows[(shadow, "b.md")] = {**plain, "version": 2, "label_set_id": 7, "superseded_at": None}
     moved = await document_state.admitted_head_facts("o", "docs", ["b.md"]), list(sent)
-    assert never == ({}, [("heads", "docs"), ("labels", "docs"), ("labels", shadow)])
-    if reads_set:
-        assert moved[0]["b.md"].deleted and moved[1] == never[1]
-    else:
-        assert moved == never
+    assert never[0] == {}
+    assert {uri: f.deleted for uri, f in moved[0].items()} == ({"b.md": True} if reads_set else {})
+    assert moved[1] == never[1] == [("heads", "docs"), ("labels", "docs"), ("labels", shadow)]

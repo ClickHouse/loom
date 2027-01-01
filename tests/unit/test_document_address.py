@@ -401,5 +401,5 @@ async def test_a_count_of_known_documents_does_not_know_one_a_labelled_write_mov
     sent.clear()
     _move(rows, EDIT)
     moved = await documents_repo.known_uris(ORG, NS, [EDIT]), list(sent)
-    assert never == (set(), [("labels", NS, [EDIT]), ("labels", SHADOW, [EDIT])])
-    assert moved == (({EDIT}, never[1]) if reads_set else never)
+    assert (never[0], moved[0]) == (set(), {EDIT} if reads_set else set())
+    assert moved[1] == never[1] == [("labels", NS, [EDIT]), ("labels", SHADOW, [EDIT])]
