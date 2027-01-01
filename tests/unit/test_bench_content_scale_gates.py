@@ -246,6 +246,7 @@ def passing_results() -> dict[str, Any]:
 POOLED = {
     "chunks": 1e9,
     "namespaces": 1000,
+    "largest_namespace_chunks": 1e6,
     "range_postings": 1e7,
     "concurrency": 8,
     "serving_s": 3 * 3600.0,
@@ -254,7 +255,7 @@ POOLED = {
     "recount_vcpu": 64,
     "recount_thread_postings_per_s": 2.5e5,
 }
-POOLED_RUN = "a pooled shard restored as the runbook says"
+POOLED_SETUP_CHECK = "a pooled shard restored as the runbook says"
 POOLED_SERVING = "a full pooled shard serving again"
 SHARD_TARGET = "content_shard_target_bytes falls until the restore fits"
 CHECKPOINTS = (1e5, 1e6)  # the H1 checkpoints both sources' bytes are measured at
@@ -1369,7 +1370,7 @@ def _pooled(results: dict[str, Any], recount_s: float, **figures: float) -> None
 
 def _pooled_checks(results: dict[str, Any]) -> dict[str, gates.Check]:
     found = _line("restore", results)
-    return {c.name: c for c in found.checks if c.name in (POOLED_RUN, POOLED_SERVING)}
+    return {c.name: c for c in found.checks if c.name in (POOLED_SETUP_CHECK, POOLED_SERVING)}
 
 
 @pytest.mark.parametrize(
@@ -1390,6 +1391,7 @@ def test_restore_judges_the_pooled_shard_serving_with_the_rate_its_recount_neede
     check = {c.name: c for c in found.checks}[POOLED_SERVING]
     assert (check.verdict, found.verdict) == (verdict, verdict)
     assert found.then == (f"{then}; {SHARD_TARGET}" if then else "")
+    assert gates.RANGE_LEVERS.startswith("a lower knowledge_content_recount_range_postings")
     assert check.detail == (
         f"{6000.0 + recount_s:,.1f} s against 14,400.0 s; its recount "
         f"{7.4e10 / recount_s:,.0f} postings a second against 8,809,524 needed: its "
@@ -1404,21 +1406,6 @@ def test_a_pooled_shard_serving_at_the_bound_passes() -> None:
     results["restore"]["pooled"] |= {"serving_s": 14_400.0, "recount_s": 4_800.3}
 
     assert _pooled_checks(results)[POOLED_SERVING].verdict == "pass"
-
-
-def test_a_recount_short_of_vcpu_fails_with_the_vcpu_its_rate_needs_and_the_ranges() -> None:
-    """A recount on 16 vCPU at 4e6 a second: the needed rate takes 36 vCPU in all, and as
-    many ranges at once as they run, which a pooled shard's namespaces may not hold."""
-    results = passing_results()
-    _pooled(results, 18_500.0, recount_vcpu=16)
-
-    found = _line("restore", results)
-
-    assert found.then == (
-        "writer replicas of 36 vCPU in all for the recount, with enough of its ranges at once "
-        f"to use them: {gates.RANGE_LEVERS}; {SHARD_TARGET}"
-    )
-    assert gates.RANGE_LEVERS.startswith("a lower knowledge_content_recount_range_postings")
 
 
 def test_a_pooled_shard_late_past_its_recount_names_its_other_steps() -> None:
@@ -1471,12 +1458,13 @@ def test_a_pooled_shard_whose_other_steps_take_the_bound_names_them() -> None:
 
 
 def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures() -> None:
-    check = _pooled_checks(passing_results())[POOLED_RUN]
+    check = _pooled_checks(passing_results())[POOLED_SETUP_CHECK]
 
     assert check == gates.Check(
-        POOLED_RUN,
+        POOLED_SETUP_CHECK,
         "pass",
-        "1,000,000,000 chunks in 1,000 namespaces, ranges of 10,000,000 postings, 8 at once",
+        "1,000,000,000 chunks in 1,000 namespaces of at most 1,000,000 chunks, ranges of "
+        "10,000,000 postings, 8 at once, on 64 vCPU",
     )
 
 
@@ -1484,58 +1472,92 @@ def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures() -> Non
     ("change", "figures"),
     [
         (
-            {"namespaces": 1},
-            "1,000,000,000 chunks in 1 namespaces, ranges of 10,000,000 postings, 8 at once",
+            {"namespaces": 1, "largest_namespace_chunks": 1e9},
+            "1,000,000,000 chunks in 1 namespace of at most 1,000,000,000 chunks, ranges of "
+            "10,000,000 postings, 8 at once, on 64 vCPU",
+        ),
+        (
+            {"largest_namespace_chunks": 1e9},
+            "1,000,000,000 chunks in 1,000 namespaces of at most 1,000,000,000 chunks, ranges "
+            "of 10,000,000 postings, 8 at once, on 64 vCPU",
         ),
         (
             {"range_postings": 5e7},
-            "1,000,000,000 chunks in 1,000 namespaces, ranges of 50,000,000 postings, 8 at once",
+            "1,000,000,000 chunks in 1,000 namespaces of at most 1,000,000 chunks, ranges of "
+            "50,000,000 postings, 8 at once, on 64 vCPU",
         ),
         (
             {"concurrency": 1},
-            "1,000,000,000 chunks in 1,000 namespaces, ranges of 10,000,000 postings, 1 at once",
+            "1,000,000,000 chunks in 1,000 namespaces of at most 1,000,000 chunks, ranges of "
+            "10,000,000 postings, 1 at once, on 64 vCPU",
+        ),
+        (
+            {"recount_vcpu": 16},
+            "1,000,000,000 chunks in 1,000 namespaces of at most 1,000,000 chunks, ranges of "
+            "10,000,000 postings, 8 at once, on 16 vCPU",
         ),
         (
             {"chunks": 5e8},
-            "500,000,000 chunks in 1,000 namespaces, ranges of 10,000,000 postings, 8 at once",
+            "500,000,000 chunks in 1,000 namespaces of at most 1,000,000 chunks, ranges of "
+            "10,000,000 postings, 8 at once, on 64 vCPU",
         ),
     ],
 )
-def test_a_pooled_shard_run_another_way_fails_and_gives_no_remedy(change, figures) -> None:
-    """H2's one-namespace shard, the default ranges, one range at a time or half a shard:
-    the layout, not the runbook's procedure, would decide the verdict. A late shard's
-    remedy is left out, since it was not measured as the runbook says."""
+@pytest.mark.parametrize("recount_s", [8404.0, 4800.0])
+def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
+    change, figures, recount_s
+) -> None:
+    """H2's one-namespace shard, one namespace of nearly all the chunks beside 999 small
+    ones, the default ranges, one range at a time, a recount short of the runbook's vCPU or
+    half a shard: the layout or the compute, not the runbook's procedure, would decide the
+    verdict. Late or in time, its one remedy is the run done again as the runbook says."""
     results = passing_results()
-    _pooled(results, 8404.0, **change)
+    _pooled(results, recount_s, **change)
 
     found = _line("restore", results)
 
     checks = {c.name: c for c in found.checks}
-    assert checks[POOLED_RUN] == gates.Check(
-        POOLED_RUN,
+    assert checks[POOLED_SETUP_CHECK] == gates.Check(
+        POOLED_SETUP_CHECK,
         "fail",
-        f"{figures}, where the runbook says 1,000,000,000 or more chunks in 1,000 namespaces, "
-        "ranges of 10,000,000 postings, 8 at once",
+        f"{figures}, where the runbook says 1,000,000,000 chunks or more in 1,000 namespaces "
+        "of at most 1,000,000 chunks, ranges of 10,000,000 postings, 8 at once, on 64 vCPU or "
+        "more",
     )
-    assert checks[POOLED_SERVING].verdict == "fail"
-    assert found.then == SHARD_TARGET
+    assert [c.name for c in found.checks if c.verdict == "fail"] == [POOLED_SETUP_CHECK] + (
+        [POOLED_SERVING] if recount_s > 8400 else []
+    )
+    assert found.then == gates.POOLED_AGAIN
+
+
+def test_a_pooled_shard_run_another_way_beside_a_late_service_names_both_remedies() -> None:
+    results = passing_results()
+    results["restore"]["serving_s"] = 15_000.0
+    results["restore"]["pooled"]["namespaces"] = 1
+
+    assert _line("restore", results).then == f"{gates.POOLED_AGAIN}; {SHARD_TARGET}"
 
 
 @pytest.mark.parametrize(
-    ("key", "check"),
-    [(k, POOLED_SERVING) for k in gates.POOLED_FIGURES]
-    + [(k, POOLED_RUN) for k in ("chunks", *gates.POOLED_RUN)],
+    ("key", "failed"),
+    [
+        (k, {POOLED_SERVING})
+        for k in ("serving_s", "recount_s", "recount_postings", "recount_thread_postings_per_s")
+    ]
+    + [(k, {POOLED_SETUP_CHECK}) for k in ("chunks", "largest_namespace_chunks", *gates.POOLED_RUN)]
+    + [("recount_vcpu", {POOLED_SETUP_CHECK, POOLED_SERVING})],
 )
-def test_the_pooled_shard_needs_each_figure_measured(key, check) -> None:
+def test_the_pooled_shard_needs_each_figure_measured(key, failed) -> None:
+    """A setup figure missing asks for the run again; a serving figure missing alone names
+    no remedy."""
     results = passing_results()
     del results["restore"]["pooled"][key]
 
     found = _line("restore", results)
 
-    assert {c.name: c.detail for c in found.checks if c.detail == "not measured"} == {
-        check: "not measured"
-    }
+    assert {c.name for c in found.checks if c.detail == "not measured"} == failed
     assert found.verdict == "fail"
+    assert found.then == (gates.POOLED_AGAIN if POOLED_SETUP_CHECK in failed else "")
 
 
 def test_the_pooled_shard_missing_fails_both_its_checks_as_not_measured() -> None:
@@ -1543,7 +1565,7 @@ def test_the_pooled_shard_missing_fails_both_its_checks_as_not_measured() -> Non
     del results["restore"]["pooled"]
 
     assert {n: c.detail for n, c in _pooled_checks(results).items()} == {
-        POOLED_RUN: "not measured",
+        POOLED_SETUP_CHECK: "not measured",
         POOLED_SERVING: "not measured",
     }
 

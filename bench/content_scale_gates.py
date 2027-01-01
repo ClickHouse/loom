@@ -230,9 +230,18 @@ NEIGHBOUR_COUNTS = (1, 2, 4, 8)  # neighbour orgs whose whole-org load a victim 
 ORG_SIZES_PB = (20.0, 50.0)  # the org sizes whose classes the model derives, recorded
 RESTORE_SERVING_S = 4 * 3600.0
 # The pooled shard the restore gate judges, restored as the runbook says: a full shard's
-# rows in namespaces of 10^6 chunks, with the recount settings that give each 8 ranges.
+# rows in namespaces of 10^6 chunks, with the recount settings that give each 8 ranges, on
+# the runbook's writer replicas.
 POOLED_RUN = {"namespaces": 1000, "range_postings": 10**7, "concurrency": 8}
+POOLED_NAMESPACE_CHUNKS = 10**6  # the largest: a full shard in 1,000 is then 10^6 each
 RECOVERY_VCPU = 64  # the runbook's writer replicas for a recount, 2 x 32 vCPU, in all
+POOLED_RUNBOOK = (
+    f"{FULL_SHARD_ROWS:,} chunks or more in {POOLED_RUN['namespaces']:,} namespaces of at "
+    f"most {POOLED_NAMESPACE_CHUNKS:,} chunks, ranges of {POOLED_RUN['range_postings']:,} "
+    f"postings, {POOLED_RUN['concurrency']} at once, on {RECOVERY_VCPU} vCPU or more"
+)
+POOLED_AGAIN = "the pooled shard restored again as the runbook says"
+RESTORE_FITS = "content_shard_target_bytes falls until the restore fits"
 # What runs more of a restore's recount statements at once: a namespace's recount reads
 # only its own ranges, and a pooled shard's namespaces come back one after another.
 RANGE_LEVERS = (
@@ -1904,7 +1913,7 @@ def restore(results: Results, model: Model) -> GateResult:
     section = results.get("restore")
     if not section:
         return outcome("restore", [_missing("the restore")])
-    pooled, remedy = _pooled_shard(section.get("pooled") or {})
+    pooled, then = _pooled_shard(section.get("pooled") or {})
     checks = [
         _measured_against(
             section.get("serving_s"), RESTORE_SERVING_S, "serving again", " s", above=False
@@ -1930,8 +1939,8 @@ def restore(results: Results, model: Model) -> GateResult:
             above=False,
         )
     )
-    then = [remedy] if remedy else []
-    then.append("content_shard_target_bytes falls until the restore fits")
+    if any(c.verdict == "fail" for c in checks if c not in pooled):
+        then.append(RESTORE_FITS)
     return outcome("restore", checks, then)
 
 
@@ -1942,22 +1951,22 @@ POOLED_FIGURES = (
     "recount_vcpu",
     "recount_thread_postings_per_s",
 )
+POOLED_SETUP = ("chunks", "largest_namespace_chunks", "recount_vcpu", *POOLED_RUN)
 
 
-def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], str]:
+def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
     """One full pooled shard the leg restores (`pooled`), run as the runbook says
-    (`_pooled_run`), serving again within `RESTORE_SERVING_S` of its restore's start. Its
-    detail sets its recount's rate beside the rate its word postings need in what its other
-    steps, its `serving_s` less its `recount_s`, leave of the bound, and the vCPU in all that
-    rate takes at the measured rate a thread. A late shard's remedy names the part that
-    overran: more ranges at once when the vCPU the recount ran on give the needed rate,
-    writer replicas of the vCPU it takes when those are within the runbook's
-    `RECOVERY_VCPU`, and otherwise the other steps, which no recount on that compute makes
-    up for. A run not done as the runbook says gets no remedy."""
+    (`_pooled_run`), serving again within `RESTORE_SERVING_S` of its restore's start, and
+    its remedies. Its detail sets its recount's rate beside the rate its word postings need
+    in what its other steps, its `serving_s` less its `recount_s`, leave of the bound, and
+    the vCPU in all that rate takes at the measured rate a thread. A run set up otherwise is
+    to be run again. A late shard's remedy names the part that overran: more ranges at once
+    when the vCPU the recount ran on give the needed rate, and otherwise the other steps,
+    which no recount on the runbook's compute makes up for."""
     run = _pooled_run(pooled)
     name = "a full pooled shard serving again"
     if any(not pooled.get(k) for k in POOLED_FIGURES):
-        return [run, _missing(name)], ""
+        return [run, _missing(name)], [POOLED_AGAIN] if run.verdict == "fail" else []
     serving_s, recount_s = pooled["serving_s"], pooled["recount_s"]
     postings, vcpu = pooled["recount_postings"], pooled["recount_vcpu"]
     per_thread = pooled["recount_thread_postings_per_s"]
@@ -1979,39 +1988,43 @@ def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], str]:
     else:
         detail += f" on {vcpu:g} vCPU, but its other steps take {other_s:,.0f} s"
     check = _check(name, serving_s <= RESTORE_SERVING_S, detail)
-    if check.verdict == "pass" or run.verdict != "pass":
-        return [run, check], ""
-    if needed_vcpu <= vcpu:
-        return [run, check], f"more of the recount's ranges at once: {RANGE_LEVERS}"
-    if needed_vcpu <= RECOVERY_VCPU:
-        return [run, check], (
-            f"writer replicas of {needed_vcpu:,} vCPU in all for the recount, with enough of "
-            f"its ranges at once to use them: {RANGE_LEVERS}"
-        )
-    return [run, check], (
-        f"find which of the pooled shard's other steps run long, {other_s:,.0f} s of "
-        f"{RESTORE_SERVING_S:,.0f} s: {POOLED_STEPS}"
-    )
+    if run.verdict == "fail":
+        then = [POOLED_AGAIN]
+    elif check.verdict == "pass":
+        then = []
+    elif needed_vcpu <= vcpu:
+        then = [f"more of the recount's ranges at once: {RANGE_LEVERS}", RESTORE_FITS]
+    else:
+        steps = f"{other_s:,.0f} s of {RESTORE_SERVING_S:,.0f} s: {POOLED_STEPS}"
+        then = [f"find which of the pooled shard's other steps run long, {steps}", RESTORE_FITS]
+    return [run, check], then
 
 
 def _pooled_run(pooled: Mapping[str, Any]) -> Check:
-    """The pooled shard's chunks at least a full shard's, and its namespaces and recount
-    settings `POOLED_RUN`'s: run another way, the layout would decide its serving check."""
+    """The pooled shard's chunks at least a full shard's, none of its namespaces over
+    `POOLED_NAMESPACE_CHUNKS`, its recount on `RECOVERY_VCPU` or more, and its namespaces
+    and recount settings `POOLED_RUN`'s: run another way, the layout or the compute would
+    decide its serving check."""
     name = "a pooled shard restored as the runbook says"
-    if any(not pooled.get(k) for k in ("chunks", *POOLED_RUN)):
+    if any(not pooled.get(k) for k in POOLED_SETUP):
         return _missing(name)
-    detail = _run_figures(f"{pooled['chunks']:,.0f}", pooled)
-    if pooled["chunks"] >= FULL_SHARD_ROWS and all(pooled[k] == v for k, v in POOLED_RUN.items()):
-        return Check(name, "pass", detail)
-    wanted = _run_figures(f"{FULL_SHARD_ROWS:,} or more", POOLED_RUN)
-    return Check(name, "fail", f"{detail}, where the runbook says {wanted}")
-
-
-def _run_figures(chunks: str, run: Mapping[str, Any]) -> str:
-    return (
-        f"{chunks} chunks in {run['namespaces']:,.0f} namespaces, ranges of "
-        f"{run['range_postings']:,.0f} postings, {run['concurrency']:,.0f} at once"
+    namespaces = pooled["namespaces"]
+    detail = (
+        f"{pooled['chunks']:,.0f} chunks in {namespaces:,.0f} "
+        f"namespace{'' if namespaces == 1 else 's'} of at most "
+        f"{pooled['largest_namespace_chunks']:,.0f} chunks, ranges of "
+        f"{pooled['range_postings']:,.0f} postings, {pooled['concurrency']:,.0f} at once, on "
+        f"{pooled['recount_vcpu']:g} vCPU"
     )
+    ok = (
+        pooled["chunks"] >= FULL_SHARD_ROWS
+        and pooled["largest_namespace_chunks"] <= POOLED_NAMESPACE_CHUNKS
+        and pooled["recount_vcpu"] >= RECOVERY_VCPU
+        and all(pooled[k] == v for k, v in POOLED_RUN.items())
+    )
+    if ok:
+        return Check(name, "pass", detail)
+    return Check(name, "fail", f"{detail}, where the runbook says {POOLED_RUNBOOK}")
 
 
 def _nothing_lost(section: Mapping[str, Any]) -> list[Check]:

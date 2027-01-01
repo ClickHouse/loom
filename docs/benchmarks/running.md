@@ -2865,22 +2865,23 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   where the default gives it 2. A restore brings namespaces back one after another, each
   reading only its own ranges at once, so a shard of one large namespace recounts faster.
   The figures record how the run was set up: the shard's chunks (`chunks`), its namespaces
-  (`namespaces`) and the two settings' values (`range_postings`, `concurrency`). A run with
-  fewer than 10^9 chunks, or with other namespaces or settings, fails the check that the
-  shard was restored as the runbook says. They record how it went: the shard's seconds from
-  its restore's start to its serving again (`serving_s`), its `term_df` recount's seconds
-  (`recount_s`), its word postings (`recount_postings`), the vCPU the recount ran on in all
-  (`recount_vcpu`) and one range statement's postings a second over the threads it ran on
-  (`recount_thread_postings_per_s`). The pooled shard must serve within the 4 hours. The
+  (`namespaces`), its largest namespace's chunks (`largest_namespace_chunks`), the vCPU the
+  recount ran on in all (`recount_vcpu`) and the two settings' values (`range_postings`,
+  `concurrency`). A run with fewer than 10^9 chunks, a namespace of more than 10^6 chunks,
+  fewer than 64 vCPU, or other namespaces or settings fails the check that the shard was
+  restored as the runbook says, and its remedy is the run done again as the runbook says.
+  They record how it went: the shard's seconds from its restore's start to its serving
+  again (`serving_s`), its `term_df` recount's seconds (`recount_s`), its word postings
+  (`recount_postings`) and one range statement's postings a second over the threads it ran
+  on (`recount_thread_postings_per_s`). The pooled shard must serve within the 4 hours. The
   check names its recount's rate beside the rate its word postings need in what its other
   steps, `serving_s` less `recount_s`, leave of the 4 hours, and the vCPU in all the needed
-  rate takes at that rate a thread. A late shard's remedy names what overran. It is more
-  ranges at once when the vCPU the recount ran on give the needed rate, and writer replicas
-  of the vCPU it takes when those are 64 or fewer, the runbook's 2 × 32. Both name a lower
+  rate takes at that rate a thread. A late shard's remedy names what overran. When the vCPU
+  the recount ran on give the needed rate, it is more ranges at once: a lower
   `knowledge_content_recount_range_postings`, so each namespace holds more ranges, and
-  `knowledge_content_recount_now_concurrency` at least as many. Otherwise, no recount on the
+  `knowledge_content_recount_now_concurrency` at least as many. Otherwise no recount on the
   recovery compute makes up for the time, and the remedy names the shard's other steps: its
-  copy and each namespace's own. A run not set up as the runbook says gets no remedy.
+  copy and each namespace's own.
 
 #### Rung H3
 
