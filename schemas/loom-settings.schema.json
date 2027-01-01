@@ -3316,10 +3316,10 @@
         },
         "content_compaction_interval_hours": {
           "default": 24,
-          "maximum": 720,
+          "maximum": 336,
           "minimum": 1,
           "type": "integer",
-          "description": "Hours between the starts of the compaction passes on content shards, and within which a pass rewrites a shard's masked rows out of its parts (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to 720 hours. Read at each look."
+          "description": "Hours between the starts of the compaction passes on content shards, and within which a pass rewrites a shard's masked rows out of its parts (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to 720 hours. The setting takes at most 336 hours, so two intervals and two days fit in the 30-day TTL of the masking runs' keys that the daily step reads once an interval: a shard whose step one pass missed loses none. Read at each look."
         },
         "content_compaction_part_batch": {
           "default": 64,
@@ -3608,7 +3608,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Text bytes one org's content writers may write in a UTC hour: a write that adds text is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's own bytes pass it. 0: no limit."
+          "description": "Text bytes one org's content writers may write in a UTC hour: a write that adds text is refused with RATE_LIMITED, until the hour turns, once what the org wrote in the hour and the write's own bytes pass it. 0: no limit."
         },
         "content_org_tree_beam": {
           "default": 4,
@@ -5248,6 +5248,13 @@
           "type": "number",
           "description": "The share of a search scope's chunks above which a query term draws no lexical candidates on content shards: the leg reads none of its postings, and its IDF stays in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg)."
         },
+        "knowledge_content_lexical_pair_reads": {
+          "default": 6,
+          "maximum": 12,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Reads of the query's adjacent-term pairs one shard's candidate statement holds, fewer when its words leave less room under the parse limits; 0 reads none (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
         "knowledge_content_lexical_postings_per_term": {
           "default": 16384,
           "maximum": 1000000,
@@ -5307,7 +5314,7 @@
           "maximum": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Statements a content restore runs at once across its namespaces, and term ranges a split's or a cutover's recount reads at once. In a restore, a namespace's steps hold one slot, and during its term_df recount each of its term ranges holds one instead. At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. The restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones its recount takes about 5 hours and slows the shard's other writes (docs/architecture/content-shards.md#restore)."
+          "description": "Statements a content restore runs at once across its namespaces, and term ranges a split's or a cutover's recount reads at once. In a restore, a namespace's steps hold one slot, and during its term_df recount each of its term ranges holds one instead. At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. A restore brings back at most LOOM_PG_POOL_MAX_SIZE namespaces at once, each holding one pooled Postgres connection at a time. The restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones its recount takes about 5 hours and slows the shard's other writes (docs/architecture/content-shards.md#restore)."
         },
         "knowledge_content_recount_pass_seconds": {
           "default": 3600,
@@ -9898,7 +9905,7 @@
           "default": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs, in a namespace its caller's label scope reads whole; a search of such a namespace with more waits for the publication of those not parked."
+          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs, in a namespace its caller's label scope reads whole; a search of such a namespace with more waits for the publication of those not parked. Under a read scope narrowed to a user or a session only that user's or session's revisions count, and no more than 1000 of a kind: past 1000 owed deliveries, or markers on self-managed replicas, in the namespace, whoever's, the search waits until fewer are pending or answers 503 PROJECTION_BEHIND, and past 1000 parked deliveries it names writes_parked."
         },
         "pg_statement_timeout_ms": {
           "default": 5000,

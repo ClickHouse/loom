@@ -238,8 +238,9 @@ async def _supersede_and_probe(
     shadow runs neither, as memory.set's row stored there runs neither
     (`set_commit._SetWrite.stored_apart`, `restates.after_set`)."""
     if is_shadow(str(memory_row["namespace"])):
-        # The shadow's name reads every row stored there, of any label set, and the
-        # target's rows would retire or be flagged for text their readers may not read.
+        # A read under the shadow's name reads rows of other label sets than the
+        # revision's (every row stored there, with no caller), and the target's rows would
+        # retire or be flagged for text their readers may not read.
         return
     probe = restates.revision_probe(existing, memory_row, retired_vec, op=op, cfg=cfg)
     jobs: list[Awaitable[Any]] = [restates.after_revision(probe, landed)]

@@ -8235,6 +8235,11 @@ fn knowledge_source_update() {
         "knowledge.source.update:copies_delete_at"
     );
     assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.update:counts_withheld"
+    );
+    assert_eq!(
         encoded["channels"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.update:channels"
@@ -8937,6 +8942,11 @@ fn knowledge_source_consolidate() {
         encoded["preview_sha256"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.consolidate:preview_sha256"
+    );
+    assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.consolidate:counts_withheld"
     );
 }
 #[test]
@@ -11837,6 +11847,11 @@ fn conflicts_list() {
         encoded["next_version_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.list:next_version_cursor"
+    );
+    assert_eq!(
+        encoded["next_row_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.list:next_row_cursor"
     );
     assert_eq!(
         encoded["total"],
@@ -15364,6 +15379,11 @@ fn namespace_findings_history() {
     let value: clickhouse_loom::NamespaceFindingsHistoryOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"window_days\":1,\"scheduled\":false,\"cadence_seconds\":1,\"codes\":[],\"days\":[],\"not_shown\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.findings_history:counts_withheld"
+    );
 }
 #[test]
 fn namespace_confirm_ontology() {

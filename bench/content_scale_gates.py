@@ -131,6 +131,22 @@ EXHAUSTIVE_RECALL = 0.995
 LEXICAL_JUDGED = (1.0, 0.3, 0.1, 0.03)
 LEXICAL_RECORDED = (0.01, 0.001)
 LEXICAL_CPU_BAND = 0.5
+# The rule the lexical leg's pairs were adopted on, judged at H2: the fused result with
+# pairs within this much nDCG@10 of the fused result with the exact lexical top in the leg's
+# place, on the paired interval's lower bound.
+LEXICAL_LABELLED_MARGIN = 0.01
+# The share of a lexical arm's queries or questions that may fail: a search or exact
+# statement that fails at its bound is a heavy one, so past it those measured are the easier
+# ones, and the arm is not measured.
+LEXICAL_FAILED_MAX = 0.05
+# The labelled arms by the key the lexical section holds each under, what its checks' names
+# add, and whether it measures the cap on pair reads binding: the first namespace searched
+# alone, and the namespaces on its shard the labelled set is dealt over, where a question of
+# two pairs or more with a word cut in each needs more pair reads than the cap.
+LABELLED_ARMS = {"labelled": ("", False), "labelled_beside": (", the pair reads capped", True)}
+LEXICAL_MISS = "widen the cut-off's margin and reprice the candidate statement"
+# A miss of the labelled check changes the design: no setting is tuned from it.
+LABELLED_MISS = "report the miss as a design amendment; tune no setting from it"
 COST_CEILING = 300_000.0  # dollars a PB-month at the reference mix
 COST_COMPONENTS = (
     "candidate-scan CPU",
@@ -177,8 +193,16 @@ THREADS = (1, 2, 4)
 HOSTED_THREADS = (1, 2, 4, 8, 16, 32)
 # The legs of each hosted rung this harness runs (`content_scale_hosted`).
 LEGS = {
-    "H1": ("growth", "filtered", "latency", "exhaustive"),
-    "H2": ("growth", "filtered", "org", "latency", "cost"),
+    "H1": (
+        "growth",
+        "filtered",
+        "latency",
+        "exhaustive",
+        "visibility",
+        "statements",
+        "erasure",
+    ),
+    "H2": ("growth", "filtered", "org", "latency", "cost", "lexical"),
 }
 THREAD_EFFICIENCY = 0.5  # the model's speed-up a thread, which the measured one replaces
 ROUND_SLACK = 2.0  # a keyed round's cold p99 on Cloud within this many times the rig's
@@ -204,7 +228,14 @@ GROUP_LAYOUTS = ("fixed", "proportional", "directory")
 DIRECTORY_REMEDY = (
     "amend the design before the next hosted run; choose no probe count from this result"
 )
+# The keys of rung H1's answers section: two ways with a row a set, and the agents' tasks.
 ANSWER_DISTRACTOR = "inside a distractor namespace at f=0.3"
+ANSWER_SELF_HOSTED = "the self-hosted model"
+ANSWER_AGENTS = "agents"
+# How far the distractors reached each query of a distractor set, over its exact top 100 rows
+# counted as distinct documents: the corpus documents in its top 10 and top 100, the
+# query's relevant documents in each, and how many relevant documents it has.
+REACH_COUNTS = ("corpus_top10", "corpus_top100", "relevant_top10", "relevant_top100", "relevant")
 # What follows each outcome but a pass of the embedder's cost run
 # (`bench/embedder_cost.py`).
 EMBEDDER_REMEDIES = {
@@ -232,7 +263,7 @@ RESTORE_SERVING_S = 4 * 3600.0
 # The pooled shard the restore gate judges, restored as the runbook says: a full shard's
 # rows in namespaces of 10^5 chunks, at the recount's default settings, on the runbook's
 # writer replicas. Each namespace is one range, so its recount gains only from the restore's
-# namespaces at once.
+# namespaces at once, which are at most the restoring process's Postgres pool.
 POOLED_RUN = {
     "namespaces": 10**4,
     "range_postings": KnowledgeSettings.model_fields[
@@ -249,15 +280,18 @@ RECOVERY_VCPU = 64  # the runbook's writer replicas for a recount, 2 x 32 vCPU, 
 POOLED_RUNBOOK = (
     f"{FULL_SHARD_ROWS:,} chunks or more in {POOLED_RUN['namespaces']:,} namespaces of at "
     f"most {POOLED_NAMESPACE_POSTINGS:,} word postings, ranges of "
-    f"{POOLED_RUN['range_postings']:,} postings, {POOLED_RUN['concurrency']} at once, on "
-    f"{RECOVERY_VCPU} vCPU or more"
+    f"{POOLED_RUN['range_postings']:,} postings, {POOLED_RUN['concurrency']} at once, a "
+    f"Postgres pool of {POOLED_RUN['concurrency']} or more, on {RECOVERY_VCPU} vCPU or more"
 )
 POOLED_AGAIN = "the pooled shard restored again as the runbook says"
 RESTORE_FITS = "content_shard_target_bytes falls until the restore fits"
 # What runs more of a restore's recount statements at once: the setting bounds them across
-# the namespaces it brings back, whose other steps take the same slots. Its default, since
-# `_pooled_run` holds the run to it.
-RECOUNT_LEVER = "a higher default knowledge_content_recount_now_concurrency, on the same vCPU"
+# the namespaces it brings back, whose other steps take the same slots, and the Postgres
+# pool bounds the namespaces. Its default, since `_pooled_run` holds the run to it.
+RECOUNT_LEVER = (
+    "a higher default knowledge_content_recount_now_concurrency, with pg_pool_max_size at "
+    "least as high, on the same vCPU"
+)
 # A pooled shard's steps besides its recount: the copy, then each namespace's own.
 POOLED_STEPS = (
     "its copy, and each namespace's replay, holds, masking, bitmaps, settle, counts and term "
@@ -335,7 +369,8 @@ class Model:
     head_check_ms: float | None = None  # the page's head check at its keys
     gets_a_second: float | None = None  # a replica's sustained object-store GETs
     listing_rate: float | None = None  # permissions-only listings a second a source needs
-    masking_cpu_s: float | None = None  # the masking pass's CPU a (shard, table)-hour
+    masking_cpu_s: float | None = None  # the hourly masking run's CPU a (shard, table)-hour
+    daily_mask_cpu_s: float | None = None  # the daily posting step's CPU a shard-day
     part_versions: int | None = None  # new part versions a (shard, table)-hour
     merge_rates: Mapping[str, float] = field(default_factory=dict)  # rows a thread-second
     spend: Mapping[str, float] = field(default_factory=dict)  # each hosted rung's dollars
@@ -381,6 +416,7 @@ class Model:
             gets_a_second=d.get("gets_a_second"),
             listing_rate=d.get("listing_rate"),
             masking_cpu_s=d.get("masking_cpu_s"),
+            daily_mask_cpu_s=d.get("daily_mask_cpu_s"),
             part_versions=d.get("part_versions"),
             merge_rates={k: float(v) for k, v in (d.get("merge_rates") or {}).items()},
             spend={k: float(v) for k, v in (d.get("spend") or {}).items()},
@@ -918,52 +954,129 @@ def exhaustive(results: Results, model: Model) -> GateResult:
 def lexical(results: Results, model: Model) -> GateResult:
     """The lexical leg's top 10 against exact BM25 over what the reader reads, its CPU a
     statement within a band of the cost fit, and its rows a term within twice R_LEX plus a
-    granule a part."""
+    granule a part; and the labelled check the query's pairs were adopted on, in each arm:
+    the fused result with them within `LEXICAL_LABELLED_MARGIN` nDCG@10 of the fused result
+    with the exact lexical leg in the leg's place, on the paired interval. The recall and
+    the fused result without pairs are recorded. A remedy follows a measured miss alone."""
     section = results.get("lexical") or {}
-    recall = {float(k): float(v) for k, v in (section.get("recall") or {}).items()}
-    checks = []
-    for share in LEXICAL_JUDGED:
+    checks, then = _lexical_recalls(section)
+    cost, missed = _lexical_cost(section, model)
+    checks += cost
+    if missed:
+        then.append(LEXICAL_MISS)
+    for key, (where, capped) in LABELLED_ARMS.items():
+        labelled, missed = _labelled(section.get(key), where, capped=capped)
+        checks += labelled
+        if missed:
+            then.append(LABELLED_MISS)
+    return outcome("lexical", checks, then)
+
+
+def _lexical_recalls(section: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
+    """The lexical leg's recall at each share with pairs, judged against `RECALL` at the
+    shares of `LEXICAL_JUDGED` and recorded at the others, and without pairs, recorded;
+    and the remedies: a share no grant of whole groups reached fails on its grant. A judged
+    share where more than `LEXICAL_FAILED_MAX` of the queries failed is not measured."""
+
+    def by_share(key: str) -> dict[float, float]:
+        return {float(k): float(v) for k, v in (section.get(key) or {}).items()}
+
+    recall, without, failed = (
+        by_share("recall"),
+        by_share("recall_without_pairs"),
+        by_share("failed"),
+    )
+    ungranted = {float(s) for s in section.get("ungranted") or ()}
+    queries = int(section.get("queries") or 0)
+    checks, then, missed = [], [], False
+    for share in (*LEXICAL_JUDGED, *LEXICAL_RECORDED):
+        name = f"recall at f={share:g}"
+        if share in ungranted:
+            checks.append(Check(f"{name}: grant", "fail", "no grant of whole groups reads f"))
+            then.append(f"{name}: load more documents, so whole groups can read f")
+            continue
+        lost = failed.get(share, 0)
+        note = f", {lost:.0f} queries failed" if lost else ""
         got = recall.get(share)
-        checks.append(
-            _missing(f"recall at f={share:g}")
-            if got is None
-            else _check(f"recall at f={share:g}", got >= RECALL, f"{got:.4f}")
-        )
-    for share in LEXICAL_RECORDED:
-        got = recall.get(share)
-        checks.append(
-            _missing(f"recall at f={share:g}")
-            if got is None
-            else Check(f"recall at f={share:g}", "recorded", f"{got:.4f}")
-        )
-    checks.extend(_lexical_cost(section, model))
-    return outcome(
-        "lexical", checks, ["widen the cut-off's margin and reprice the candidate statement"]
+        if got is None:
+            checks.append(_missing(name))
+        elif share in LEXICAL_JUDGED and lost > LEXICAL_FAILED_MAX * queries:
+            detail = f"not measured: {lost:.0f} of {queries} queries failed"
+            checks.append(Check(name, "fail", detail))
+        elif share in LEXICAL_JUDGED:
+            checks.append(_check(name, got >= RECALL, f"{got:.4f}{note}"))
+            missed = missed or got < RECALL
+        else:
+            checks.append(Check(name, "recorded", f"{got:.4f}{note}"))
+        name = f"recall without pairs at f={share:g}"
+        got = without.get(share)
+        checks.append(_missing(name) if got is None else Check(name, "recorded", f"{got:.4f}"))
+    if missed:
+        then.append(LEXICAL_MISS)
+    return checks, then
+
+
+def _labelled(
+    found: Mapping[str, Any] | None, where: str, *, capped: bool
+) -> tuple[list[Check], bool]:
+    """A labelled arm's fused result with pairs against the exact leg's, judged on the
+    paired interval's lower bound, and the one without pairs, recorded; and whether the
+    check pairs were adopted on missed. An arm that measured no question fails, and so do,
+    as not measured, one where more than `LEXICAL_FAILED_MAX` of the questions failed and
+    one that measures the cap (`capped`) where it bound on no question: it measured nothing
+    of what it is for."""
+    name = f"fused with pairs against the exact lexical leg{where}"
+    if not found:
+        return [_missing(f"the labelled arm{where}")], False
+    failed = found.get("failed", 0)
+    if not found.get("questions"):
+        return [Check(name, "fail", f"no question measured, {failed} failed")], False
+    asked = found["questions"] + failed
+    if failed > LEXICAL_FAILED_MAX * asked:
+        return [Check(name, "fail", f"not measured: {failed} of {asked} questions failed")], False
+    if capped and not found.get("capped"):
+        detail = f"not measured: the cap bound on none of {found['questions']} questions"
+        return [Check(name, "fail", detail)], False
+    against = found["against_exact"]
+    ok = against["pairs"]["lower"] >= -LEXICAL_LABELLED_MARGIN
+    without = f"fused without pairs against the exact lexical leg{where}"
+    checks = [
+        _check(name, ok, _paired(against["pairs"], found, capped=capped)),
+        Check(without, "recorded", _paired(against["without_pairs"], found, capped=capped)),
+    ]
+    return checks, not ok
+
+
+def _paired(d: Mapping[str, float], found: Mapping[str, Any], *, capped: bool) -> str:
+    failed = f", {found['failed']} failed" if found.get("failed") else ""
+    bound = f", the cap bound on {found['capped']}" if capped else ""
+    return (
+        f"{d['mean']:+.4f} [{d['lower']:+.4f}, {d['upper']:+.4f}] nDCG@10 "
+        f"over {found['questions']} questions{failed}{bound}"
     )
 
 
-def _lexical_cost(section: Mapping[str, Any], model: Model) -> list[Check]:
+def _lexical_cost(section: Mapping[str, Any], model: Model) -> tuple[list[Check], bool]:
+    """The lexical cost checks, each figure the leg did not write failing as not measured,
+    and whether a measured one missed."""
     if model.lexical_cpu_ms is None or model.lexical_rows is None:
-        return [Check("lexical cost", "fail", "the model gives no lexical cost line")]
+        return [Check("lexical cost", "fail", "the model gives no lexical cost line")], False
     base, per_range = model.lexical_cpu_ms
     r_lex, granule = model.lexical_rows
-    out = []
+    arms = {"pairs": ", with pairs", "without_pairs": ", without pairs"}
+    cpu = []
     for s in section.get("cpu") or []:
         line = base + per_range * s["ranges"]
         ok = abs(s["cpu_ms"] - line) <= LEXICAL_CPU_BAND * line
-        out.append(
-            _check(f"CPU at {s['ranges']} ranges", ok, f"{s['cpu_ms']:.1f} ms against {line:.1f}")
-        )
+        name = f"CPU at {s['ranges']:,.0f} ranges{arms.get(s.get('arm'), '')}"
+        cpu.append(_check(name, ok, f"{s['cpu_ms']:.1f} ms against {line:.1f}"))
+    rows = []
     for s in section.get("rows_a_term") or []:
         bound = 2 * r_lex + granule * s["parts"]
-        out.append(
-            _check(
-                f"rows a term at {s['parts']} parts",
-                s["rows"] <= bound,
-                f"{s['rows']} against {bound:.0f}",
-            )
-        )
-    return out or [_missing("lexical cost")]
+        name = f"rows a term at {s['parts']} parts"
+        rows.append(_check(name, s["rows"] <= bound, f"{s['rows']} against {bound:.0f}"))
+    missed = any(c.verdict == "fail" for c in cpu + rows)
+    return (cpu or [_missing("lexical CPU")]) + (rows or [_missing("rows a term")]), missed
 
 
 # --- the rest of rung L -------------------------------------------------------------------
@@ -1083,7 +1196,7 @@ def clickhouse_only(results: Results, model: Model) -> GateResult:
 # test_a_delegated_read_labels_an_item_as_its_person_reads_it runs and is not listed.
 LEAKAGE_LEFT_OUT: dict[str, str] = dict.fromkeys(
     (
-        "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
+        "test_a_held_shadow_document_is_counted_for_no_signed_in_caller",
         "test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary",
         "test_finding_link_lapsed_removal_answers_as_missing",
         "test_finding_confirm_hidden_record_answers_as_missing",
@@ -1398,9 +1511,10 @@ def _scaling(section: Mapping[str, Any], then: list[str]) -> list[Check]:
 
 def hosted_answers(results: Results, model: Model) -> GateResult:
     """At H1: each harness corpus inside a distractor namespace of about 10^8 chunks with
-    access groups at f = 0.3, agents completing tasks on the shard search path, each within
-    its harness's noise, and the chosen self-hosted model against today's provider search
-    on the same harnesses."""
+    access groups at f = 0.3, with how far its distractors reached each query recorded
+    beside it (`REACH_COUNTS`), agents completing tasks on the shard search path, each
+    within its harness's noise, and the chosen self-hosted model against today's provider
+    search on the same harnesses."""
     section = results.get("answers") or {}
     checks: list[Check] = []
     then: list[str] = []
@@ -1409,17 +1523,19 @@ def hosted_answers(results: Results, model: Model) -> GateResult:
             ANSWER_DISTRACTOR,
             "the cutover does not merge; swap stages back to find the one that fails",
         ),
-        ("the self-hosted model", "the self-hosted model is not the default"),
+        (ANSWER_SELF_HOSTED, "the self-hosted model is not the default"),
     ):
         sets = section.get(way)
         if not sets:
             checks.append(_missing(way))
             continue
         found = _answer_sets(way, sets)
+        if way == ANSWER_DISTRACTOR:
+            found += [_reach(way, name, r.get("reach")) for name, r in sorted(sets.items())]
         checks += found
         if any(c.verdict == "fail" for c in found):
             then.append(fail)
-    agents = section.get("agents")
+    agents = section.get(ANSWER_AGENTS)
     if agents is None:
         checks.append(_missing("agents' tasks"))
     else:
@@ -1428,6 +1544,22 @@ def hosted_answers(results: Results, model: Model) -> GateResult:
         if not ok:
             then.append("the cutover does not merge; swap stages back to find the one that fails")
     return outcome("answers", checks, then)
+
+
+def _reach(way: str, name: str, reach: Mapping[str, Any] | None) -> Check:
+    """A distractor set's reach, recorded: a distractor far from every query passes the
+    paired check without being tested, so its means stand beside the set's row."""
+    check = f"{way}: {name}, the distractors' reach"
+    means = (reach or {}).get("means") or {}
+    if any(means.get(k) is None for k in REACH_COUNTS):
+        return _missing(check)
+    c10, c100, r10, r100, relevant = (float(means[k]) for k in REACH_COUNTS)
+    return Check(
+        check,
+        "recorded",
+        f"corpus documents {c10:.1f} in the top 10 and {c100:.1f} in the top 100; relevant "
+        f"documents {r10:.1f} in the top 10 and {r100:.1f} in the top 100 of {relevant:.1f}",
+    )
 
 
 def _answer_sets(way: str, sets: Mapping[str, Mapping[str, Any]]) -> list[Check]:
@@ -1527,11 +1659,13 @@ def permissions(results: Results, model: Model) -> GateResult:
 
 def erasure_passes(results: Results, model: Model) -> GateResult:
     """The masking and compaction passes on a namespace of the rung: new part versions a
-    (shard, table)-hour within the model's budget; the masking pass's CPU within
-    `MASKING_BAND` of the model's line; a delete on compact parts written as a patch part
-    that reads apply and a merge folds in, no part rewritten; no compacted row left to a
-    read that applies no patch parts; the cache-key drop accepted and no replica caching a
-    key of a replaced part; merge rates within `MERGE_RATE_BAND` of the local ones."""
+    (shard, table)-hour within the model's budget; the hourly masking run's CPU, without the
+    posting tables, and the daily posting step's, its deletes on them, each within
+    `MASKING_BAND` of its own line, with each one's wall time recorded; a delete on compact
+    parts written as a patch part that reads apply and a merge folds in, no part rewritten;
+    no compacted row left to a read that applies no patch parts; the cache-key drop accepted
+    and no replica caching a key of a replaced part; merge rates within `MERGE_RATE_BAND` of
+    the local ones."""
     section = results.get("erasure_passes")
     if not section:
         return outcome("erasure_passes", [_missing("the masking and compaction passes")])
@@ -1547,6 +1681,24 @@ def erasure_passes(results: Results, model: Model) -> GateResult:
             section.get("masking_cpu_s"), model.masking_cpu_s, MASKING_BAND, "masking CPU", " s"
         )
     )
+    checks.append(
+        _within(
+            section.get("daily_mask_cpu_s"),
+            model.daily_mask_cpu_s,
+            MASKING_BAND,
+            "daily posting step CPU",
+            " s",
+        )
+    )
+    checks += [
+        _missing(name)
+        if section.get(key) is None
+        else Check(name, "recorded", f"{section[key]:,.1f} s")
+        for key, name in (
+            ("masking_s", "masking wall time"),
+            ("daily_mask_s", "daily posting step wall time"),
+        )
+    ]
     patch = section.get("patch_parts") or {}
     checks.append(
         _check(
@@ -1962,7 +2114,13 @@ POOLED_FIGURES = (
     "recount_vcpu",
     "recount_thread_postings_per_s",
 )
-POOLED_SETUP = ("chunks", "largest_namespace_postings", "recount_vcpu", *POOLED_RUN)
+POOLED_SETUP = (
+    "chunks",
+    "largest_namespace_postings",
+    "recount_vcpu",
+    "pg_pool_max_size",
+    *POOLED_RUN,
+)
 
 
 def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
@@ -2017,9 +2175,11 @@ def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
 
 def _pooled_run(pooled: Mapping[str, Any]) -> Check:
     """The pooled shard's chunks at least a full shard's, none of its namespaces over
-    `POOLED_NAMESPACE_POSTINGS` word postings, its recount on `RECOVERY_VCPU` or more, and
-    its namespaces and recount settings `POOLED_RUN`'s: run another way, the layout or the
-    compute would decide its serving check."""
+    `POOLED_NAMESPACE_POSTINGS` word postings, its recount on `RECOVERY_VCPU` or more, its
+    namespaces and recount settings `POOLED_RUN`'s, and the restoring process's Postgres
+    pool at least `concurrency`, since the restore brings back no more namespaces at once
+    than the pool holds: run another way, the layout or the compute would decide its serving
+    check."""
     name = "a pooled shard restored as the runbook says"
     if any(not pooled.get(k) for k in POOLED_SETUP):
         return _missing(name)
@@ -2028,13 +2188,14 @@ def _pooled_run(pooled: Mapping[str, Any]) -> Check:
         f"{pooled['chunks']:,.0f} chunks in {namespaces:,.0f} "
         f"namespace{'' if namespaces == 1 else 's'} of at most "
         f"{pooled['largest_namespace_postings']:,.0f} word postings, ranges of "
-        f"{pooled['range_postings']:,.0f} postings, {pooled['concurrency']:,.0f} at once, on "
-        f"{pooled['recount_vcpu']:g} vCPU"
+        f"{pooled['range_postings']:,.0f} postings, {pooled['concurrency']:,.0f} at once, a "
+        f"Postgres pool of {pooled['pg_pool_max_size']:,.0f}, on {pooled['recount_vcpu']:g} vCPU"
     )
     ok = (
         pooled["chunks"] >= FULL_SHARD_ROWS
         and pooled["largest_namespace_postings"] <= POOLED_NAMESPACE_POSTINGS
         and pooled["recount_vcpu"] >= RECOVERY_VCPU
+        and pooled["pg_pool_max_size"] >= pooled["concurrency"]
         and all(pooled[k] == v for k, v in POOLED_RUN.items())
     )
     if ok:

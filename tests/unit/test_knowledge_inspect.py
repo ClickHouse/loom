@@ -2256,8 +2256,14 @@ async def test_a_failed_read_of_the_stored_names_stops_the_label_scope_read_besi
         await started.wait()
         raise BackendUnavailableError("down")
 
+    async def no_postings(self: Any, model: str) -> tuple[None, None]:
+        return None, None
+
     monkeypatch.setattr(label_scope, "_loader", hang)
     monkeypatch.setattr(store, "stored_names", down)
+    # The postings section reads the scope alone, before the listed documents: it would
+    # hang there, ahead of the read this case is about.
+    monkeypatch.setattr(ki._Inspect, "postings", no_postings)
     report = ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md") if one else _inp())
     with pytest.raises(BackendUnavailableError):
         await asyncio.wait_for(report, 10)
@@ -2832,7 +2838,7 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
     stubs.checks = DocumentChecks(
         findings=[_document_finding("document_link_broken")], rules_run=["document_link_broken"]
     )
-    key = ("docs/b.md", 7)
+    key = ("docs/b.md", "docs", 7)
     cursor = check_rules.encode_cursor("document_link_broken", 1, key)
     out = await ki.handle_knowledge_inspect(
         _inp(

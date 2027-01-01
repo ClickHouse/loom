@@ -32,18 +32,30 @@ async def record_served(
     ns_keys: dict[str, list[str]],
     *,
     agent: str,
-    scope: ReadFilters = WHOLE_NAMESPACE,
+    scope: ReadFilters,
     label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """One served row per (namespace, memory_key) that resolves to a live row inside
     `scope` and, when given, inside `label`, the reader's label condition
-    (`newest_key_ids`); a tombstoned or unknown key is skipped. Returns the rows
-    written."""
+    (`newest_key_ids`); a tombstoned or unknown key is skipped. The pick takes no bound
+    of the read beyond them: a served row counts a read of the key by any agent, user,
+    session and run the reader's scope holds. Returns the rows written."""
     from server.core.repo_base import _default_client
 
     ch = ch or _default_client()
-    rows = await newest_key_ids(org, ns_keys, scope=scope, label=label, ch=ch)
+    rows = await newest_key_ids(
+        org,
+        ns_keys,
+        scope=scope,
+        agent=None,
+        user_id=None,
+        session_id=None,
+        session_ids=(),
+        run_id=None,
+        label=label,
+        ch=ch,
+    )
     if not rows:
         return 0
     now = naive_utc_now().replace(microsecond=0)

@@ -9,7 +9,9 @@ from pydantic import BaseModel, Field
 UNREAD_DESCRIPTION = (
     "What the source's last complete full listing saw and did not read, by reason, for a "
     "namespace admin; null for anyone else, before a listing was recorded, or when it could "
-    "not be read (`unread_failed` in `degraded`)."
+    "not be read (`unread_failed` in `degraded`). Of a source assigned with namespace "
+    "access, where your labels may hide a document of the namespace, or could not be read, "
+    "the listing alone, with no count or item and every reason in `uncounted`."
 )
 
 
@@ -75,7 +77,8 @@ class KnowledgeSourceUnread(BaseModel):
         "turn that ended the listing kept out.",
     )
     uncounted: list[str] = Field(
-        default_factory=list, description="The reasons whose count could not be read."
+        default_factory=list,
+        description="The reasons whose count could not be read, or is withheld from you.",
     )
     truncated: bool = Field(
         default=False,

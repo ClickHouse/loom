@@ -692,7 +692,9 @@ def test_the_journal_files() -> None:
         "556_document_label_heads.sql",
         "557_document_label_heads_copy.sql",
         "558_change_request_labels.sql",
-        "559_memory_applies_when.sql",
+        "559_memory_code_link_identity_keys.sql",
+        "560_sql_history_anonymized_keys.sql",
+        "561_memory_applies_when.sql",
     ]
 
 

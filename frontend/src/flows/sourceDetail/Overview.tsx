@@ -47,6 +47,7 @@ import {
   UNSHARE_BOUND_LABEL,
   unshareLine,
   type KnowledgeSourceDetail,
+  syncCountsWithheld,
 } from "../../lib/knowledgeSources";
 import { TIER_LABEL, tierLine } from "../../lib/environmentTiers";
 import { fmtInt } from "../../lib/format";
@@ -317,7 +318,10 @@ export function Overview({
               {" · "}
             </>
           )}
-          {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
+          {!hidden &&
+            syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld, {
+              countsWithheld: syncCountsWithheld(detail),
+            }).text}
           {limit && <div>{limit}</div>}
           {syncNow && (
             <div className="mt-1">

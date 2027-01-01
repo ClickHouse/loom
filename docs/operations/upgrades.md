@@ -121,6 +121,15 @@ The journal, numbering, runner directives and the rules for writing a migration 
   existing rows and tombstones. It cannot recover a copy already lost in a merge.
   Restart any evidence export that spans the upgrade. The server refuses an incompatible
   chunk cursor with `CURSOR_INVALID` and the CLI stops if a server resets a page.
+- **Code links of restored copies.** Migration 559 adds the writer of the memory row to
+  the sort keys of `memory_code_links` and `memory_event_refs`, so a copy restored into
+  its namespace under another agent keeps links and PR and issue refs of its own. On an
+  installation with rows, run the table rebuild above for each populated table before
+  the deploy; the previous release serves throughout
+  ([rolling upgrades](../architecture/rolling-upgrades.md)). Verify the rows and drop
+  each rollback copy with the same tool and `--drop-pre-rebuild --yes` before an erasure
+  runs: erasure cannot reach those copies. A link or a ref a merge dropped before the
+  rebuild comes back at its row's next write.
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
   `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
   five times, about 35 s in all. Every schema change a file makes to an existing table
@@ -1121,9 +1130,11 @@ from it before the decision itself: the rows of any writer at a key declared
 `derived_from` the decision since it was mined, written since then, the promoted row at
 the key included ([terms causes](../architecture/decision-lineage.md#terms-causes)). Each
 leaves every read first, is then purged with every version and copy, and cannot be
-restored. Each writes a `decision.cascade` audit subject with reason
-`derived_from:rolling_expired` and counts as `derived_deleted` in
-`loom.decision.cascade`. Every other removal cause purges the extractor's decisions only,
+restored. The purged served rows write `decision.cascade` audit subjects with reason
+`derived_from:rolling_expired` and count as `derived_deleted` in `loom.decision.cascade`:
+one for a memory whose rows under the namespace's name and its derived shadow go on one
+pass, and one each for a promoted row and the row it was promoted from. Every other
+removal cause purges the extractor's decisions only,
 as before.
 
 No migration runs and no setting gates the step: a replica of the release runs it from

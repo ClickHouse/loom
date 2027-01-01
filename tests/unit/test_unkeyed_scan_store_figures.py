@@ -405,6 +405,7 @@ READERS: dict[str, Read] = {
         query_vec=VECTOR,
         embedding_model="m",
         entity_filter=["employer"],
+        run_id=None,
     ),
     "date difference operand": lambda ch: derived._resolve_operand_event_date(
         ch,
@@ -418,7 +419,15 @@ READERS: dict[str, Read] = {
         embedding_model="m",
     ),
     "derived aggregate": lambda ch: derived.fetch_derived_aggregate(
-        ch, org=ORG, namespace=NS, predicate="spent", session_id=None, session_ids=[]
+        ch,
+        org=ORG,
+        namespace=NS,
+        predicate="spent",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        agent="*",
+        user_id=None,
     ),
     "recent graph seeds": lambda ch: recent_seeds.recent_seed_entities(
         org=ORG, namespace=NS, ch=ch
@@ -829,7 +838,7 @@ async def test_the_overlay_gap_read_holds_its_figures_where_labels_may_be(
     async def listing() -> None:
         return None
 
-    async def gap(org: str, namespaces: Any, cap: int, listing: Any) -> pg_memory.Gap:
+    async def gap(org: str, namespaces: Any, cap: int, listing: Any, read: Any) -> pg_memory.Gap:
         gaps.append(list(namespaces))
         return pg_memory.Gap(rows={}, over={}, parked=[])
 

@@ -31,6 +31,7 @@ from server.memory.domain.search_sql import (
     names_key_sql,
     names_sql,
     read_bounds,
+    user_session_bounds,
 )
 from server.memory.domain.search_types import (
     RowKey,
@@ -363,16 +364,27 @@ def _neighbour_parent_keys(q: SearchQuery, params: dict[str, Any], windows: str)
                          AND {windows})"""
 
 
-# The digest side, keyed by every session the statement reads (`all_sess`).
-_CHUNK_SESSION_DATE_JOIN = """
+def _chunk_session_date_join(q: SearchQuery, params: dict[str, Any]) -> str:
+    """The digest side, keyed by every session the statement reads (`all_sess`): the
+    newest date of each session's live digests inside the read's agent and user bounds
+    (`_parent_agent`, `user_session_bounds`), so a digest another agent or user wrote for
+    a session of the same name dates no chunk of a read bounded to one. A session's own
+    digest can be such a row: a capture stores it under the request's user, and the
+    chunks it or an import keeps for a person under that person. Where the two differ, a
+    read bounded to the chunks' user is served no digest of the session, and the chunks
+    take their parent's date. The sessions are the join's key already, and a digest dates
+    its session under any run, so the join takes no session or run term."""
+    reach = [*_parent_agent(q, params), *user_session_bounds(q.user_id, None, [], params, "")]
+    reached = "".join(f"\n              AND {term}" for term in reach)
+    return f"""
         LEFT JOIN (
             SELECT session_id AS ss_session_id, max(valid_at) AS session_date
             FROM loom.session_summaries FINAL
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
+            WHERE org = {{org:String}}
+              AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL
               AND valid_at IS NOT NULL
-              AND session_id IN {all_sess:Array(String)}
+              AND session_id IN {{all_sess:Array(String)}}{reached}
             GROUP BY session_id
         ) AS ss ON ss.ss_session_id = c.session_id"""
 
@@ -405,7 +417,8 @@ def _chunk_date_sql(
     ''. The clauses use the `org` / `ns` query parameters every chunk query
     already binds, and bind the namespace condition of the parents' read in `params`.
     Both sides are keyed: the parent side by `keys` (`_parent_date_join`), the digest
-    side by the sessions in `all_sess`, which the caller binds.
+    side by the sessions in `all_sess`, which the caller binds, inside the read's agent
+    and user bounds (`_chunk_session_date_join`).
 
     Under Postgres the parent's dates, classes and attestation come from its key's heads
     (`_ParentHeads.fill`), so the statement joins no parent side (`keys` goes unused) and
@@ -418,7 +431,7 @@ def _chunk_date_sql(
             return "'' AS session_date", ""
         return (
             "toString(coalesce(ss.session_date, toDateTime(0))) AS session_date",
-            _CHUNK_SESSION_DATE_JOIN,
+            _chunk_session_date_join(q, params),
         )
     pd_join = _parent_date_join(q, params, keys)
     if source == "parent":
@@ -435,7 +448,7 @@ def _chunk_date_sql(
         " AS valid_at,\n"
         f"            {_PARENT_SIDE}"
     )
-    return select, _CHUNK_SESSION_DATE_JOIN + pd_join
+    return select, _chunk_session_date_join(q, params) + pd_join
 
 
 def _chunk_query_tokens(s: str) -> set[str]:

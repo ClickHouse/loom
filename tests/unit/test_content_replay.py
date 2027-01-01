@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.erasure.domain.scopes import ERASED
+from server.erasure.store.census import CONTENT_MOVED
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_replay as replay
 from server.knowledge.domain.access_groups import GROUP_ZERO
@@ -249,6 +250,55 @@ def test_each_replayed_tables_key_is_its_sort_key() -> None:
 def test_every_table_a_batch_logs_is_replayed_or_named() -> None:
     logged = set(cb.INSERT_ORDER) - cb.NOT_LOGGED
     assert logged == set(replay.TABLES) | replay.NOT_REPLAYED
+
+
+def test_every_per_document_table_a_shard_holds_is_carried_and_replayed() -> None:
+    """Each cell table whose rows of a content document move to its shard is one a batch
+    carries, with the version columns the writer fills in, and replays by its key."""
+    assert set(cb.PER_DOCUMENT) == set(CONTENT_MOVED)
+    for table in cb.PER_DOCUMENT:
+        assert cb.CARRIED[table] == ("doc_key", "content_version"), table
+        assert table in replay.TABLES and table in cb.BEFORE_HEADS, table
+
+
+def test_a_per_document_tables_sealed_columns_hold_the_text_a_seal_gives() -> None:
+    """The writer seals each `*_enc` column of a per-document row into the text
+    `content_seal.seal` gives, so each such column of the schema is a String."""
+    text = (ROOT / "schemas/content_schema.sql").read_text()
+    for m in re.finditer(r"CREATE TABLE (\w+)\n\((.*?)\n\)\nENGINE", text, re.S):
+        if m[1] in cb.PER_DOCUMENT:
+            for column in re.findall(r"`(\w+)`", m[2]):
+                sealed = column.endswith(cb.SEALED_SUFFIX)
+                assert not sealed or re.search(rf"`{column}` String", m[2]), column
+
+
+def test_a_per_document_table_replaced_by_version_gets_every_logged_row() -> None:
+    """The table keeps each key's row of the highest `version`, whatever the order the rows
+    arrive in: a later batch's lower version goes in beside the higher one, which stays."""
+    table = replay.TABLES["document_parses"]
+    higher = {"org_id": 7, "ns_id": 9, "doc_key": DOC_A, "version": 5, "parser": "new"}
+    lower = {**higher, "version": 3, "parser": "old"}
+    batches = [
+        replay.Batch(1, {"document_parses": [higher]}),
+        replay.Batch(2, {table.name: [lower]}),
+    ]
+    rows = replay.candidates(table, batches)
+    assert rows == [higher, lower]
+    assert replay.missing(table, rows, set()) == [higher, lower]
+
+
+def test_a_mark_events_row_is_found_by_its_day() -> None:
+    table = replay.TABLES["document_mark_events"]
+    row = {
+        "org_id": 7,
+        "ns_id": 9,
+        "repo_id": "r",
+        "day": date(2026, 1, 2),
+        "doc_key": DOC_A,
+        "mark_id": uuid.UUID(int=1),
+    }
+    assert replay.present_key(table, row)[3] == b"2026-01-02".hex().upper()
+    assert replay.missing(table, [row], {replay.present_key(table, row)}) == []
 
 
 def test_a_merge_tree_row_is_inserted_only_when_its_key_is_missing() -> None:

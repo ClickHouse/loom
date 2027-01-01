@@ -68,9 +68,12 @@ _PLAIN: Final = (
     "reach_removed",
     "derived_from_run",
     "access_checked_at",
+    # The base64 text `content_seal.seal` gives, inserted again as text: an insert whose
+    # rows mix text and bytes in one column fails.
+    "enc",
 )
 _HEX: Final = ("doc_key", "access_group")
-_BASE64: Final = ("wrapped_key", "enc")
+_BASE64: Final = ("wrapped_key",)
 _HEAD_COLUMNS: Final = ", ".join(
     [
         *_PLAIN,

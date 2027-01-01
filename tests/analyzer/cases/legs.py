@@ -324,10 +324,22 @@ async def _named_key(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _key_match_precheck(ch: RecordingCH, c: dict[str, Any]) -> None:
-    from server.memory.app.search.sql import key_match_precheck_sql
+    """The keys-only pass before the key-match arm, over the rows the arm may reach: every
+    row of the namespace, or those of a named agent (with the shared rows), a user, a
+    session and a session set."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.sql import key_match_precheck_sql, key_match_precheck_where
 
+    bound: dict[str, Any] = (
+        {"agent": AGENT, "user_id": "alice", "session_id": "s1", "session_ids": ["s1", "s2"]}
+        if c["bounded"]
+        else {}
+    )
+    read = MemorySearchInput(org=ORG, namespace=NS, query="deploy window", **bound)
     params: dict[str, Any] = {"org": ORG, "stems": _KEY_PARAMS["stems"]}
-    await ch.query_all(key_match_precheck_sql(label_scope.key_sql(label_for([NS]), params)), params)
+    names = label_scope.key_sql(label_for([NS]), params)
+    reach = key_match_precheck_where(read, params)
+    await ch.query_all(key_match_precheck_sql(names, reach), params)
 
 
 async def _replaced_facts(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -399,6 +411,9 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         probation=c["triples"],  # as memory.ask's searches read it
         session_id=None,
         session_ids=[],
+        run_id="run-1" if c["accessible"] else None,
+        agent="*",
+        user_id=None,
     )
 
 
@@ -456,6 +471,7 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         embedding_model=MODEL,
         entity_filter=["nate"],
         tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
+        run_id="run-1" if c["user_id"] else None,
         **sessions,
     )
     await fetch_temporal_diff(
@@ -614,7 +630,20 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         if narrowed
         else (None,)
     )
-    for served, tag_filter in itertools.product((("active", "conflicted"), None), tag_filters):
+    # About a world time the set also answers before 1970, which no stored start is at or
+    # before, and past the end of a DateTime column, which every stored start is at or
+    # before, as a list's statements do.
+    worlds = (
+        (
+            datetime(2023, 11, 1, tzinfo=UTC),
+            datetime(1960, 1, 1, tzinfo=UTC),
+            datetime(2200, 1, 1, tzinfo=UTC),
+        )
+        if narrowed
+        else (datetime(2023, 11, 1, tzinfo=UTC),)
+    )
+    asked = [(("active", "conflicted"), None), *((None, world) for world in worlds)]
+    for (served, world), tag_filter in itertools.product(asked, tag_filters):
         search = past_time_search.SearchSet(
             query=past_time.ScopeQuery(
                 org=ORG,
@@ -634,6 +663,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         as_of = past_time_search.as_of_set(
             search,
             record_ns,
+            world=world,
             scope=scope,
             label=label_for([NS]),
             since_s=1_700_000_000,
@@ -941,15 +971,40 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _credit_pick(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The row a usage credit lands on: the newest live row of a key, for a request with
+    no caller and under a caller's label condition, inside a read scope and the agent,
+    user, session, session set and run a read was bounded to."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.memory.store import usage
+
+    scope = ReadFilters("own_session", "alice", "s1") if c["bounded"] else WHOLE_NAMESPACE
+    bounds: dict[str, Any] = (
+        {
+            "agent": AGENT,
+            "user_id": "alice",
+            "session_id": "s1",
+            "session_ids": ["s1", "s2"],
+            "run_id": "r1",
+        }
+        if c["bounded"]
+        else {"agent": None, "user_id": None, "session_id": None, "session_ids": [], "run_id": None}
+    )
+    for label in (None, _REMOVED_OUT):
+        await usage.newest_key_ids(ORG, {NS: ["k1"]}, scope=scope, label=label, ch=ch, **bounds)
+
+
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
 
     user = "alice" if c["user_id"] else None
     vec = VEC if c["vector"] else None
-    # The session and the session set a read is bounded to, as memory.ask hands them on.
+    # The session, the session set and the run a read is bounded to, as memory.ask hands
+    # them on.
     bound: dict[str, Any] = {
         "session_id": "s1" if c["session"] else None,
         "session_ids": ["s1", "s2"] if c["session"] else [],
+        "run_id": "run-1" if c["session"] else None,
     }
     await M.find_by_content_terms(
         org=ORG,
@@ -1002,6 +1057,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_embedding=vec,
         scope=c["scope"],
         agent=AGENT,
+        user_id=user,
         case_insensitive=c["vector"],
         markers=["fixed"] if c["vector"] else None,
         order="cosine" if c["vector"] else "recent",
@@ -1016,6 +1072,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_embedding=vec,
         scope=c["scope"],
         agent=AGENT,
+        user_id=user,
         ch=ch,
         **bound,
     )
@@ -1941,7 +1998,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await event_refs.code_namespaces_of(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     repos = ["code-a", "repo:0123456789"]
     await event_refs.has_cued_refs(ORG, NS, repos, scope=WHOLE_NAMESPACE, ch=ch)
-    memory = (NS, AGENT, "u1", "s1", "k", _REF_MID)
+    memory = code_links.StoredAt(NS, AGENT, "u1", "s1", "k", _REF_MID)
     await code_links.heads_by_identity(ORG, [memory], scope=WHOLE_NAMESPACE, ch=ch)
     # the links of a hit's memory, by the ids served at its identity, and the heads behind
     # its code state, read by the identity
@@ -2154,7 +2211,7 @@ def cases() -> list[Case]:
                 "decision": _DECISION_KINDS,
             },
         ),
-        Case("key_match_precheck", HS, _key_match_precheck),
+        Case("key_match_precheck", HS, _key_match_precheck, {"bounded": (False, True)}),
         Case(
             "replaced_facts",
             HS,
@@ -2256,6 +2313,7 @@ def cases() -> list[Case]:
             {"narrowed": (False, True)},
             rows=_LADDER_ROWS,
         ),
+        Case("memory_repo.credit_pick", MR, _credit_pick, {"bounded": (False, True)}),
         Case(
             "memory_repo.finders",
             MR,

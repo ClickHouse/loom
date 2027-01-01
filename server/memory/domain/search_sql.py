@@ -226,17 +226,25 @@ def user_session_bounds(
     return bounds
 
 
+def run_bound(run_id: str | None, params: dict[str, Any], alias: str = "e") -> list[str]:
+    """The run condition of a read over a table of memory rows that stores the run a row
+    was written under (`alias.` on the column; "" for none), its value bound in `params`
+    as `run_id`. None names every run. The run is no column of a row's identity, and
+    versions of one row can store different runs: the term tests the version a statement
+    reads, and is not among the terms the fact leg's head set takes (`identity_tests`)."""
+    if run_id is None:
+        return []
+    col = f"{alias}." if alias else ""
+    params["run_id"] = run_id
+    return [f"{col}run_id = {{run_id:String}}"]
+
+
 def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
     """The read's user, session and run bounds over a table of memory rows (`alias.` on
     each column; "" for none), binding `user_id`, `session_id`, `session_ids` and
     `run_id`. The fact leg and the chunk leg, its chunks and the parent rows that decide
     them, bound a read with these, so a row outside the read decides nothing."""
-    bounds = identity_bounds(q, params, alias)
-    if q.run_id is not None:
-        col = f"{alias}." if alias else ""
-        bounds.append(f"{col}run_id = {{run_id:String}}")
-        params["run_id"] = q.run_id
-    return bounds
+    return identity_bounds(q, params, alias) + run_bound(q.run_id, params, alias)
 
 
 # The fact leg's tests of a row's agent and vector model, columns of its identity

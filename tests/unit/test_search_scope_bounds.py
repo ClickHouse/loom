@@ -916,7 +916,7 @@ async def test_the_derived_probes_scan_on_the_requests_slot() -> None:
     }
     with tenant_slots.hold("o"):
         await derived.fetch_current_state_observation(
-            _Ch(), **common, query_vec=[0.1], embedding_model="m", entity_filter=["x"]
+            _Ch(), **common, run_id=None, query_vec=[0.1], embedding_model="m", entity_filter=["x"]
         )
         await derived._resolve_operand_event_date(
             _Ch(), **common, operand_vec=[0.1], embedding_model="m"
@@ -934,7 +934,12 @@ async def test_the_derived_probes_scan_on_the_requests_slot() -> None:
     with tenant_slots.hold("o"):
         assert (
             await derived.fetch_current_state_observation(
-                _Ch(), **common, query_vec=[0.1], embedding_model="m", entity_filter=["x"]
+                _Ch(),
+                **common,
+                run_id=None,
+                query_vec=[0.1],
+                embedding_model="m",
+                entity_filter=["x"],
             )
             == []
         )
@@ -2164,7 +2169,7 @@ async def test_the_ops_handlers_refuse_and_http_answers_422(
 _HIDING = {
     "unheld": {"unheld": {"ns": ("ns#1",)}},
     "summary_unread": {"summary_unread": True},
-    "shadows_only": {"shadows_only": True},
+    "shadows_only": {"shadows_only": frozenset({"ns"})},
 }
 # Scopes that read every row of the namespace itself: the plain filter, and one that reads
 # a single label set of its shadow, whose rows the count does not take.

@@ -139,9 +139,9 @@ def test_a_metadata_that_holds_no_text_there_serves_neither(metadata: Any) -> No
     stored = metadata if isinstance(metadata, str) else json.dumps(metadata)
     keys = ("source_link", "source_modified_at", "source_name", "repo_path", "ingested_format")
     neither = dict.fromkeys(keys, "")
-    assert source_documents._metadata_fields(stored) == neither
-    assert source_documents._metadata_fields("[1, 2]") == neither
-    assert source_documents._metadata_fields(None) == neither
+    assert source_documents.metadata_fields(stored) == neither
+    assert source_documents.metadata_fields("[1, 2]") == neither
+    assert source_documents.metadata_fields(None) == neither
 
 
 def test_list_fields_accepts_the_two_names() -> None:
