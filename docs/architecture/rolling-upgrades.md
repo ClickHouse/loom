@@ -39190,11 +39190,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       that move's stamp until its purge is confirmed, copies the requests above it alone and
       then raises it, and copies nothing where it cannot read the stored stamp. A request at
       or below the stamp a check counts from stays deleted where a write in the other store
-      deleted it, a redaction included. A removal carries nothing back, and leaves the copy,
-      where the source's key holds a version a redaction stamped in or after the second of
-      the stamp its check counts from, or where that read fails: under ClickHouse alone a
-      carry out of the source may have brought a request to the copy that such a redaction
-      deleted at the source. A request a removal carried back to the source, which a
+      deleted it, a redaction included. A removal carries nothing back, and removes the copy
+      with every request on it, an ask filed on the copy since the stamp included, which is
+      lost, where the source's key holds a redacted version, at any time, or where that read
+      fails: under ClickHouse alone a carry out of the source may have brought a request to
+      the copy that such a redaction deleted at the source, and a version's redaction time
+      precedes its delete of the requests. A move's redaction of a kept row's history under
+      its source's shadow leaves the key's requests for its purge to carry. A move that
+      finds at its target a copy's rows and no head, as a removal left unconfirmed under
+      Postgres leaves them, removes that copy with the stored stamp before it stores its
+      own. A request a removal carried back to the source, which a
       redaction of the copy then deleted while the removal's fence stayed busy, comes back
       with the next move of the key. N keeps the stamp in `loom.control_state` (key
       `decision_move_stamp:<org>/<memory id>`, holding the source's name, the stamp and each
