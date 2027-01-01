@@ -177,9 +177,11 @@ _BY_IDS: Final = tuple(
     )
 )
 # The change requests of the ids written since a move's stamp, which its purge found the
-# other store lacks.
+# other store lacks, but a `closed` decision: one store's verdict on a change against its
+# own head, which the other store reaches from its own (`change_requests.not_held_in`).
 _ASKS_SINCE: Final = _Copy(
-    "loom.memory_change_requests", f"{_OF_IDS} AND version > {{since:UInt64}}"
+    "loom.memory_change_requests",
+    f"{_OF_IDS} AND version > {{since:UInt64}} AND state != 'closed'",
 )
 # Review records, a plain MergeTree: only those the target holds no copy of.
 _REVIEWS: Final = _Copy(
@@ -453,11 +455,11 @@ async def copy_change_requests(
     since: int,
     ch: _CHClient | None = None,
 ) -> bool:
-    """The change requests of `memory_ids` at a version newer than `since` again in
-    `to_namespace` at `to_key`, as `copy_rows` copies them: what a decision move carries
-    once its purge found the other store lacks one written since the move's stamp
-    (`decision_purge.AsksLeft`). Whether the insert wrote at least the rows its count read,
-    True with none to copy."""
+    """The change requests of `memory_ids` at a version newer than `since`, but a `closed`
+    decision, again in `to_namespace` at `to_key`, as `copy_rows` copies them: what a
+    decision move carries once its purge found the other store lacks one written since the
+    move's stamp (`decision_purge.AsksLeft`). Whether the insert wrote at least the rows
+    its count read, True with none to copy."""
     params = {
         "org": org,
         "ns": from_namespace,

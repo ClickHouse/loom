@@ -495,11 +495,17 @@ async def test_an_ask_reads_its_memory_again_once_its_write_holds_its_place(
     committed, holding no pooled connection, and under ClickHouse alone inside the fence
     over its stripe. A decision move's purge deletes the head there, under Postgres before
     it waits for the sends whose row committed, and under ClickHouse alone inside the fence
-    that takes every stripe. Fails when the read runs anywhere else, or when an ask whose
-    head it finds gone lands in the store the decision left, where nobody would see it: it
-    answers 404, sends nothing and, under Postgres, discards its row."""
+    that takes every stripe. Fails when the read runs anywhere else, when the row is
+    versioned before it (`change_requests.put` draws the version, so no caller can send one
+    drawn before its write held its place), or when an ask whose head it finds gone lands
+    in the store the decision left, where nobody would see it: it answers 404, sends
+    nothing and, under Postgres, discards its row."""
     memory_id = "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a10"
     heads: dict[str, list[Any]] = {memory_id: [object()]}
+
+    def drawn() -> int:
+        world.log.append("version")
+        return 7
 
     async def settling(org: str, namespace: str, ids: list[str], *, strong: bool) -> dict:
         world.log.append("head")
@@ -518,6 +524,7 @@ async def test_an_ask_reads_its_memory_again_once_its_write_holds_its_place(
         await change_request_app._head_stands("o", "ns", memory_id)
 
     monkeypatch.setattr(reads, "settling_heads_by_ids", settling)
+    monkeypatch.setattr(change_requests, "next_version", drawn)
     if authority == "clickhouse":
         monkeypatch.setattr(settings, "storage_authority", "clickhouse")
         monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
@@ -534,11 +541,16 @@ async def test_an_ask_reads_its_memory_again_once_its_write_holds_its_place(
         now=datetime(2026, 12, 3, 9, 30),
         label=LabelSet((), (), "bot", "agent"),
     )
+    assert "version" not in ask
     await change_requests.put([ask], ch=_CH(world), admit=admit)
     if authority == "postgres":
-        assert world.log == ["open", "head", "BEGIN", "lock", "check", "insert", "close", "COMMIT"]
+        assert world.log == [
+            *("open", "head", "version", "BEGIN", "lock", "check"),
+            *("insert", "close", "COMMIT"),
+        ]
     else:
-        assert world.log == ["fence", "head", "insert", "release"]
+        assert world.log == ["fence", "head", "version", "insert", "release"]
+    assert world.landed == [{**ask, "version": 7}]
     heads.clear()
     world.log.clear()
     with pytest.raises(NotFoundError):

@@ -1003,3 +1003,58 @@ async def test_a_request_the_other_store_lacks_is_found_and_carried_with_its_lab
     )
     assert [(r["requester"], r["version"]) for r in held] == [("r1", 5), ("r2", 2), ("r3", 5)]
     assert {r["memory_key"] for r in held if r["requester"] in ("r1", "r3")} == {"decision:moved"}
+
+
+async def test_a_change_the_store_a_decision_leaves_closed_is_carried_open(moved: Moved) -> None:
+    """An ask filed at the source since the move's stamp, after the purge deleted the
+    source's head (under Postgres a carry that failed leaves the key so until the next
+    call), and a reader of the source's open changes that found no head there and closed
+    the change (`decision_row(..., "closed")`, at the ask's version and time) over a
+    person's earlier decision. Fails when the check (`change_requests.not_held_in`) counts
+    the `closed` row, which keeps the key from its purge once the ask is carried, or the
+    carry (`decision_moves._carry_asks`) copies it, or the person's decision it replaced,
+    to the store the decision moves to: there the change would read as decided at its last
+    ask, and the ask, told recorded, would never show. It is carried alone, and the change
+    waits there."""
+    ch = moved.ch
+    stamp = 3
+    decided = {
+        **_ask(MIRROR, domain.DECISION),
+        "state": "accepted",
+        "decided_by": "user:p1",
+        "decided_at": datetime(2026, 12, 1, 8, 0),
+        "version": 4,
+    }
+    asked = _ask(MIRROR, "r1", version=5)
+    mid = asked["memory_id"]
+    await ch.insert(domain.TABLE, [decided])
+    await ch.insert(domain.TABLE, [asked])
+    (group,) = await change_store.open_page(ORG, MIRROR)
+    assert (group.asked, group.last_version) == (1, 5)
+    closed = change_store.decision_row(ORG, MIRROR, group, "closed")
+    assert (closed["version"], closed["decided_at"]) == (5, asked["asked_at"])
+    await ch.insert(domain.TABLE, [closed])
+    assert await change_store.open_page(ORG, MIRROR) == []
+
+    async def lacking() -> set[str]:
+        return await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid], since=stamp)
+
+    assert await lacking() == {mid}
+    carried = await decision_moves._carry_asks(
+        ORG,
+        {OLD: {mid}},
+        from_store=MIRROR,
+        to_store=COLLECTION,
+        renamed={OLD: "decision:moved"},
+        since=stamp,
+    )
+    assert carried == {OLD}
+    assert await lacking() == set()
+    held = await ch.query_all(
+        "SELECT requester, state, version FROM loom.memory_change_requests"
+        " WHERE namespace = {ns:String}",
+        {"ns": COLLECTION},
+    )
+    assert held == [{"requester": "r1", "state": "open", "version": 5}]
+    (waiting,) = await change_store.open_page(ORG, COLLECTION, memory_id=mid)
+    assert (waiting.asked, waiting.last_version, waiting.memory_key) == (1, 5, "decision:moved")

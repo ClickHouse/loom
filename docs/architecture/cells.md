@@ -2997,10 +2997,11 @@ another org.
   step: the org's rows leave its pooled shards and its dedicated shards' databases are
   dropped, with their backups and caches, before its content directory rows go. Then the
   steps no `org` column reaches (instance transfers, the link target check worker's cursors,
-  the document bucket, the external backends), the org's usage meter totals, kept in the
-  record, and one delete a ClickHouse table naming every org due, up to 1,000, never while
-  the table's last one runs. A replicated `loom.namespaces` partitioned by org loses each
-  org's partition instead, one statement an org
+  the decision moves' stamps in `loom.control_state`, whose keys name the org, the document
+  bucket, the external backends), the org's usage meter totals, kept in the record, and one
+  delete a ClickHouse table naming every org due, up to 1,000, never while the table's last
+  one runs. A replicated `loom.namespaces` partitioned by org loses each org's partition
+  instead, one statement an org
   ([why](clickhouse.md#deletes-and-mutations)). The content writers' [batch
   logs](content-writers.md#the-batch-log) take theirs by the content ids the deletions
   recorded at the content key step. While a `loom authority migrate` pre-copy exists, each
@@ -3014,11 +3015,12 @@ another org.
   governance outbox, the directory row and the record are kept
   (`server/erasure/store/org_scope.py` classes every table).
 - **The count.** Once the insert bound has passed after the delete, the worker counts the
-  org's rows in every org-keyed table, the Postgres batch tables, the outbox and the bucket,
-  and in the pre-copy while one exists. Rows found send the org back to the erasure, and a
-  step that failed for the org, or a delete found still failing, runs again at the next
-  pass. A replica sync or count of the batch logs that does not end in most of a pass is such
-  a failure; one that other work left less time waits for the next pass and counts no round.
+  org's rows in every org-keyed table, the Postgres batch tables, the outbox, its
+  control-state keys and the bucket, and in the pre-copy while one exists. Rows found send
+  the org back to the erasure, and a step that failed for the org, or a delete found still
+  failing, runs again at the next pass. A replica sync or count of the batch logs that does
+  not end in most of a pass is such a failure; one that other work left less time waits for
+  the next pass and counts no round.
   After three such rounds the org stays, named in a log line and the
   `loom.org_delete.stuck` gauge, and `loom org erase --org <org>` runs it again, but leaves
   a deletion still in its stop wait to that wait. A delete still failing is found again by

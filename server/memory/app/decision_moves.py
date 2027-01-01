@@ -48,21 +48,24 @@ no review lease, written since the copy leaves the key `busy`. Nor do they delet
 request written since a stamp the move draws before its copy that the target lacks, such as
 an ask filed after the copy, which takes no lease either: the purge names its key
 (`decision_purge.AsksLeft`), and the move copies those requests with their asks' labels and
-purges again (`_carry_asks`). The stamp is drawn once no change request of the source below
-it can still land (`decision_purge.request_stamp`), so one written before it was there for
-the copy: the target lacks it only where a redaction there deleted it since, and it is not
-brought back. The move stores the stamp in the control state before its copy, until its
-purge is confirmed or its copy removed (`_keep_stamps`), so the purge that `_finish_gone`
-finishes once the source's head is gone carries with the same stamp; one that finds none
-stored checks every request and carries none, and a key whose request the target lacks
-stays `purging`. An ask or a person's decision reads the memory's head again and draws its
-version once its write holds its place (`change_requests.suggest`), which the purge's
-delete of the head comes before or waits for, so none lands in the source once the deletes
-ran. A decision's address names the store that holds it and its key, so the purge sends
-each link another decision holds to the decision's source address with its target address
-(`purge_keys`'s `moved_to` and `renamed`), whichever store that decision is in and whenever
-it moves. A confirmed move leaves a hash-only `decision.version` audit row (action
-`moved`). `MOVE_TABLES` says what becomes of each table the purge deletes from.
+purges again (`_carry_asks`). A `closed` decision, which a reader writes once the memory
+settled the change or is gone, is one store's verdict against its own head, so it is
+neither counted nor copied: the target reaches its own. The stamp is drawn once no change
+request of the source below it can still land (`decision_purge.request_stamp`), so one
+written before it was there for the copy: the target lacks it only where a redaction there
+deleted it since, and it is not brought back. The move stores the stamp in the control
+state before its copy, until its purge is confirmed or its copy removed (`_keep_stamps`),
+so the purge that `_finish_gone` finishes once the source's head is gone carries with the
+same stamp; one that finds none stored checks every request and carries none, and a key
+whose request the target lacks stays `purging`. An ask or a person's decision reads the
+memory's head again and draws its version once its write holds its place
+(`change_requests.suggest`), which the purge's delete of the head comes before or waits
+for, so none lands in the source once the deletes ran. A decision's address names the store
+that holds it and its key, so the purge sends each link another decision holds to the
+decision's source address with its target address (`purge_keys`'s `moved_to` and
+`renamed`), whichever store that decision is in and whenever it moves. A confirmed move
+leaves a hash-only `decision.version` audit row (action `moved`). `MOVE_TABLES` says what
+becomes of each table the purge deletes from.
 
 A move that stops after its copy began and before the source's deletes ran removes what it
 copied under the same leases (`_remove_held_strays`), a link to the copy naming the
@@ -120,6 +123,7 @@ from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
+    MOVE_STAMP_PREFIX,
     MOVED_CAUSE,
     SUPPORTING_STATES,
     LineageEdge,
@@ -315,8 +319,6 @@ MOVES_A_PURGE: Final = 32
 LEASE_WAIT_S: Final = 1.0
 # The pass a move's purge names on the source's edges.
 _PASS: Final = "decision.move"
-# The control state key of a decision's move stamp (`_keep_stamps`), by org and memory id.
-_STAMP_KEY: Final = "decision_move_stamp:{org}/{memory_id}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -972,7 +974,8 @@ async def _remove_strays(
             return _Strays()
         async with _leased(org, ids, until=until) as missed:
             held = {k: i for k, i in ids.items() if k not in missed}
-            stamps = await _stamps(org, held, from_store=from_store)
+            by_id = await _stamps(org, held.values(), from_store=from_store)
+            stamps = {k: by_id.get(i) for k, i in held.items()}
             left: set[str] = set()
             kept: set[str] = set()
             for since in sorted(set(stamps.values()), key=lambda s: -1 if s is None else s):
@@ -988,7 +991,8 @@ async def _remove_strays(
                 )
                 left |= part.left
                 kept |= part.kept
-            await _drop_stamps(org, [i for k, i in held.items() if k not in left])
+            removed = {i: by_id[i] for k, i in held.items() if k not in left and i in by_id}
+            await _drop_stamps(org, removed, from_store=from_store)
         return _Strays(left | missed.keys(), kept)
     except Exception as e:  # noqa: BLE001 — a copy left behind is removed by the next widening
         log.warning("decisions of %s: copies in %s not removed: %s", from_store, to_store, e)
@@ -1391,20 +1395,20 @@ async def _link(
 
 
 def _stamp_key(org: str, memory_id: str) -> str:
-    return _STAMP_KEY.format(org=org, memory_id=memory_id)
+    return f"{MOVE_STAMP_PREFIX}{org}/{memory_id}"
 
 
 async def _keep_stamps(
     org: str, memory_ids: Mapping[str, str], *, from_store: str, since: int
 ) -> list[str]:
     """Store the move's stamp `since` for each decision of `memory_ids` (key -> memory id)
-    in the control state before its copy, until its purge is confirmed or its copy removed,
-    for a later call that finishes either with it (`_finish_gone`, `_remove_strays`): under
-    Postgres the purge deletes the source's head before it checks the change requests, so
-    a carry that failed leaves a key whose next call finds no head there, and a removal
-    left unconfirmed leaves a copy a later widening removes, neither of which draws a stamp
-    of its own. The keys whose stamp is stored, in order; one whose stamp is not is not
-    copied."""
+    in the control state before its copy, until its purge is confirmed, its copy removed or
+    its key found gone (`_drop_stamps`), for a later call that finishes either with it
+    (`_finish_gone`, `_remove_strays`): under Postgres the purge deletes the source's head
+    before it checks the change requests, so a carry that failed leaves a key whose next
+    call finds no head there, and a removal left unconfirmed leaves a copy a later widening
+    removes, neither of which draws a stamp of its own. The keys whose stamp is stored, in
+    order; one whose stamp is not is not copied."""
     body = {"from": from_store, "since": since}
 
     async def decide(_: control_state.Versioned | None) -> control_state.Change[None]:
@@ -1424,45 +1428,49 @@ async def _keep_stamps(
     return [k for k, ok in zip(keys, kept, strict=True) if ok]
 
 
-async def _stamps(
-    org: str, memory_ids: Mapping[str, str], *, from_store: str
-) -> dict[str, int | None]:
-    """The stamp `_keep_stamps` stored for each decision of `memory_ids` (key -> memory id)
-    moved from `from_store`; None where none is, or it is unread, logged."""
+async def _stamps(org: str, memory_ids: Collection[str], *, from_store: str) -> dict[str, int]:
+    """The stamp `_keep_stamps` stored for each decision of `memory_ids` moved from
+    `from_store`, by memory id; one with none stored, or unread, logged, is left out."""
     state = control_state.control_state()
 
-    async def stamp(memory_key: str) -> int | None:
+    async def stamp(memory_id: str) -> int | None:
         try:
-            held = await state.read(_stamp_key(org, memory_ids[memory_key]))
+            held = await state.read(_stamp_key(org, memory_id))
         except Exception as e:  # noqa: BLE001 — a key with no stamp read carries no request
-            log.warning("decision %s/%s: move stamp not read: %s", from_store, memory_key, e)
+            log.warning("decision %s of %s: move stamp not read: %s", memory_id, from_store, e)
             return None
         if held is None or held.body.get("from") != from_store:
             return None
         since = held.body.get("since")
         return since if isinstance(since, int) else None
 
-    keys = sorted(memory_ids)
-    found = await bounded_gather(MOVES_AT_ONCE, (stamp(k) for k in keys))
-    return dict(zip(keys, found, strict=True))
+    ids = sorted(set(memory_ids))
+    found = await bounded_gather(MOVES_AT_ONCE, (stamp(i) for i in ids))
+    return {i: since for i, since in zip(ids, found, strict=True) if since is not None}
 
 
-async def _drop_stamps(org: str, memory_ids: Collection[str]) -> None:
-    """Delete the move stamps of `memory_ids`, whose purge is confirmed, or whose source
-    stands and whose copy is removed or was never written, logged where one is left: it
-    holds an id and a number, and the next move of the decision stores its own."""
+async def _drop_stamps(org: str, stamps: Mapping[str, int], *, from_store: str) -> None:
+    """Delete the stamp of each decision of `stamps` (memory id -> the stamp its call used)
+    moved from `from_store`, whose purge is confirmed, or whose source stands and whose
+    copy is removed or was never written, while it is the one the call used: one another
+    move stored since, which may run beside a call that holds no review lease, is its own.
+    Logged where one is left, which holds a namespace name and a number under a key naming
+    the org and the memory id until a later move of the decision stores its own or the
+    org's deletion."""
     state = control_state.control_state()
 
     async def drop(memory_id: str) -> None:
         key = _stamp_key(org, memory_id)
         try:
             held = await state.read(key)
-            if held is not None and not await state.delete_if(key, held.rev, held.gen):
+            if held is None or held.body != {"from": from_store, "since": stamps[memory_id]}:
+                return
+            if not await state.delete_if(key, held.rev, held.gen):
                 log.warning("decision %s: move stamp left: changed since its read", memory_id)
-        except Exception as e:  # noqa: BLE001 — the decision's next move stores its own
+        except Exception as e:  # noqa: BLE001 — a later move of the decision stores its own
             log.warning("decision %s: move stamp left: %s", memory_id, e)
 
-    await bounded_gather(MOVES_AT_ONCE, (drop(i) for i in sorted(memory_ids)))
+    await bounded_gather(MOVES_AT_ONCE, (drop(i) for i in sorted(stamps)))
 
 
 async def _purge(
@@ -1705,7 +1713,8 @@ async def _move_held(
     undo += sorted(stale)
     # A key left `purging` keeps its stamp for `_finish_gone`, and one whose copy the
     # caller removes for that removal, or the one a later widening makes.
-    await _drop_stamps(org, [ids[k] for k in todo if out[k] != "purging" and k not in undo])
+    ended = [k for k in todo if out[k] != "purging" and k not in undo]
+    await _drop_stamps(org, {ids[k]: since for k in ended}, from_store=from_store)
     await _audit_moved(
         org,
         to_store,
@@ -1743,7 +1752,8 @@ async def _finish_gone(
     source's key still holds records or one of the copy's edges names one, are what a
     move stopped before its records or a removal of a copy left unconfirmed, whose source
     is gone since: that copy is removed, at the head's version where it has one, and the
-    key is `purging` until the removal is confirmed. An edge names records only once a
+    key is `purging` until the removal is confirmed. A key `gone` after either ends there,
+    and its move's stamp is deleted with it. An edge names records only once a
     placement pins it, so a decision no other document was placed onto, such as one only
     the document it was mined from states, has edges that name none: its copy stopped
     before its records, whose source's records a purge took with its rows, reads as one
@@ -1801,9 +1811,16 @@ async def _finish_gone(
             held={t: int(heads[t].version) for t in strays if t in heads},
         )
         out |= dict.fromkeys((k for t, k in strays.items() if t not in removed), "purging")
+    # A key `gone` once its cut copy is removed, or a head under another id took it, ends
+    # here, and so does the stamp its move stored.
+    if ended := {i for k in edged.keys() - landed.keys() if out[k] == "gone" for i in edged[k]}:
+        await _drop_stamps(
+            org, await _stamps(org, ended, from_store=from_store), from_store=from_store
+        )
     if landed:
         ids = {k: str(head.memory_id) for k, head in landed.items()}
-        stamps = await _stamps(org, ids, from_store=from_store)
+        by_id = await _stamps(org, ids.values(), from_store=from_store)
+        stamps = {k: by_id.get(i) for k, i in ids.items()}
         confirmed: set[str] = set()
         for since in sorted(set(stamps.values()), key=lambda s: -1 if s is None else s):
             done, _ = await _purge(
@@ -1817,7 +1834,8 @@ async def _finish_gone(
             )
             confirmed |= done
         out |= {k: "" if k in confirmed else "purging" for k in landed}
-        await _drop_stamps(org, [ids[k] for k in sorted(confirmed)])
+        finished = {ids[k]: by_id[ids[k]] for k in confirmed if ids[k] in by_id}
+        await _drop_stamps(org, finished, from_store=from_store)
         await _audit_moved(
             org,
             to_store,
@@ -1883,7 +1901,9 @@ async def _move_keys(
                     until=until,
                     since=since,
                 )
-                await _drop_stamps(org, [ids[k] for k in undo if k not in strays.left])
+                if since is not None:
+                    removed = {ids[k]: since for k in undo if k not in strays.left}
+                    await _drop_stamps(org, removed, from_store=from_store)
     except Exception as e:  # noqa: BLE001 — a lease lost or a purge that raised: the next widening finishes or removes the copies
         log.warning("decisions of %s not moved: %s", from_store, e)
         out |= {k: "failed" for k in heads if k not in out}

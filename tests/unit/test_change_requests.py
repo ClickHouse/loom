@@ -444,7 +444,9 @@ def test_one_card_a_memory_the_last_asked_first() -> None:
 
 
 def test_each_row_sets_every_column() -> None:
-    """A row that left one out would store its DEFAULT over the version before it."""
+    """A row that left one out would store its DEFAULT over the version before it. The
+    version of every row but a `closed` decision is `put`'s to draw, once the write holds
+    its place: a row built with one could be sent with a version drawn before that."""
     ask = store.ask_row(
         RefusedChange("o", "n", _MID, "deploy/freeze", _VERSION, "text", _NEW),
         fingerprint="f" * 64,
@@ -458,17 +460,41 @@ def test_each_row_sets_every_column() -> None:
         now=_AT,
         label=_READ_NOTHING,
     )
-    decision = store.decision_row("o", "n", _group(_MID, "f" * 64, _AT), "closed")
-    assert set(ask) == set(decision) == set(columns("memory_change_requests"))
+    group = _group(_MID, "f" * 64, _AT)
+    decision = store.decision_row("o", "n", group, "closed")
+    person = store.decision_row("o", "n", group, "rejected", decided_by="human:ann")
+    assert set(decision) == set(columns("memory_change_requests"))
+    assert set(ask) == set(person) == set(decision) - {"version"}
 
 
-def test_a_closed_row_stands_below_a_persons_decision() -> None:
+async def test_a_closed_row_stands_below_a_persons_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `closed` row keeps the version of the change's last ask; a person's decision is
+    versioned by `put` once its write holds its place, newer."""
+    sent: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def publication(
+        _ch: Any, rows: Any, *, content: bool, admit: Any = None
+    ) -> AsyncIterator[None]:
+        await admit()
+        yield
+
+    class Sent:
+        async def insert(self, table: str, rows: Any, **_: Any) -> None:
+            sent.extend(rows)
+
+    monkeypatch.setattr(store.refusals, "publication", publication)
     group = _group(_MID, "f" * 64, _AT)
     closed = store.decision_row("o", "n", group, "closed")
     assert (closed["version"], closed["decided_at"]) == (group.last_version, _AT)
     person = store.decision_row("o", "n", group, "rejected", decided_by="human:ann",
                                 decided_at=_LATER)  # fmt: skip
-    assert person["version"] > closed["version"] and person["requester"] == ""
+    await store.put([closed, person], ch=Sent())
+    assert sent[0] == closed and "version" not in person
+    assert sent[1] == {**person, "version": sent[1]["version"]}
+    assert sent[1]["version"] > closed["version"] and person["requester"] == ""
     assert person["suggested_value"] == person["reason"] == ""
 
 
@@ -482,8 +508,9 @@ async def test_a_row_is_judged_in_the_memorys_session_and_in_the_askers(
     async def publication(
         _ch: Any, rows: Any, *, content: bool, admit: Any = None
     ) -> AsyncIterator[None]:
-        assert content and admit is None
+        assert content
         judged.extend((r["user_id"], r["session_id"], json.loads(r["value"])) for r in rows)
+        await admit()
         yield
 
     class Sent:
