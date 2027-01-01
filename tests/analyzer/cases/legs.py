@@ -1947,7 +1947,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await event_refs.code_namespaces_of(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     repos = ["code-a", "repo:0123456789"]
     await event_refs.has_cued_refs(ORG, NS, repos, scope=WHOLE_NAMESPACE, ch=ch)
-    memory = (NS, AGENT, "u1", "s1", "k", _REF_MID)
+    memory = code_links.StoredAt(NS, AGENT, "u1", "s1", "k", _REF_MID)
     await code_links.heads_by_identity(ORG, [memory], scope=WHOLE_NAMESPACE, ch=ch)
     # the links of a hit's memory, by the ids served at its identity, and the heads behind
     # its code state, read by the identity

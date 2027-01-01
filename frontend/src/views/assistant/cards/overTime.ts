@@ -44,10 +44,12 @@ export interface OverTime {
 }
 
 /** What the audit card's data holds beside the audit's answer: the table, or why the
- *  stored counts were not read. Neither, in front of a server that does not serve them. */
+ *  stored counts were not read or shown: the read failed, the token is narrowed below the
+ *  namespace, or the server withheld them from labels that may hide a row they count.
+ *  Neither, in front of a server that does not serve them. */
 export interface OverTimeRead {
   over_time?: OverTime;
-  over_time_unread?: "failed" | "narrowed";
+  over_time_unread?: "failed" | "narrowed" | "withheld";
 }
 
 const SOURCE_ORDER = ["audit", "validate", "worklist"];

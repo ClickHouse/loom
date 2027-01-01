@@ -26318,6 +26318,8 @@ export interface NamespaceFindingsHistoryOutput {
   days: StoredFindingDay[];
   /** The stored keys of worklist kinds whose count the caller is not shown: named, and in no other list or map of the answer. */
   not_shown: string[];
+  /** True when your labels may hide a row of the namespace or of its shadow: the pass counted every row, so `codes`, `days` and `not_shown` are empty, not read. */
+  counts_withheld?: boolean;
 }
 
 export interface NamespaceGetInput {

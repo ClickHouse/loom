@@ -196,9 +196,13 @@ ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updat
 _ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
 # The tail of a read's statement: which of its namespaces' rows it keeps, their order and
 # their limit. `_naming_file` keeps those naming the file; this, those its code links name,
-# each by the name it is stored under and its id (`code_links.stored_at`): a person's kept
-# version in the derived shadow holds the id of the row beside it, and links of its own.
-_LINKED = f"  AND (namespace, memory_id) IN {{linked:Array(Tuple(String, UUID))}}{_ORDER}"
+# each by its stored row (`code_links.stored_at`): a person's kept version in the derived
+# shadow and a copy restored under another agent hold the id of another row, and links of
+# their own.
+_LINKED = (
+    "  AND (namespace, agent, user_id, session_id, memory_key, memory_id)"
+    f" IN {{linked:Array(Tuple(String, String, String, String, String, UUID))}}{_ORDER}"
+)
 # Rows that name no repository, or one the request's `repo:` tags name.
 _IN_REPO = (
     "(NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
@@ -1275,7 +1279,7 @@ async def _rows_for(
     requested: bool = True,
 ) -> list[dict[str, Any]]:
     """One namespace's rows on `line` naming the file or linked to code still in it
-    (`linked`: name and id -> its links here, read alongside the files match; None when that
+    (`linked`: stored row -> its links here, read alongside the files match; None when that
     read failed), each with the namespace it is stored under (`_select`), those links
     (`links`), their worst state and the commit that put it there.
     `whole_only` keeps decisions and constraints only (the rows printed whole);
@@ -1310,31 +1314,14 @@ async def _rows_for(
         found = found + await query_all_sliced(
             ch, _namespace_sql(names, _LINKED), params | {"linked": shown}, "linked"
         )
-    unique = {
-        (
-            str(r["memory_id"]),
-            r["memory_key"],
-            r["agent"],
-            r["source_user_id"],
-            r["source_session_id"],
-        )
-        if include_source_links
-        else str(r["memory_id"]): r
-        for r in found
-    }
+    # One row a stored memory of the namespace or its shadow: the rows of one writer and id
+    # under both names are a person's kept version and the row beside it.
+    unique = {code_links.stored_at(r)._replace(namespace=""): r for r in found}
     out = []
     for r in sorted(unique.values(), key=_order_key):
         links = links_of.get(code_links.stored_at(r), [])
         source_links = []
         if include_source_links:
-            links = [
-                link
-                for link in links
-                if link["memory_key"] == r["memory_key"]
-                and link["agent"] == r["agent"]
-                and link["user_id"] == r["source_user_id"]
-                and link["session_id"] == r["source_session_id"]
-            ]
             if links:
                 source_links = _links_for_served_row(input.org, r, links)
             if not (source_links or r["matched_files"]):
@@ -1424,11 +1411,11 @@ async def _documents(input: MemoryForFileInput, path: str) -> covering.HookDocum
 async def _linked(
     input: MemoryForFileInput, path: str, nss: list[str]
 ) -> dict[StoredAt, list[LinkRow]] | None:
-    """(namespace, memory id) (`code_links.stored_at`) -> the links to code in `path` of
-    the memories stored under the names a read of `nss` reads rows of, read from the trunk
-    links of the repository the call is about (`_request_trunks`). None named: no links.
-    None when the read failed, the request's scope unloaded among the causes, before any
-    link is read. The names are those a symbol's lessons read links under
+    """Stored row (`code_links.stored_at`: its namespace, writer and id) -> the links to
+    code in `path` of the memories stored under the names a read of `nss` reads rows of,
+    read from the trunk links of the repository the call is about (`_request_trunks`). None
+    named: no links. None when the read failed, the request's scope unloaded among the
+    causes, before any link is read. The names are those a symbol's lessons read links under
     (`code_plane_reads.lesson_names`): `nss` and each derived shadow of them the request
     reads a row of on loom.memory, with no version an open publication request lets in. A
     shadow row's links carry the shadow's name, and a caller who reads no set of a shadow
@@ -1437,11 +1424,11 @@ async def _linked(
     no label column and sorts by code path, then by symbol, before memory namespace, so
     `code_links.for_paths` reads the links of every memory namespace linked to the file,
     those of the namespaces and sets the caller cannot read among them: the names prune
-    nothing inside the path's granules. So the read counts in none of the request's
-    figures (`ch.uncounted_in_request`), in any org. Whether the heads read runs follows
-    the links too, so `lesson_names` holds the request's store figures back by the scope
-    and the org before the links are read (`request_work.withhold_store_parts_under`), as
-    the reads of their rows beside this one do (`_held_terms`)."""
+    nothing inside the path's granules. So the read counts in none of the request's figures
+    (`ch.uncounted_in_request`), in any org. Whether the heads read runs follows the links
+    too, so `lesson_names` holds the request's store figures back by the scope and the org
+    before the links are read (`request_work.withhold_store_parts_under`), as the reads of
+    their rows beside this one do (`_held_terms`)."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
     from server.memory.app.code_plane_reads import lesson_names
 
@@ -1464,8 +1451,8 @@ async def _linked(
 
 
 def _shown_at(links_of: dict[StoredAt, list[LinkRow]]) -> list[StoredAt]:
-    """The (namespace, memory id) of each row its links bring into the read: all but those
-    whose every link is `missing`."""
+    """The stored row of each memory its links bring into the read: all but those whose
+    every link is `missing`."""
     return sorted(
         at for at, links in links_of.items() if {a["state"] for a in links} != {"missing"}
     )
@@ -1666,8 +1653,8 @@ async def _read_own(
         )
     rows = []
     # One row a key in a namespace (`_namespace_of`), the best first, as the request's own
-    # rows are told apart; a copy restored into another namespace keeps its id, and a
-    # row's links are those stored at its name and id.
+    # rows are told apart; a copy restored under another agent or namespace keeps its id,
+    # and a row's links are those stored at its row.
     best: dict[tuple[str, str], dict[str, Any]] = {}
     for r in sorted(found, key=_order_key):
         best.setdefault((_namespace_of(r), str(r["memory_key"])), r)
@@ -2074,8 +2061,10 @@ def _located_names(links: list[LinkRow]) -> list[str]:
 
 
 def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
-    """The hit with the row fields a reader needs that are not on the wire: `memory_id` and
-    `supersedes_ids` (to leave a superseded row out with its superseder),
+    """The hit with the row fields a reader needs that are not on the wire: `memory_id`,
+    `user_id` and `session_id` (with the hit's namespace, agent and key, the stored row its
+    links were made from, `code_links.stored_at`), `supersedes_ids` (to leave a superseded
+    row out with its superseder),
     `code_changed_since` (the commit that put its worst link in a changed, unresolved or
     missing state), `code_rev` (the commit that link was anchored at), `created_at`
     (when the row was first written), `links` (its links to code in the file, which
@@ -2083,6 +2072,8 @@ def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
     row is wrong, `user_contradicted.mark_rows`)."""
     return hit.model_dump() | {
         "memory_id": str(row.get("memory_id") or ""),
+        "user_id": str(row["user_id"]),
+        "session_id": str(row["session_id"]),
         "supersedes_ids": row.get("supersedes_ids") or [],
         "code_changed_since": row.get("code_changed_since", ""),
         "code_rev": row.get("code_rev", ""),
