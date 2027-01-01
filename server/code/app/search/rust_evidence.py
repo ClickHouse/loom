@@ -219,6 +219,19 @@ def _forwarded(pool: _Pool, entry: CodeUnit, owner: str) -> list[CodeUnit]:
     return [entry, target, *(direct if len(direct) == 1 else [])]
 
 
+def _scope_matches(modules: list[str], unit: CodeUnit) -> bool:
+    if not modules:
+        return True
+    # Only a workspace member has a known external crate name. Module
+    # components are still significant for a root crate and crate:: paths.
+    package, *path = module_scope_rust(unit.path).split("::")
+    return (
+        modules[0] not in {"self", "super"}
+        and (package == "crate" or modules[0] in {package, "crate"})
+        and modules[1:] == path
+    )
+
+
 def _fields(pool: _Pool, entry: CodeUnit, owner: str, name: str, prose: str) -> list[CodeUnit]:
     calls = list(dict.fromkeys(_METHOD.findall(prose)))
     if (
@@ -231,6 +244,9 @@ def _fields(pool: _Pool, entry: CodeUnit, owner: str, name: str, prose: str) -> 
     ):
         return []
     other = calls[1][1]
+    owners = re.findall(rf"\b((?:\w+::)+){owner}\b", prose)
+    if any(not _scope_matches(prefix.split("::")[:-1], shape) for prefix in owners):
+        return []
     traits = set(re.findall(rf"\b([A-Z]\w*)::{other}\(", _function(entry)))
     source = _source(shape)
     if (
@@ -300,10 +316,15 @@ def _unique_calls(prose: str, calls: list[tuple[str, str]], hits: list[CodeUnit]
         ]
         if len(entries) != 1:
             return False
-        # A repository-root crate has no package name in its module
-        # scope. A workspace member does, even if its rival entry is absent.
-        package = module_scope_rust(entries[0].path).partition("::")[0]
-        if modules and package != "crate" and modules[0] not in {package, "crate"}:
+        # A type can be declared in a different module from its impl.
+        owners = [
+            u
+            for u in hits
+            if u.kind == "class_skeleton"
+            and u.path.endswith(".rs")
+            and unnumbered(u.symbol) == f"{module_scope_rust(u.path)}::{typ}"
+        ]
+        if len(owners) > 1 or not _scope_matches(modules, (owners or entries)[0]):
             return False
     return True
 

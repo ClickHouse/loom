@@ -182,6 +182,18 @@ async def test_library_and_binary_do_not_share_a_crate_root(index: int) -> None:
     assert await _order(_state(), rows, _READ) == rows
 
 
+@pytest.mark.parametrize("impl", ["current", "reader"])
+async def test_module_qualifiers_apply_to_the_type_declaration(impl: str) -> None:
+    rows = _forwarded()
+    for index, module in [(0, impl), (3, "current")]:
+        rows[index].path = f"src/{module}.rs"
+        rows[index].symbol = rows[index].symbol.replace("crate::", f"crate::{module}::")
+    query = "Does crate::legacy::Label::read accept 'x'?"
+    assert await _order(_state(), rows, query) == rows
+    valid = query.replace("legacy", "current")
+    assert (await _order(_state(), rows, valid))[1].unit_id == rows[5].unit_id
+
+
 async def test_a_second_call_can_compare_the_fields_of_the_named_type() -> None:
     query = "Given a shop::Invoice, what does bill.same_id(&next) return? What does bill.eq(&next) return?"
     rows = [
@@ -217,6 +229,16 @@ async def test_a_second_call_can_compare_the_fields_of_the_named_type() -> None:
     ordered = await _order(st, rows, query)
     assert [u.unit_id for u in ordered[:3]] == ["lib.1", "price.10", "lib.3"]
     assert st.body_group == ("lib.1", "price.10")
+    workspace = [
+        row.model_copy(
+            update=dict(
+                path=f"current/{row.path}", symbol=row.symbol.replace("crate::", "current::")
+            )
+        )
+        for row in rows
+    ]
+    assert await _order(_state(), workspace, query.replace("shop::", "legacy::")) == workspace
+    assert await _order(_state(), rows, query.replace("shop::", "crate::legacy::")) == rows
     assert await _order(_state(), rows, query.replace("bill.eq", "other.eq")) == rows
     split = query.replace("bill.same_id", "left.bill.same_id").replace("bill.eq", "right.bill.eq")
     assert await _order(_state(), rows, split) == rows
