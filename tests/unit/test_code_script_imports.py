@@ -258,6 +258,31 @@ async def test_ambiguous_or_missing_source_keeps_the_ranked_hits(change: str) ->
     assert "called_helpers=" not in result.score_explanation
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_a_barrel_cannot_assume_a_directory_wins_over_a_file(explicit: bool) -> None:
+    repo = _Imports()
+    for row in repo.defs:
+        if row["path"] == "lib/data.ts":
+            row["path"] = "lib/data/index.ts"
+    repo.extra["lib/data.ts"] = {1: "export function size() { return 0; }"}
+    if explicit:
+        repo.extra["lib/api.ts"][1] = 'export * from "./data/index";'
+    page = await _search(repo, _CALLS)
+    assert any(u.symbol == "lib.data::size" for u in page.units) is explicit
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_a_comparison_must_resolve_the_exact_import_specifier(explicit: bool) -> None:
+    repo = _Imports()
+    repo.extra["lib/api/index.ts"] = {1: 'export * from "../data";'}
+    repo.extra["lib/api.ts"] = {1: "export const MISSING = 0;"}
+    repo.header["content"] = repo.header["content"].replace("./api", "./api/index")
+    if explicit:
+        repo.extra["lib/queue.ts"][1] = 'import { MISSING } from "./api/index";'
+    page = await _search(repo, _ALIAS)
+    assert any("MISSING as empty" in u.body for u in page.units) is explicit
+
+
 async def test_a_shadowed_delegate_does_not_join_the_imported_pair() -> None:
     repo = _Imports()
     copy = repo.defs[4]

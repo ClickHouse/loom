@@ -12,6 +12,7 @@ from server.code.app.search.related_methods import _eligible, _place, place_supp
 from server.code.app.search.script_evidence import _MAX_BODY, _code, _production_path, parse_script
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.extract.lang_typescript import _INDEX_FILES
 from server.code.domain.extract.lang_typescript_imports import import_candidates, stem_forms
 from server.code.domain.extract.lang_typescript_nodes import _grammar_for
 from server.code.domain.extract.treesitter import ParsedFile
@@ -127,7 +128,29 @@ def _plan(st: _SearchState, ranked: list[CodeUnit], query: str) -> _Plan | None:
     return _Plan(root, clause, spec, definitions, False)
 
 
-def _compared(file: ParsedFile, root: CodeUnit, module: str, name: str) -> bool:
+class _Modules(NamedTuple):
+    probed: set[str]
+    live: set[str]
+
+    def resolves(self, choices: set[str], path: str) -> bool:
+        return choices <= self.probed and choices & self.live == {path}
+
+
+def _probes(choices: list[str], definitions: list[CodeUnit]) -> set[str]:
+    # An index file can be imported through its directory or by its own stem.
+    # Check the competitors for each spelling in the same file read.
+    paths = set(choices)
+    for definition in definitions:
+        paths.update(stem_forms(definition.path))
+    for path in tuple(paths):
+        directory, _, filename = path.rpartition("/")
+        if filename in _INDEX_FILES:
+            paths.update(stem_forms(path))
+            paths.update(stem_forms(directory or "."))
+    return paths
+
+
+def _compared(file: ParsedFile, root: CodeUnit, module: str, name: str, modules: _Modules) -> bool:
     """A property, parameter or comment with the same spelling is not the imported value."""
     sites = ScriptCalls(file)._occurrences(name.encode())
     if not sites or len(sites) != 2:
@@ -144,7 +167,7 @@ def _compared(file: ParsedFile, root: CodeUnit, module: str, name: str) -> bool:
         and source
         and not any(c.type == "type" for n in (spec, statement) for c in n.children)
         and source.text[1:-1].startswith((b"./", b"../"))
-        and module in import_candidates(root.path, source.text[1:-1].decode())
+        and modules.resolves(set(import_candidates(root.path, source.text[1:-1].decode())), module)
         and root.start_line <= read.start_point[0] + 1 <= root.end_line
         and read.parent.type == "binary_expression"
         and op
@@ -157,6 +180,7 @@ def _verified(
     module: str,
     plan: _Plan,
     ranked: list[CodeUnit],
+    modules: _Modules,
 ) -> list[CodeUnit]:
     files = {}
     for path, data in sources.items():
@@ -190,7 +214,11 @@ def _verified(
                 )
             ):
                 return []
-            targets.extend(import_candidates(module, match[2].decode()))
+            choices = set(import_candidates(module, match[2].decode()))
+            for path in paths & choices:
+                if not modules.resolves(choices, path):
+                    return []
+                targets.append(path)
         if any(targets.count(p) != 1 for p in paths):
             return []
     helpers = []
@@ -211,7 +239,7 @@ def _verified(
         if plan.alias:
             return (
                 plan.definitions
-                if _compared(files[plan.root.path], plan.root, module, name)
+                if _compared(files[plan.root.path], plan.root, module, name, modules)
                 else []
             )
         # Follow a direct return only to an unshadowed declaration in the same file.
@@ -298,13 +326,12 @@ async def place_script_imports(
             return ranked, frozenset()
         files = await graph._verify_files(repo, org, ns, nodes)
         choices = import_candidates(plan.clause.path, plan.spec)
-        variants = [stem_forms(u.path) for u in plan.definitions]
-        paths = set(choices).union(*variants)
+        paths = _probes(choices, plan.definitions)
         if not all(map(allowed, paths)):
             return ranked, frozenset()
         live = await repo.file_rows_for_paths(org, ns, sorted(paths))
         modules = set(choices).intersection(live)
-        if len(modules) != 1 or any(len(set(v).intersection(live)) != 1 for v in variants):
+        if len(modules) != 1:
             return ranked, frozenset()
         module = modules.pop()
         if (
@@ -319,7 +346,9 @@ async def place_script_imports(
         )
         if not script_bindings.matching_text(sources, units):
             raise graph._Gap("stale seed")
-        selected = await asyncio.to_thread(_verified, sources, module, plan, ranked)
+        selected = await asyncio.to_thread(
+            _verified, sources, module, plan, ranked, _Modules(paths, set(live))
+        )
         if not selected or not script_bindings.matching_text(sources, selected):
             return ranked, frozenset()
         if plan.alias:
