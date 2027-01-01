@@ -175,9 +175,10 @@ class RetentionByType(BaseModel):
 
 class StoreCheck(BaseModel):
     """A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
-    evidence follow-the-store is turned on against. Its counts are null in a
-    `knowledge.source.set_retention` answer to a caller whose labels may hide a document of
-    the namespace: they count every transcript."""
+    evidence follow-the-store is turned on against. Its counts and times are null, and its
+    error '', in a `knowledge.source.set_retention`, `knowledge.source.list` or
+    `knowledge.source.inspect` answer to a caller whose labels may hide a document of the
+    namespace: they count every transcript, or move with how many there are."""
 
     state: Literal["none", "running", "done", "failed", "stale"] = Field(
         ...,
@@ -200,12 +201,18 @@ class StoreCheck(BaseModel):
         description="Transcripts Zoom answered it no longer has, while it still shows the "
         "meeting; null when withheld.",
     )
-    started_at: AwareDatetime | None = Field(None, description="When the check started, UTC.")
-    finished_at: AwareDatetime | None = Field(None, description="When it finished, UTC.")
-    usable_until: AwareDatetime | None = Field(
-        None, description="Until when a done check turns follow_store on, UTC."
+    started_at: AwareDatetime | None = Field(
+        None, description="When the check started, UTC; null when withheld."
     )
-    error: str = Field("", description="Why a failed check stopped; '' otherwise.")
+    finished_at: AwareDatetime | None = Field(
+        None, description="When it finished, UTC; null when withheld."
+    )
+    usable_until: AwareDatetime | None = Field(
+        None, description="Until when a done check turns follow_store on, UTC; null when withheld."
+    )
+    error: str = Field(
+        "", description="Why a failed check stopped; '' otherwise, and when withheld."
+    )
 
 
 class WouldDelete(BaseModel):
@@ -284,9 +291,10 @@ class WouldDelete(BaseModel):
 
 class PendingChange(BaseModel):
     """A confirmed change that deletes a source's documents when its hour has passed.
-    In an answer of `knowledge.source.set_retention` or `knowledge.source.set_rules` to a
-    caller whose labels may hide a document of the namespace, its count and types are
-    null: it deletes every document it reaches."""
+    In an answer of `knowledge.source.set_retention`, `knowledge.source.set_rules`,
+    `knowledge.source.list` or `knowledge.source.inspect` to a caller whose labels may hide
+    a document of the namespace, its count and types are null: it deletes every document
+    it reaches."""
 
     id: str = Field(..., description="The change's id, as `cancel_pending` names it.")
     cause: str = Field(
@@ -438,7 +446,17 @@ _FOLLOW_STORE = (
 )
 _STORE_CHECK = (
     "Recording sources, namespace admins only: the Zoom check follow_store is turned on "
-    "against; absent for everyone else and for another kind."
+    "against, its counts and times null where counts_withheld is true; absent for everyone "
+    "else and for another kind."
+)
+_COUNTS_WITHHELD = (
+    "True when your labels may hide a document of the namespace, or could not be read, so "
+    "the counts the source's retention, store check, exclusion rules and turn maps make "
+    "over every document are not answered: retention_pending and retention_unknown_time "
+    "read 0, excluded_items and an inspect's time_precision_counts {}, the store check's "
+    "error '', and each pending change's documents and by_type, each rule's removed, "
+    "excluded and unchecked, the store check's counts and times and "
+    "sync.store_deleted_held are null; absent otherwise."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -483,7 +501,7 @@ _ADMIN_FIELDS = (
 )
 # Dropped from a source read when None: the admin fields, and the tier of a source that
 # inherits it on a deployment that checks none, so such a read carries no tier key.
-_OMITTED = (*_ADMIN_FIELDS, "tier", "tier_check")
+_OMITTED = (*_ADMIN_FIELDS, "tier", "tier_check", "counts_withheld")
 # Left out of a list entry when None: those, and the unresolved-reference report a list
 # adds only with `unresolved`.
 _ENTRY_OMITTED = (*_OMITTED, "unresolved")
@@ -1000,8 +1018,8 @@ class RuleOut(BaseModel):
     created_at: AwareDatetime | None = Field(default=None, description="When it was added, UTC.")
     removed: int | None = Field(
         default=0,
-        description="Stored items the rule deleted; null in a `knowledge.source.set_rules` "
-        "answer to a caller whose labels may hide a document of the namespace.",
+        description="Stored items the rule deleted; null in an answer to a caller whose "
+        "labels may hide a document of the namespace.",
     )
     excluded: int | None = Field(
         default=0,
@@ -2353,7 +2371,7 @@ class KnowledgeSourceSync(BaseModel):
         "follow-the-store on again and confirm what the check found. The check finds a "
         "meeting transcript the store deleted at once, but a recording in the store's trash "
         "only once the store answers it missing, which may be when the store deletes it for "
-        "good. Null when none is held.",
+        "good. Null when none is held, and where the entry's counts_withheld is true.",
     )
     pending_transcription: int | None = Field(
         default=None,
@@ -3691,18 +3709,21 @@ class KnowledgeSourceEntry(BaseModel):
     retention_unknown_time: int = Field(
         0,
         description="Documents in scope with no item time, which retention never deletes, "
-        "as of the source's last governance pass.",
+        "as of the source's last governance pass; 0, not counted, where counts_withheld is "
+        "true.",
     )
     retention_pending: int = Field(
         0,
         description="Documents past retention and not deleted yet, and held chat threads "
         "that lose their messages past it once the hold ends, as of the source's last "
-        "governance pass; held ones count for namespace admins only.",
+        "governance pass; held ones count for namespace admins only. 0, not counted, where "
+        "counts_withheld is true.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list,
         description="Confirmed changes that delete the source's documents when their hour "
-        "has passed; previous, next and confirmed_by for namespace admins only.",
+        "has passed; previous, next and confirmed_by for namespace admins only, documents "
+        "and by_type null where counts_withheld is true.",
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
     follow_store: bool = Field(False, description=_FOLLOW_STORE)
@@ -3728,12 +3749,13 @@ class KnowledgeSourceEntry(BaseModel):
     excluded_items: dict[str, int] = Field(
         default_factory=dict,
         description="Items exclusion rules kept out of the store's current listing window, "
-        "by rule kind; served to every reader.",
+        "by rule kind; {}, not counted, where counts_withheld is true.",
     )
     rules: list[RuleOut] | None = Field(
         None,
-        description="The source's active exclusion rules with their values and notes; "
-        "namespace admins only, null otherwise.",
+        description="The source's active exclusion rules with their values and notes, their "
+        "removed, excluded and unchecked null where counts_withheld is true; namespace "
+        "admins only, null otherwise.",
     )
     cascade: CascadeCounts | None = Field(
         None,
@@ -3742,6 +3764,7 @@ class KnowledgeSourceEntry(BaseModel):
         "be read. Counts the decisions whose row you can read, a purged one by the label its "
         "purge recorded.",
     )
+    counts_withheld: bool | None = Field(default=None, description=_COUNTS_WITHHELD)
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
     table_contract: KnowledgeSourceTableContract | None = Field(
@@ -5723,18 +5746,21 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     retention_unknown_time: int = Field(
         0,
         description="Documents in scope with no item time, which retention never deletes, "
-        "as of the source's last governance pass.",
+        "as of the source's last governance pass; 0, not counted, where counts_withheld is "
+        "true.",
     )
     retention_pending: int = Field(
         0,
         description="Documents past retention and not deleted yet, and held chat threads "
         "that lose their messages past it once the hold ends, as of the source's last "
-        "governance pass; held ones count for namespace admins only.",
+        "governance pass; held ones count for namespace admins only. 0, not counted, where "
+        "counts_withheld is true.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list,
         description="Confirmed changes that delete the source's documents when their hour "
-        "has passed; previous, next and confirmed_by for namespace admins only.",
+        "has passed; previous, next and confirmed_by for namespace admins only, documents "
+        "and by_type null where counts_withheld is true.",
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
     follow_store: bool = Field(False, description=_FOLLOW_STORE)
@@ -5758,8 +5784,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         description="Meeting and chat documents of the source by the time precision of their "
         "turn map: turn, marker, section, and pending for those with no map (an older build's "
         "transcript the backfill has not reached, or a document whose map write failed); {} "
-        "for a source with none, for a caller not shown its details, and for a mirrored "
-        "source, whose documents are counted for nobody.",
+        "for a source with none, for a caller not shown its details, where counts_withheld "
+        "is true, and for a mirrored source, whose documents are counted for nobody.",
     )
     rule_counts: dict[str, int] = Field(
         default_factory=dict,
@@ -5768,12 +5794,13 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     excluded_items: dict[str, int] = Field(
         default_factory=dict,
         description="Items exclusion rules kept out of the store's current listing window, "
-        "by rule kind; served to every reader.",
+        "by rule kind; {}, not counted, where counts_withheld is true.",
     )
     rules: list[RuleOut] | None = Field(
         None,
-        description="The source's active exclusion rules with their values and notes; "
-        "namespace admins only, null otherwise.",
+        description="The source's active exclusion rules with their values and notes, their "
+        "removed, excluded and unchecked null where counts_withheld is true; namespace "
+        "admins only, null otherwise.",
     )
     # Decisions mined from this source's documents that the cascade retired, deleted for
     # good or kept after their document was removed, of those whose row you can read, a
@@ -5783,6 +5810,7 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # delete, and those a person stands behind that would stay. Approximate: a row a
     # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
+    counts_withheld: bool | None = Field(default=None, description=_COUNTS_WITHHELD)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
     table_contract: KnowledgeSourceTableContract | None = Field(

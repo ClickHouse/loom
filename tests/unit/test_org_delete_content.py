@@ -102,6 +102,12 @@ class _World:
         self.stop_moves: list[tuple[str, dict[str, Any]]] = []
         # The namespaces whose aborted move's last write outlasts the step's time.
         self.sending: set[str] = set()
+        # The namespaces whose stop of their move never ends, as a lease take's wait longer
+        # than the pass.
+        self.slow: set[str] = set()
+        # The namespaces whose stop of their move raises a TimeoutError of its own, as a
+        # client's.
+        self.timing_out: set[str] = set()
         # The shards whose writer service fails, and how.
         self.down: dict[int, Exception] = {}
         # The dedicated warehouse services, by endpoint, whose connect fails, and how.
@@ -141,6 +147,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def stop_move(entry: Entry, **kw: Any) -> Entry:
         # An unflipped move is aborted, and its target copy marked `dropping` by the abort.
         w.stop_moves.append((entry.namespace, kw))
+        if entry.namespace in w.slow:
+            await asyncio.Event().wait()
+        if entry.namespace in w.timing_out:
+            raise TimeoutError("the client's read timed out")
         if entry.state == "moving":
             w.calls.append(("abort", entry.namespace, [r.shard for r in entry.target]))
             entry = dataclasses.replace(entry, state="active", target=())
@@ -279,7 +289,8 @@ def _ample() -> float:
 
 
 def _follows() -> bool:
-    """A pass's lead that another namespace took: each abort and drop has its bound."""
+    """A pass's lead that another namespace took: each abort and drop is refused for a wait
+    longer than its bound."""
     return False
 
 
@@ -682,9 +693,9 @@ async def test_a_key_step_bounds_a_moves_abort_and_drop_by_the_time_given_for_th
     """Fails when the key step's abort of an unflipped move, or its drop of an aborted one,
     is not given the time its caller gives for them: their waits would run past the pass, or
     the org's share, which can be shorter than an abort's lease wait at every pass, would
-    refuse it. Fails too when a key step given its pass's lead bounds them at the first
-    namespace it stops, the one after its cursor, or leaves any after that one with no
-    bound."""
+    refuse it. Fails too when a key step given its pass's lead refuses them for their wait
+    at the first namespace it stops, the one after its cursor, or leaves any after that one
+    with no bound."""
 
     def abort_left() -> float:
         return 700.0
@@ -706,12 +717,12 @@ async def test_an_org_deletion_bounds_a_moves_abort_by_the_pass_and_none_where_i
     """Fails when the content key step bounds a move's abort by the org's share of the pass:
     at the longest lease TTL the abort's lease wait is longer than the half of the pass an
     org gets while another org is due, so the abort waits at every pass and the org's keys
-    are never deleted. Fails too when the abort of the first namespace the step reaches has
-    a bound. With a lease wait as long as the pass's budget, a bounded abort there waits
-    (StillSending) at every pass, since the work before it leaves less time than the
-    budget, and no later pass gives it more, so no round is ever counted."""
+    are never deleted. Fails too when the abort of the first namespace the step reaches is
+    refused for its wait. With a lease wait as long as the pass's budget, an abort refused
+    there waits (StillSending) at every pass, since the work before it leaves less time
+    than the budget, and no later pass gives it more, so no round is ever counted."""
     monkeypatch.setattr(settings, "content_writer_lease_ttl_seconds", 300)
-    wait_s = content_writer.operation_take_bound_s()
+    wait_s = content_writer.operation_wait_bound_s()
     other = Deletion(org="beta", stop_from=NOW, d_s=0.0, step="content_keys")
     work = org_delete._Pass([_record(), other], wait_s, NOW)
     assert org_delete._share(work, 2)() < wait_s
@@ -735,7 +746,7 @@ async def test_an_org_with_nothing_left_to_stop_leaves_the_lead_to_the_next_name
     lease wait as long as the pass's budget, then has the pass's time left as its bound and
     waits at every pass where such an org comes first, with no round counted."""
     monkeypatch.setattr(settings, "content_writer_lease_ttl_seconds", 300)
-    wait_s = content_writer.operation_take_bound_s()
+    wait_s = content_writer.operation_wait_bound_s()
     committing = Deletion(
         org="aaa", stop_from=NOW, d_s=0.0, step="content_keys", cursor={"stopped": "team"}
     )
@@ -768,7 +779,7 @@ async def test_a_key_step_whose_aborted_move_still_sends_goes_on_at_the_next_pas
     """Fails when the key step waits for an aborted move's last write past the org's share
     of the pass, or counts that wait as a failure, a round towards a stuck deletion: the org
     waits, its cursor keeps the namespace before, and the next pass, which reaches that
-    namespace first, finishes the drop with no bound."""
+    namespace first, finishes the drop, not refused for its wait."""
     world.sending = {"team"}
     record = _record()
     work = org_delete._Pass([record], 600, NOW)
@@ -786,6 +797,48 @@ async def test_a_key_step_whose_aborted_move_still_sends_goes_on_at_the_next_pas
         ("mark_dropping", "team", [1]),
         ("set_state", "team", "dropping"),
     ]
+
+
+async def test_a_leading_move_end_longer_than_the_pass_fails_the_step(world: _World) -> None:
+    """Fails when the move's abort or drop of the namespace that leads the pass's key step
+    runs past the pass's time left: the supervisor then cancels the pass inside the step,
+    which counts no round, and the orgs' later steps starve at every pass. The step fails
+    before the namespace's leases or its directory row, and its cursor moves past nothing."""
+    world.slow = {"ops"}
+    record = _record()
+    async with asyncio.timeout(5):
+        with pytest.raises(odc.PassTooShort, match="namespace 'ops' did not end"):
+            await odc.key_step(record, _ample, abort_left_s=lambda: 0.05, leads=_lead())
+    assert [c for c in world.calls if c[0] in ("leases", "set_state")] == []
+    assert record.cursor is None
+
+
+async def test_a_leading_move_ends_own_timeout_is_not_taken_for_the_pass_cut(
+    world: _World,
+) -> None:
+    """Fails when a TimeoutError the lead's stop raises itself, as a client's, before the
+    pass's time runs out, comes out as PassTooShort, whose message blames the pass."""
+    world.timing_out = {"ops"}
+    with pytest.raises(TimeoutError):
+        await odc.key_step(_record(), _ample, abort_left_s=_ample, leads=_lead())
+    assert world.stop_moves == [("ops", {"left_s": None})]
+
+
+async def test_a_leading_move_end_cut_at_every_pass_turns_the_deletion_stuck(
+    world: _World,
+) -> None:
+    """Fails when the lead's cut counts no round, or the record is not saved with it: an
+    abort longer than every pass, as a take's wait at the longest lease TTL with a write
+    timeout of minutes, would hold the org at the key step for good. After the rounds the
+    deletion is stuck with the cut as its cause."""
+    world.slow = {"ops"}
+    record = _record()
+    for rounds in (1, 2, 3):
+        async with asyncio.timeout(5):
+            await org_delete._content_keys(org_delete._Pass([record], 0.1, NOW))
+        assert record.rounds == rounds and world.saved[-1] is record
+    assert record.step == org_delete.STUCK
+    assert record.cursor == {"failed": "PassTooShort"}
 
 
 async def test_a_dedicated_shard_keeps_its_ids_before_its_database_and_backups_go(

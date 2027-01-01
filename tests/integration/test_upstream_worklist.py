@@ -97,6 +97,13 @@ async def _dependents(namespace: str, key: str) -> int:
     out = await handle_memory_backlinks(
         MemoryBacklinksInput(org=ORG, namespace=namespace, agent=AGENT, memory_key=key)
     )
+    # The count alone, as the dashboard asks for it, is the count of the whole answer.
+    alone = await handle_memory_backlinks(
+        MemoryBacklinksInput(
+            org=ORG, namespace=namespace, agent=AGENT, memory_key=key, dependents_only=True
+        )
+    )
+    assert alone.dependents_total == out.dependents_total
     return out.dependents_total
 
 

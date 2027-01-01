@@ -223,7 +223,7 @@ def refusal(args: argparse.Namespace) -> str | None:
         # latency cells would be merged with the real corpus's.
         if set(legs(args)) != {"growth"}:
             return "the generator is load: at H1 it runs the growth leg alone (--leg growth)"
-    if "filtered" in legs(args) and model_of(args).narrowest_draws is None:
+    if "filtered" in legs(args) and gates.Model.read(args.model).narrowest_draws is None:
         return "the filtered leg draws rung L's count at f = 0.001 from the model file: --model"
     # Last, as it reads the whole corpus. The load deals the directory namespace for every
     # leg, by each document's path: a line it cannot read refuses the run here rather than
@@ -240,7 +240,7 @@ def refusal(args: argparse.Namespace) -> str | None:
 def peak_refusal(args: argparse.Namespace) -> str | None:
     """Why H2's latency leg may not start: no rate, a rate below the model's 3x peak, which
     its gate line holds it to, or fewer queries than neighbours to share them."""
-    line, neighbours = model_of(args).peak_rate, max(gates.NEIGHBOUR_COUNTS)
+    line, neighbours = gates.Model.read(args.model).peak_rate, max(gates.NEIGHBOUR_COUNTS)
     if line is None:
         return "rung H2's latency leg runs at the model's 3x peak: --model with peak_rate"
     if not args.peak_rate or args.peak_rate < line:
@@ -258,11 +258,6 @@ def key_refusal() -> str | None:
 
 def legs(args: argparse.Namespace) -> tuple[str, ...]:
     return tuple(args.leg or gates.LEGS[args.rung])
-
-
-def model_of(args: argparse.Namespace) -> gates.Model:
-    """The model file's lines, none without one."""
-    return gates.Model.from_json(json.loads(Path(args.model).read_text()) if args.model else {})
 
 
 # --- the corpus ---------------------------------------------------------------------------
@@ -632,7 +627,7 @@ async def _on_stack(
         entries,
         layouts(total),
         source,
-        model=model_of(args),
+        model=gates.Model.read(args.model),
         results=results,
         save=save,
         keep=keep,
