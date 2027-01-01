@@ -559,15 +559,17 @@ async def test_the_handles_of_a_name_come_in_order_to_one_past_their_bound(
 
 
 @pytest.mark.asyncio
-async def test_the_statement_lowers_a_capital_that_the_fold_in_python_may_keep(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("asked", ["\u019bEE", "\ua7dcEE"])
+async def test_the_statement_folds_the_name_as_it_folds_the_handles(
+    monkeypatch: pytest.MonkeyPatch, asked: str
 ) -> None:
-    """Fails when the statement of `aliases.account_handles` does not answer, for the name
-    U+019B `ee`, the stored handle U+A7DC `ee` after the name itself: `lowerUTF8` lowers
-    U+A7DC to U+019B, and `str.lower` of Python 3.12 keeps it. That row took a place of
-    the statement's bound, so the answer says the directory holds more beside the handle
-    the fold in Python keeps; a Python that lowers the code point cuts the handle as the
-    last in order, and answers the same."""
+    """Fails when the statement of `aliases.account_handles` does not answer both the
+    stored handle U+019B `ee` and the stored handle U+A7DC `ee`, in that order, for a name
+    that is either of them in another case: `lowerUTF8` lowers U+A7DC to U+019B, and
+    `str.lower` of Python 3.12 keeps it, so a name folded in Python and a handle folded
+    with `lowerUTF8` would hold the two apart. Past a bound of one the first is answered,
+    and that the directory holds more."""
+    assert_folds_apart()
     name, capital = "\u019bee", "\ua7dcee"
     client = RecordedCH(
         *SETUP,
@@ -577,10 +579,11 @@ async def test_the_statement_lowers_a_capital_that_the_fold_in_python_may_keep(
         f" ('{ORG}', 'wide-2', '{capital}', '', 'argon2-hash', 1, now(), now())",
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.account_handles(ORG, asked) == ([name, capital], False)
     monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 1)
-    assert await aliases.account_handles(ORG, name) == ([name], True)
-    ((_, params, rows),) = client.answers
-    assert params == {"org": ORG, "low": name}
+    assert await aliases.account_handles(ORG, asked) == ([name], True)
+    (_, params, rows) = client.answers[-1]
+    assert params == {"org": ORG, "name": asked, "low": asked.lower()}
     assert rows == [{"owner_email": name}, {"owner_email": capital}]
 
 

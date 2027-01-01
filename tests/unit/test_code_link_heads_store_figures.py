@@ -22,7 +22,8 @@ identities, a shadow's kept version's among them, and the reads after it run on 
 answer leaves out (into a repository the caller may not read). In an org that holds no
 labelled row it holds nothing back, and it reads the link of another namespace's memory
 stored under a hit's key only when that memory shares the id (a restored copy) or links
-code beside a hit's link.
+code beside a hit's link. Under the Postgres authority the ids and the heads are the
+authority's, and the request holds the figures of both stores back the same way.
 
 A defect these fail on: a heads read, or a caller path to one, whose `Server-Timing` or
 ledger row differs between two worlds that differ by one memory its caller is not served,
@@ -47,7 +48,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, request_work
+from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -684,6 +685,75 @@ async def test_a_link_the_hit_annotation_leaves_out_leaves_the_figures_as_none(
         assert ch.statements == (statements if found else 1)
     assert figures[False] == figures[True]
     assert figures[True][1:] == ("app;dur=1", {})
+
+
+def _pg_world(monkeypatch: pytest.MonkeyPatch, served: bool) -> list[str]:
+    """Postgres holds live memory: the authority serves the hit's memory, MID, or none, and
+    answers no row to any other statement (the heads). Each statement is counted as the
+    pool counts it. The statements sent."""
+    sent: list[str] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(sql)
+        request_work.note_pg_statement(1.0)
+        return [{"mid": MID}] if served and " AS mid " in sql else []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    return sent
+
+
+@pytest.mark.parametrize("name", sorted(HIT_READERS))
+@pytest.mark.parametrize(
+    ("scope", "possible"),
+    [(READS_A_SET, False), (PLAIN, True)],
+    ids=["a scope that reads a set", "the plain filter where labels may be"],
+)
+async def test_under_postgres_a_link_the_hit_annotation_leaves_out_leaves_the_figures_as_none(
+    name: str,
+    scope: LabelScope,
+    possible: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[..., None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """Under the Postgres authority one world serves a memory at the hits' identities that
+    holds a link the answer leaves out, and the other serves none: the first asks
+    ClickHouse for the links alone and the authority for the rest (the ids, the heads and
+    for the annotation the namespaces' policies), the second the authority for the ids
+    alone. The request decides its figures by the scope of the hits' targets and the org
+    before a memory or a link is read from either store: both worlds answer the same body,
+    `Server-Timing` and ledger row, with no figures of ClickHouse or Postgres."""
+    make, statements, targets = HIT_READERS[name]
+    scope_of(scope, targets)
+    org_labels(possible)
+    figures = {}
+    for found in (None, UNREAD_REPO_LINK):
+        ch = _hit_world(monkeypatch, found)
+        sent = _pg_world(monkeypatch, found is not None)
+        figures[found is not None] = await _figures(make())
+        assert (ch.statements, len(sent)) == ((1, statements) if found else (0, 1))
+    assert figures[False] == figures[True]
+    assert figures[True][1:] == ("app;dur=1", {})
+
+
+@pytest.mark.parametrize("name", sorted(HIT_READERS))
+async def test_under_postgres_in_an_org_that_holds_no_labelled_row_both_stores_are_counted(
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[..., None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """The request holds nothing back there: the link read counts for ClickHouse and the
+    reads of the ids, the heads and the policies for Postgres."""
+    make, statements, targets = HIT_READERS[name]
+    scope_of(PLAIN, targets)
+    org_labels(False)
+    _hit_world(monkeypatch, UNREAD_REPO_LINK)
+    _pg_world(monkeypatch, True)
+    _, timing, ledger = await _figures(make())
+    assert "ch;" in timing and "pg;" in timing
+    assert (ledger["out_ch_statements"], ledger["out_pg_statements"]) == ("1", str(statements))
 
 
 @pytest.mark.parametrize("name", sorted(HIT_READERS))

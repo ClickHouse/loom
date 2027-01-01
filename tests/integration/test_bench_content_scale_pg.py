@@ -32,7 +32,8 @@ and no others; the org leg's whole-org searches reaching both shards complete, e
 candidate statements' CPU from every replica's query log; and the latency leg's searches at
 a rate, each answer complete, with the search service's replicas counted and its busiest
 replica's CPU a second read from every replica's metric log, then the victim's beside the
-neighbour's load in a process of its own."""
+neighbour's load in a process of its own. And a directory layout's documents, each in its
+directory's group, which a reader granted it reads with the namespace-wide documents alone."""
 
 from __future__ import annotations
 
@@ -194,6 +195,43 @@ async def test_loaded_documents_answer_their_truth_alike_warm_and_cold(
             for found in pages.values():
                 assert found.reads.statements >= 1
                 assert found.reads.read_bytes > 0
+
+
+async def test_a_directory_layout_lands_a_directorys_documents_in_one_readers_group(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "ladder-directory")
+    monkeypatch.setattr(load, "ORG", entry.org)
+    spec = corpus.Spec(seed=3, dims=load.width(entry), topics=8, words=20)
+    layout = corpus.Layout(DOCUMENTS, fixed_groups=GROUPS, wide_every=WIDE_EVERY, by_directory=True)
+    # A generated document's directory is its topic.
+    docs = list(corpus.documents(spec, 0, DOCUMENTS))
+    group = {d.index: layout.group_of(d.index, d.directory) for d in docs}
+
+    assert (await load.write_batch(entry, docs, layout)).refused == 0
+
+    shard = entry.shard_of_bucket(0)
+    client = await content_directory.writer_client(shard)
+    rows = await client.query_all(
+        "SELECT doc_key, access_group FROM heads WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64}",
+        {"o": entry.org_id, "n": entry.ns_id},
+    )
+    stored = {bytes(r["doc_key"]): bytes(r["access_group"]) for r in rows}
+    by_topic: dict[int, set[bytes]] = {}
+    for d in docs:
+        assert stored[doc_address(d.uri)] == load.access_group(entry, group[d.index]).id
+        if group[d.index] is not None:
+            by_topic.setdefault(d.topic, set()).add(stored[doc_address(d.uri)])
+    assert len(by_topic) > 1 and all(len(found) == 1 for found in by_topic.values())
+    # A reader granted one directory's group reads its documents and the namespace-wide
+    # ones, and no other.
+    granted = group[next(d.index for d in docs if group[d.index] is not None)]
+    scope = hosted.reader_scope(entry, [granted])
+    search = await content_directory.search_client(shard)
+    model = entry.models[0]
+    stats = await vector_codes.slice_stats(search, entry.org_id, {entry.ns_id: model}, scope)
+    want = sum(len(d.texts) for d in docs if group[d.index] in (None, granted))
+    assert stats[entry.ns_id].readable == want < stats[entry.ns_id].rows
 
 
 async def test_a_load_over_every_namespace_lands_at_the_default_batch_timer(

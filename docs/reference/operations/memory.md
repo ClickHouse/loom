@@ -2280,7 +2280,7 @@ Apply one outcome to many recalled memories in a single call — the bulk form o
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `applied` | `int` | rows an event was recorded for (evidence / used / harm) |
-| `keys_matched` | `int` | distinct keys recalled under the run |
+| `keys_matched` | `int` | Distinct keys recalled under the run, at most max_keys: it leaves out keys your labels hide, keys no row holds, keys that name no memory row and keys whose trace names none of the namespace's own rows. |
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 
 ## `memory.outline`
