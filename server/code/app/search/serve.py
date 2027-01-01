@@ -3,6 +3,7 @@ the abstention when nothing fused, and the score explanation."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from server.code.app import history as code_history
@@ -182,7 +183,11 @@ async def _serve_page(
             len(group) == 3
             and len(result.units) == min(len(ranked), top_k)
             and any(result.units[i].elided for i in group)
-            and (alternative := fit_factory(ranked[:top_k], group, token_budget))
+            and (
+                alternative := await asyncio.to_thread(
+                    fit_factory, ranked[:top_k], group, token_budget
+                )
+            )
         ):
             result.units, result.tokens_returned = alternative
     if constrained and scope is not None:

@@ -304,6 +304,34 @@ def test_a_guard_window_needs_one_complete_branch(branch: str) -> None:
     assert fit_factory([_TOGGLE, _ACTION, guard], (0, 1, 2), 350) is None
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "job.bytes / total > 0.9 ? urgent : { // default metadata",
+        "job.ready ? urgent : { // a } in a comment",
+        "/[{}]/.test(job.input) ? urgent : {",
+    ],
+)
+def test_an_object_literal_cannot_end_the_method_window(value: str) -> None:
+    code = "    const event = " + value + '\n      type: "notify",\n    };\n    deliver(event);'
+    body = _ACTION.body.replace("    deliver(job, job.priority);", code)
+    body = body.replace("  return api;", "  log();\n" * 200 + "  return api;")
+    factory = _unit(_ACTION.path, _ACTION.symbol, body)
+    result = fit_factory([_TOGGLE, factory, _GUARD], (0, 1, 2), 450)
+    assert result is not None
+    window = result[0][1]
+    assert window.body == "\n".join(body.splitlines()[2:8]) + "\n"
+    assert window.start_line == 9
+    assert window.end_line == 14
+
+
+def test_an_unavailable_grammar_keeps_the_normal_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app.search import script_evidence
+
+    monkeypatch.setattr(script_evidence, "_parser", Mock(side_effect=ImportError))
+    assert fit_factory([_TOGGLE, _ACTION, _GUARD], (0, 1, 2), 450) is None
+
+
 @pytest.mark.parametrize("case", ["chain", "split", "gap", "overlap", "another", "duplicate"])
 def test_search_can_use_one_contiguous_part_of_a_factory(case: str) -> None:
     st = _SearchState(

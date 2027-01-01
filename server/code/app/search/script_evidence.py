@@ -7,7 +7,9 @@ from typing import NamedTuple
 
 from server.code.app.search.called_helpers import _SCRIPT
 from server.code.app.search.priors import _noise_path, query_names_file
+from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.extract.lang_typescript_nodes import _grammar_for, _parser
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.index.test_conventions import is_test_unit_path
@@ -247,49 +249,80 @@ def select_script(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
     return (index, matches[0]) if site.via is None else (index, matches[0], site.via)
 
 
-def _closing(code: str, start: int) -> int | None:
-    pairs = {"(": ")", "[": "]", "{": "}"}
-    stack = []
-    for pos in range(start, len(code)):
-        token = code[pos]
-        if token in pairs:
-            stack.append(pairs[token])
-        elif token in ")]}":
-            if not stack or stack.pop() != token:
-                return None
-            if not stack:
-                return pos
-    return None
+def _first_line(code: str, site: _Call, guard: bool) -> int | None:
+    if guard:
+        # A registered key needs the surrounding code that supplies its value.
+        matches = [m for m in _GUARD.finditer(code) if m.group(2, 3) == (site.receiver, site.name)]
+        if site.key or len(matches) != 1:
+            return None
+        start = matches[0].start()
+        if code[code.rfind("\n", 0, start) + 1 : start].strip():
+            return None
+    else:
+        head = re.search(
+            rf"(?m)^[ \t]*\w+\.{re.escape(site.name)}\s*=\s*(?:async\s+)?function(?:\s+\w+)?"
+            r"\s*\([^()]*\)\s*\{",
+            code,
+        )
+        if not head:
+            return None
+        start = head.start()
+    return code.count("\n", 0, start)
 
 
-def _assignment_span(code: str, name: str) -> tuple[int, int] | None:
-    head = re.search(
-        rf"(?m)^[ \t]*\w+\.{re.escape(name)}\s*=\s*(?:async\s+)?function(?:\s+\w+)?"
-        r"\s*\([^()]*\)\s*\{",
-        code,
-    )
-    if not head:
+def _last_line(path: str, lines: list[str], guard: bool) -> int | None:
+    """Let the grammar distinguish division, line comments and regular expressions."""
+    try:
+        parser = _parser(_grammar_for(path))
+        wait = bounded_parse.LockWait(0.025)
+        if parent := bounded_parse.LOCK_WAIT.get():
+            wait.deadline = min(parent.deadline, wait.deadline)
+        token = bounded_parse.LOCK_WAIT.set(wait)
+        try:
+            tree = bounded_parse.parse(parser, "".join(lines).encode())
+        finally:
+            bounded_parse.LOCK_WAIT.reset(token)
+    except (
+        ImportError,
+        LookupError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        bounded_parse.ParseTimeout,
+    ):
         return None
-    end = _closing(code, head.end() - 1)
-    return (head.start(), end) if end is not None else None
-
-
-def _guard_span(code: str, site: _Call) -> tuple[int, int] | None:
-    # Only a self-contained branch can stand in for a long caller. A
-    # registered key needs the surrounding code that supplies its value.
-    if site.key:
+    # Chunks can end in the middle of a later statement. Only the leading
+    # statement can stand on its own and it must occupy complete lines.
+    if not tree.root_node.named_child_count:
         return None
-    matches = [m for m in _GUARD.finditer(code) if m.group(2, 3) == (site.receiver, site.name)]
-    if len(matches) != 1:
+    stmt = tree.root_node.named_child(0)
+    if not stmt or stmt.has_error or not stmt.named_child_count or stmt.start_point[0] != 0:
         return None
-    head = matches[0]
-    start = code.rfind("\n", 0, head.start()) + 1
-    if code[start : head.start()].strip() or _closing(code, head.start(1) - 1) != head.end(1):
+    if guard:
+        if stmt.type != "if_statement" or stmt.child_by_field_name("alternative"):
+            return None
+        block = stmt.child_by_field_name("consequence")
+        if not block or block.type != "statement_block":
+            return None
+        body = [c for c in block.named_children if c.type != "comment"]
+        if len(body) != 1 or body[0].type != "expression_statement":
+            return None
+    else:
+        assignment = stmt.named_child(0)
+        if (
+            stmt.type != "expression_statement"
+            or not assignment
+            or assignment.type != "assignment_expression"
+        ):
+            return None
+        value = assignment.child_by_field_name("right")
+        if not value or value.type != "function_expression":
+            return None
+    last, offset = stmt.end_point
+    if last >= len(lines) or len(lines[last].rstrip(" \t\r\n").encode()) != offset:
         return None
-    end = _closing(code, head.end() - 1)
-    if end is None or not (tail := re.match(r"\s*;\s*}", code[end + 1 :])):
-        return None
-    return start, end + tail.end()
+    suffix = "}" if guard else "};"
+    return int(last) if lines[last].rstrip().endswith(suffix) else None
 
 
 def _source_window(unit: CodeUnit, site: _Call, *, guard: bool) -> CodeUnit | None:
@@ -298,17 +331,11 @@ def _source_window(unit: CodeUnit, site: _Call, *, guard: bool) -> CodeUnit | No
     )
     if not lines or unit.start_line < 1:
         return None
-    # Mask literals without moving the offsets of the original physical lines.
-    original = "".join(lines)
-    code = _NON_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), original)
-    span = _guard_span(code, site) if guard else _assignment_span(code, site.name)
-    if not span:
+    code = _NON_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), "".join(lines))
+    first = _first_line(code, site, guard)
+    if first is None or (end := _last_line(unit.path, lines[first:], guard)) is None:
         return None
-    suffix = "}" if guard else "};"
-    if original[span[1] :].partition("\n")[0].rstrip(" \t\r") != suffix:
-        return None
-    first = code.count("\n", 0, span[0])
-    last = code.count("\n", 0, span[1])
+    last = first + end
     while guard and first and lines[first - 1].lstrip().startswith("//"):
         first -= 1
     return unit.model_copy(
