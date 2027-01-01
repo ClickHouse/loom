@@ -38766,7 +38766,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_stale_list_moved_address.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1436. **`knowledge.source.consolidate` answers its counts, and the outcomes and refusals
+1442. **`knowledge.source.consolidate` answers its counts, and the outcomes and refusals
       they decide, only to a caller whose labels hide no copy in the namespaces it
       counts** (no migration, no setting, no stored form; on the wire the answer gains
       `counts_withheld`, and each retiring registration's counts, its two truncation flags
