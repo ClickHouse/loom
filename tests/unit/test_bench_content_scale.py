@@ -57,21 +57,26 @@ from tests.unit.test_bench_content_scale_gates import (
 )
 
 
-def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys) -> None:
+def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys, monkeypatch) -> None:
+    # Only the content tier serving searches is missing from this build.
     assert cli.main(["plan", "--rung", "H3"]) == 0
     out = capsys.readouterr().out
 
-    assert "starts: no, rung H3 needs" in out
+    assert f"starts: no, rung H3 needs {gates.CUTOVER.label}\n" in out
+    assert gates.MOVES.label not in out
     assert "leakage cases: " + "; ".join(gates.RUNGS["H3"].leakage) in out
-    assert f"held back: moves, until the build has {gates.MOVES.label}" in out
-    assert (
-        f"held back: org_deletion, until the build has {gates.MOVES.label}, "
-        f"{gates.ERASURE_AT_SCALE.label}"
-    ) in out
+    [judges] = [line for line in out.splitlines() if "judges: " in line]
+    assert {"moves", "org_deletion"} <= set(judges.split(": ")[1].split(", "))
+    assert "held back:" not in out
+
+    assert cli.main(["plan", "--rung", "H2"]) == 0
+    assert "starts: yes" in capsys.readouterr().out
 
     assert cli.main(["plan", "--rung", "H1"]) == 0
     out = capsys.readouterr().out
-    assert f"held back: permissions, until the build has {gates.PERMISSION_FEEDS.label}" in out
+    [judges] = [line for line in out.splitlines() if "judges: " in line]
+    assert {"permissions", "erasure_passes", "migration"} <= set(judges.split(": ")[1].split(", "))
+    assert "held back:" not in out
 
     assert "records as load" not in out
 
@@ -84,6 +89,13 @@ def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys) -> None:
         "  records as load, the generator is not evidence: "
         "end_to_end, cold, exhaustive, latency, lexical, cost"
     )
+
+    # A gate whose need the build lacks is named with what it waits for.
+    monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.MOVES)
+    assert cli.main(["plan", "--rung", "H3"]) == 0
+    out = capsys.readouterr().out
+    assert f"held back: moves, until the build has {gates.MOVES.label}\n" in out
+    assert f"held back: org_deletion, until the build has {gates.MOVES.label}\n" in out
 
 
 @pytest.mark.parametrize(

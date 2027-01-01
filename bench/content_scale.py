@@ -67,9 +67,10 @@ L, H1 and H2. The generator is load, not evidence: rung L and H1's generator run
 growth leg alone, take it whether its check passed or not, and rung L records the figures
 that read its neighbourhoods without judging them. The harness judges rung H3, which runs on
 the generator's vectors and refuses a generator whose rows are lighter than real ones at
-H1's checkpoints; H3's legs drive namespace moves and org deletion on content shards, and
-come with the build that has them. Every run, the local one included, reads and writes only
-a stack of the ladder's own. `rig` and `run` measure: they are benchmark runs, not tests.
+H1's checkpoints; H3's legs, which drive namespace moves and org deletion on content shards,
+are not in this harness yet, and the rung waits for searches served from content shards.
+Every run, the local one included, reads and writes only a stack of the ladder's own. `rig`
+and `run` measure: they are benchmark runs, not tests.
 
 The model file holds the lines measured or priced before this harness
 (`content_scale_gates.Model`): the planning line, the vector leg's scoped p99, the lexical
