@@ -39,6 +39,7 @@ ORG, NS = "o", "n"
 SHADOW, READ_SET, REMOVAL = naming.shadow_of(NS), 7, "finance#0:default_label"
 STARTED = datetime(2026, 9, 11, 12, 0, 0)
 PASS = pass_run_id(int((STARTED - datetime(1970, 1, 1)).total_seconds()))
+NO_ROW_PASS = pass_run_id(int((STARTED - datetime(1970, 1, 1)).total_seconds()) + 1)
 AGENT_RUN = "r-of-an-agent"
 
 # Scopes that may hide a row of the namespace: a lapsed removal the caller does not hold,
@@ -314,13 +315,14 @@ async def test_a_projected_list_keeps_the_mark(monkeypatch: pytest.MonkeyPatch) 
 async def test_a_served_read_holds_store_figures_where_a_request_row_may_sit_beside(
     monkeypatch: pytest.MonkeyPatch, labelled: bool
 ) -> None:
-    """Fails when `run.list`, or `run.get` of a pass, of an agent's run or of an id no row
-    holds, keeps its store figures for a caller served the pass's figures in an org that
-    may hold a labelled row: the ledger read takes the metadata of a request row in the
-    granules it reads before it drops the row, and a request counts the proposals its
-    filer chose, one under a label set removed since included, so `curator.status`
-    withholds a request's figures there from every caller. In an org that holds no
-    labelled row every read keeps them."""
+    """Fails when `run.list`, or `run.get` of a pass, of a pass id no row holds, of an
+    agent's run or of another id no row holds, keeps its store figures for a caller served
+    the pass's figures in an org that may hold a labelled row: the ledger read takes the
+    metadata of a request row in the granules it reads before it drops the row, and a
+    request counts the proposals its filer chose, including one under a label set removed
+    since, so `curator.status` withholds a request's figures there from every caller. A
+    read that finds no row reads no decision of the run, whose read holds the figures
+    back on its own. In an org that holds no labelled row every read keeps them."""
     _scoped(monkeypatch, PLAIN)
 
     async def labels_possible(org: str) -> bool:
@@ -336,11 +338,11 @@ async def test_a_served_read_holds_store_figures_where_a_request_row_may_sit_bes
         with request_work.bind(request_work.RequestWork()):
             listed = await h.handle_run_list(RunListInput(org=ORG, namespace=NS))
             held.append(request_work.store_parts_withheld())
-        for run_id in (PASS, AGENT_RUN, "r-of-no-row"):
+        for run_id in (PASS, NO_ROW_PASS, AGENT_RUN, "r-of-no-row"):
             with request_work.bind(request_work.RequestWork()):
                 await h.handle_run_get(RunGetInput(org=ORG, namespace=NS, run_id=run_id))
                 held.append(request_work.store_parts_withheld())
-    assert held == [labelled] * 4
+    assert held == [labelled] * 5
     assert [r.counts_withheld for r in listed.runs] == [False, False]
 
 
