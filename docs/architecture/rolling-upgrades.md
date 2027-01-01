@@ -30718,18 +30718,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       so a delete that fails stamps nothing. Under the Postgres memory authority the
       operands stay in ClickHouse and the redaction deletes them the same way. After a
       rollback N-1 writes operands that carry the empty string, and the operands N stamped
-      keep their hash. The upgrade itself deletes no operand: once every replica runs N,
-      an operator repeats `memory.redact` on each `(memory_id, version)` stamped
-      `redacted_at` before then, which deletes the operands of its text.
-      `loom.memory_versions` holds the stamp and its `redaction_reason`, whose part before
-      the `|` is the reason, and `memory.history` shows both for each version of a memory.
-      The step leaves out a version whose reason starts with `expired:anonymize`, an
-      expiry's marker that holds no text, and every version of a key one of whose versions
-      has the reason exactly `person erasure` or `source removal`: a person erasure or a
-      decision's removal scrubbed that version and kept typed records of the key, which a
-      `memory.redact` at the key, a caller's redaction, deletes. At any other key a
-      version whose reason is `person erasure` followed by an erasure id is in the step:
-      that scrub kept no record. `tests/unit/test_redact_derived_facts.py` and
+      keep their hash. N's `redacted_operand_sweep` worker
+      (`server/memory/workers/redacted_operands.py`) deletes the operands of the versions
+      `loom.memory_versions` holds stamped `redacted_at`, so the upgrade has no operator
+      step for them. At each key that holds a redacted version it deletes the operands
+      that carry the hash of a redacted version whose text the key's live head does not
+      hold, and with any such version the key's operands that carry the empty string: what
+      N's redaction of each of those versions deletes from `loom.derived_facts`. No lock
+      on the key refuses it, as none refuses a recorded redaction that runs again: the
+      redaction was allowed when it was made. It deletes from no other table, so the key's
+      versions, typed records and search rows stay as they are. A version whose reason,
+      the part of `redaction_reason` before its `|`, starts with `expired:anonymize` is an
+      expiry's marker and counts as none. The walk starts once no process below migration
+      543 can still write an operand: none is live, and the newest beat of one, stopped
+      ones included, is older than a live window and the shutdown drain
+      (`instances.read_below`). Until then each pass answers `waiting`. The walk reads the
+      namespaces that hold operands in order, 200 keys a page. Under the Postgres memory
+      authority a redaction stamps the versions ClickHouse holds itself, and a version
+      redacted before its delivery arrives stamped; the walk does not come back for one
+      whose delivery lands after it read the key, whose operands stay until N redacts that
+      version again. On a cell the walk holds where it is while the cell gate is shut or a
+      move lists the org it reached `moving`, `sealed` or `incoming`, and passes by an org
+      listed `moved`, whose rows left here no reader is served. It keeps the time it
+      started and its cursor on `loom.worker_status` under either authority. The cursor
+      names an org, a namespace and an agent, never a user or a memory key, so a process
+      that resumes from it reads that agent's keys again, and a page read twice deletes
+      nothing. A pass that finds a beat of a process below 543 after that time, after a
+      rollback or from a replica that started late, drops the cursor, a passed walk's
+      included, and the walk starts again from the first namespace once no such process
+      can still write. N-1 has no such worker and leaves the worker lease to a live N
+      (rule 6).
+      `tests/unit/test_redact_derived_facts.py`,
+      `tests/unit/test_redacted_operand_sweep.py` and
       `tests/unit/test_derived_facts_plane.py` check N's side, and
       `tests/integration/test_memory_history_redact.py` the redaction against a running
       server; the mixed-version gate does not check this rule

@@ -80,11 +80,12 @@ async def run_pass() -> dict[str, Any]:
 async def _walk(recorded: dict[str, Any] | None) -> dict[str, Any]:
     """The walk from the cursor `recorded`, None before the pass that starts it (`_started`),
     while the cell gate is open (`_rounds`). It starts once no process below the record
-    labels can still publish (`_older_build_margin_s` after its newest beat), and its
-    record is deleted, so that it starts again, once such a process beat after it started."""
+    labels can still publish (`instances.older_build_margin_s` after its newest beat), and
+    its record is deleted, so that it starts again, once such a process beat after it
+    started."""
     if recorded is None:
         age_ms = await _below_age_ms()
-        if age_ms / 1000 <= _older_build_margin_s():
+        if age_ms / 1000 <= instances.older_build_margin_s():
             return {"waiting": "a process may publish record versions without their label"}
         cursor = await _started()
     else:
@@ -119,12 +120,6 @@ async def _restarted(cursor: records_boot.RelabelCursor) -> bool:
         records_boot.RECORD_LABELS_MIGRATION,
     )
     return True
-
-
-def _older_build_margin_s() -> float:
-    """How long after its last beat a process may still publish or enqueue: a live window
-    while its beats fail, then the shutdown drain after its stop beat."""
-    return instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
 
 
 async def _started() -> records_boot.RelabelCursor:

@@ -98,6 +98,8 @@ _CALLERS = {
     "sends nothing",
     "server/memory/workers/record_relabel.py": "Postgres's clock stamps the relabel's start "
     "and dates a beat it compares; sends nothing",
+    "server/memory/workers/redacted_operands.py": "Postgres's clock stamps the sweep's start "
+    "and dates a beat it compares; sends nothing",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
     "queue, and the versions knowledge.inspect reads (sends nothing); a job reaches "
     "ClickHouse only from its own save",

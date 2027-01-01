@@ -1328,16 +1328,14 @@ that deletes operands, one the live head stated included, since no column names 
 it was stated beside. It is stored again only by a `memory.bulk_set` entry that writes a
 version of the key: an entry that restates the stored row unchanged writes none. The
 operands are deleted before the version is stamped, so a redaction that fails there
-stamps nothing. After an upgrade from a server that stored no hash, an operator repeats
-`memory.redact` on each `(memory_id, version)` stamped `redacted_at` before it, which
-deletes the operands of its text. The step leaves out a version whose reason, the part of
-`redaction_reason` before its `|`, starts with `expired:anonymize`, an expiry's marker
-that holds no text, and every version of a key one of whose versions has the reason
-exactly `person erasure` or `source removal`: a person erasure or a decision's removal
-scrubbed that version and kept typed records of the key, which a `memory.redact` at the
-key, a caller's redaction, deletes. At any other key a version whose reason is
-`person erasure` followed by an erasure id is repeated like any other: that scrub kept no
-record ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+stamps nothing. After an upgrade from a server that stored no hash, once every live server
+process stores the hash, the `redacted_operand_sweep` worker deletes, at each key that
+holds a redacted version, the operands stated beside a redacted text the key's live head
+does not hold and, with any such text, the key's operands stored with no hash. It deletes
+nothing else, and no lock on the key refuses it: each redaction was allowed when it was
+made. A version whose reason, the part of `redaction_reason` before its `|`, starts with
+`expired:anonymize` is an expiry's marker and counts as none
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call
