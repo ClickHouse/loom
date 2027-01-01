@@ -12,6 +12,7 @@ import httpx
 
 from examples.software_factory.factory.model import digest
 from examples.software_factory.harbor import study
+from examples.software_factory.harbor.arms import PRIMARY
 from examples.software_factory.harbor.fairness import (
     audit_fairness,
     native_mcp_available,
@@ -447,3 +448,176 @@ class PublicPromptBytes(TestCase):
             receipt = audit_fairness(protocol, loaded, billing=billing)
             self.assertIs(receipt["attempts"][0]["plugin_treatment"], False)
             self.assertIs(audit_fairness(protocol, entries, billing=billing)["passed"], True)
+
+
+class LoomAttemptAudit(TestCase):
+    """The audit's rows for a Loom attempt, wired as a code-only attempt runs: its task
+    env, image, plugin flags and tree, its plane's catalog and its startup state."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.slot = {
+            "order": 0,
+            "task_id": "task",
+            "arm": "loom-scip",
+            "repeat": 0,
+            **PRIMARY["loom-scip"].identity(),
+        }
+        scope = {"org": "org", "namespace": "code"}
+        snapshot = [{"table": table, "scopes": [{**scope, "rows": 1}]} for table in TABLES]
+        for name in ("index-content.json", "live-index-before-00.json", "live-index-after-00.json"):
+            write(root / name, snapshot)
+        certified = {
+            "source_scope": {"roots": ["src"], "verified": True, "base_commit": "a" * 40},
+            "compiler_rows": {"scip": 1},
+        }
+        certificate = root / "index-certificate.json"
+        write(
+            certificate,
+            {
+                "schema_version": 1,
+                "scopes": {
+                    "task:scip": {
+                        **scope,
+                        "repo": "pallets/flask",
+                        "git_head": "a" * 40,
+                        "build_commit": "b" * 40,
+                        **certified,
+                    }
+                },
+            },
+        )
+        attempts = {
+            "0": {"plane": "code", "tools_sha256": "c" * 64, "tool_names": ["loom_code_grep"]}
+        }
+        qualification = root / "mcp-qualification.json"
+        write(qualification, {"attempts": attempts})
+        problem = "Original issue\n"
+        manifest = root / "history.json"
+        write(manifest, {"tasks": [{"task_id": "task", "problem": problem}]})
+        instructions = guidance(["src"])
+        workspace = root / "builds/task/agent/workspace"
+        workspace.mkdir(parents=True)
+        stage(workspace, workspace.parent / "loom-guidance", instructions)
+        plugin = workspace.parent / "loom-plugin"
+        plugin.mkdir()
+        (plugin / "plugin.json").write_text("{}\n")
+        self.protocol = {
+            "controller": "harbor",
+            "harbor_version": "0.27.0",
+            "output_root": str(root),
+            "schedule": [self.slot],
+            "schedule_sha256": digest([self.slot]),
+            "model_id": "claude-sonnet-5-5",
+            "index_tier": "per-arm",
+            "solver": {"version": "pinned"},
+            "attempt_budget_usd": "0.6",
+            "loom_url": "http://loom",
+            "server_commit": "b" * 40,
+            "project_guidance": instructions,
+            "loom_plugin": {"version": "1.0.0", "tree_sha256": tree_sha256(plugin)},
+            "loom_mcp": qualified_catalog(attempts),
+            "mcp_qualification_file": str(qualification),
+            "public_inputs": {
+                str(qualification): hashlib.sha256(qualification.read_bytes()).hexdigest()
+            },
+            "public_reproduction": {"loom_mcp": qualified_catalog(attempts)},
+            "files": {str(manifest): hashlib.sha256(manifest.read_bytes()).hexdigest()},
+            "historical_manifest": str(manifest),
+            "index_certificate_file": str(certificate),
+            "index_certificate_sha256": hashlib.sha256(certificate.read_bytes()).hexdigest(),
+            "index_content_file": str(root / "index-content.json"),
+            "index_content_sha256": digest(snapshot),
+            "tasks": {"task": {"base_commit": "a" * 40, "repository": "pallets/flask"}},
+            "harbor_images": {
+                "task": {"agent": {"baseline": "pinned-image", "loom": "loom-image"}}
+            },
+            "attempt_scopes": {
+                "0": {
+                    "task_id": "task",
+                    "index_tier": "scip",
+                    "base_commit": "a" * 40,
+                    "org": "org",
+                    "code_namespace": "code",
+                    "memory_namespace": None,
+                    "memory_history_sha256": None,
+                    "token_file": str(root / "0.token"),
+                    "repository_tag": "repo:0123456789",
+                    **certified,
+                }
+            },
+        }
+        task = root / "tasks/slot-00"
+        task.mkdir(parents=True)
+        (task / "instruction.md").write_text(task_instruction(problem))
+        self.task_toml = task / "task.toml"
+        self.write_task("loom-image", attempt_env(self.protocol, self.slot))
+        trial = root / "trial"
+        (trial / "agent").mkdir(parents=True)
+        write(trial / "agent/trajectory.json", {})
+        write(
+            trial / "result.json",
+            {
+                "config": {
+                    "agent": {
+                        "import_path": FACTORY_AGENT,
+                        "model_name": "claude-sonnet-5-5",
+                        "kwargs": {"version": "pinned", "max_budget_usd": "0.6"},
+                    }
+                }
+            },
+        )
+        self.result = {
+            "harbor_trial": str(trial),
+            "loom_connection_at_start": "connected",
+            "loom_tools_advertised": 1,
+            "loom_tool_names": ["loom_code_grep"],
+            **dict.fromkeys(PLUGIN_FLAGS[:3], True),
+        }
+
+    def write_task(self, image, env):
+        self.task_toml.write_text(
+            f'[environment]\ndocker_image = "{image}"\n[environment.env]\n'
+            + "".join(
+                json.dumps(name) + " = " + json.dumps(value) + "\n" for name, value in env.items()
+            )
+        )
+
+    def audit(self, **changes):
+        entries = [{"order": 0, "result": {**self.result, **changes}}]
+        billing = {"attempts": {"0": {"proof_status": "known"}}}
+        return audit_fairness(self.protocol, entries, billing=billing)
+
+    def test_a_code_only_attempt_that_ran_the_plugin_passes(self):
+        receipt = self.audit()
+        self.assertEqual([name for name, ok in receipt["attempts"][0].items() if ok is False], [])
+        self.assertIs(receipt["passed"], True)
+
+    def test_each_missing_part_of_the_treatment_fails_its_row(self):
+        for changes, row in (
+            ({"loom_plugin_loaded": False}, "plugin_treatment"),
+            ({"loom_code_skill_loaded": None}, "plugin_treatment"),
+            ({"loom_tool_names": ["loom_code_grep", "loom_memory_get"]}, "plugin_plane"),
+            ({"loom_tool_names": None}, "plugin_plane"),
+            ({"loom_connection_at_start": "pending"}, "native_mcp_available"),
+            ({"loom_tools_advertised": 0}, "native_mcp_available"),
+        ):
+            with self.subTest(changes=changes):
+                receipt = self.audit(**changes)
+                self.assertIs(receipt["attempts"][0][row], False)
+                self.assertIs(receipt["passed"], False)
+
+    def test_a_task_other_than_the_attempts_fails_its_row(self):
+        env = attempt_env(self.protocol, self.slot)
+        for image, changed, row in (
+            ("loom-image", {**env, "LOOM_SESSION_MEMORY": "on"}, "plugin_env"),
+            ("loom-image", {k: v for k, v in env.items() if k != PLUGIN_SETTINGS}, "plugin_env"),
+            ("pinned-image", env, "expected_agent_image"),
+        ):
+            with self.subTest(image=image, row=row):
+                self.write_task(image, changed)
+                receipt = self.audit()
+                self.assertIs(receipt["attempts"][0][row], False)
+                self.assertIs(receipt["passed"], False)

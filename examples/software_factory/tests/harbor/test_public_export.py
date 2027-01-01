@@ -130,6 +130,8 @@ class NativePublicExport(TestCase):
         self.assertEqual(row["solver_token_source"], "anthropic-reported")
         self.assertIs(row["budget_stopped"], False)
         self.assertEqual(row["tool_total_requests"], 0)
+        # The session's stream has no SessionStart hook, so no primer reached it.
+        self.assertIs(row["loom_primer_delivered"], False)
         self.assertNotIn("PRIVATE_SENTINEL", path.read_text())
         self.assertNotIn(str(self.root), path.read_text())
         self.assertIn("0/result.json", public["native_artifact_sha256"])
@@ -147,6 +149,20 @@ class NativePublicExport(TestCase):
         export_public(self.protocol, self.root / "public", require_complete=True)
         public = json.loads((self.root / "public/results.json").read_text())
         self.assertIs(public["blind_judge"], False)
+
+    def test_the_row_records_the_primer_the_native_session_received(self):
+        stream = self.trial / "agent/claude-code.txt"
+        primer = {
+            "type": "system",
+            "subtype": "hook_response",
+            "hook_event": "SessionStart",
+            "stdout": "# Loom code index: flask\n",
+            "exit_code": 0,
+        }
+        stream.write_text(json.dumps(primer) + "\n" + stream.read_text())
+        export_public(self.protocol, self.root / "public", require_complete=True)
+        row = json.loads((self.root / "public/results.json").read_text())["attempts"][0]
+        self.assertIs(row["loom_primer_delivered"], True)
 
     def test_budget_stopped_attempt_is_marked_and_its_session_totals_stay_unknown(self):
         stop = Path(__file__).parent / "fixtures/claude-code-budget-stop/stream.jsonl"

@@ -155,7 +155,7 @@ def audit_fairness(protocol, entries, *, billing=None):
                 for when in ("before", "after")
             ),
             "native_trajectory": (trial / "agent/trajectory.json").exists(),
-            "no_custom_solver": not (trial / "agent/factory-result.json").exists(),
+            "no_factory_loop": not (trial / "agent/factory-result.json").exists(),
             "billing_evidence": (billing or {})
             .get("attempts", {})
             .get(str(order), {})

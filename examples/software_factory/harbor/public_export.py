@@ -370,6 +370,7 @@ def export_public(protocol, output: Path, *, require_complete=False):
                 loom_plugin_loaded=result.get("loom_plugin_loaded"),
                 loom_code_skill_loaded=result.get("loom_code_skill_loaded"),
                 loom_memory_skill_loaded=result.get("loom_memory_skill_loaded"),
+                loom_primer_delivered=result.get("loom_primer_delivered"),
             )
             trial = Path(result["harbor_trial"])
             for name in (
