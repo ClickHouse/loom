@@ -10,11 +10,12 @@ drop the detail". `on_expire` picks one of three:
     demote     — the expiry is cleared and confidence is scaled by
                `demote_factor` (floor `demote_floor`); the row stays
                retrievable, ranked lower. "Getting stale" without "gone".
-    anonymize  — the value is replaced by a marker, entities dropped, the
-               embeddings tombstoned so search stops returning it; the shell
-               row stays so the fact's existence (key, tags, timestamps,
-               provenance) is still provable. "Forget the detail, keep that
-               there was one."
+    anonymize  — the value is replaced by a marker, the columns a redaction
+               clears with it cleared (evidence, rejection reason, entities,
+               concepts, the set-aside note), the embeddings tombstoned so
+               search stops returning it; the shell row stays so the fact's
+               existence (key, other tags, timestamps, provenance) is still
+               provable. "Forget the detail, keep that there was one."
 
 The sweep runs as a worker (`memory_expiry_sweep`) and as an ADMIN op
 (`memory.sweep_expired`, with dry_run). Between passes the read filter
@@ -37,6 +38,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -56,6 +58,8 @@ from server.memory.domain.expire_reasons import (
     ANONYMIZED_VALUE,
     is_anonymized,
 )
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE
+from server.memory.domain.sealed_memory import SCRUBBED
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, row_field
 
 log = logging.getLogger(__name__)
@@ -168,12 +172,22 @@ def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
                 :512
             ],
         }
-    # anonymize
+    return _anonymized(row, now, reason)
+
+
+def _anonymized(row: Any, now: datetime, reason: str) -> dict[str, Any]:
+    """Column overrides for the shell an `anonymize` expiry leaves of `row`: the columns a
+    redaction clears (`sealed_memory.SCRUBBED`, and the set-aside note among the tags)
+    cleared, with the expiry's marker for the value and the marker's hash; the timer
+    cleared; and the row stamped redacted at `now` with the expiry's reason. Every other
+    column is carried."""
     return {
+        **deepcopy(SCRUBBED),
         "value": json.dumps(ANONYMIZED_VALUE),
-        "value_json": "{}",
         "content_sha256": ANONYMIZED_SHA,
-        "entities": [],
+        "tags": [
+            tag for tag in (getattr(row, "tags", None) or []) if not tag.startswith(SET_ASIDE_NOTE)
+        ],
         "expires_at": None,
         "on_expire": "",
         "redacted_at": now,

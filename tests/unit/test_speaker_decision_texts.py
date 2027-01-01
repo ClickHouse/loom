@@ -15,8 +15,9 @@ than per namespace, a quote of the person's turn shorter than a run left out of
 found decision named by another class than `decision.read_class` gives for its writer's
 row and the record of its current version, a listed outcome named by a class less strict
 than one of its writer's active records stores, a record read `find_decisions` sends of
-its own, a class named after its read failed, or an outcome listed for a decision whose
-row is of sensitivity `high`."""
+its own, a class named after its read failed, an outcome listed for a decision whose
+row is of sensitivity `high`, or an erasure's text read that misses a decision a labelled
+write stored in the derived shadow."""
 
 from __future__ import annotations
 
@@ -27,11 +28,13 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import shadow_of
 from server.erasure.domain import speaker_match as sm
-from server.memory.app import decision_versions_read, speaker_decisions
+from server.memory.app import decision_purge, decision_versions_read, speaker_decisions
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import People
 from server.memory.domain.decision_versions import VersionRead
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import LineageEdge, MemoryKey, Quote
 from server.memory.store import decision_proposals, decision_sources, records
 from server.memory.store.records import DecisionRecord, KindRecord
@@ -114,13 +117,14 @@ class _Store:
         self.record_reads: list[tuple[str, list[str]]] = []
         self.edge_reads = 0
         monkeypatch.setattr(speaker_decisions, "memory_rows_by_identity_keys", self.rows_of)
+        monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", self.rows_of)
         monkeypatch.setattr(decision_sources, "edges_of_decisions", self.edges_of_decisions)
         monkeypatch.setattr(decision_sources, "edges_of_documents", self.edges_of_documents)
         monkeypatch.setattr(decision_sources, "content_authors", self.content_authors)
         monkeypatch.setattr(records, "active_decision_records", self.active)
         monkeypatch.setattr(decision_versions_read, "versions", self.versions)
 
-    async def rows_of(self, keys: Any) -> dict[Any, Any]:
+    async def rows_of(self, keys: Any, **_kw: Any) -> dict[Any, Any]:
         return {k6: self.rows[k6[1:]] for k6 in keys if k6[1:] in self.rows}
 
     async def edges_of_decisions(self, org: str, keys: Any) -> dict[Any, list[LineageEdge]]:
@@ -238,6 +242,35 @@ async def test_texts_of_reads_nothing_more_when_no_key_is_served(store: _Store) 
     store.rows = {GONE: _row(GONE, status="tombstoned")}
     assert await speaker_decisions.texts_of("acme", [GONE, K1]) == {}
     assert (store.edge_reads, store.record_reads) == (0, [])
+
+
+# Fails when an erasure reads a decision's texts under the namespace's name alone: a
+# labelled write stored it in the derived shadow and left a move's tombstone here, so the
+# erasure finds no text of it, drops the quoting decision it leaves from its record, and
+# records a naming one with no label set, which a later preview lists unchecked.
+@pytest.mark.parametrize("versioned", [True, False], ids=["versions", "no-record-version"])
+async def test_an_erasures_text_reads_take_a_decision_stored_in_the_shadow(
+    store: _Store, versioned: bool
+) -> None:
+    moved: MemoryKey = (shadow_of("eng"), *K1[1:])
+    gone = datetime(2026, 1, 1)
+    store.rows = {
+        K1: _row(K1, tombstoned_at=gone, source_trace=SUPERSEDED_TRACE),
+        moved: _row(moved, label_set_id=7),
+    }
+    store.edges = [_edge(K1, (_quote("Ship it Friday."),))]
+    if versioned:
+        store.records = {"eng": [_record(K1, "We ship on Friday")]}
+    # A read of the namespace serves none of it, as a preview's.
+    assert await speaker_decisions.texts_of("acme", [K1]) == {}
+    rows = await speaker_decisions.stored_rows("acme", [K1])
+    assert {k: (r.namespace, r.label_set_id) for k, r in rows.items()} == {
+        K1: (shadow_of("eng"), 7)
+    }
+    whole = ["We ship on Friday", "Ship it Friday."] if versioned else ["Ship it Friday."]
+    assert await speaker_decisions.texts_of("acme", [K1], apart=True) == {K1: whole}
+    every = ["We ship on Friday"] if versioned else ["Ship it Friday."]
+    assert await speaker_decisions.every_text_of("acme", rows) == {K1: every}
 
 
 async def test_a_found_decision_keeps_its_quotes_of_the_persons_turns(store: _Store) -> None:

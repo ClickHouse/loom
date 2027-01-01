@@ -3316,10 +3316,10 @@
         },
         "content_compaction_interval_hours": {
           "default": 24,
-          "maximum": 720,
+          "maximum": 336,
           "minimum": 1,
           "type": "integer",
-          "description": "Hours between the starts of the compaction passes on content shards, and within which a pass rewrites a shard's masked rows out of its parts (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to 720 hours. Read at each look."
+          "description": "Hours between the starts of the compaction passes on content shards, and within which a pass rewrites a shard's masked rows out of its parts (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to 720 hours. The setting takes at most 336 hours, so two intervals and two days fit in the 30-day TTL of the masking runs' keys that the daily step reads once an interval: a shard whose step one pass missed loses none. Read at each look."
         },
         "content_compaction_part_batch": {
           "default": 64,

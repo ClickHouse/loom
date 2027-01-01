@@ -248,7 +248,7 @@ _FOLDED_PROFILE = (
 )
 # A version the scrub has yet to clear: not redacted, or redacted with its rejection
 # reason left, as a build one release behind leaves it, or one an `anonymize` expiry
-# stamped, which holds the columns a redaction clears. A row an expiry stamped keeps its
+# stamped, which can hold the columns a redaction clears. A row an expiry stamped keeps its
 # reason, so it stays such a version: every call that reaches it rewrites it and stamps it
 # with its own time, as it does the named version.
 _UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '' OR " + _EXPIRY_STAMPED + ")"

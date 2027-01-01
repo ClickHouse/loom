@@ -370,9 +370,18 @@ async def test_the_trend_reads_one_repositorys_events_per_day(ch: KeptCH) -> Non
 
 async def test_repos_of_namespaces_and_anchor_totals(ch: KeptCH) -> None:
     await ch.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+        " superseded_at) VALUES ('acme', 'docs', 'doc://a.md', 'a', 1, NULL),"
+        " ('acme', 'docs', 'doc://b.md', 'b', 1, NULL),"
+        " ('acme', 'docs', 'doc://c.md', 'c', 2, toDateTime('2026-03-01 09:00:00')),"
+        " ('acme', 'other', 'doc://c.md', 'c', 1, NULL)"
+    )
+    # c.md's record in docs outlives its deleted document: its repository is not named.
+    await ch.execute(
         "INSERT INTO loom.document_parses (org, namespace, source_uri, repo_ids, version)"
         " VALUES ('acme', 'docs', 'doc://a.md', ['r1', 'r2'], 1),"
-        " ('acme', 'docs', 'doc://b.md', ['r1'], 1), ('acme', 'other', 'doc://c.md', ['r3'], 1)"
+        " ('acme', 'docs', 'doc://b.md', ['r1'], 1), ('acme', 'docs', 'doc://c.md', ['r0'], 1),"
+        " ('acme', 'other', 'doc://c.md', ['r3'], 1)"
     )
     assert await document_parses.repos_of_namespaces("acme", ["docs"], ch=ch) == ["r1", "r2"]
     # a cut list keeps the first by id, the same at every read
@@ -384,6 +393,12 @@ async def test_repos_of_namespaces_and_anchor_totals(ch: KeptCH) -> None:
         " ('acme', 'widgets', 'b.py', 'g', 'docs', 'doc://a.md', 'k2', 'inline', 'changed', 1, 1),"
         " ('acme', '', '', '*', 'docs', 'doc://b.md', 'k3', 'automatic', 'unresolved', 0, 1),"
         " ('acme', 'secret', 'c.py', 'h', 'docs', 'doc://b.md', 'k4', 'inline', 'fresh', 1, 1)"
+    )
+    # Only a live document's anchors count: c.md's document is deleted.
+    await ch.execute(
+        "INSERT INTO loom.document_anchors (org, code_namespace, path, qualified_name,"
+        " namespace, source_uri, anchor_key, channel, state, tracks, version) VALUES"
+        " ('acme', 'widgets', 'd.py', 'i', 'docs', 'doc://c.md', 'k5', 'inline', 'fresh', 1, 1)"
     )
     rows = await document_anchors.totals("acme", "docs", ["widgets", ""], ch=ch)
     by = {(r["state"], r["channel"]): r for r in rows if not r["rolled"]}

@@ -25,7 +25,8 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   and source keys and ends every version no hold keeps (`_drop_held`, `content_holds`),
   which a content restore ends again (`content_holds.rule_after_restore`). A namespace
   being moved has its move aborted first, and what the target holds of it dropped; after
-  the flip, until the move drops its source copy, both copies turn `dropping`
+  the flip, until the move drops its source copy, both copies turn `dropping`, and the
+  transaction that gives the fresh id ends the move `dropped`
   (docs/architecture/content-shards.md#moving-a-namespace).
 
 Holds that cannot be read hold everything: a step answers `HoldsUnreadableError`, and the
@@ -456,7 +457,8 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
        the old generation included, and no read serves it.
     4. Under the claim again, one Postgres transaction reads the holds again, gives the
        name a fresh `ns_id`, `active`, with its leases released and its key step cleared
-       (`content_directory.renumber`), records the step (`mark`, when given), deletes the
+       (`content_directory.renumber`), ends the old id's flipped move `dropped`
+       (`content_moves.end_renumbered`), records the step (`mark`, when given), deletes the
        namespace's permission feed rows and its source keys, last; then the fresh id's
        `placement` rows go in.
 
@@ -598,12 +600,14 @@ async def _end_key_step(entry: Entry, owner: str) -> None:
 async def _renumber(
     w: content_directory.Writing, entry: Entry, mark: Mark | None, saga: str
 ) -> Entry:
-    """Step 4's writes in `w`'s transaction: the fresh `ns_id`, the step's mark, the
-    namespace's permission feed rows deleted, and its source keys deleted, last. The fresh
-    row."""
+    """Step 4's writes in `w`'s transaction: the fresh `ns_id`, the old id's flipped move
+    ended, the step's mark, the namespace's permission feed rows deleted, and its source
+    keys deleted, last. The fresh row."""
     old, fresh = await content_directory.renumber(w, entry.org, entry.namespace)
     if old.ns_id != entry.ns_id:
         raise ShardRefused("the namespace changed while its writers were stopped")
+    # Step 3 marked both copies of the old id `dropping`: the move has nothing left to do.
+    await content_moves.end_renumbered(w.conn, entry.org, entry.namespace, old.ns_id)
     if mark is not None:
         await mark(w.conn)
     await permission_feeds.delete_namespaces(w.conn, entry.org, [entry.namespace])
