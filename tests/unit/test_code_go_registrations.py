@@ -1,0 +1,308 @@
+"""Two Go constructors can register different implementations of one operation."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from server.code.app.search import connectivity as graph
+from server.code.app.search import script_bindings
+from server.code.app.search.go_registrations import place_go_registrations
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import _SearchState
+from server.code.domain.extract.lang_go import parse_go
+from server.code.domain.git_blob import blob_sha
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens, unit_from_chunk
+from server.code.store.index import CodeRepo
+from server.observability import degradations
+from server.settings import settings
+from tests.unit.code_search_world import chunk_row
+from tests.unit.test_code_go_method_path import _pin
+from tests.unit.test_code_ranked_calls import _order
+from tests.unit.test_code_related_methods import _state
+
+_HEAD = "b" * 40
+_QUERY = (
+    "I have a wire.Router named bus. I am comparing bus.Fold and bus.Straight. "
+    'After I call bus.Send("ch", "hi"), what does each destination receive?'
+)
+_SOURCES = {
+    "router.go": b"""package wire
+
+type Sink interface { Send(string) }
+type slot struct { out Sink }
+type Router struct { entries map[string]slot }
+func (r *Router) add(s Sink, key string) { r.entries[key] = slot{s} }
+func (r *Router) Send(key, data string) {
+    target := r.entries[key]
+    target.out.Send(data)
+}
+""",
+    "fold.go": b"""package wire
+
+type folder struct { text string }
+func buildFold() *folder { return &folder{} }
+func (r *Router) Fold(key string) { r.foldAt(key) }
+func (r *Router) foldAt(key string) {
+    r.add(buildFold(), key)
+}
+func (f *folder) Send(s string) {
+    result := transform(s)
+    f.text = result
+}
+func transform(s string) string { return "[" + s + "]" }
+""",
+    "plain.go": b"""package wire
+
+type literal struct { text string }
+func plain() *literal { return &literal{} }
+func (r *Router) Straight(key string) { r.add(plain(), key) }
+func (l *literal) Send(x string) { l.text = x }
+type other struct {}
+func (o *other) Send(x string) {}
+""",
+}
+
+
+def _case(
+    monkeypatch: pytest.MonkeyPatch, sources: dict[str, bytes] = _SOURCES
+) -> tuple[Mock, _SearchState, list[CodeUnit]]:
+    rows: dict[str, dict[str, Any]] = {}
+    files = {}
+    for path, data in sources.items():
+        lines = data.decode().splitlines(keepends=True)
+        files[path] = dict(
+            indexed_commit=_HEAD, blob_sha=blob_sha(data), index_error="", loc=len(lines)
+        )
+        for sym in parse_go(path, data).symbols:
+            if sym.kind != "function" and sym.name != "Router":
+                continue
+            name = sym.qualified_name.partition("::")[2]
+            rows[name] = {
+                **chunk_row(name, path, sym.qualified_name, sym.start_line),
+                "kind": "function" if sym.kind == "function" else "class_skeleton",
+                "symbol_ids": [sym.id],
+                "content": "".join(lines[sym.start_line - 1 : sym.end_line]),
+                "end_line": sym.end_line,
+            }
+
+    repo = Mock(spec_set=CodeRepo)
+    repo.state_with_clock.return_value = (
+        {"code-packets": {"git_head": {"value": _HEAD, "version": 1}}},
+        1,
+    )
+    repo.file_rows_for_paths.return_value = files
+    repo.symbol_spans_by_ids.side_effect = lambda org, ns, ids, **kw: [
+        dict(r, symbol_id=r["symbol_ids"][0], qualified_name=r["scope"], extent_commit=_HEAD)
+        for r in rows.values()
+        if r["symbol_ids"][0] in ids
+    ]
+    repo.definition_chunks.side_effect = lambda org, ns, model, keys: [
+        r for r in rows.values() if (r["path"], r["scope"]) in keys
+    ]
+    repo.function_chunk_starts.side_effect = lambda org, ns, model, keys, **kw: {
+        k: k[2] for k in keys
+    }
+    repo.symbol_stats.return_value = {}
+    monkeypatch.setattr(script_bindings, "verified_sources", AsyncMock(return_value=sources))
+    monkeypatch.setattr(graph, "_HELPER_SECONDS", 30)
+
+    st = _state()
+    names = [
+        "Router::foldAt",
+        "Router",
+        "Router::Straight",
+        "Router::Fold",
+        "other::Send",
+        "Router::Send",
+        "Router::add",
+    ]
+    ranked = [unit_from_chunk(rows[name], score=1 / i) for i, name in enumerate(names, 1)]
+    for i, u in enumerate(ranked, 1):
+        u.via, u.lexical_rank = "both", i
+    _pin(st, ranked[1])
+    st.ranked_symbols = {u.unit_id: rows[u.unit_id]["symbol_ids"] for u in ranked}
+    return repo, st, ranked
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _QUERY,
+        _QUERY.replace(
+            "what does each destination receive?", "what payload does it get in each test?"
+        ),
+    ],
+)
+async def test_registered_types_select_the_two_methods_and_their_input_helper(
+    monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    # Score assignment starts from the slots after file saturation.
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    repo, st, rows = _case(monkeypatch)
+    order = await _order(repo, st, rows, question, 5)
+    assert order[:2] == rows[:2]
+    assert [u.unit_id for u in order[2:5]] == ["folder::Send", "literal::Send", "transform"]
+    assert all(u.via == "connectivity" for u in order[2:5])
+    assert st.body_group == tuple(u.unit_id for u in order[2:5])
+    assert st.work["called_helpers"] == 3
+    assert [u.unit_id for u in order[5:]] == [u.unit_id for u in rows[2:]]
+    assert [u.score for u in order] == [u.score for u in rows] + [rows[-1].score] * 3
+    assert st.result.pool == order
+
+    cards, _ = budget_units(order[:5], 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [*cards[:2], *order[2:5]]))
+    await _serve_page(
+        repo,
+        "acme",
+        "code-packets",
+        st,
+        order,
+        top_k=5,
+        token_budget=cap,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=question,
+    )
+    assert st.result.tokens_returned <= cap
+    assert [u.body for u in st.result.units[2:]] == [u.body for u in order[2:5]]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("named bus", "named another"),
+        _QUERY.replace("bus.Fold", "other.Fold"),
+        _QUERY.replace("bus.Send", "other.Send"),
+        _QUERY.replace("bus.Fold", "bus.Fold()"),
+        _QUERY.replace("bus.Fold", '"bus.Fold"'),
+        _QUERY.replace("bus.Straight", "bus.Fold"),
+        _QUERY.replace("what does each destination receive?", "where are the tests?"),
+        _QUERY.replace("what does each destination receive?", "which methods call it?"),
+        _QUERY + " Show the tests.",
+    ],
+)
+async def test_other_questions_keep_their_hits_without_a_walk(
+    monkeypatch: pytest.MonkeyPatch, query: str
+) -> None:
+    repo, st, rows = _case(monkeypatch)
+    order = await _order(repo, st, rows, query, 5)
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    assert not st.body_group
+    repo.state_with_clock.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        ("plain.go", "r.add(plain()", "r.add(plain().alias"),
+        ("plain.go", "r.add(plain()", "r.add(buildFold()"),
+        ("plain.go", "r.add(plain()", "r.addOther(plain()"),
+        ("plain.go", "func plain() *literal", "func plain() Sink"),
+        ("plain.go", "func plain()", "func otherFactory()"),
+        ("plain.go", "Send(x string)", "Send(x int)"),
+        ("router.go", "target.out.Send(data)", "go target.out.Send(data)"),
+        ("router.go", "target.out.Send(data)", "target.out.Send(data); target.out.Send(data)"),
+        ("router.go", "target.out.Send(data)", "target = another; target.out.Send(data)"),
+        ("router.go", "target.out.Send(data)", "other.Send(data)"),
+        ("router.go", "target := r.entries[key]", "target := slot{}"),
+        ("router.go", "add(s Sink,", "add(s Alternate,"),
+        ("router.go", "Send(key, data string)", "Send(key, data string, other Sink)"),
+    ],
+)
+async def test_one_unverified_choice_or_receiver_keeps_the_whole_order(
+    monkeypatch: pytest.MonkeyPatch, path: str, old: str, new: str
+) -> None:
+    data = _SOURCES[path].replace(old.encode(), new.encode())
+    if "other Sink" in new:
+        data = data.replace(b"target.out.Send(data)", b"other.Send(data)")
+    repo, st, rows = _case(monkeypatch, {**_SOURCES, path: data})
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    assert not st.body_group and "called_helpers" not in st.work
+
+
+@pytest.mark.parametrize("issue", ["split", "pinned", "constrained", "prior", "unknown"])
+async def test_ambiguous_or_reserved_hits_do_not_read_more_code(
+    monkeypatch: pytest.MonkeyPatch, issue: str
+) -> None:
+    repo, st, rows = _case(monkeypatch)
+    hidden: list[CodeUnit] = []
+    if issue == "split":
+        hidden = [rows[2].model_copy(update={"unit_id": "part"})]
+    elif issue == "pinned":
+        _pin(st, rows[1], rows[2])
+    elif issue == "constrained":
+        st.constrained = True
+    elif issue == "prior":
+        st.work["called_helpers_ms"] = 1
+    else:
+        st.ranked_symbols.pop(rows[3].unit_id)
+    result = await place_go_registrations(repo, "acme", "code-packets", st, rows, _QUERY, hidden)
+    assert result is rows
+    repo.state_with_clock.assert_not_awaited()
+
+
+@pytest.mark.parametrize("issue", ["moved", "seed", "signature", "span", "clash", "expired"])
+async def test_unverified_registrations_leave_no_partial_group(
+    monkeypatch: pytest.MonkeyPatch, issue: str
+) -> None:
+    repo, st, rows = _case(monkeypatch)
+    if issue == "moved":
+        repo.state_with_clock.side_effect = [
+            repo.state_with_clock.return_value,
+            ({"code-packets": {"git_head": {"value": "c" * 40, "version": 2}}}, 2),
+        ]
+    elif issue == "seed":
+        rows[2].body = rows[2].body.replace("plain()", "plain(key)")
+    elif issue == "signature":
+        st.ranked_symbols[rows[3].unit_id] = ["stale"]
+    elif issue == "span":
+        repo.function_chunk_starts.side_effect = None
+        repo.function_chunk_starts.return_value = {}
+    elif issue == "clash":
+        rows.append(
+            rows[4].model_copy(
+                update={
+                    "unit_id": "rival",
+                    "symbol": "/.wire::literal::Send",
+                    "path": "alternate.go",
+                }
+            )
+        )
+    else:
+        monkeypatch.setattr(graph, "_HELPER_SECONDS", 0)
+    with degradations.scoped():
+        result = await place_go_registrations(repo, "acme", "code-packets", st, rows, _QUERY, [])
+        if issue == "expired":
+            assert st.work["called_helpers_deadline"] == 1
+            assert not degradations.keepable()
+    assert result is rows
+    assert not st.body_group and not st.result.score_explanation_extra
+
+
+async def test_a_read_refusal_is_visible(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, st, rows = _case(monkeypatch)
+    repo.file_rows_for_paths.side_effect = PermissionError
+    with pytest.raises(PermissionError):
+        await _order(repo, st, rows, _QUERY, 5)
+
+
+async def test_implementations_keep_their_input_order_across_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plain = _SOURCES["fold.go"].replace(b"result := transform(s)", b"result := s")
+    first, later = [], []
+    query = _QUERY.replace("bus.Fold and bus.Straight", "bus.Straight or bus.Fold")
+    for depth, page in ((3, first), (8, later)):
+        repo, st, rows = _case(monkeypatch, {**_SOURCES, "fold.go": plain})
+        order = await _order(
+            repo, st, rows, query if depth == 3 else query.replace(" ", "\n"), depth
+        )
+        assert st.body_group == ("literal::Send", "folder::Send")
+        assert st.work["called_helpers"] == 2
+        page.extend(order)
+    assert first[:3] + later[3:] == first == later
