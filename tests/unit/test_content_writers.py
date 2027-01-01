@@ -3444,6 +3444,36 @@ async def test_an_operation_cancelled_among_its_hand_backs_renews_none_of_its_le
     assert writers.operations == {}
 
 
+async def test_a_hand_back_whose_release_fails_logs_it_and_releases_the_other_leases(
+    monkeypatch: pytest.MonkeyPatch, writers: cw._Writers, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when one failed release stops the hand-back: every later bucket's row is left
+    to expire, and the next take of it waits a TTL and the send bound instead of nothing."""
+
+    async def take_for_operation(
+        org: str, ns: str, bucket: int, *, entry: Any = None, waited: bool = False
+    ) -> leases.RowLease:
+        lease = leases.RowLease(f"w:{bucket}", ttl_s=60, holder=writers.holder)
+        writers.operations[(org, ns, bucket)] = lease
+        return lease
+
+    released: list[str] = []
+
+    async def release_row(lease: leases.RowLease) -> bool:
+        if lease.name == "w:0":
+            raise ConnectionResetError("reset by peer")
+        released.append(lease.name)
+        return True
+
+    monkeypatch.setattr(cw, "take_for_operation", take_for_operation)
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    async with cw.operation_leases("acme", "team", range(3)):
+        pass
+    assert sorted(released) == ["w:1", "w:2"] and writers.operations == {}
+    line = "content writer w:0: hand-back failed: ConnectionResetError: reset by peer"
+    assert line in caplog.text
+
+
 async def test_a_release_after_a_lost_take_answer_that_fails_is_logged(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

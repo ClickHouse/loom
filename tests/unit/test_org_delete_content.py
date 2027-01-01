@@ -821,6 +821,7 @@ async def test_a_leading_move_ends_own_timeout_is_not_taken_for_the_pass_cut(
     world.timing_out = {"ops"}
     with pytest.raises(TimeoutError):
         await odc.key_step(_record(), _ample, abort_left_s=_ample, leads=_lead())
+    assert world.stop_moves == [("ops", {"left_s": None})]
 
 
 async def test_a_leading_move_end_cut_at_every_pass_turns_the_deletion_stuck(

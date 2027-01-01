@@ -173,11 +173,10 @@ def operation_take_bound_s() -> float:
 
 
 def operation_wait_bound_s() -> float:
-    """How long `take_for_operation` can run for holders that hand nothing over, such as a
-    move run: the bound a move abort's admission reads. Its tries
-    (`operation_take_bound_s`), long enough for a stopped holder's row to go stale and be
-    waited out, then the wait a take owes (`take_wait_s`), which a take made as the tries
-    end, of a row whose live holder stopped just before, only starts then."""
+    """The longest `take_for_operation` runs when no holder hands over, as with a move run:
+    its tries (`operation_take_bound_s`), then one more take's wait (`take_wait_s`) for a
+    row whose holder stopped just as they end. A move abort is admitted only with this much
+    time left."""
     return operation_take_bound_s() + take_wait_s(None)
 
 
@@ -645,7 +644,7 @@ async def hand_back(org: str, namespace: str, buckets: Iterable[int]) -> None:
             await leases.release_writer_row(lease)
         except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
             log.warning(
-                "content writer %s: hand-back failed: %s: %s", namespace, type(e).__name__, e
+                "content writer %s: hand-back failed: %s: %s", lease.name, type(e).__name__, e
             )
 
 
